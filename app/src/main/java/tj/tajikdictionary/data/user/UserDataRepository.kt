@@ -2,6 +2,7 @@ package tj.tajikdictionary.data.user
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.room.withTransaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -436,7 +437,7 @@ class UserDataRepository(
         }
         val relinked = relinkAllLocked(
             lookupEntry = { id -> dictionary.entry(id)?.let { it.language.code to it.headword } },
-            resolveId = { lang, hw -> dictionary.resolveEntryId(lang, hw) },
+            resolveId = { lang, hw, preview -> dictionary.resolveEntryId(lang, hw, preview) },
         )
         if (prefs != null && dataVersion.isNotEmpty()) {
             prefs.edit().putString(PREF_RELINKED_DATA_VERSION, dataVersion).apply()
@@ -446,8 +447,8 @@ class UserDataRepository(
 
     internal suspend fun relinkAllLocked(
         lookupEntry: suspend (Long) -> Pair<String, String>?,
-        resolveId: suspend (String, String) -> Long?,
-    ): Int {
+        resolveId: suspend (String, String, String) -> Long?,
+    ): Int = db.withTransaction {
         var relinkedCount = 0
 
         for (fav in db.favorites().getAll()) {
@@ -455,7 +456,7 @@ class UserDataRepository(
             if (current != null && current.first == fav.lang && current.second.equals(fav.headword, ignoreCase = true)) {
                 continue
             }
-            val newId = resolveId(fav.lang, fav.headword) ?: continue
+            val newId = resolveId(fav.lang, fav.headword, fav.preview) ?: continue
             val targetEntry = lookupEntry(newId)
             val newHeadword = targetEntry?.second ?: fav.headword
             if (newId != fav.entryId) {
@@ -475,7 +476,7 @@ class UserDataRepository(
             if (current != null && current.first == hist.lang && current.second.equals(hist.headword, ignoreCase = true)) {
                 continue
             }
-            val newId = resolveId(hist.lang, hist.headword) ?: continue
+            val newId = resolveId(hist.lang, hist.headword, hist.preview) ?: continue
             val targetEntry = lookupEntry(newId)
             val newHeadword = targetEntry?.second ?: hist.headword
             if (newId != hist.entryId) {
@@ -495,7 +496,7 @@ class UserDataRepository(
             if (current != null && current.first == card.lang && current.second.equals(card.headword, ignoreCase = true)) {
                 continue
             }
-            val newId = resolveId(card.lang, card.headword) ?: continue
+            val newId = resolveId(card.lang, card.headword, card.preview) ?: continue
             val targetEntry = lookupEntry(newId)
             val newHeadword = targetEntry?.second ?: card.headword
             if (newId != card.entryId) {
@@ -510,7 +511,7 @@ class UserDataRepository(
             }
         }
 
-        return relinkedCount
+        relinkedCount
     }
 
     companion object {

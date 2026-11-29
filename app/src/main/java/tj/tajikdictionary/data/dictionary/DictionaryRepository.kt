@@ -472,20 +472,67 @@ class DictionaryRepository(
      *  2. Normalized `(lang, search_key)` match.
      *  3. Modern post-1998 Tajik orthography fallback for pre-1998 Soviet Tajik headwords (`ц, щ, ы, ь`).
      */
-    suspend fun resolveEntryId(lang: String, headword: String): Long? = withContext(io) {
+    suspend fun resolveEntryId(lang: String, headword: String): Long? =
+        resolveEntryId(lang, headword, preview = null)
+
+    /**
+     * Preview-aware resolution used when re-linking saved user data.
+     *
+     * A headword can be a homograph (same `(lang, headword)`, different senses — e.g. `боз`, `дар`,
+     * `яд`). The stored preview disambiguates: the candidate whose translations overlap it most
+     * wins, so a favourite never jumps to a different homograph after a dictionary update.
+     */
+    suspend fun resolveEntryId(lang: String, headword: String, preview: String?): Long? = withContext(io) {
         val trimmed = headword.trim()
         if (trimmed.isEmpty()) return@withContext null
 
+        if (!preview.isNullOrBlank()) {
+            chooseByPreview(lang, trimmed, preview)?.let { return@withContext it }
+        }
         queryIdByHeadwordOrKey(lang, trimmed)?.let { return@withContext it }
 
         if (lang == Language.TAJIK.code && containsSovietTajikChars(trimmed)) {
             val modernized = modernizeSovietTajik(trimmed)
             if (modernized.isNotEmpty() && !modernized.equals(trimmed, ignoreCase = true)) {
+                if (!preview.isNullOrBlank()) {
+                    chooseByPreview(lang, modernized, preview)?.let { return@withContext it }
+                }
                 queryIdByHeadwordOrKey(lang, modernized)?.let { return@withContext it }
             }
         }
         null
     }
+
+    /** Picks the homograph whose translation headwords best overlap [preview]. */
+    private fun chooseByPreview(lang: String, headword: String, preview: String): Long? {
+        val ids = ArrayList<Long>()
+        db.get().rawQuery(
+            "SELECT id FROM entries WHERE lang = ? AND LOWER(headword) = LOWER(?) ORDER BY frequency DESC, id ASC",
+            arrayOf(lang, headword),
+        ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        if (ids.isEmpty()) return null
+        if (ids.size == 1) return ids.first()
+
+        val texts = ids.map { translationHeadwords(it) }
+        val index = PreviewMatcher.bestIndex(preview, texts) ?: return ids.first()
+        return ids[index]
+    }
+
+    private fun translationHeadwords(entryId: Long): String {
+        val sb = StringBuilder()
+        db.get().rawQuery(
+            "SELECT t2.headword FROM translations t JOIN entries t2 ON t2.id = t.to_id " +
+                "WHERE t.from_id = ? ORDER BY t.position",
+            arrayOf(entryId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (sb.isNotEmpty()) sb.append("; ")
+                sb.append(c.getString(0))
+            }
+        }
+        return sb.toString()
+    }
+
 
     private fun queryIdByHeadwordOrKey(lang: String, headword: String): Long? {
         db.get().rawQuery(
