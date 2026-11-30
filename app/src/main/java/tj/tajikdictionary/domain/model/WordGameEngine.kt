@@ -97,6 +97,8 @@ data class WordCardCandidate(
     val topic: String?,
     val exampleTg: String?,
     val examplePartner: String?,
+    /** Usage rank of the English/Russian word this card teaches (1 = most used); null = unranked. */
+    val partnerRank: Int? = null,
 )
 
 data class WordProgressSnapshot(
@@ -200,6 +202,20 @@ object WordGameEngine {
         return min(99.0, max(0.0, pct))
     }
 
+    /**
+     * Trainer ordering: the most-used English/Russian words first (partner usage rank), then the
+     * dictionary's own frequency, then a stable id order. Unranked words sort after ranked ones.
+     */
+    fun trainerOrder(a: WordCardCandidate, b: WordCardCandidate): Int {
+        val ra = a.partnerRank
+        val rb = b.partnerRank
+        if (ra != null && rb != null && ra != rb) return ra.compareTo(rb)
+        if (ra != null && rb == null) return -1
+        if (ra == null && rb != null) return 1
+        if (a.frequency != b.frequency) return b.frequency.compareTo(a.frequency)
+        return a.entryId.compareTo(b.entryId)
+    }
+
     fun buildRoundQueue(
         candidates: List<WordCardCandidate>,
         progressById: Map<Long, WordProgressSnapshot>,
@@ -222,10 +238,9 @@ object WordGameEngine {
             val elapsedDays = (nowMs - last).toDouble() / DAY_MS.toDouble()
             val prob = retrievalProbability(p.stabilityDays, elapsedDays)
             candidate to prob
-        }.sortedWith(
-            compareBy<Pair<WordCardCandidate, Double>> { it.second }
-                .thenByDescending { it.first.frequency },
-        ).map { it.first }
+        }.sortedWith { l, r ->
+            if (l.second != r.second) l.second.compareTo(r.second) else trainerOrder(l.first, r.first)
+        }.map { it.first }
 
         val unstudied = active.filter { candidate ->
             val p = progressById[candidate.entryId]
@@ -235,22 +250,13 @@ object WordGameEngine {
         val newOrdered = if (targetMaxFrequency != null && targetMaxFrequency < 100) {
             val atOrBelow = unstudied
                 .filter { it.frequency <= targetMaxFrequency }
-                .sortedWith(
-                    compareByDescending<WordCardCandidate> { it.frequency }
-                        .thenBy { it.entryId },
-                )
+                .sortedWith { l, r -> trainerOrder(l, r) }
             val above = unstudied
                 .filter { it.frequency > targetMaxFrequency }
-                .sortedWith(
-                    compareByDescending<WordCardCandidate> { it.frequency }
-                        .thenBy { it.entryId },
-                )
+                .sortedWith { l, r -> trainerOrder(l, r) }
             atOrBelow + above
         } else {
-            unstudied.sortedWith(
-                compareByDescending<WordCardCandidate> { it.frequency }
-                    .thenBy { it.entryId },
-            )
+            unstudied.sortedWith { l, r -> trainerOrder(l, r) }
         }
 
         val picked = ArrayList<WordCardCandidate>(roundSize)
@@ -315,10 +321,9 @@ object WordGameEngine {
             if (p.nextReviewAtMs > nowMs) return@mapNotNull null
             val elapsed = (nowMs - (p.lastReviewedAtMs ?: nowMs)).toDouble() / DAY_MS.toDouble()
             candidate to retrievalProbability(p.stabilityDays, elapsed)
-        }.sortedWith(
-            compareBy<Pair<WordCardCandidate, Double>> { it.second }
-                .thenByDescending { it.first.frequency },
-        ).map { it.first }
+        }.sortedWith { l, r ->
+            if (l.second != r.second) l.second.compareTo(r.second) else trainerOrder(l.first, r.first)
+        }.map { it.first }
 
         if (dueSorted.size >= roundSize) return dueSorted.take(roundSize)
 

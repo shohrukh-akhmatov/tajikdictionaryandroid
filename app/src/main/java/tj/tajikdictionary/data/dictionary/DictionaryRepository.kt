@@ -566,13 +566,18 @@ class DictionaryRepository(
             SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                    ${previewColumn("e", 4, fixedPartner = true)} AS preview,
                    (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                   (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner
+                   (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
+                   (SELECT MIN(e2.rank)
+                      FROM translations t
+                      JOIN entries e2 ON e2.id = t.to_id
+                     WHERE t.from_id = e.id AND e2.lang = ?) AS partner_rank
             FROM entries e
             WHERE e.lang = 'tg' AND e.frequency >= 40 $topicClause $freqClause
-            ORDER BY e.frequency DESC, e.id ASC
+            ORDER BY (partner_rank IS NULL), partner_rank ASC, e.frequency DESC, e.id ASC
             LIMIT ?
         """.trimIndent()
         val args = buildList {
+            add(mode.partner.code)
             add(mode.partner.code)
             if (topic != null) add(topic)
             if (maxFrequency < 100) add(maxFrequency.toString())
@@ -591,6 +596,7 @@ class DictionaryRepository(
                     topic = stringOrNull(5),
                     exampleTg = stringOrNull(7),
                     examplePartner = stringOrNull(8),
+                    partnerRank = if (isNull(9)) null else getInt(9),
                 )
             }
         }
