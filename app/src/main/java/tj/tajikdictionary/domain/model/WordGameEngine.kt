@@ -404,18 +404,13 @@ object WordGameEngine {
         return out
     }
 
-    fun challengeKind(masteryStage: Int, headword: String): ChallengeKind {
-        val len = headword.trim().length
-        return when {
-            masteryStage <= 0 -> ChallengeKind.MULTIPLE_CHOICE
-            masteryStage == 1 -> if (len in 2..14 && !headword.contains(' ')) {
-                ChallengeKind.WORD_BUILDER
-            } else {
-                ChallengeKind.MULTIPLE_CHOICE
-            }
-            else -> ChallengeKind.TYPING
-        }
-    }
+    /**
+     * Lingvist-style progression: first exposure and any retry are recognition (multiple choice);
+     * once a word has been seen it is typed. The old letter-tile word builder is gone - assembling
+     * 1-2 letter tiles is tedious and does not train recall.
+     */
+    fun challengeKind(masteryStage: Int, headword: String): ChallengeKind =
+        if (masteryStage <= 1) ChallengeKind.MULTIPLE_CHOICE else ChallengeKind.TYPING
 
     fun makeRoundItems(
         selected: List<WordCardCandidate>,

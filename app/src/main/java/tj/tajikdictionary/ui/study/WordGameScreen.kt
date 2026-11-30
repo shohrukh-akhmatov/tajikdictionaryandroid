@@ -283,7 +283,7 @@ fun WordGameScreen(
         val items = if (activeProfile.isChild) {
             rawItems.map { item ->
                 if (item.challengeKind == ChallengeKind.TYPING) {
-                    item.copy(challengeKind = ChallengeKind.WORD_BUILDER)
+                    item.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
                 } else {
                     item
                 }
@@ -334,7 +334,7 @@ fun WordGameScreen(
         val mutable = queue.toMutableList()
         var item = mutable.removeAt(0)
         val downgradedKind = if (item.challengeKind == ChallengeKind.TYPING) {
-            WordGameEngine.challengeKind(1, item.buildTarget)
+            ChallengeKind.MULTIPLE_CHOICE
         } else {
             item.challengeKind
         }
@@ -764,12 +764,9 @@ fun WordGameScreen(
                                 style = baseSize.copy(fontSize = baseSize.fontSize * fontScale.scale),
                                 fontWeight = FontWeight.Bold,
                             )
-                            val directionLabel = if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
+                            // Lingvist-style task label, no underscore/letter-count hint.
+                            val directionLabel =
                                 "${stringResource(R.string.lang_tajik)} → $partnerLangLabel"
-                            } else {
-                                val pattern = item.buildTarget.map { if (it == ' ') "  " else "_" }.joinToString(" ")
-                                "${stringResource(R.string.lang_tajik)} → $partnerLangLabel  ·  $pattern (${item.buildTarget.length})"
-                            }
                             Text(
                                 text = directionLabel,
                                 style = MaterialTheme.typography.labelMedium,

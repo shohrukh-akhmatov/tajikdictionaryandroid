@@ -242,10 +242,10 @@ class BundledDictionarySearchTest {
         assertEquals("Ин хона калон аст.", houseItem.clozeTranslation)
 
         val goItem = items[1]
-        assertEquals(ChallengeKind.WORD_BUILDER, goItem.challengeKind)
+        // Stage 1 is now recognition (multiple choice), never the removed letter-tile builder.
+        assertEquals(ChallengeKind.MULTIPLE_CHOICE, goItem.challengeKind)
         assertEquals("to go", goItem.targetAnswer)
         assertEquals("go", goItem.buildTarget)
-        assertEquals(listOf("o", "g"), goItem.tiles)
         assertEquals("I ____ to school.", goItem.clozeSentence)
 
         // Synonym and bare-infinitive acceptance in checkTypedAnswer
