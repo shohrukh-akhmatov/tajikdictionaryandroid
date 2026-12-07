@@ -47,6 +47,9 @@
     <string name="match_stem_hint">Показаны начальные формы для «%1$s»</string>
     <string name="match_fuzzy_hint">Показаны похожие по написанию слова</string>
     <string name="match_translit_hint">Латиница прочитана как таджикское «%1$s»</string>
+    <string name="search_phrases_with">Фразы со словом «%1$s»</string>
+    <string name="detail_common_phrases">Частые фразы</string>
+    <string name="report_missing_word">Сообщить об отсутствующем слове</string>
     <string name="study_action">Учить</string>
     <string name="study_flashcards">Карточки</string>
     <string name="study_most_common">Частые слова</string>

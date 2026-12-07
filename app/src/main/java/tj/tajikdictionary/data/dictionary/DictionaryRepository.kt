@@ -107,7 +107,29 @@ class DictionaryRepository(
             val direct = prefixSearch(key, languages, mode, limit)
             val hasExactDirect = direct.any { TextNormalizer.searchKey(it.headword) == key }
             if (direct.isNotEmpty() && hasExactDirect) {
-                return@run SearchOutcome(rawQuery, direct, languages, null, SearchMatchType.DIRECT)
+                val relatedPhrases = if (' ' in key) {
+                    emptyList()
+                } else {
+                    phrasesContaining(key, languages, mode, excludingId = null, limit = 8)
+                }
+                return@run SearchOutcome(
+                    query = rawQuery,
+                    results = direct,
+                    searchedLanguages = languages,
+                    suggestedMode = null,
+                    matchType = SearchMatchType.DIRECT,
+                    phrases = relatedPhrases,
+                )
+            }
+
+            // Phase D4: multi-word all-tokens phrase match (any token order, izofat & stem tolerant)
+            if (' ' in key) {
+                val phraseHits = allTokensPhraseSearch(key, languages, mode, limit)
+                if (phraseHits.isNotEmpty()) {
+                    val phraseIds = phraseHits.map { it.id }.toHashSet()
+                    val combined = (phraseHits + direct.filter { it.id !in phraseIds }).take(limit)
+                    return@run SearchOutcome(rawQuery, combined, languages, null, SearchMatchType.DIRECT)
+                }
             }
 
             // Phase 1 fallback 1: Tajik / Russian / English morphological stem hints (exact lemma match)
@@ -157,6 +179,52 @@ class DictionaryRepository(
 
             SearchOutcome(rawQuery, emptyList(), languages, suggestedMode = null)
         }
+
+    private fun allTokensPhraseSearch(
+        key: String,
+        languages: Set<Language>,
+        mode: DictionaryMode,
+        limit: Int,
+    ): List<SearchResult> {
+        val tokenGroups = phraseTokenVariants(key, languages)
+        if (tokenGroups.size < 2) return emptyList()
+        val sql = allTokensPhraseSql(tokenGroups.map { it.size }, languages.size, limit)
+        val args = allTokensPhraseArgs(tokenGroups, languages, mode)
+        return db.get().rawQuery(sql, args).use { c ->
+            c.mapRows {
+                SearchResult(
+                    id = getLong(0),
+                    language = Language.fromCode(getString(1)),
+                    headword = getString(2),
+                    pos = PartOfSpeech.fromCode(stringOrNull(3)),
+                    preview = stringOrNull(4).orEmpty(),
+                )
+            }
+        }
+    }
+
+    private fun phrasesContaining(
+        token: String,
+        languages: Set<Language>,
+        mode: DictionaryMode,
+        excludingId: Long?,
+        limit: Int,
+    ): List<SearchResult> {
+        if (' ' in token || token.length < 2 || languages.isEmpty()) return emptyList()
+        val sql = phrasesContainingSql(languages.size, excludingId != null, limit)
+        val args = phrasesContainingArgs(token, languages, mode, excludingId)
+        return db.get().rawQuery(sql, args).use { c ->
+            c.mapRows {
+                SearchResult(
+                    id = getLong(0),
+                    language = Language.fromCode(getString(1)),
+                    headword = getString(2),
+                    pos = PartOfSpeech.fromCode(stringOrNull(3)),
+                    preview = stringOrNull(4).orEmpty(),
+                )
+            }
+        }
+    }
 
     /**
      * Looks up each word of a multi-word [key] separately (exact form, then base form, then prefix),
@@ -436,6 +504,12 @@ class DictionaryRepository(
             }.filter { it.id !in synonymIds && it.id !in homographIds }.take(8)
         } else emptyList()
 
+        val phrases = if (' ' in entryKey) {
+            emptyList()
+        } else {
+            phrasesContaining(entryKey, setOf(entry.language), mode, excludingId = id, limit = 8)
+        }
+
         EntryDetail(
             entry = entry,
             translations = translations.groupBy { it.language },
@@ -443,6 +517,7 @@ class DictionaryRepository(
             homographs = homographs,
             synonyms = synonyms,
             relatedWords = relatedWords,
+            phrases = phrases,
         )
     }
 
@@ -874,6 +949,84 @@ class DictionaryRepository(
             }.toTypedArray()
 
         /** Columns: id, lang, headword, pos, preview. Bindings: [prefixSearchArgs]. */
+        private val ENGLISH_PHRASE_STOPWORDS = setOf("a", "an", "the", "of", "to")
+
+        internal fun phraseTokenVariants(key: String, languages: Set<Language>): List<List<String>> {
+            var rawTokens = key.split(' ').filter { it.length >= 2 }
+            if (languages == setOf(Language.ENGLISH)) {
+                val filtered = rawTokens.filter { it !in ENGLISH_PHRASE_STOPWORDS }
+                if (filtered.size >= 2) rawTokens = filtered
+            }
+            if (rawTokens.size < 2) return emptyList()
+            return rawTokens.take(6).map { tok ->
+                val variants = LinkedHashSet<String>()
+                variants += tok
+                if (Language.TAJIK in languages && tok.length >= 4 && tok.endsWith("и")) {
+                    variants += tok.dropLast(1)
+                }
+                for (stem in WordStemmer.candidateStems(tok, languages)) {
+                    if (stem.length >= 2) variants += stem
+                }
+                variants.toList()
+            }
+        }
+
+        internal fun allTokensPhraseSql(tokenGroupSizes: List<Int>, langCount: Int, limit: Int): String {
+            val langPlaceholders = List(langCount) { "?" }.joinToString(",")
+            val existsClauses = tokenGroupSizes.joinToString(" AND ") { sz ->
+                val ph = List(sz) { "?" }.joinToString(",")
+                "EXISTS (SELECT 1 FROM phrase_tokens pt WHERE pt.entry_id = e.id AND pt.token IN ($ph))"
+            }
+            return """
+                SELECT e.id, e.lang, e.headword, e.pos,
+                       ${previewColumn("e", 4)} AS preview
+                FROM entries e
+                WHERE e.lang IN ($langPlaceholders)
+                  AND e.word_count >= 2
+                  AND $existsClauses
+                ORDER BY e.frequency DESC, e.word_count ASC, length(e.headword) ASC, e.headword ASC
+                LIMIT $limit
+            """.trimIndent()
+        }
+
+        internal fun allTokensPhraseArgs(
+            tokenGroups: List<List<String>>,
+            languages: Set<Language>,
+            mode: DictionaryMode,
+        ): Array<String> = buildList {
+            add(mode.partner.code)
+            languages.sortedBy { it.code }.forEach { add(it.code) }
+            tokenGroups.forEach { group -> group.forEach { add(it) } }
+        }.toTypedArray()
+
+        internal fun phrasesContainingSql(langCount: Int, excludeId: Boolean, limit: Int): String {
+            val langPlaceholders = List(langCount) { "?" }.joinToString(",")
+            val excludeClause = if (excludeId) "AND e.id != ?" else ""
+            return """
+                SELECT e.id, e.lang, e.headword, e.pos,
+                       ${previewColumn("e", 4)} AS preview
+                FROM phrase_tokens pt
+                JOIN entries e ON e.id = pt.entry_id
+                WHERE pt.token = ?
+                  AND e.lang IN ($langPlaceholders)
+                  $excludeClause
+                ORDER BY e.frequency DESC, e.word_count ASC, e.headword ASC
+                LIMIT $limit
+            """.trimIndent()
+        }
+
+        internal fun phrasesContainingArgs(
+            token: String,
+            languages: Set<Language>,
+            mode: DictionaryMode,
+            excludingId: Long?,
+        ): Array<String> = buildList {
+            add(mode.partner.code)
+            add(token)
+            languages.sortedBy { it.code }.forEach { add(it.code) }
+            if (excludingId != null) add(excludingId.toString())
+        }.toTypedArray()
+
         internal fun prefixSearchSql(langCount: Int, limit: Int): String = """
             SELECT e.id, e.lang, e.headword, e.pos,
                    ${previewColumn("e", 4)} AS preview

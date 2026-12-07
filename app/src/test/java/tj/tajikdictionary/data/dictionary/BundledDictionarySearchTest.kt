@@ -486,26 +486,51 @@ class BundledDictionarySearchTest {
         val file = listOf("../shared/spec/search_golden.json", "shared/spec/search_golden.json")
             .map(::File)
             .first { it.exists() }
-        val text = file.readText()
-        val entryRegex = Regex(
-            """\{\s*"mode"\s*:\s*"([^"]+)"\s*,\s*"query"\s*:\s*"([^"]+)"\s*,\s*"first"\s*:\s*\[\s*"([^"]+)"\s*\]\s*,\s*"previewContains"\s*:\s*"([^"]+)"\s*\}""",
-        )
-        val cases = entryRegex.findAll(text).toList()
-        assertTrue("Expected golden cases in ${file.path}", cases.size >= 8)
-        for (m in cases) {
-            val mode = if (m.groupValues[1] == "tjEn") DictionaryMode.TJ_EN else DictionaryMode.TJ_RU
-            val query = m.groupValues[2]
-            val expectedFirst = m.groupValues[3]
-            val expectedPreview = m.groupValues[4]
+        val lines = file.readLines().filter { it.trim().startsWith("{") }
+        assertTrue("Expected golden cases in ${file.path}", lines.size >= 10)
+        fun field(line: String, key: String): String? =
+            Regex(""""$key"\s*:\s*"([^"]+)"""").find(line)?.groupValues?.get(1)
+        for (line in lines) {
+            val modeStr = field(line, "mode")!!
+            val mode = if (modeStr == "tjEn") DictionaryMode.TJ_EN else DictionaryMode.TJ_RU
+            val query = field(line, "query")!!
+            val expectedFirst = Regex(""""first"\s*:\s*\[\s*"([^"]+)"""").find(line)!!.groupValues[1]
+            val expectedPreview = field(line, "previewContains")
+            val matchKind = field(line, "matchKind")
+            val phrasesContain = field(line, "phrasesContain")
             val key = TextNormalizer.searchKey(query)
-            val hits = prefix(key, mode.languages, mode, 10)
+
+            val t0 = System.nanoTime()
+            val hits = if (matchKind == "allTokens") {
+                val groups = DictionaryRepository.phraseTokenVariants(key, mode.languages)
+                query(
+                    DictionaryRepository.allTokensPhraseSql(groups.map { it.size }, mode.languages.size, 10),
+                    DictionaryRepository.allTokensPhraseArgs(groups, mode.languages, mode),
+                )
+            } else {
+                prefix(key, mode.languages, mode, 10)
+            }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            assertTrue("Query '$query' took ${elapsedMs}ms (> 50ms)", elapsedMs < 50.0)
             assertTrue("No hits for golden query '$query' ($mode)", hits.isNotEmpty())
             val actualFirst = "${hits.first().language.code}:${hits.first().headword}"
             assertEquals("Golden mismatch for '$query' ($mode)", expectedFirst, actualFirst)
-            assertTrue(
-                "Golden preview mismatch for '$query' ($mode): got '${hits.first().preview}', expected '$expectedPreview'",
-                hits.first().preview.contains(expectedPreview),
-            )
+            if (expectedPreview != null) {
+                assertTrue(
+                    "Golden preview mismatch for '$query' ($mode): got '${hits.first().preview}', expected '$expectedPreview'",
+                    hits.first().preview.contains(expectedPreview),
+                )
+            }
+            if (phrasesContain != null) {
+                val phrases = query(
+                    DictionaryRepository.phrasesContainingSql(mode.languages.size, excludeId = false, limit = 8),
+                    DictionaryRepository.phrasesContainingArgs(key, mode.languages, mode, excludingId = null),
+                )
+                assertTrue(
+                    "Expected phrase '$phrasesContain' for '$query', got ${phrases.map { it.headword }}",
+                    phrases.any { it.headword == phrasesContain },
+                )
+            }
         }
     }
 }

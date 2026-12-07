@@ -1,5 +1,7 @@
 package tj.tajikdictionary.ui.search
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -39,8 +41,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -292,14 +297,34 @@ fun SearchScreen(
                 }
 
                 SearchViewState.EMPTY -> {
-                    EmptyState(
-                        icon = Icons.Filled.SearchOff,
-                        title = stringResource(R.string.no_results_title),
-                        message = stringResource(R.string.no_results_message, query.trim()),
-                    )
+                    val context = LocalContext.current
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        EmptyState(
+                            icon = Icons.Filled.SearchOff,
+                            title = stringResource(R.string.no_results_title),
+                            message = stringResource(R.string.no_results_message, query.trim()),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val q = query.trim()
+                                val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
+                                    .putExtra(Intent.EXTRA_SUBJECT, "Missing word: $q")
+                                    .putExtra(Intent.EXTRA_TEXT, "Please add: $q (${mode.title})")
+                                runCatching { context.startActivity(mail) }
+                            },
+                        ) {
+                            Text(stringResource(R.string.report_missing_word))
+                        }
+                    }
                 }
 
                 SearchViewState.RESULTS -> {
+                    val context = LocalContext.current
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
@@ -323,12 +348,30 @@ fun SearchScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = bannerText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    )
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        Text(
+                                            text = bannerText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                        if (outcome.matchType == SearchMatchType.WORDS) {
+                                            TextButton(
+                                                onClick = {
+                                                    val q = query.trim()
+                                                    val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
+                                                        .putExtra(Intent.EXTRA_SUBJECT, "Missing word: $q")
+                                                        .putExtra(Intent.EXTRA_TEXT, "Please add: $q (${mode.title})")
+                                                    runCatching { context.startActivity(mail) }
+                                                },
+                                                contentPadding = PaddingValues(0.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.report_missing_word),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -349,6 +392,33 @@ fun SearchScreen(
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                                             modifier = Modifier.padding(horizontal = 16.dp),
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (outcome.phrases.isNotEmpty()) {
+                            item(key = "phrases_header") {
+                                Spacer(Modifier.height(4.dp))
+                                SectionHeader(title = stringResource(R.string.search_phrases_with, query.trim()))
+                            }
+                            item(key = "phrases_card") {
+                                AppCard {
+                                    outcome.phrases.forEachIndexed { index, row ->
+                                        WordRow(
+                                            language = row.language,
+                                            headword = row.headword,
+                                            preview = row.preview,
+                                            pos = row.pos,
+                                            onClick = { onEntryClick(row.id) },
+                                        )
+                                        if (index < outcome.phrases.lastIndex) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

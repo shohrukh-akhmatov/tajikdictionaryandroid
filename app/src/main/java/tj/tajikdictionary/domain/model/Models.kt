@@ -26,6 +26,8 @@ data class SearchOutcome(
     val matchType: SearchMatchType = SearchMatchType.DIRECT,
     /** Cyrillic reading of a Latin-script query when Tajik results were added through it. */
     val transliteratedQuery: String? = null,
+    /** Multi-word phrases containing the queried word (single-word exact searches). */
+    val phrases: List<SearchResult> = emptyList(),
 ) {
     companion object {
         val Empty = SearchOutcome("", emptyList(), emptySet(), null)
@@ -65,6 +67,8 @@ data class EntryDetail(
     val synonyms: List<SearchResult> = emptyList(),
     /** Same-language entries sharing the word root/prefix. */
     val relatedWords: List<SearchResult> = emptyList(),
+    /** Multi-word phrases containing this single-word entry. */
+    val phrases: List<SearchResult> = emptyList(),
 )
 
 data class DictionaryInfo(val dataVersion: String, val stats: String)

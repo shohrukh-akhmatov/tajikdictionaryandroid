@@ -76,6 +76,7 @@ import tj.tajikdictionary.ui.components.AppCard
 import tj.tajikdictionary.ui.components.LanguageTag
 import tj.tajikdictionary.ui.components.PosBadge
 import tj.tajikdictionary.ui.components.SectionHeader
+import tj.tajikdictionary.ui.components.WordRow
 import tj.tajikdictionary.ui.components.TtsSpeaker
 import tj.tajikdictionary.ui.components.localizedLabel
 import tj.tajikdictionary.ui.components.localizedTopicName
@@ -454,6 +455,33 @@ private fun DetailContent(
                                 canSpeak = speaker.canSpeak(Language.ENGLISH),
                                 onSpeak = { speaker.speak(enText, Language.ENGLISH, speechRate, "ex_en") },
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Common phrases
+        if (detail.phrases.isNotEmpty()) {
+            item(key = "phrases_section") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(title = stringResource(R.string.detail_common_phrases))
+                    AppCard {
+                        detail.phrases.forEachIndexed { idx, item ->
+                            WordRow(
+                                language = item.language,
+                                headword = item.headword,
+                                preview = item.preview,
+                                pos = item.pos,
+                                onClick = { onEntryClick(item.id) },
+                            )
+                            if (idx < detail.phrases.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
                         }
                     }
                 }
