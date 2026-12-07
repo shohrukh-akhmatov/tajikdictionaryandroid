@@ -473,6 +473,17 @@ fun SettingsScreen(
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
                 )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                Text(
+                    text = "Frequency data: Leipzig Corpora Collection (CC BY 4.0) & OpenSubtitles 2018",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
                 // GDPR: lets users in regions that need it change their ad consent (UMP privacy options).
                 val privacyRequired by AdsManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
                 val activity = LocalActivity.current

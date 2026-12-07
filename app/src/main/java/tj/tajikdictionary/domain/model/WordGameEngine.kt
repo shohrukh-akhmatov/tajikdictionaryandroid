@@ -207,11 +207,17 @@ object WordGameEngine {
     }
 
     /**
-     * Trainer ordering (mirrors iOS `trainerOrder`): primary-concept everyday words ordered by the
-     * most-used English/Russian frequency word list first (`partnerRank` ascending), then rare
-     * synonyms/archaisms, then unranked entries by dictionary `frequency` descending, then entry id.
+     * Trainer ordering (mirrors iOS `trainerOrder`): build-time `curriculumRank`
+     * (`entries.learn_rank_en` / `learn_rank_ru`) first, falling back to legacy `partnerRank`,
+     * dictionary `frequency`, then entry id.
      */
     fun trainerOrder(a: WordCardCandidate, b: WordCardCandidate): Int {
+        val ca = a.curriculumRank
+        val cb = b.curriculumRank
+        if (ca != null && cb != null && ca != cb) return ca.compareTo(cb)
+        if (ca != null && cb == null) return -1
+        if (ca == null && cb != null) return 1
+
         val ra = a.partnerRank
         val rb = b.partnerRank
         if (ra != null && rb != null) {
@@ -227,6 +233,21 @@ object WordGameEngine {
         }
         if (a.frequency != b.frequency) return b.frequency.compareTo(a.frequency)
         return a.entryId.compareTo(b.entryId)
+    }
+
+    private val COLLOCATION_STOPWORDS = setOf("a", "an", "the", "of", "to")
+
+    private fun isGatedCollocation(
+        item: WordCardCandidate,
+        unstudiedSingleWords: Set<String>,
+    ): Boolean {
+        if (unstudiedSingleWords.isEmpty()) return false
+        val rank = item.curriculumRank
+        if (rank != null && rank <= 150) return false
+        val key = TextNormalizer.searchKey(primaryTargetWord(item.preview))
+        val tokens = key.split(' ').filter { it.length >= 2 && it !in COLLOCATION_STOPWORDS }
+        if (tokens.size < 2) return false
+        return tokens.any { it in unstudiedSingleWords }
     }
 
     fun buildRoundQueue(
@@ -291,7 +312,27 @@ object WordGameEngine {
             pickedIds += item.entryId
         }
 
+        // Runtime collocation gating: defer phrases while any component single word in the pool is still unstudied.
+        val unstudiedSingleWords = HashSet<String>()
+        for (item in unstudied) {
+            val k = TextNormalizer.searchKey(primaryTargetWord(item.preview))
+            if (k.isNotEmpty() && ' ' !in k) {
+                unstudiedSingleWords += k
+            }
+        }
+        val deferredPhrases = ArrayList<WordCardCandidate>()
         for (item in newOrdered) {
+            if (picked.size >= roundSize) break
+            if (item.entryId in pickedIds) continue
+            if (isGatedCollocation(item, unstudiedSingleWords)) {
+                deferredPhrases += item
+                continue
+            }
+            if (pickedIds.add(item.entryId)) {
+                picked += item
+            }
+        }
+        for (item in deferredPhrases) {
             if (picked.size >= roundSize) break
             if (pickedIds.add(item.entryId)) {
                 picked += item
@@ -739,7 +780,7 @@ object WordGameEngine {
         val usesCurriculum = usable.any { it.curriculumRank != null }
 
         val tierBuckets: List<Pair<Int, List<WordCardCandidate>>> = if (usesCurriculum) {
-            listOf(1 to 1..300, 2 to 301..1000, 3 to 1001..2500, 4 to 2501..Int.MAX_VALUE)
+            listOf(1 to 1..250, 2 to 251..1000, 3 to 1001..3000, 4 to 3001..Int.MAX_VALUE)
                 .map { (tier, range) ->
                     tier to usable.filter { it.curriculumRank?.let(range::contains) == true }
                 }

@@ -364,10 +364,12 @@ Every `Where` path is relative to the project root; `:123` suffixes are line num
 - **The letter-tile builder is dead code.** `ChallengeKind.WORD_BUILDER` (`WordGameEngine.kt:18`), its render
   branch (`WordGameScreen.kt:930`) and `makeTiles`/`tiles` (`WordGameEngine.kt:439`,`:509`) remain, but nothing
   produces that kind any more; the child rewrite maps `TYPING → MULTIPLE_CHOICE` (`WordGameScreen.kt:285`).
-- **`--check` never fails.** Findings are `WARN:` lines on stderr and the exit code stays 0; grep it in CI if it
-  must gate. The build script docstring also omits `--check`, `--ranks` and schema v3.
-- **Ranks only reorder training.** `entries.rank` never changes a translation, and unranked words sort last rather
-  than disappearing — a missing rank is not a data bug.
+- **Single shared data repo & build-time trainer order.** Both apps mount `tajikdictionary-data` at `shared/`
+  and ship the single deterministic `shared/dist/dictionary.sqlite` (schema v5: `phrase_tokens` index +
+  pre-computed `learn_rank_en` / `learn_rank_ru` from unified Zipf `usage_freq.csv`). `shared/tools/verify.py`
+  gates CI with `--fail-on-warnings`, deterministic rebuild parity, search golden cases (`shared/spec/search_golden.json`),
+  and top-500 curriculum golden orders (`shared/spec/learn_order_{en,ru}.txt`). Usage ranks order training only —
+  never search ranking or translations.
 - **No CI, no signing config, no Play graphics.** `assembleRelease` is unsigned; `tools/play_publish.py` expects
   `play/graphics/<lang>/…`, which does not exist; all 7 IDs in `Config/AdUnits.properties` are empty, so release
   builds ship with `ADS_ENABLED = false`.

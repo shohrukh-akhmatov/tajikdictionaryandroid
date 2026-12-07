@@ -202,8 +202,7 @@ class BundledDictionarySearchTest {
         val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(1, DictionaryMode.TJ_EN)
         conn.prepareStatement(sql).use { st ->
             st.setString(1, DictionaryMode.TJ_EN.partner.code)
-            st.setString(2, DictionaryMode.TJ_EN.partner.code)
-            st.setString(3, domId.toString())
+            st.setString(2, domId.toString())
             st.executeQuery().use { rs ->
                 assertTrue(rs.next())
                 assertEquals(domId, rs.getLong(1))
@@ -221,19 +220,20 @@ class BundledDictionarySearchTest {
         topic: String? = null,
         maxFrequency: Int = 100,
     ): List<CurriculumMeta> {
-        val sql = DictionaryRepository.curriculumCandidatesSql(topic, maxFrequency)
-        val args = DictionaryRepository.curriculumCandidatesArgs(topic, maxFrequency, mode)
+        val sql = DictionaryRepository.curriculumCandidatesSql(topic, maxFrequency, mode)
+        val args = DictionaryRepository.curriculumCandidatesArgs(topic, maxFrequency)
         return conn.prepareStatement(sql).use { st ->
             args.forEachIndexed { i, a -> st.setString(i + 1, a) }
             st.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) {
+                        val rank = rs.getInt(2)
                         add(
                             CurriculumMeta(
                                 id = rs.getLong(1),
-                                partnerRank = rs.getObject(2)?.let { (it as Number).toInt() },
-                                isPrimaryConcept = rs.getInt(3) == 1,
-                                curriculumRank = rs.getInt(4),
+                                partnerRank = rank,
+                                isPrimaryConcept = true,
+                                curriculumRank = rank,
                             ),
                         )
                     }
@@ -359,17 +359,17 @@ class BundledDictionarySearchTest {
 
     @Test
     fun placementPoolUsesCurriculumRanks() {
-        val bands = listOf(1 to 300, 301 to 1000, 1001 to 2500, 2501 to 6000)
-        val sql = DictionaryRepository.placementPoolSql()
+        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 6000)
+        val sql = DictionaryRepository.placementPoolSql(DictionaryMode.TJ_EN)
         val pool = ArrayList<WordCardCandidate>(100)
         for ((lo, hi) in bands) {
             conn.prepareStatement(sql).use { st ->
                 st.setString(1, DictionaryMode.TJ_EN.partner.code)
-                st.setString(2, DictionaryMode.TJ_EN.partner.code)
-                st.setInt(3, lo)
-                st.setInt(4, hi)
+                st.setInt(2, lo)
+                st.setInt(3, hi)
                 st.executeQuery().use { rs ->
                     while (rs.next()) {
+                        val rank = rs.getObject(8)?.let { (it as Number).toInt() }
                         pool += WordCardCandidate(
                             entryId = rs.getLong(1),
                             language = Language.fromCode(rs.getString(2)),
@@ -380,9 +380,9 @@ class BundledDictionarySearchTest {
                             topic = rs.getString(6),
                             exampleTg = null,
                             examplePartner = null,
-                            partnerRank = rs.getObject(8)?.let { (it as Number).toInt() },
-                            isPrimaryConcept = rs.getInt(9) == 1,
-                            curriculumRank = rs.getObject(10)?.let { (it as Number).toInt() },
+                            partnerRank = rank,
+                            isPrimaryConcept = true,
+                            curriculumRank = rank,
                         )
                     }
                 }
@@ -393,6 +393,72 @@ class BundledDictionarySearchTest {
         val questions = WordGameEngine.buildPlacementQuestions(pool)
         assertEquals(12, questions.size)
         assertEquals(setOf(1, 2, 3, 4), questions.map { it.tier }.toSet())
+    }
+
+    @Test
+    fun curriculumMatchesSharedGoldenOrderAndCollocationGating() {
+        for ((mode, rel) in listOf(
+            DictionaryMode.TJ_EN to "shared/spec/learn_order_en.txt",
+            DictionaryMode.TJ_RU to "shared/spec/learn_order_ru.txt",
+        )) {
+            val file = listOf("../$rel", rel).map(::File).first { it.exists() }
+            val expectedIds = file.readLines().filter { it.isNotBlank() }.map { it.substringBefore('\t').toLong() }
+            assertEquals(500, expectedIds.size)
+            val actualIds = queryCurriculum(mode).take(500).map { it.id }
+            assertEquals("Curriculum mismatch for $mode", expectedIds, actualIds)
+        }
+
+        val top1000EnMeta = queryCurriculum(DictionaryMode.TJ_EN).take(1000)
+        val top1000En = buildList {
+            for (chunk in top1000EnMeta.chunked(400)) addAll(fetchCandidateDetails(chunk, DictionaryMode.TJ_EN))
+        }
+        assertTrue(top1000En.all { it.frequency >= 40 })
+        val top150Targets = top1000En.take(150).map { WordGameEngine.primaryTargetWord(it.preview).lowercase() }.toSet()
+        for (core in listOf("i", "you", "what", "no", "good", "house", "school", "water")) {
+            assertTrue("Expected '$core' in top 150 EN curriculum", core in top150Targets)
+        }
+
+        // Verify collocation gating in DB: secondary school strictly after both school and secondary
+        val allEn = queryCurriculum(DictionaryMode.TJ_EN)
+        val rankById = allEn.associate { it.id to it.curriculumRank }
+        fun tgIdForHeadword(tg: String): Long =
+            exact(listOf(TextNormalizer.searchKey(tg)), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 5)
+                .first { it.headword == tg }.id
+        val rSchool = rankById.getValue(tgIdForHeadword("мактаб"))
+        val rSecondary = rankById.getValue(tgIdForHeadword("пайрав"))
+        val rSecSchool = rankById.getValue(tgIdForHeadword("мактаби миёна"))
+        assertTrue("Expected secondary school ($rSecSchool) after school ($rSchool)", rSecSchool > rSchool)
+        assertTrue("Expected secondary school ($rSecSchool) after secondary ($rSecondary)", rSecSchool > rSecondary)
+
+        // Runtime collocation gating in WordGameEngine.buildRoundQueue
+        val school = WordCardCandidate(1L, Language.TAJIK, "мактаб", "school", PartOfSpeech.NOUN, 98, "education", null, null, curriculumRank = 130)
+        val secondary = WordCardCandidate(2L, Language.TAJIK, "пайрав", "secondary", PartOfSpeech.ADJECTIVE, 75, null, null, null, curriculumRank = 1478)
+        val secSchool = WordCardCandidate(3L, Language.TAJIK, "мактаби миёна", "secondary school", PartOfSpeech.NOUN, 85, "education", null, null, curriculumRank = 200)
+        val book = WordCardCandidate(4L, Language.TAJIK, "китоб", "book", PartOfSpeech.NOUN, 95, "education", null, null, curriculumRank = 250)
+
+        val gatedRound = WordGameEngine.buildRoundQueue(
+            candidates = listOf(school, secSchool, book, secondary),
+            progressById = emptyMap(),
+            roundSize = 2,
+        )
+        assertEquals(listOf(1L, 4L), gatedRound.map { it.entryId })
+
+        val now = 1_000_000L
+        val studied1 = WordProgressSnapshot(
+            entryId = 1L, masteryStage = 2, stabilityDays = 5.0, repetitions = 2,
+            lastReviewedAtMs = now, nextReviewAtMs = now + 86_400_000L,
+        )
+        val studied2 = WordProgressSnapshot(
+            entryId = 2L, masteryStage = 2, stabilityDays = 5.0, repetitions = 2,
+            lastReviewedAtMs = now, nextReviewAtMs = now + 86_400_000L,
+        )
+        val ungatedRound = WordGameEngine.buildRoundQueue(
+            candidates = listOf(school, secSchool, book, secondary),
+            progressById = mapOf(1L to studied1, 2L to studied2),
+            nowMs = now,
+            roundSize = 2,
+        )
+        assertEquals(listOf(3L, 4L), ungatedRound.map { it.entryId })
     }
 
     @Test
