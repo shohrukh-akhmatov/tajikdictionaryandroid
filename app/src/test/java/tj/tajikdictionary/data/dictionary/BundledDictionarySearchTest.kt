@@ -456,4 +456,24 @@ class BundledDictionarySearchTest {
             WordGameEngine.checkTypedAnswer("hause", houseItem.buildTarget, houseItem.acceptedAnswers),
         )
     }
+
+    @Test
+    fun collocationsIncludeSecondarySchoolAndCleanMaktabkhona() {
+        val en = prefix(TextNormalizer.searchKey("secondary school"), setOf(Language.ENGLISH), DictionaryMode.TJ_EN, 10)
+        assertEquals(Language.ENGLISH, en.first().language)
+        assertEquals("secondary school", en.first().headword)
+        assertTrue(en.first().preview.contains("мактаби миёна"))
+
+        val ru = prefix(TextNormalizer.searchKey("средняя школа"), setOf(Language.RUSSIAN), DictionaryMode.TJ_RU, 10)
+        assertEquals(Language.RUSSIAN, ru.first().language)
+        assertEquals("средняя школа", ru.first().headword)
+        assertTrue(ru.first().preview.contains("мактаби миёна"))
+
+        val tg = prefix(TextNormalizer.searchKey("мактаби миёна"), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 10)
+        assertEquals(Language.TAJIK, tg.first().language)
+        assertTrue(tg.first().preview.contains("secondary school"))
+
+        val maktabkhona = exact(listOf(TextNormalizer.searchKey("мактабхона")), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 3)
+        assertEquals("school building", maktabkhona.first().preview)
+    }
 }
