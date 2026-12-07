@@ -2,6 +2,7 @@ package tj.tajikdictionary.ui.share
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,9 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -21,14 +24,15 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -125,31 +129,79 @@ object ShareCardsContent {
 
 // MARK: buttons + preview dialog (the card is rendered only after a tap, never in lists)
 
-/** Full-width "Share result" button; [content] is built when tapped. */
+/** Full-width high-contrast "Share result" button; [content] is built when tapped. */
 @Composable
 fun ShareCardButton(content: (Context) -> ShareCardContent, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var presented by remember { mutableStateOf<ShareCardContent?>(null) }
-    OutlinedButton(onClick = { presented = content(context) }, modifier = modifier.fillMaxWidth()) {
+    FilledTonalButton(
+        onClick = { presented = content(context) },
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.primary,
+        ),
+    ) {
         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(stringResource(R.string.share_action))
+        Text(stringResource(R.string.share_action), fontWeight = FontWeight.Bold)
     }
     presented?.let { ShareCardDialog(it, onDismiss = { presented = null }) }
 }
 
-/** Small share icon (streak card, unlocked achievements). */
+/** High-contrast Share pill/circle button (streak card, toolbar, unlocked achievements). */
 @Composable
-fun ShareCardIconButton(content: (Context) -> ShareCardContent, modifier: Modifier = Modifier) {
+fun ShareCardIconButton(
+    content: (Context) -> ShareCardContent,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
+) {
     val context = LocalContext.current
     var presented by remember { mutableStateOf<ShareCardContent?>(null) }
-    IconButton(onClick = { presented = content(context) }, modifier = modifier) {
-        Icon(
-            Icons.Filled.Share,
-            contentDescription = stringResource(R.string.share_button),
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-        )
+    if (showLabel) {
+        Surface(
+            onClick = { presented = content(context) },
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = modifier,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Share,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    stringResource(R.string.share_button),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        }
+    } else {
+        Surface(
+            onClick = { presented = content(context) },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = modifier.size(32.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Share,
+                    contentDescription = stringResource(R.string.share_button),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
     presented?.let { ShareCardDialog(it, onDismiss = { presented = null }) }
 }

@@ -20,6 +20,8 @@ import tj.tajikdictionary.domain.model.SearchResult
 import tj.tajikdictionary.domain.model.WordCardCandidate
 import tj.tajikdictionary.domain.model.WordGameEngine
 import tj.tajikdictionary.domain.model.WordProgressSnapshot
+import tj.tajikdictionary.ui.settings.formatDictionaryStatsSummary
+import tj.tajikdictionary.ui.settings.parseDictionaryStats
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -200,9 +202,9 @@ class BundledDictionarySearchTest {
         val domId = domHits.first { it.headword.lowercase() == "дом" }.id
 
         val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(1, DictionaryMode.TJ_EN)
+        val args = DictionaryRepository.learningCandidatesForEntryIdsArgs(listOf(domId), DictionaryMode.TJ_EN)
         conn.prepareStatement(sql).use { st ->
-            st.setString(1, DictionaryMode.TJ_EN.partner.code)
-            st.setString(2, domId.toString())
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
             st.executeQuery().use { rs ->
                 assertTrue(rs.next())
                 assertEquals(domId, rs.getLong(1))
@@ -219,8 +221,9 @@ class BundledDictionarySearchTest {
         mode: DictionaryMode,
         topic: String? = null,
         maxFrequency: Int = 100,
+        preferCloze: Boolean = false,
     ): List<CurriculumMeta> {
-        val sql = DictionaryRepository.curriculumCandidatesSql(topic, maxFrequency, mode)
+        val sql = DictionaryRepository.curriculumCandidatesSql(topic, maxFrequency, mode, preferCloze)
         val args = DictionaryRepository.curriculumCandidatesArgs(topic, maxFrequency)
         return conn.prepareStatement(sql).use { st ->
             args.forEachIndexed { i, a -> st.setString(i + 1, a) }
@@ -234,6 +237,7 @@ class BundledDictionarySearchTest {
                                 partnerRank = rank,
                                 isPrimaryConcept = true,
                                 curriculumRank = rank,
+                                hasCloze = rs.getInt(3) != 0,
                             ),
                         )
                     }
@@ -261,6 +265,15 @@ class BundledDictionarySearchTest {
                         topic = rs.getString(6),
                         exampleTg = rs.getString(8),
                         examplePartner = rs.getString(9),
+                        previewRu = rs.getString(10),
+                        clozeEn = rs.getString(11),
+                        clozeRu = rs.getString(12),
+                        clozeTgSentence = rs.getString(13),
+                        clozeHintEn = rs.getString(14),
+                        clozeHintRu = rs.getString(15),
+                        clozeAcceptedEn = rs.getString(16)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+                        clozeAcceptedRu = rs.getString(17)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+                        clozeDifficulty = rs.getObject(18)?.let { (it as Number).toInt() },
                     )
                     byId[cand.entryId] = cand
                 }
@@ -359,14 +372,15 @@ class BundledDictionarySearchTest {
 
     @Test
     fun placementPoolUsesCurriculumRanks() {
-        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 6000)
+        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 20000)
         val sql = DictionaryRepository.placementPoolSql(DictionaryMode.TJ_EN)
         val pool = ArrayList<WordCardCandidate>(100)
         for ((lo, hi) in bands) {
             conn.prepareStatement(sql).use { st ->
                 st.setString(1, DictionaryMode.TJ_EN.partner.code)
-                st.setInt(2, lo)
-                st.setInt(3, hi)
+                st.setString(2, Language.RUSSIAN.code)
+                st.setInt(3, lo)
+                st.setInt(4, hi)
                 st.executeQuery().use { rs ->
                     while (rs.next()) {
                         val rank = rs.getObject(8)?.let { (it as Number).toInt() }
@@ -481,7 +495,7 @@ class BundledDictionarySearchTest {
         )
 
         val houseItem = items[0]
-        assertEquals(ChallengeKind.MULTIPLE_CHOICE, houseItem.challengeKind)
+        assertEquals(ChallengeKind.TYPING, houseItem.challengeKind)
         assertEquals("house", houseItem.targetAnswer)
         assertEquals("house", houseItem.buildTarget)
         assertTrue(houseItem.choices.contains("house"))
@@ -493,8 +507,7 @@ class BundledDictionarySearchTest {
         assertEquals("Ин хона калон аст.", houseItem.clozeTranslation)
 
         val goItem = items[1]
-        // Stage 1 is now recognition (multiple choice), never the removed letter-tile builder.
-        assertEquals(ChallengeKind.MULTIPLE_CHOICE, goItem.challengeKind)
+        assertEquals(ChallengeKind.TYPING, goItem.challengeKind)
         assertEquals("to go", goItem.targetAnswer)
         assertEquals("go", goItem.buildTarget)
         assertEquals("I ____ to school.", goItem.clozeSentence)
@@ -598,5 +611,109 @@ class BundledDictionarySearchTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun bundledClozeCardsLoadWithPreferClozeAndStarterSelection() {
+        val clozeMeta = queryCurriculum(DictionaryMode.TJ_EN, preferCloze = true).take(60)
+        val clozePool = fetchCandidateDetails(clozeMeta, DictionaryMode.TJ_EN)
+        assertTrue(clozePool.size >= 40)
+        assertTrue(clozePool.take(20).all { it.hasClozeCard })
+
+        val starterRound = WordGameEngine.buildRoundQueue(
+            candidates = clozePool,
+            progressById = emptyMap(),
+            roundSize = 3,
+            preferStarterCloze = true,
+        )
+        assertEquals(3, starterRound.size)
+        assertTrue(starterRound.all { it.hasClozeCard && it.clozeDifficulty == 1 })
+
+        // Placement offset rotation keeps cloze cards ahead of non-cloze cards
+        for (offset in listOf(500, 2500)) {
+            val rotatedMeta = DictionaryRepository.selectCurriculum(
+                ordered = queryCurriculum(DictionaryMode.TJ_EN, preferCloze = true),
+                excludingIds = emptySet(),
+                startOffset = offset,
+                limit = 30,
+                preferCloze = true,
+            )
+            val rotatedPool = fetchCandidateDetails(rotatedMeta, DictionaryMode.TJ_EN)
+            assertTrue(rotatedPool.take(15).all { it.hasClozeCard })
+        }
+
+        // Every bundled cloze card has 1..2 words in both EN and RU blanks
+        val blankRe = Regex("\\{\\{([^{}]+)\\}\\}")
+        conn.prepareStatement("SELECT en_cloze, ru_cloze FROM cloze_cards").use { st ->
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    for (col in 1..2) {
+                        val tmpl = rs.getString(col)
+                        val match = blankRe.find(tmpl)
+                        assertTrue("Expected single blank in $tmpl", match != null)
+                        val words = match!!.groupValues[1].trim().split(Regex("\\s+"))
+                        assertTrue("Expected <=2 words in blank '$tmpl'", words.size in 1..2)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun placementPoolUsesClozeCardsAcrossTiersAndStatsFormatterAvoidsRawJson() {
+        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 20000)
+        for (mode in listOf(DictionaryMode.TJ_EN, DictionaryMode.TJ_RU)) {
+            val sql = DictionaryRepository.placementPoolSql(mode)
+            val combined = ArrayList<WordCardCandidate>()
+            for ((lo, hi) in bands) {
+                conn.prepareStatement(sql).use { st ->
+                    st.setString(1, mode.partner.code)
+                    st.setString(2, Language.RUSSIAN.code)
+                    st.setInt(3, lo)
+                    st.setInt(4, hi)
+                    st.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val rank = (rs.getObject(8) as? Number)?.toInt()
+                            combined += WordCardCandidate(
+                                entryId = rs.getLong(1),
+                                language = Language.fromCode(rs.getString(2)),
+                                headword = rs.getString(3),
+                                preview = rs.getString(7).orEmpty(),
+                                pos = PartOfSpeech.fromCode(rs.getString(4)),
+                                frequency = rs.getInt(5),
+                                topic = rs.getString(6),
+                                exampleTg = null,
+                                examplePartner = null,
+                                partnerRank = rank,
+                                isPrimaryConcept = true,
+                                curriculumRank = rank,
+                                previewRu = rs.getString(9),
+                                clozeEn = rs.getString(10),
+                                clozeRu = rs.getString(11),
+                                clozeTgSentence = rs.getString(12),
+                                clozeHintEn = rs.getString(13),
+                                clozeHintRu = rs.getString(14),
+                                clozeAcceptedEn = rs.getString(15)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+                                clozeAcceptedRu = rs.getString(16)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+                                clozeDifficulty = (rs.getObject(17) as? Number)?.toInt(),
+                            )
+                        }
+                    }
+                }
+            }
+            assertTrue(combined.size >= 40)
+            assertTrue(combined.all { it.hasClozeCard })
+            val questions = WordGameEngine.buildPlacementQuestions(combined)
+            assertEquals(12, questions.size)
+            assertEquals(setOf(1, 2, 3, 4), questions.map { it.tier }.toSet())
+            for (q in questions) {
+                assertTrue(WordGameEngine.clozePromptAndAnswers(q.candidate, mode) != null)
+            }
+        }
+
+        val parsed = parseDictionaryStats("""{"tg": 18731, "ru": 24301, "en": 21363, "translations": 209522, "cloze_cards": 638}""")
+        val formatted = formatDictionaryStatsSummary(parsed, "Tajik", "Russian", "English", "Translations", "Practice sentences")
+        assertTrue(formatted != null && '{' !in formatted && '"' !in formatted)
+        assertTrue(formatted!!.contains("18") && formatted.contains("638"))
     }
 }

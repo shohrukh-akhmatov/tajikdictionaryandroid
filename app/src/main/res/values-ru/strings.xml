@@ -98,7 +98,7 @@
     <string name="game_todays_goal">Цель на сегодня</string>
     <string name="game_level_progress">Прогресс уровня</string>
     <string name="game_trainer_title">Тренажёр слов</string>
-    <string name="game_trainer_sub">Частые слова + умные периодические повторения</string>
+    <string name="game_trainer_sub">Заполняйте пропуски · Вводите точное слово</string>
     <string name="game_due_reviews">К повторению сейчас: %1$d</string>
     <string name="game_smart_mix">Умный микс</string>
     <string name="game_start_round">Начать раунд (10 слов)</string>
@@ -147,6 +147,27 @@
     <string name="game_new_started">Начато новых слов: %1$d · Повторы запланированы автоматически.</string>
     <string name="game_play_again">Сыграть ещё раунд</string>
     <string name="game_done">Готово</string>
+    <string name="game_session_length">Сессия</string>
+    <string name="game_start_warmup_quick">Начать быструю разминку (%1$d сл.)</string>
+    <string name="game_start_warmup_next">Начать разминку (%1$d сл.)</string>
+    <string name="game_start_warmup_practice">Начать практику (%1$d сл.)</string>
+    <string name="game_warmup_caption_1">Займёт ~1 мин · Впишите пропущенное слово</string>
+    <string name="game_warmup_caption_2">Быстрая 2-минутная тренировка для привычки</string>
+    <string name="game_warmup_caption_3">Почти полные сессии · Продолжайте!</string>
+    <string name="game_starter_coach_tip">Впишите пропущенное слово — Подсказка откроет букву</string>
+    <string name="game_tag_collocation">Словосочетание</string>
+    <string name="game_tag_new">Новое</string>
+    <string name="game_show_answer">Показать ответ</string>
+    <string name="game_skip_practice_later">Пропустить и повторить позже</string>
+    <string name="game_continue">Продолжить →</string>
+    <string name="game_spelling_practiced">Правописание отработано — спросим снова чуть позже.</string>
+    <string name="game_type_to_practice">Введите «%1$s» для закрепления правописания</string>
+    <string name="game_almost_check_spelling">Почти! Проверьте правописание</string>
+    <string name="game_not_quite_fix">Не совсем — исправьте буквы или нажмите Подсказку</string>
+    <string name="game_type_missing_word">Введите пропущенное слово</string>
+    <string name="game_type_missing_phrase">Введите пропущенную фразу</string>
+    <string name="game_warmup_complete_sub">Отличное начало! Попробуйте %1$d карточек дальше.</string>
+    <string name="game_start_next_size_arrow">Начать раунд (%1$d сл.) →</string>
     <string name="cefr_a0">Начальный</string>
     <string name="cefr_a1">Базовый</string>
     <string name="cefr_a2">Ниже среднего</string>
@@ -369,4 +390,11 @@
     <string name="backup_export_profiles_sub">Сохранить все профили, прогресс и слова в файл</string>
     <string name="backup_import_profiles_title">Восстановить профили из копии (JSON)</string>
     <string name="backup_import_profiles_sub">Восстановить с Google Диска, iCloud или другого телефона</string>
+
+    <!-- Phase B Lingvist trainer, stats & sentence placement -->
+    <string name="game_learn_word">Выучить слово</string>
+    <string name="settings_stat_translations">Переводы</string>
+    <string name="settings_stat_practice_sentences">Предложения для практики</string>
+    <string name="placement_answer_reveal">Ответ: %1$s</string>
+    <string name="placement_type_prompt">Введите пропущенное слово, чтобы проверить уровень</string>
 </resources>

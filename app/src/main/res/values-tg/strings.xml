@@ -98,7 +98,7 @@
     <string name="game_todays_goal">Ҳадафи имрӯз</string>
     <string name="game_level_progress">Пешрафти сатҳ</string>
     <string name="game_trainer_title">Бозии калимаомӯзӣ</string>
-    <string name="game_trainer_sub">Калимаҳои маъмул + такрори даврӣ</string>
+    <string name="game_trainer_sub">Ҷумлаҳоро пур кунед · Имлоро дуруст нависед</string>
     <string name="game_due_reviews">%1$d калима барои такрор омода аст</string>
     <string name="game_smart_mix">Омехтаи ҳушманд</string>
     <string name="game_start_round">Оғози даври 10-калимагӣ</string>
@@ -147,6 +147,27 @@
     <string name="game_new_started">Калимаҳои нав: %1$d · Такрори даврӣ худкор таъин шуд.</string>
     <string name="game_play_again">Боз як давр бозӣ кардан</string>
     <string name="game_done">Тайёр</string>
+    <string name="game_session_length">Давр</string>
+    <string name="game_start_warmup_quick">Оғози машқи кӯтоҳ (%1$d корт)</string>
+    <string name="game_start_warmup_next">Оғози тамрини %1$d-корта</string>
+    <string name="game_start_warmup_practice">Оғози машқи %1$d-корта</string>
+    <string name="game_warmup_caption_1">~1 дақиқа · Калимаи намерасидаро нависед</string>
+    <string name="game_warmup_caption_2">Машқи кӯтоҳи 2-дақиқагӣ барои одат</string>
+    <string name="game_warmup_caption_3">Қариб ба даврҳои пурра расидед · Давом диҳед!</string>
+    <string name="game_starter_coach_tip">Калимаи намерасидаро нависед — «Кӯмак» ҳарф мекушояд</string>
+    <string name="game_tag_collocation">Ибора</string>
+    <string name="game_tag_new">Нав</string>
+    <string name="game_show_answer">Нишон додани ҷавоб</string>
+    <string name="game_skip_practice_later">Гузаштан ва баъдтар машқ кардан</string>
+    <string name="game_continue">Давом додан →</string>
+    <string name="game_spelling_practiced">Имло машқ шуд — ба зудӣ боз мепурсем.</string>
+    <string name="game_type_to_practice">Барои мустаҳкам кардани имло «%1$s»-ро нависед</string>
+    <string name="game_almost_check_spelling">Қариб дуруст! Имлоро санҷед</string>
+    <string name="game_not_quite_fix">Нодуруст — имлоро ислоҳ кунед ё «Кӯмак»-ро пахш кунед</string>
+    <string name="game_type_missing_word">Калимаи намерасидаро нависед</string>
+    <string name="game_type_missing_phrase">Ибораи намерасидаро нависед</string>
+    <string name="game_warmup_complete_sub">Оғози хуб! Барои одат дафъаи оянда %1$d кортро санҷед.</string>
+    <string name="game_start_next_size_arrow">Оғози даври %1$d-корта →</string>
     <string name="cefr_a0">Ибтидоӣ</string>
     <string name="cefr_a1">Появӣ</string>
     <string name="cefr_a2">Поёнтар аз миёна</string>
@@ -369,4 +390,11 @@
     <string name="backup_export_profiles_sub">Захираи ҳамаи профилҳо, пешрафт ва калимаҳо ба файл</string>
     <string name="backup_import_profiles_title">Барқарорсозии профилҳо аз нусха (JSON)</string>
     <string name="backup_import_profiles_sub">Барқарорсозӣ аз Google Drive, iCloud ё телефони дигар</string>
+
+    <!-- Phase B Lingvist trainer, stats & sentence placement -->
+    <string name="game_learn_word">Омӯхтани калима</string>
+    <string name="settings_stat_translations">Тарҷумаҳо</string>
+    <string name="settings_stat_practice_sentences">Ҷумлаҳои машқӣ</string>
+    <string name="placement_answer_reveal">Ҷавоб: %1$s</string>
+    <string name="placement_type_prompt">Калимаи намерасидаро нависед, то сатҳатон санҷида шавад</string>
 </resources>

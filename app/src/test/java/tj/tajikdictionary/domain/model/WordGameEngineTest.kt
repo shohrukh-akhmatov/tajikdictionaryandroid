@@ -252,4 +252,138 @@ class WordGameEngineTest {
         assertEquals(1, evalGood.updated.masteryStage)
         assertTrue(evalGood.xpAwarded > 0)
     }
+
+    @Test
+    fun lingvistClozeParsingBilingualPromptsHintsAndStarterRamp() {
+        assertEquals(3, WordGameEngine.recommendedRoundSize(0, ProfileKind.ADULT))
+        assertEquals(5, WordGameEngine.recommendedRoundSize(1, ProfileKind.ADULT))
+        assertEquals(7, WordGameEngine.recommendedRoundSize(2, ProfileKind.ADULT))
+        assertEquals(10, WordGameEngine.recommendedRoundSize(3, ProfileKind.ADULT))
+        assertEquals(15, WordGameEngine.recommendedRoundSize(5, ProfileKind.ADULT, preferredSize = 15))
+        assertEquals(3, WordGameEngine.recommendedRoundSize(0, ProfileKind.CHILD))
+        assertEquals(4, WordGameEngine.recommendedRoundSize(1, ProfileKind.CHILD))
+        assertEquals(6, WordGameEngine.recommendedRoundSize(2, ProfileKind.CHILD))
+        assertTrue(WordGameEngine.isStarterWarmUp(0))
+        assertTrue(WordGameEngine.isStarterWarmUp(2))
+        assertFalse(WordGameEngine.isStarterWarmUp(3))
+
+        val parsed = WordGameEngine.parseClozeTemplate("My son studies at {{secondary school}}.")
+        assertEquals(Triple("My son studies at ", "secondary school", "."), parsed)
+        val stripped = WordGameEngine.stripClozeMarkers("Мой сын учится в {{средней школе}}.")
+        assertEquals("Мой сын учится в средней школе." to "средней школе", stripped)
+
+        val collocationCard = WordCardCandidate(
+            entryId = 9001L,
+            language = Language.TAJIK,
+            headword = "мактаби миёна",
+            preview = "secondary school",
+            pos = PartOfSpeech.NOUN,
+            frequency = 85,
+            topic = "education",
+            exampleTg = null,
+            examplePartner = null,
+            previewRu = "средняя школа",
+            clozeEn = "My son studies at {{secondary school}}.",
+            clozeRu = "Мой сын учится в {{средней школе}}.",
+            clozeTgSentence = "Писарам дар мактаби миёна мехонад.",
+            clozeHintEn = null,
+            clozeHintRu = "предл. п.",
+            clozeAcceptedEn = listOf("high school"),
+            clozeAcceptedRu = listOf("средняя школа"),
+            clozeDifficulty = 1,
+        )
+
+        val enItems = WordGameEngine.makeRoundItems(
+            selected = listOf(collocationCard),
+            allPool = listOf(collocationCard),
+            fallbackDistractors = emptyList(),
+            progressById = emptyMap(),
+            studyMode = DictionaryMode.TJ_EN,
+        )
+        assertEquals(ChallengeKind.TYPING, enItems[0].challengeKind)
+        assertTrue(enItems[0].isCollocation)
+        assertEquals("secondary school", enItems[0].targetAnswer)
+        assertEquals("Писарам дар мактаби миёна мехонад.", enItems[0].clozePrompt?.translationTg)
+        assertEquals("Мой сын учится в средней школе.", enItems[0].clozePrompt?.translationRu)
+        assertEquals("средней школе", enItems[0].clozePrompt?.translationRuHighlight)
+        assertEquals("средняя школа", enItems[0].previewRu)
+
+        val ruItems = WordGameEngine.makeRoundItems(
+            selected = listOf(collocationCard),
+            allPool = listOf(collocationCard),
+            fallbackDistractors = emptyList(),
+            progressById = emptyMap(),
+            studyMode = DictionaryMode.TJ_RU,
+        )
+        assertEquals("средней школе", ruItems[0].targetAnswer)
+        assertEquals("предл. п.", ruItems[0].clozePrompt?.hintTag)
+        assertEquals("Писарам дар мактаби миёна мехонад.", ruItems[0].clozePrompt?.translationTg)
+        assertEquals(null, ruItems[0].clozePrompt?.translationRu)
+        assertEquals(null, ruItems[0].previewRu)
+
+        assertEquals(
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("high school", enItems[0].buildTarget, enItems[0].acceptedAnswers),
+        )
+        assertEquals(
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("зеленый чай", "зелёный чай"),
+        )
+        assertEquals(0, WordGameEngine.maxHintCount("go"))
+        assertFalse(WordGameEngine.canUseHint("", "go", hintsUsed = 0))
+        assertEquals("", WordGameEngine.nextHintText("", "go", hintsUsed = 0))
+
+        // Repeated hint taps on "water" cap at maxHintCount = 2 ("wa") and never spoil the full word
+        assertEquals(2, WordGameEngine.maxHintCount("water"))
+        var waterHint = ""
+        for (used in 0 until 4) {
+            waterHint = WordGameEngine.nextHintText(waterHint, "water", hintsUsed = used)
+        }
+        assertEquals("wa", waterHint)
+        assertFalse(WordGameEngine.canUseHint(waterHint, "water", hintsUsed = 2))
+
+        // Repeated hint taps on "green tea" cap at maxHintCount = 3 ("gre"), and never reveal the last 2 chars
+        var teaHint = ""
+        for (used in 0 until 5) {
+            teaHint = WordGameEngine.nextHintText(teaHint, "green tea", hintsUsed = used)
+        }
+        assertEquals("gre", teaHint)
+        assertEquals("green t", WordGameEngine.nextHintText("green", "green tea", hintsUsed = 0))
+        assertFalse(WordGameEngine.canUseHint("green t", "green tea", hintsUsed = 1))
+        val diff = WordGameEngine.diffCharacters("boka", "book")
+        assertEquals(listOf(true, true, false, false), diff.map { it.isMatch })
+
+        // preferClozeCards ignores unpracticed non-cloze placement seeds when cloze cards exist
+        val nowMs = 1_731_000_000_000L
+        val nonClozeSeed = WordCardCandidate(
+            entryId = 99001L,
+            language = Language.TAJIK,
+            headword = "намуна",
+            preview = "sample",
+            pos = PartOfSpeech.NOUN,
+            frequency = 60,
+            topic = null,
+            exampleTg = null,
+            examplePartner = null,
+        )
+        val clozeCard2 = collocationCard.copy(entryId = 9002L, clozeEn = "Drink {{tea}}.", clozeRu = "Пейте {{чай}}.")
+        val mixedQueue = WordGameEngine.buildRoundQueue(
+            candidates = listOf(nonClozeSeed, collocationCard, clozeCard2),
+            progressById = mapOf(
+                99001L to WordProgressSnapshot(
+                    entryId = 99001L,
+                    masteryStage = 0,
+                    stabilityDays = 0.25,
+                    repetitions = 0,
+                    lapses = 1,
+                    lastReviewedAtMs = nowMs,
+                    nextReviewAtMs = nowMs,
+                ),
+            ),
+            nowMs = nowMs,
+            roundSize = 2,
+            preferClozeCards = true,
+        )
+        assertEquals(listOf(9001L, 9002L), mixedQueue.map { it.entryId })
+    }
 }

@@ -1,7 +1,9 @@
 package tj.tajikdictionary.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import java.text.NumberFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -451,11 +453,14 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
+                val parsedStats = remember(info?.stats) { parseDictionaryStats(info?.stats) }
                 ListItem(
                     colors = transparentRow,
                     leadingContent = { Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     headlineContent = { Text(stringResource(R.string.settings_stats)) },
-                    supportingContent = { Text(info?.stats?.ifEmpty { "—" } ?: "…") },
+                    supportingContent = {
+                        Text(formatDictionaryStatsText(context, parsedStats) ?: "…")
+                    },
                 )
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -576,3 +581,63 @@ fun SettingsScreen(
         )
     }
 }
+
+internal data class ParsedDictionaryStats(
+    val tajik: Int?,
+    val russian: Int?,
+    val english: Int?,
+    val translations: Int?,
+    val practiceSentences: Int?,
+)
+
+private val STATS_JSON_PAIR_RE = Regex("\"([a-z_]+)\"\\s*:\\s*(\\d+)")
+
+internal fun parseDictionaryStats(rawJson: String?): ParsedDictionaryStats? {
+    if (rawJson.isNullOrBlank()) return null
+    val map = HashMap<String, Int>()
+    for (m in STATS_JSON_PAIR_RE.findAll(rawJson)) {
+        val value = m.groupValues[2].toIntOrNull() ?: continue
+        map[m.groupValues[1]] = value
+    }
+    if (map.isEmpty()) return null
+    return ParsedDictionaryStats(
+        tajik = map["tg"],
+        russian = map["ru"],
+        english = map["en"],
+        translations = map["translations"],
+        practiceSentences = map["cloze_cards"] ?: map["examples"],
+    )
+}
+
+internal fun formatDictionaryStatsSummary(
+    stats: ParsedDictionaryStats?,
+    tajikLabel: String,
+    russianLabel: String,
+    englishLabel: String,
+    translationsLabel: String,
+    sentencesLabel: String,
+): String? {
+    stats ?: return null
+    val nf = NumberFormat.getIntegerInstance()
+    val line1 = buildList {
+        stats.tajik?.takeIf { it > 0 }?.let { add("$tajikLabel: ${nf.format(it)}") }
+        stats.russian?.takeIf { it > 0 }?.let { add("$russianLabel: ${nf.format(it)}") }
+        stats.english?.takeIf { it > 0 }?.let { add("$englishLabel: ${nf.format(it)}") }
+    }
+    if (line1.isEmpty()) return null
+    val line2 = buildList {
+        stats.translations?.takeIf { it > 0 }?.let { add("$translationsLabel: ${nf.format(it)}") }
+        stats.practiceSentences?.takeIf { it > 0 }?.let { add("$sentencesLabel: ${nf.format(it)}") }
+    }
+    return if (line2.isEmpty()) line1.joinToString(" · ") else "${line1.joinToString(" · ")}\n${line2.joinToString(" · ")}"
+}
+
+private fun formatDictionaryStatsText(context: Context, stats: ParsedDictionaryStats?): String? =
+    formatDictionaryStatsSummary(
+        stats = stats,
+        tajikLabel = context.getString(R.string.lang_tajik),
+        russianLabel = context.getString(R.string.lang_russian),
+        englishLabel = context.getString(R.string.lang_english),
+        translationsLabel = context.getString(R.string.settings_stat_translations),
+        sentencesLabel = context.getString(R.string.settings_stat_practice_sentences),
+    )

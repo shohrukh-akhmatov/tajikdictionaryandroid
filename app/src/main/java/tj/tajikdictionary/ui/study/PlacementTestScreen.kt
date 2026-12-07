@@ -1,5 +1,7 @@
 package tj.tajikdictionary.ui.study
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,8 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import tj.tajikdictionary.ui.share.ShareCardButton
@@ -23,11 +29,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,10 +51,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -55,14 +73,18 @@ import tj.tajikdictionary.R
 import tj.tajikdictionary.data.dictionary.DictionaryRepository
 import tj.tajikdictionary.data.settings.SettingsRepository
 import tj.tajikdictionary.data.user.UserDataRepository
+import tj.tajikdictionary.domain.model.AnswerCheckResult
 import tj.tajikdictionary.domain.model.CefrLevel
+import tj.tajikdictionary.domain.model.ClozePrompt
 import tj.tajikdictionary.domain.model.DictionaryMode
 import tj.tajikdictionary.domain.model.PlacementAnswer
 import tj.tajikdictionary.domain.model.PlacementQuestion
 import tj.tajikdictionary.domain.model.PlacementResult
 import tj.tajikdictionary.domain.model.WordGameEngine
 import tj.tajikdictionary.ui.components.LanguageTag
+import tj.tajikdictionary.ui.components.keyboardDismissExempt
 import tj.tajikdictionary.ui.components.localizedLabel
+import tj.tajikdictionary.ui.components.localizedTopicName
 import java.util.Locale
 
 @Composable
@@ -84,12 +106,21 @@ fun PlacementTestScreen(
 ) {
     val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val answerFocusRequester = remember { FocusRequester() }
+    fun hideKeyboard() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
 
     var isLoading by remember { mutableStateOf(true) }
     var questions by remember { mutableStateOf<List<PlacementQuestion>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var answers by remember { mutableStateOf<List<PlacementAnswer>>(emptyList()) }
     var selectedChoice by remember { mutableStateOf<String?>(null) }
+    var typedAnswer by remember { mutableStateOf("") }
+    var checkedOutcome by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var result by remember { mutableStateOf<PlacementResult?>(null) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var testGeneration by remember { mutableIntStateOf(0) }
@@ -100,6 +131,8 @@ fun PlacementTestScreen(
         currentIndex = 0
         answers = emptyList()
         selectedChoice = null
+        typedAnswer = ""
+        checkedOutcome = null
         result = null
         val pool = dictionary.placementPool(mode)
         questions = WordGameEngine.buildPlacementQuestions(pool)
@@ -110,6 +143,8 @@ fun PlacementTestScreen(
         val nextAnswers = answers + PlacementAnswer(question, isCorrect)
         answers = nextAnswers
         selectedChoice = null
+        typedAnswer = ""
+        checkedOutcome = null
         if (currentIndex + 1 < questions.size) {
             currentIndex += 1
         } else {
@@ -124,6 +159,41 @@ fun PlacementTestScreen(
                 )
             }
         }
+    }
+
+    fun scheduleAdvanceAfterCheck(question: PlacementQuestion, isCorrect: Boolean) {
+        val gen = testGeneration
+        scope.launch {
+            delay(900L)
+            if (testGeneration != gen ||
+                currentIndex >= questions.size ||
+                questions[currentIndex].candidate.entryId != question.candidate.entryId
+            ) {
+                return@launch
+            }
+            recordAndAdvance(question, isCorrect)
+        }
+    }
+
+    fun submitTypedPlacement(
+        input: String,
+        target: String,
+        acceptedAnswers: List<String>,
+        question: PlacementQuestion,
+    ) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty() || checkedOutcome != null) return
+        hideKeyboard()
+        val isCorrect = WordGameEngine.checkTypedAnswer(trimmed, target, acceptedAnswers) == AnswerCheckResult.Exact
+        checkedOutcome = isCorrect to target
+        scheduleAdvanceAfterCheck(question, isCorrect)
+    }
+
+    fun skipClozeQuestion(revealedTarget: String, question: PlacementQuestion) {
+        if (checkedOutcome != null) return
+        hideKeyboard()
+        checkedOutcome = false to revealedTarget
+        scheduleAdvanceAfterCheck(question, isCorrect = false)
     }
 
     Scaffold(
@@ -151,6 +221,7 @@ fun PlacementTestScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
+                        .verticalScroll(rememberScrollState())
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -228,6 +299,16 @@ fun PlacementTestScreen(
                     3 -> stringResource(R.string.placement_tier_intermediate)
                     else -> stringResource(R.string.placement_tier_advanced)
                 }
+                val clozeData = remember(q.candidate.entryId, mode) {
+                    WordGameEngine.clozePromptAndAnswers(q.candidate, mode)
+                }
+
+                LaunchedEffect(q.candidate.entryId, clozeData != null) {
+                    if (clozeData != null && checkedOutcome == null) {
+                        delay(80)
+                        runCatching { answerFocusRequester.requestFocus() }
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -235,7 +316,7 @@ fun PlacementTestScreen(
                         .padding(padding)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         LinearProgressIndicator(
@@ -260,98 +341,344 @@ fun PlacementTestScreen(
                         }
                     }
 
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    if (clozeData != null) {
+                        val (prompt, acceptedAnswers) = clozeData
+                        val outcome = checkedOutcome
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                LanguageTag(q.candidate.language)
-                                q.candidate.pos?.let { pos ->
-                                    Text(
-                                        pos.localizedLabel(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Icon(
+                                    Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    stringResource(R.string.placement_type_prompt),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            Text(
-                                q.candidate.headword,
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                stringResource(R.string.placement_choose_meaning),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
-                    }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        q.choices.forEach { choice ->
-                            val containerColor = when {
-                                selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant
-                                choice == q.candidate.preview -> Color(0xFF2E7D32).copy(alpha = 0.2f)
-                                choice == selectedChoice -> MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            }
-                            Surface(
-                                color = containerColor,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Button(
-                                    onClick = {
-                                        if (selectedChoice == null) {
-                                            selectedChoice = choice
-                                            val isCorrect = choice == q.candidate.preview
-                                            val gen = testGeneration
-                                            scope.launch {
-                                                delay(250)
-                                                // A restarted/retaken test must ignore the stale delayed answer.
-                                                if (testGeneration != gen ||
-                                                    currentIndex >= questions.size ||
-                                                    questions[currentIndex].candidate.entryId != q.candidate.entryId
-                                                ) {
-                                                    return@launch
-                                                }
-                                                recordAndAdvance(q, isCorrect)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (prompt.isCollocation) {
+                                        PlacementTagPill(
+                                            stringResource(R.string.game_tag_collocation),
+                                            Color(0xFF7B1FA2),
+                                            Color(0xFF7B1FA2).copy(alpha = 0.12f),
+                                        )
+                                    } else {
+                                        q.candidate.pos?.let { pos ->
+                                            PlacementTagPill(
+                                                pos.localizedLabel(),
+                                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                                MaterialTheme.colorScheme.surfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    prompt.hintTag?.takeIf { it.isNotBlank() }?.let { hintTag ->
+                                        PlacementTagPill(
+                                            hintTag,
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                        )
+                                    }
+                                    q.candidate.topic?.takeIf { it.isNotBlank() }?.let { topic ->
+                                        PlacementTagPill(
+                                            localizedTopicName(topic),
+                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                        )
+                                    }
+                                }
+
+                                val primaryColor = MaterialTheme.colorScheme.primary
+                                val sentenceText = buildAnnotatedString {
+                                    append(prompt.prefix)
+                                    if (outcome != null) {
+                                        val isOk = outcome.first
+                                        val shown = if (isOk) typedAnswer.trim() else outcome.second
+                                        withStyle(
+                                            SpanStyle(
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                            ),
+                                        ) {
+                                            append(shown)
+                                        }
+                                    } else {
+                                        withStyle(
+                                            SpanStyle(
+                                                fontWeight = FontWeight.Bold,
+                                                color = primaryColor,
+                                                textDecoration = TextDecoration.Underline,
+                                            ),
+                                        ) {
+                                            append(typedAnswer.ifEmpty { "_____" })
+                                        }
+                                    }
+                                    append(prompt.suffix)
+                                }
+                                Text(
+                                    text = sentenceText,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    lineHeight = MaterialTheme.typography.titleLarge.fontSize * 1.35f,
+                                )
+
+                                HorizontalDivider()
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        PlacementLangBadge("TJ", Color(0xFF087653))
+                                        Text(
+                                            q.candidate.headword,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    if (mode == DictionaryMode.TJ_EN) {
+                                        val ruWord = prompt.translationRuHighlight?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: q.candidate.previewRu?.trim()?.takeIf { it.isNotEmpty() }
+                                        if (ruWord != null) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                PlacementLangBadge("RU", Color(0xFF2459C7))
+                                                Text(
+                                                    ruWord,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
                                             }
                                         }
-                                    },
-                                    enabled = selectedChoice == null,
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        choice,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                    )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    TextButton(
-                        onClick = { if (selectedChoice == null) recordAndAdvance(q, isCorrect = false) },
-                        enabled = selectedChoice == null,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    ) {
-                        Text(
-                            stringResource(R.string.game_dont_know),
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        if (outcome != null) {
+                            val isOk = outcome.first
+                            Surface(
+                                color = (if (isOk) Color(0xFF2E7D32) else Color(0xFFFF6D00)).copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (isOk) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                                        contentDescription = null,
+                                        tint = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                    )
+                                    Text(
+                                        text = if (isOk) {
+                                            stringResource(R.string.game_correct)
+                                        } else {
+                                            stringResource(R.string.placement_answer_reveal, outcome.second)
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                    )
+                                }
+                            }
+                        } else {
+                            val hasInput = typedAnswer.isNotBlank()
+                            val placeholder = if (prompt.isCollocation) {
+                                stringResource(R.string.game_type_missing_phrase)
+                            } else {
+                                stringResource(R.string.game_type_missing_word)
+                            }
+                            OutlinedTextField(
+                                value = typedAnswer,
+                                onValueChange = { typedAnswer = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(answerFocusRequester)
+                                    .keyboardDismissExempt(),
+                                placeholder = { Text(placeholder) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        if (hasInput) {
+                                            submitTypedPlacement(typedAnswer, prompt.target, acceptedAnswers, q)
+                                        }
+                                    },
+                                ),
+                            )
+
+                            if (hasInput) {
+                                Button(
+                                    onClick = { submitTypedPlacement(typedAnswer, prompt.target, acceptedAnswers, q) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(R.string.game_check))
+                                }
+                                TextButton(
+                                    onClick = { skipClozeQuestion(prompt.target, q) },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.game_dont_know),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { skipClozeQuestion(prompt.target, q) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(R.string.game_dont_know))
+                                }
+                            }
+                        }
+                    } else {
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LanguageTag(q.candidate.language)
+                                    q.candidate.pos?.let { pos ->
+                                        Text(
+                                            pos.localizedLabel(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    q.candidate.headword,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    stringResource(R.string.placement_choose_meaning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            q.choices.forEach { choice ->
+                                val containerColor = when {
+                                    selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant
+                                    choice == q.candidate.preview -> Color(0xFF2E7D32).copy(alpha = 0.2f)
+                                    choice == selectedChoice -> MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                }
+                                Surface(
+                                    color = containerColor,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            if (selectedChoice == null) {
+                                                selectedChoice = choice
+                                                val isCorrect = choice == q.candidate.preview
+                                                val gen = testGeneration
+                                                scope.launch {
+                                                    delay(250)
+                                                    if (testGeneration != gen ||
+                                                        currentIndex >= questions.size ||
+                                                        questions[currentIndex].candidate.entryId != q.candidate.entryId
+                                                    ) {
+                                                        return@launch
+                                                    }
+                                                    recordAndAdvance(q, isCorrect)
+                                                }
+                                            }
+                                        },
+                                        enabled = selectedChoice == null,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            choice,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        TextButton(
+                            onClick = { if (selectedChoice == null) recordAndAdvance(q, isCorrect = false) },
+                            enabled = selectedChoice == null,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        ) {
+                            Text(
+                                stringResource(R.string.game_dont_know),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlacementTagPill(text: String, fg: Color, bg: Color) {
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = fg)
+    }
+}
+
+@Composable
+private fun PlacementLangBadge(code: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .background(color.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(code, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = color)
     }
 }

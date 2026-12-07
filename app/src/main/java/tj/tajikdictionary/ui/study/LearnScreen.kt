@@ -100,7 +100,7 @@ fun LearnScreen(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onStartGame: (GameDeckSource) -> Unit,
+    onStartGame: (GameDeckSource, Int, Boolean) -> Unit,
     onOpenFlashcards: (String?) -> Unit,
     onOpenPlacement: () -> Unit,
     onOpenProgress: () -> Unit,
@@ -108,9 +108,19 @@ fun LearnScreen(
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = true)
     val profiles by settings.profiles.collectAsStateWithLifecycle(initialValue = listOf(LearnerProfile.defaultProfile()))
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val completedRounds = remember(dailyStats) { dailyStats.sumOf { it.roundsCompleted } }
+    var preferredRoundSize by rememberSaveable { mutableStateOf<Int?>(null) }
+    val activeRoundSize = remember(completedRounds, activeProfile.kind, preferredRoundSize) {
+        WordGameEngine.recommendedRoundSize(
+            completedRounds = completedRounds,
+            profileKind = activeProfile.kind,
+            preferredSize = if (!activeProfile.isChild && completedRounds >= 3) preferredRoundSize else null,
+        )
+    }
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
     val askWhoIsLearning by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = true)
     val lastProfileSwitchMs by settings.lastProfileSwitchMs.collectAsStateWithLifecycle(initialValue = System.currentTimeMillis())
@@ -370,17 +380,74 @@ fun LearnScreen(
                         }
                     }
 
-                    Button(
-                        onClick = { onStartGame(selectedSource) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
+                    if (!activeProfile.isChild && completedRounds >= 3) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.game_session_length),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(5, 10, 15).forEach { size ->
+                                    val selected = activeRoundSize == size
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { preferredRoundSize = size },
+                                        label = { Text("$size") },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val isWarmUp = WordGameEngine.isStarterWarmUp(completedRounds)
+                    val startLabel = if (isWarmUp) {
+                        when {
+                            completedRounds <= 0 -> stringResource(R.string.game_start_warmup_quick, activeRoundSize)
+                            completedRounds == 1 -> stringResource(R.string.game_start_warmup_next, activeRoundSize)
+                            else -> stringResource(R.string.game_start_warmup_practice, activeRoundSize)
+                        }
+                    } else {
+                        stringResource(R.string.game_start_round_n, activeRoundSize)
+                    }
+                    val startCaption = if (isWarmUp) {
+                        when {
+                            completedRounds <= 0 -> stringResource(R.string.game_warmup_caption_1)
+                            completedRounds == 1 -> stringResource(R.string.game_warmup_caption_2)
+                            else -> stringResource(R.string.game_warmup_caption_3)
+                        }
+                    } else {
+                        null
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            stringResource(R.string.game_start_round_n, activeProfile.kind.roundSize),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
+                        Button(
+                            onClick = { onStartGame(selectedSource, activeRoundSize, completedRounds == 0) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                startLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                        startCaption?.let { cap ->
+                            Text(
+                                text = cap,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
 
                     val topicName = (selectedSource as? GameDeckSource.Topic)?.topic

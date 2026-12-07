@@ -103,7 +103,18 @@ data class WordCardCandidate(
     val isPrimaryConcept: Boolean = true,
     /** Position in the frequency-ordered curriculum (1 = first word taught), when available. */
     val curriculumRank: Int? = null,
-)
+    val previewRu: String? = null,
+    val clozeEn: String? = null,
+    val clozeRu: String? = null,
+    val clozeTgSentence: String? = null,
+    val clozeHintEn: String? = null,
+    val clozeHintRu: String? = null,
+    val clozeAcceptedEn: List<String> = emptyList(),
+    val clozeAcceptedRu: List<String> = emptyList(),
+    val clozeDifficulty: Int? = null,
+) {
+    val hasClozeCard: Boolean get() = clozeEn != null && clozeRu != null
+}
 
 data class WordProgressSnapshot(
     val entryId: Long,
@@ -126,6 +137,23 @@ data class DailyStudySnapshot(
     val correctReviews: Int = 0,
 )
 
+data class ClozePrompt(
+    val prefix: String,
+    val target: String,
+    val suffix: String,
+    val fullSentence: String,
+    val hintTag: String?,
+    val translationTg: String?,
+    val translationRu: String?,
+    val translationRuHighlight: String?,
+    val isCollocation: Boolean,
+)
+
+data class CharDiffCell(
+    val char: Char,
+    val isMatch: Boolean,
+)
+
 data class GameRoundItem(
     val card: WordCardCandidate,
     val challengeKind: ChallengeKind,
@@ -140,6 +168,9 @@ data class GameRoundItem(
     val buildTarget: String = WordGameEngine.buildTargetWord(card.preview).ifEmpty { card.headword },
     val acceptedAnswers: List<String> = WordGameEngine.acceptedTargetAnswers(card.preview).ifEmpty { listOf(card.headword) },
     val clozeTranslation: String? = null,
+    val clozePrompt: ClozePrompt? = null,
+    val previewRu: String? = null,
+    val isCollocation: Boolean = false,
 )
 
 sealed interface AnswerCheckResult {
@@ -256,6 +287,8 @@ object WordGameEngine {
         nowMs: Long = System.currentTimeMillis(),
         roundSize: Int = DEFAULT_ROUND_SIZE,
         targetMaxFrequency: Int? = null,
+        preferStarterCloze: Boolean = false,
+        preferClozeCards: Boolean = false,
     ): List<WordCardCandidate> {
         val usable = candidates.filter { it.preview.isNotBlank() }
         if (usable.isEmpty() || roundSize <= 0) return emptyList()
@@ -265,15 +298,26 @@ object WordGameEngine {
             !(p.isKnownSkipped && p.nextReviewAtMs > nowMs)
         }
 
+        val hasAnyCloze = active.any { it.hasClozeCard }
         val dueSorted = active.mapNotNull { candidate ->
             val p = progressById[candidate.entryId] ?: return@mapNotNull null
             val last = p.lastReviewedAtMs ?: return@mapNotNull null
             if (p.nextReviewAtMs > nowMs) return@mapNotNull null
+            // Ignore unpracticed non-cloze seeds left over from earlier word-only placement when cloze cards exist.
+            if (preferClozeCards && hasAnyCloze && p.repetitions == 0 && !candidate.hasClozeCard) {
+                return@mapNotNull null
+            }
             val elapsedDays = (nowMs - last).toDouble() / DAY_MS.toDouble()
             val prob = retrievalProbability(p.stabilityDays, elapsedDays)
             candidate to prob
         }.sortedWith { l, r ->
-            if (l.second != r.second) l.second.compareTo(r.second) else trainerOrder(l.first, r.first)
+            if (preferClozeCards && l.first.hasClozeCard != r.first.hasClozeCard) {
+                if (l.first.hasClozeCard) -1 else 1
+            } else if (l.second != r.second) {
+                l.second.compareTo(r.second)
+            } else {
+                trainerOrder(l.first, r.first)
+            }
         }.map { it.first }
 
         val unstudied = active.filter { candidate ->
@@ -281,16 +325,27 @@ object WordGameEngine {
             p == null || p.lastReviewedAtMs == null
         }
 
+        fun starterOrder(l: WordCardCandidate, r: WordCardCandidate): Int {
+            if (preferStarterCloze) {
+                val lTier = if (l.hasClozeCard && l.clozeDifficulty == 1) 0 else if (l.hasClozeCard) 1 else 2
+                val rTier = if (r.hasClozeCard && r.clozeDifficulty == 1) 0 else if (r.hasClozeCard) 1 else 2
+                if (lTier != rTier) return lTier.compareTo(rTier)
+            } else if (preferClozeCards && l.hasClozeCard != r.hasClozeCard) {
+                return if (l.hasClozeCard) -1 else 1
+            }
+            return trainerOrder(l, r)
+        }
+
         val newOrdered = if (targetMaxFrequency != null && targetMaxFrequency < 100) {
             val atOrBelow = unstudied
                 .filter { it.frequency <= targetMaxFrequency }
-                .sortedWith { l, r -> trainerOrder(l, r) }
+                .sortedWith { l, r -> starterOrder(l, r) }
             val above = unstudied
                 .filter { it.frequency > targetMaxFrequency }
-                .sortedWith { l, r -> trainerOrder(l, r) }
+                .sortedWith { l, r -> starterOrder(l, r) }
             atOrBelow + above
         } else {
-            unstudied.sortedWith { l, r -> trainerOrder(l, r) }
+            unstudied.sortedWith { l, r -> starterOrder(l, r) }
         }
 
         val picked = ArrayList<WordCardCandidate>(roundSize)
@@ -458,46 +513,224 @@ object WordGameEngine {
         return out
     }
 
+    /** Short starter training ramp to help beginners build the daily habit effortlessly. */
+    fun recommendedRoundSize(
+        completedRounds: Int,
+        profileKind: ProfileKind,
+        preferredSize: Int? = null,
+    ): Int {
+        if (preferredSize != null) {
+            return preferredSize.coerceIn(3, 20)
+        }
+        return when (profileKind) {
+            ProfileKind.ADULT -> when {
+                completedRounds <= 0 -> 3
+                completedRounds == 1 -> 5
+                completedRounds == 2 -> 7
+                else -> DEFAULT_ROUND_SIZE
+            }
+            ProfileKind.CHILD -> when {
+                completedRounds <= 0 -> 3
+                completedRounds == 1 -> 4
+                else -> profileKind.roundSize
+            }
+        }
+    }
+
+    fun isStarterWarmUp(completedRounds: Int): Boolean = completedRounds < 3
+
+    /** Parses a cloze template containing a single `{{target}}` marker into `(prefix, target, suffix)`. */
+    fun parseClozeTemplate(template: String): Triple<String, String, String>? {
+        val openIdx = template.indexOf("{{")
+        if (openIdx < 0) return null
+        val closeIdx = template.indexOf("}}", startIndex = openIdx + 2)
+        if (closeIdx < 0) return null
+        val target = template.substring(openIdx + 2, closeIdx).trim()
+        if (target.isEmpty()) return null
+        val prefix = template.substring(0, openIdx)
+        val suffix = template.substring(closeIdx + 2)
+        if ("{{" in prefix || "{{" in suffix || "}}" in prefix || "}}" in suffix) return null
+        return Triple(prefix, target, suffix)
+    }
+
+    /** Strips `{{` / `}}` from a template, returning the plain sentence and extracted highlight target. */
+    fun stripClozeMarkers(template: String): Pair<String, String?> {
+        val parsed = parseClozeTemplate(template)
+        return if (parsed != null) {
+            (parsed.first + parsed.second + parsed.third) to parsed.second
+        } else {
+            template.replace("{{", "").replace("}}", "") to null
+        }
+    }
+
+    private fun normalizeLetterForDiff(ch: Char): String {
+        val lower = ch.lowercaseChar().toString()
+        return if (lower == "ё") "е" else lower
+    }
+
+    /** Lingvist-style per-character diff: green for matching letter at position, red for wrong/extra. */
+    fun diffCharacters(typed: String, correct: String): List<CharDiffCell> =
+        typed.mapIndexed { idx, ch ->
+            val match = idx < correct.length &&
+                normalizeLetterForDiff(ch) == normalizeLetterForDiff(correct[idx])
+            CharDiffCell(ch, match)
+        }
+
+    fun maxHintCount(target: String): Int {
+        val length = target.trim().length
+        return when {
+            length <= 2 -> 0
+            length <= 4 -> 1
+            length <= 7 -> 2
+            else -> 3
+        }
+    }
+
+    fun maxHintRevealLength(target: String): Int {
+        val length = target.trim().length
+        return if (length <= 2) 0 else length - 2
+    }
+
+    fun canUseHint(currentInput: String, target: String, hintsUsed: Int): Boolean {
+        val cap = maxHintRevealLength(target)
+        if (target.isEmpty() || cap <= 0 || hintsUsed >= maxHintCount(target)) return false
+        val trimmedInput = currentInput.trim()
+        var matchLen = 0
+        while (matchLen < trimmedInput.length && matchLen < target.length) {
+            if (normalizeLetterForDiff(trimmedInput[matchLen]) != normalizeLetterForDiff(target[matchLen])) {
+                break
+            }
+            matchLen += 1
+        }
+        var nextLen = matchLen + 1
+        if (nextLen < target.length && target[nextLen - 1] == ' ') {
+            nextLen += 1
+        }
+        return nextLen <= cap
+    }
+
+    /** Progressive 1-letter hint capped so Hint never spoils the full word. */
+    fun nextHintText(currentInput: String, target: String, hintsUsed: Int = 0): String {
+        if (!canUseHint(currentInput, target, hintsUsed)) return currentInput
+        val cap = maxHintRevealLength(target)
+        val trimmedInput = currentInput.trim()
+        var matchLen = 0
+        while (matchLen < trimmedInput.length && matchLen < target.length) {
+            if (normalizeLetterForDiff(trimmedInput[matchLen]) != normalizeLetterForDiff(target[matchLen])) {
+                break
+            }
+            matchLen += 1
+        }
+        var nextLen = min(cap, matchLen + 1)
+        if (nextLen < cap && target[nextLen - 1] == ' ') {
+            nextLen = min(cap, nextLen + 1)
+        }
+        return target.substring(0, nextLen)
+    }
+
     /**
-     * Lingvist-style progression: first exposure and any retry are recognition (multiple choice);
-     * once a word has been seen it is typed. The old letter-tile word builder is gone - assembling
-     * 1-2 letter tiles is tedious and does not train recall.
+     * Lingvist-style recall: adult cards always require typing the missing word/collocation
+     * inside an incomplete sentence (child profiles override to multiple choice in `WordGameScreen`).
      */
     fun challengeKind(masteryStage: Int, headword: String): ChallengeKind =
-        if (masteryStage <= 1) ChallengeKind.MULTIPLE_CHOICE else ChallengeKind.TYPING
+        ChallengeKind.TYPING
+
+    /** Builds a parsed sentence cloze prompt and accepted answer list for either trainer or placement cards. */
+    fun clozePromptAndAnswers(
+        card: WordCardCandidate,
+        studyMode: DictionaryMode,
+    ): Pair<ClozePrompt, List<String>>? {
+        val activeTemplate = if (studyMode == DictionaryMode.TJ_EN) card.clozeEn else card.clozeRu
+        val parsed = activeTemplate?.let(::parseClozeTemplate) ?: return null
+        val (prefix, target, suffix) = parsed
+        val ruStripped = card.clozeRu?.let(::stripClozeMarkers)
+        val extraAccepted = if (studyMode == DictionaryMode.TJ_EN) card.clozeAcceptedEn else card.clozeAcceptedRu
+        val seenAcc = HashSet<String>()
+        val accepted = buildList {
+            for (cand in listOf(target) + extraAccepted) {
+                val t = cand.trim()
+                if (t.isNotEmpty() && seenAcc.add(t.lowercase())) add(t)
+            }
+        }
+        val isColloc = ' ' in target || ' ' in card.headword
+        val hintTagRaw = if (studyMode == DictionaryMode.TJ_EN) card.clozeHintEn else card.clozeHintRu
+        val hintTag = hintTagRaw?.trim()?.takeIf { it.isNotEmpty() }
+        val tgSent = card.clozeTgSentence?.trim()?.takeIf { it.isNotEmpty() }
+
+        val prompt = ClozePrompt(
+            prefix = prefix,
+            target = target,
+            suffix = suffix,
+            fullSentence = prefix + target + suffix,
+            hintTag = hintTag,
+            translationTg = tgSent,
+            translationRu = if (studyMode == DictionaryMode.TJ_EN) ruStripped?.first else null,
+            translationRuHighlight = if (studyMode == DictionaryMode.TJ_EN) ruStripped?.second else null,
+            isCollocation = isColloc,
+        )
+        return prompt to accepted
+    }
 
     fun makeRoundItems(
         selected: List<WordCardCandidate>,
         allPool: List<WordCardCandidate>,
         fallbackDistractors: List<String>,
         progressById: Map<Long, WordProgressSnapshot>,
+        studyMode: DictionaryMode = DictionaryMode.TJ_EN,
     ): List<GameRoundItem> = selected.map { card ->
         val existing = progressById[card.entryId]
         val stage = existing?.masteryStage ?: 0
-        val targetAnswer = primaryTargetWord(card.preview).ifEmpty { card.headword }
-        val buildTarget = buildTargetWord(card.preview).ifEmpty { targetAnswer }
-        val acceptedAnswers = acceptedTargetAnswers(card.preview).ifEmpty { listOf(targetAnswer) }
-        val partnerCloze = makeClozeSentence(card.examplePartner, buildTarget)
-            ?: makeClozeSentence(card.examplePartner, targetAnswer)
-        val tgCloze = makeClozeSentence(card.exampleTg, card.headword)
-        val clozeSentence = partnerCloze ?: tgCloze
-        val clozeTranslation = if (partnerCloze != null) {
-            card.exampleTg?.takeIf { it.isNotBlank() }
+        val fallbackTarget = primaryTargetWord(card.preview).ifEmpty { card.headword }
+        val fallbackBuild = buildTargetWord(card.preview).ifEmpty { fallbackTarget }
+        val fallbackAccepted = acceptedTargetAnswers(card.preview).ifEmpty { listOf(fallbackTarget) }
+        val choices = makeChoices(card, allPool, fallbackDistractors)
+        val tiles = makeTiles(fallbackBuild)
+
+        val clozeData = clozePromptAndAnswers(card, studyMode)
+        if (clozeData != null) {
+            val (prompt, accepted) = clozeData
+            GameRoundItem(
+                card = card,
+                challengeKind = challengeKind(stage, prompt.target),
+                choices = choices,
+                tiles = tiles,
+                clozeSentence = "${prompt.prefix}____${prompt.suffix}",
+                isNewWord = existing?.lastReviewedAtMs == null,
+                targetAnswer = prompt.target,
+                buildTarget = prompt.target,
+                acceptedAnswers = accepted,
+                clozeTranslation = prompt.translationTg,
+                clozePrompt = prompt,
+                previewRu = if (studyMode == DictionaryMode.TJ_EN) card.previewRu else null,
+                isCollocation = prompt.isCollocation,
+            )
         } else {
-            null
+            val partnerCloze = makeClozeSentence(card.examplePartner, fallbackBuild)
+                ?: makeClozeSentence(card.examplePartner, fallbackTarget)
+            val tgCloze = makeClozeSentence(card.exampleTg, card.headword)
+            val clozeSentence = partnerCloze ?: tgCloze
+            val clozeTranslation = if (partnerCloze != null) {
+                card.exampleTg?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val isColloc = ' ' in fallbackBuild || ' ' in card.headword
+            GameRoundItem(
+                card = card,
+                challengeKind = challengeKind(stage, fallbackBuild),
+                choices = choices,
+                tiles = tiles,
+                clozeSentence = clozeSentence,
+                isNewWord = existing?.lastReviewedAtMs == null,
+                targetAnswer = fallbackTarget,
+                buildTarget = fallbackBuild,
+                acceptedAnswers = fallbackAccepted,
+                clozeTranslation = clozeTranslation,
+                clozePrompt = null,
+                previewRu = if (studyMode == DictionaryMode.TJ_EN) card.previewRu else null,
+                isCollocation = isColloc,
+            )
         }
-        GameRoundItem(
-            card = card,
-            challengeKind = challengeKind(stage, buildTarget),
-            choices = makeChoices(card, allPool, fallbackDistractors),
-            tiles = makeTiles(buildTarget),
-            clozeSentence = clozeSentence,
-            isNewWord = existing?.lastReviewedAtMs == null,
-            targetAnswer = targetAnswer,
-            buildTarget = buildTarget,
-            acceptedAnswers = acceptedAnswers,
-            clozeTranslation = clozeTranslation,
-        )
     }
 
     fun makeChoices(
@@ -586,6 +819,17 @@ object WordGameEngine {
         return example.replaceRange(match.range, "____")
     }
 
+    private val MULTI_SPACE_RE = Regex("\\s+")
+
+    private fun normalizeTypingExact(text: String): String =
+        text.trim()
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('ʼ', '\'')
+            .replace(MULTI_SPACE_RE, " ")
+            .lowercase()
+            .replace('ё', 'е')
+
     fun checkTypedAnswer(
         input: String,
         target: String,
@@ -609,7 +853,8 @@ object WordGameEngine {
             }
         }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
 
-        if (candidates.any { it.equals(trimmedInput, ignoreCase = true) }) {
+        val normExactInput = normalizeTypingExact(trimmedInput)
+        if (candidates.any { normalizeTypingExact(it) == normExactInput }) {
             return AnswerCheckResult.Exact
         }
 

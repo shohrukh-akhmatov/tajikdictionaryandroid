@@ -34,6 +34,7 @@ internal data class CurriculumMeta(
     val partnerRank: Int?,
     val isPrimaryConcept: Boolean,
     val curriculumRank: Int,
+    val hasCloze: Boolean = false,
 )
 
 /** Read-only access to the bundled dictionary. SQL follows docs/DATA_AND_SEARCH.md §4. */
@@ -658,11 +659,12 @@ class DictionaryRepository(
         maxFrequency: Int = 100,
         startOffset: Int = 0,
         excludingIds: Set<Long> = emptySet(),
+        preferCloze: Boolean = false,
         limit: Int = 450,
     ): List<WordCardCandidate> = withContext(io) {
         if (limit <= 0) return@withContext emptyList()
         val ordered = db.get().rawQuery(
-            curriculumCandidatesSql(topic, maxFrequency, mode),
+            curriculumCandidatesSql(topic, maxFrequency, mode, preferCloze),
             curriculumCandidatesArgs(topic, maxFrequency),
         ).use { c ->
             c.mapRows {
@@ -672,10 +674,11 @@ class DictionaryRepository(
                     partnerRank = rank,
                     isPrimaryConcept = true,
                     curriculumRank = rank,
+                    hasCloze = getInt(2) != 0,
                 )
             }
         }
-        val selectedMeta = selectCurriculum(ordered, excludingIds, startOffset, limit)
+        val selectedMeta = selectCurriculum(ordered, excludingIds, startOffset, limit, preferCloze = preferCloze)
         if (selectedMeta.isEmpty()) return@withContext emptyList()
 
         val selectedIds = selectedMeta.map { it.id }
@@ -727,14 +730,14 @@ class DictionaryRepository(
         }
     }
 
-    /** Samples stratified Tajik entries across all 4 curriculum frequency bands for the level placement test. */
+    /** Samples stratified cloze-backed Tajik entries across all 4 curriculum frequency bands for the sentence placement test. */
     suspend fun placementPool(mode: DictionaryMode): List<WordCardCandidate> = withContext(io) {
-        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 6000)
+        val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 20000)
         val combined = ArrayList<WordCardCandidate>(100)
         for ((lo, hi) in bands) {
             db.get().rawQuery(
                 placementPoolSql(mode),
-                arrayOf(mode.partner.code, lo.toString(), hi.toString()),
+                arrayOf(mode.partner.code, Language.RUSSIAN.code, lo.toString(), hi.toString()),
             ).use { c ->
                 c.mapRows {
                     val rank = if (isNull(7)) null else getInt(7)
@@ -751,6 +754,15 @@ class DictionaryRepository(
                         partnerRank = rank,
                         isPrimaryConcept = true,
                         curriculumRank = rank,
+                        previewRu = stringOrNull(8),
+                        clozeEn = stringOrNull(9),
+                        clozeRu = stringOrNull(10),
+                        clozeTgSentence = stringOrNull(11),
+                        clozeHintEn = stringOrNull(12),
+                        clozeHintRu = stringOrNull(13),
+                        clozeAcceptedEn = splitAcceptedList(stringOrNull(14)),
+                        clozeAcceptedRu = splitAcceptedList(stringOrNull(15)),
+                        clozeDifficulty = if (isNull(16)) null else getInt(16),
                     )
                 }.let { combined.addAll(it) }
             }
@@ -785,6 +797,7 @@ class DictionaryRepository(
                         entryId = resolvedId,
                         partnerRank = rank,
                         curriculumRank = rank,
+                        clozeColOffset = 11,
                     )
                 }
             }.forEach { row ->
@@ -1056,18 +1069,25 @@ class DictionaryRepository(
          * Reads the build-time Zipf curriculum (`entries.learn_rank_en` / `learn_rank_ru`).
          * Columns: id, learn_rank.
          */
-        internal fun curriculumCandidatesSql(topic: String?, maxFrequency: Int, mode: DictionaryMode): String {
+        internal fun curriculumCandidatesSql(
+            topic: String?,
+            maxFrequency: Int,
+            mode: DictionaryMode,
+            preferCloze: Boolean = false,
+        ): String {
             val rankCol = learnRankColumn(mode)
             val topicClause = if (topic == null) "" else "AND e.topic = ?"
             val freqClause = if (maxFrequency < 100) "AND e.frequency <= ?" else ""
+            val clozeOrder = if (preferCloze) "has_cloze DESC, " else ""
             return """
-                SELECT e.id, e.$rankCol
+                SELECT e.id, e.$rankCol,
+                       (EXISTS (SELECT 1 FROM cloze_cards cc WHERE cc.entry_id = e.id)) AS has_cloze
                 FROM entries e
                 WHERE e.lang = 'tg'
                   AND e.$rankCol IS NOT NULL
                   $topicClause
                   $freqClause
-                ORDER BY e.$rankCol ASC
+                ORDER BY $clozeOrder e.$rankCol ASC
             """.trimIndent()
         }
 
@@ -1082,25 +1102,36 @@ class DictionaryRepository(
         /**
          * Applies [excludingIds] and the [startOffset] rotation to curriculum-ordered rows:
          * entries after the offset first, then the ones up to the offset, then `take(limit)`.
+         * When [preferCloze] is true, cloze-backed entries stay ahead of non-cloze entries across rotation.
          */
         internal fun selectCurriculum(
             ordered: List<CurriculumMeta>,
             excludingIds: Set<Long>,
             startOffset: Int,
             limit: Int,
+            preferCloze: Boolean = false,
         ): List<CurriculumMeta> {
             if (limit <= 0) return emptyList()
             val unexcluded = if (excludingIds.isEmpty()) ordered else ordered.filter { it.id !in excludingIds }
-            return if (startOffset > 0) {
-                val fromOffset = unexcluded.filter { it.curriculumRank > startOffset }
-                val beforeOffset = unexcluded.filter { it.curriculumRank <= startOffset }
-                (fromOffset + beforeOffset).take(limit)
+            if (startOffset <= 0) return unexcluded.take(limit)
+            fun rotateByOffset(rows: List<CurriculumMeta>): List<CurriculumMeta> {
+                val fromOffset = rows.filter { it.curriculumRank > startOffset }
+                val beforeOffset = rows.filter { it.curriculumRank <= startOffset }
+                return fromOffset + beforeOffset
+            }
+            return if (preferCloze) {
+                val clozeRows = unexcluded.filter { it.hasCloze }
+                val nonClozeRows = unexcluded.filter { !it.hasCloze }
+                (rotateByOffset(clozeRows) + rotateByOffset(nonClozeRows)).take(limit)
             } else {
-                unexcluded.take(limit)
+                rotateByOffset(unexcluded).take(limit)
             }
         }
 
-        /** Columns 1-9: id, lang, headword, pos, frequency, topic, preview, ex_tg, ex_partner. */
+        /**
+         * Columns 0-8: id, lang, headword, pos, frequency, topic, preview, ex_tg, ex_partner;
+         * 9: preview_ru; 10-17: en_cloze, ru_cloze, tg_sentence, hint_en, hint_ru, accepted_en, accepted_ru, difficulty.
+         */
         internal fun learningCandidatesDetailsSql(idCount: Int, mode: DictionaryMode): String {
             val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
             val placeholders = List(idCount) { "?" }.joinToString(",")
@@ -1108,8 +1139,17 @@ class DictionaryRepository(
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
                        (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner
+                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
+                       ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
+                       cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries e
+                LEFT JOIN cloze_cards cc ON cc.id = (
+                    SELECT cc2.id FROM cloze_cards cc2
+                    WHERE cc2.entry_id = e.id
+                    ORDER BY cc2.difficulty ASC, cc2.id ASC
+                    LIMIT 1
+                )
                 WHERE e.id IN ($placeholders)
             """.trimIndent()
         }
@@ -1117,21 +1157,31 @@ class DictionaryRepository(
         internal fun learningCandidatesDetailsArgs(ids: List<Long>, mode: DictionaryMode): Array<String> =
             buildList {
                 add(mode.partner.code)
+                add(Language.RUSSIAN.code)
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
 
         /**
-         * Placement pool query: samples 25 random rows per build-time curriculum band
-         * (1-250, 251-1000, 1001-3000, 3001-6000). Columns 1-8: id, lang, headword, pos,
-         * frequency, topic, preview, learn_rank. Bindings: partner, lo, hi.
+         * Placement pool query: samples 25 random cloze-backed rows per build-time curriculum band
+         * (1-250, 251-1000, 1001-3000, 3001-20000). Columns 0-16: id, lang, headword, pos,
+         * frequency, topic, preview, learn_rank, preview_ru, cloze cols. Bindings: partner, "ru", lo, hi.
          */
         internal fun placementPoolSql(mode: DictionaryMode): String {
             val rankCol = learnRankColumn(mode)
             return """
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
-                       ${previewColumn("e", 2, fixedPartner = true)} AS preview,
-                       e.$rankCol
+                       ${previewColumn("e", 4, fixedPartner = true)} AS preview,
+                       e.$rankCol AS learn_rank,
+                       ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
+                       cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries e
+                JOIN cloze_cards cc ON cc.id = (
+                    SELECT cc2.id FROM cloze_cards cc2
+                    WHERE cc2.entry_id = e.id
+                    ORDER BY cc2.difficulty ASC, cc2.id ASC
+                    LIMIT 1
+                )
                 WHERE e.lang = 'tg'
                   AND e.$rankCol BETWEEN ? AND ?
                 ORDER BY RANDOM()
@@ -1141,8 +1191,8 @@ class DictionaryRepository(
 
         /**
          * Fetches candidates for explicit entry ids, resolving non-Tajik entries to their primary
-         * Tajik translation. Columns 1-9 as in [learningCandidatesDetailsSql], 10 = learn_rank,
-         * 11 = canonical Tajik entry id. Bindings: partner, ids.
+         * Tajik translation. Columns 0-8 as in [learningCandidatesDetailsSql], 9 = learn_rank,
+         * 10 = canonical Tajik entry id, 11 = preview_ru, 12-19 = cloze_cards. Bindings: partner, "ru", ids.
          */
         internal fun learningCandidatesForEntryIdsSql(idCount: Int, mode: DictionaryMode): String {
             val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
@@ -1154,7 +1204,10 @@ class DictionaryRepository(
                        (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
                        (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
                        e.$rankCol AS learn_rank,
-                       e.id AS canonical_tg_id
+                       e.id AS canonical_tg_id,
+                       ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
+                       cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries req
                 JOIN entries e ON e.id = CASE
                     WHEN req.lang = 'tg' THEN req.id
@@ -1165,6 +1218,12 @@ class DictionaryRepository(
                         ORDER BY t.position ASC LIMIT 1
                     )
                 END
+                LEFT JOIN cloze_cards cc ON cc.id = (
+                    SELECT cc2.id FROM cloze_cards cc2
+                    WHERE cc2.entry_id = e.id
+                    ORDER BY cc2.difficulty ASC, cc2.id ASC
+                    LIMIT 1
+                )
                 WHERE req.id IN ($placeholders)
                 ORDER BY (e.$rankCol IS NULL) ASC, e.$rankCol ASC, e.frequency DESC, req.id ASC
             """.trimIndent()
@@ -1173,6 +1232,7 @@ class DictionaryRepository(
         internal fun learningCandidatesForEntryIdsArgs(ids: List<Long>, mode: DictionaryMode): Array<String> =
             buildList {
                 add(mode.partner.code)
+                add(Language.RUSSIAN.code)
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
 
@@ -1199,15 +1259,19 @@ class DictionaryRepository(
         topic = stringOrNull(5),
     )
 
+    private fun splitAcceptedList(raw: String?): List<String> =
+        raw?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
     /**
-     * Maps columns 1-9 of a candidate query (id, lang, headword, pos, frequency, topic, preview,
-     * ex_tg, ex_partner) to [WordCardCandidate]; curriculum columns are supplied by the caller.
+     * Maps columns 0-8 of a candidate query (id, lang, headword, pos, frequency, topic, preview,
+     * ex_tg, ex_partner) plus `preview_ru` and `cloze_cards` starting at [clozeColOffset].
      */
     private fun Cursor.toWordCardCandidate(
         entryId: Long,
         partnerRank: Int? = null,
         isPrimaryConcept: Boolean = true,
         curriculumRank: Int? = null,
+        clozeColOffset: Int = 9,
     ) = WordCardCandidate(
         entryId = entryId,
         language = Language.fromCode(getString(1)),
@@ -1221,6 +1285,15 @@ class DictionaryRepository(
         partnerRank = partnerRank,
         isPrimaryConcept = isPrimaryConcept,
         curriculumRank = curriculumRank,
+        previewRu = stringOrNull(clozeColOffset),
+        clozeEn = stringOrNull(clozeColOffset + 1),
+        clozeRu = stringOrNull(clozeColOffset + 2),
+        clozeTgSentence = stringOrNull(clozeColOffset + 3),
+        clozeHintEn = stringOrNull(clozeColOffset + 4),
+        clozeHintRu = stringOrNull(clozeColOffset + 5),
+        clozeAcceptedEn = splitAcceptedList(stringOrNull(clozeColOffset + 6)),
+        clozeAcceptedRu = splitAcceptedList(stringOrNull(clozeColOffset + 7)),
+        clozeDifficulty = if (isNull(clozeColOffset + 8)) null else getInt(clozeColOffset + 8),
     )
 }
 

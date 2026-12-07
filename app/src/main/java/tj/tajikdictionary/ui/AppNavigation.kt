@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -233,7 +234,9 @@ fun TajikDictionaryRoot(
         NavHost(
             navController = navController,
             startDestination = TopTab.SEARCH.route,
-            modifier = Modifier.padding(padding),
+            modifier = Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding),
             enterTransition = { fadeIn(animationSpec = tween(180)) },
             exitTransition = { fadeOut(animationSpec = tween(140)) },
         ) {
@@ -281,15 +284,15 @@ fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onStartGame = { source ->
-                        val route = when (source) {
+                    onStartGame = { source, roundSize, isStarter ->
+                        val base = when (source) {
                             GameDeckSource.SmartMix -> "game?source=smart"
                             GameDeckSource.DueReviews -> "game?source=due"
                             GameDeckSource.WeakWords -> "game?source=weak"
                             GameDeckSource.Saved -> "game?source=saved"
                             is GameDeckSource.Topic -> "game?source=topic&topic=${Uri.encode(source.topic)}"
                         }
-                        navController.navigate(route)
+                        navController.navigate("$base&roundSize=$roundSize&starter=$isStarter")
                     },
                     onOpenFlashcards = { topic ->
                         val route = if (topic == null) "study" else "study?topic=${Uri.encode(topic)}"
@@ -335,7 +338,7 @@ fun TajikDictionaryRoot(
                 )
             }
             composable(
-                route = "game?source={source}&topic={topic}",
+                route = "game?source={source}&topic={topic}&roundSize={roundSize}&starter={starter}",
                 arguments = listOf(
                     navArgument("source") {
                         type = NavType.StringType
@@ -346,10 +349,20 @@ fun TajikDictionaryRoot(
                         nullable = true
                         defaultValue = null
                     },
+                    navArgument("roundSize") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    },
+                    navArgument("starter") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
                 ),
             ) { entry ->
                 val src = entry.arguments?.getString("source") ?: "smart"
                 val topic = entry.arguments?.getString("topic")
+                val roundSizeArg = entry.arguments?.getInt("roundSize")?.takeIf { it > 0 }
+                val starterArg = entry.arguments?.getBoolean("starter") ?: false
                 val deckSource = when {
                     src == "due" -> GameDeckSource.DueReviews
                     src == "weak" -> GameDeckSource.WeakWords
@@ -359,6 +372,8 @@ fun TajikDictionaryRoot(
                 }
                 WordGameScreen(
                     source = deckSource,
+                    roundSize = roundSizeArg,
+                    isStarterRound = starterArg,
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,

@@ -1,13 +1,13 @@
 package tj.tajikdictionary.ui.study
 
 import android.speech.tts.TextToSpeech
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,22 +21,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import tj.tajikdictionary.ui.share.ShareCardButton
-import tj.tajikdictionary.ui.share.ShareCardsContent
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,24 +58,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tj.tajikdictionary.R
-import androidx.activity.compose.LocalActivity
 import tj.tajikdictionary.ads.AdsManager
 import tj.tajikdictionary.data.dictionary.DictionaryRepository
 import tj.tajikdictionary.data.settings.FontScaleSetting
@@ -87,6 +89,7 @@ import tj.tajikdictionary.data.user.UserDataRepository
 import tj.tajikdictionary.data.user.toSnapshot
 import tj.tajikdictionary.domain.model.AnswerCheckResult
 import tj.tajikdictionary.domain.model.ChallengeKind
+import tj.tajikdictionary.domain.model.ClozePrompt
 import tj.tajikdictionary.domain.model.DictionaryMode
 import tj.tajikdictionary.domain.model.GameRoundItem
 import tj.tajikdictionary.domain.model.Language
@@ -95,11 +98,11 @@ import tj.tajikdictionary.domain.model.LexiconStats
 import tj.tajikdictionary.domain.model.WordCardCandidate
 import tj.tajikdictionary.domain.model.WordGameEngine
 import tj.tajikdictionary.ui.components.EmptyState
-import tj.tajikdictionary.ui.components.TajikLettersRow
-import tj.tajikdictionary.ui.components.insertAtCaret
 import tj.tajikdictionary.ui.components.keyboardDismissExempt
 import tj.tajikdictionary.ui.components.localizedLabel
 import tj.tajikdictionary.ui.components.localizedTopicName
+import tj.tajikdictionary.ui.share.ShareCardButton
+import tj.tajikdictionary.ui.share.ShareCardsContent
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -112,10 +115,20 @@ sealed interface GameDeckSource {
     data class Topic(val topic: String) : GameDeckSource
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private sealed interface CardPhase {
+    data object Answering : CardPhase
+    data object Revealed : CardPhase
+    data class Confirmed(val word: String, val xp: Int, val wasSpellingPractice: Boolean) : CardPhase
+
+    val isFinished: Boolean get() = this is Confirmed
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WordGameScreen(
     source: GameDeckSource,
+    roundSize: Int? = null,
+    isStarterRound: Boolean = false,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
@@ -139,6 +152,7 @@ fun WordGameScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val answerFocusRequester = remember { FocusRequester() }
     fun hideKeyboard() {
         focusManager.clearFocus()
         keyboard?.hide()
@@ -165,11 +179,13 @@ fun WordGameScreen(
 
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var typedField by remember { mutableStateOf(TextFieldValue("")) }
-    var selectedTileIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
     var selectedChoice by remember { mutableStateOf<String?>(null) }
     var usedHint by remember { mutableStateOf(false) }
-    var nearMissTarget by remember { mutableStateOf<String?>(null) }
-    var showingTeachingSheet by remember { mutableStateOf(false) }
+    var hintsUsedOnCard by remember { mutableIntStateOf(0) }
+    var cardPhase by remember { mutableStateOf<CardPhase>(CardPhase.Answering) }
+    var lastAttempt by remember { mutableStateOf("") }
+    var lastAttemptWasNearMiss by remember { mutableStateOf(false) }
+    var wrongAttemptCountOnCard by remember { mutableIntStateOf(0) }
     var positiveFeedback by remember { mutableStateOf(false) }
 
     var comboCount by remember { mutableIntStateOf(0) }
@@ -180,11 +196,13 @@ fun WordGameScreen(
 
     fun resetCardInputs() {
         typedField = TextFieldValue("")
-        selectedTileIndices = emptyList()
         selectedChoice = null
         usedHint = false
-        nearMissTarget = null
-        showingTeachingSheet = false
+        hintsUsedOnCard = 0
+        cardPhase = CardPhase.Answering
+        lastAttempt = ""
+        lastAttemptWasNearMiss = false
+        wrongAttemptCountOnCard = 0
         positiveFeedback = false
     }
 
@@ -200,7 +218,17 @@ fun WordGameScreen(
         newlyLearnedInRound = 0
         resetCardInputs()
 
-        val roundSize = activeProfile.kind.roundSize
+        val completedRoundsNow = userData.dailyStats.first().sumOf { it.roundsCompleted }
+        val resolvedRoundSize = if (roundVersion == 0 && roundSize != null) {
+            roundSize
+        } else {
+            WordGameEngine.recommendedRoundSize(
+                completedRounds = completedRoundsNow,
+                profileKind = activeProfile.kind,
+            )
+        }
+        val preferStarter = (roundVersion == 0 && isStarterRound) || completedRoundsNow == 0
+
         val progressEntities = userData.flashcards.first()
         val progressMap = progressEntities.associate { it.entryId to it.toSnapshot() }
         val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
@@ -215,7 +243,8 @@ fun WordGameScreen(
                     mode = mode,
                     startOffset = startOffset,
                     excludingIds = studiedOrSkippedIds,
-                    limit = 80,
+                    preferCloze = true,
+                    limit = 100,
                 )
                 val activeIds = progressEntities
                     .filter { !it.isKnownSkipped && it.lastReviewedAt != null }
@@ -231,7 +260,13 @@ fun WordGameScreen(
                 merged
             }
 
-            is GameDeckSource.Topic -> dictionary.learningCandidates(topic = source.topic, mode = mode, limit = 250)
+            is GameDeckSource.Topic -> dictionary.learningCandidates(
+                topic = source.topic,
+                mode = mode,
+                preferCloze = true,
+                limit = 250,
+            )
+
             GameDeckSource.Saved -> {
                 val favIds = userData.favorites.first().map { it.entryId }
                 dictionary.learningCandidates(forEntryIds = favIds, mode = mode, canonicalizeToTajik = true)
@@ -257,20 +292,22 @@ fun WordGameScreen(
             GameDeckSource.DueReviews -> WordGameEngine.buildDueRoundQueue(
                 candidates = pool,
                 progressById = progressMap,
-                roundSize = roundSize,
+                roundSize = resolvedRoundSize,
             )
 
             GameDeckSource.WeakWords -> WordGameEngine.buildWeakRoundQueue(
                 candidates = pool,
                 progressById = progressMap,
-                roundSize = roundSize,
+                roundSize = resolvedRoundSize,
             )
 
             else -> WordGameEngine.buildRoundQueue(
                 candidates = pool,
                 progressById = progressMap,
-                roundSize = roundSize,
+                roundSize = resolvedRoundSize,
                 targetMaxFrequency = null,
+                preferStarterCloze = preferStarter,
+                preferClozeCards = (source == GameDeckSource.SmartMix || source is GameDeckSource.Topic),
             )
         }
         val rawItems = WordGameEngine.makeRoundItems(
@@ -278,15 +315,10 @@ fun WordGameScreen(
             allPool = distractorPool,
             fallbackDistractors = fallback,
             progressById = progressMap,
+            studyMode = mode,
         )
         val items = if (activeProfile.isChild) {
-            rawItems.map { item ->
-                if (item.challengeKind == ChallengeKind.TYPING || item.challengeKind == ChallengeKind.WORD_BUILDER) {
-                    item.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
-                } else {
-                    item
-                }
-            }
+            rawItems.map { it.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE) }
         } else {
             rawItems
         }
@@ -296,8 +328,12 @@ fun WordGameScreen(
         isLoading = false
     }
 
-    fun speakTarget(word: String, entryId: Long) {
-        if (!ttsReady || word.isBlank()) return
+    fun speechTextFor(item: GameRoundItem): String =
+        item.clozePrompt?.fullSentence?.takeIf { it.isNotBlank() } ?: item.buildTarget
+
+    fun speakSentence(item: GameRoundItem) {
+        val text = speechTextFor(item)
+        if (!ttsReady || text.isBlank()) return
         val locale = if (mode.partner == Language.RUSSIAN) {
             Locale.forLanguageTag("ru")
         } else {
@@ -305,52 +341,92 @@ fun WordGameScreen(
         }
         tts.language = locale
         tts.setSpeechRate(speechRate)
-        tts.speak(word, TextToSpeech.QUEUE_FLUSH, null, "game_$entryId")
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "game_${item.card.entryId}")
     }
 
-    fun triggerDontKnow() {
-        hideKeyboard()
-        val current = queue.firstOrNull() ?: return
-        totalAttempts += 1
-        comboCount = 0
-        showingTeachingSheet = true
+    fun finishRoundIfQueueEmpty(remaining: List<GameRoundItem>) {
+        if (remaining.isEmpty()) {
+            roundFinished = true
+            if (!activeProfile.isChild) {
+                AdsManager.recordFinishedRound()
+            }
+            scope.launch {
+                sessionXp += 20
+                userData.recordRoundCompleted(20)
+            }
+        } else {
+            cardPresentedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    fun revealAnswer(item: GameRoundItem, alreadyCountedAttempt: Boolean = false) {
+        if (cardPhase == CardPhase.Revealed) return
+        if (!alreadyCountedAttempt) {
+            totalAttempts += 1
+            comboCount = 0
+        }
+        cardPhase = CardPhase.Revealed
         positiveFeedback = false
-        speakTarget(current.buildTarget, current.card.entryId)
+        speakSentence(item)
         val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
         scope.launch {
             userData.recordGameReview(
-                card = current.card,
+                card = item.card,
                 isCorrect = false,
                 usedHintOrNearMiss = false,
                 responseMs = elapsed,
-                wasRetriedInRound = current.hadMistakeInRound,
+                wasRetriedInRound = item.hadMistakeInRound,
             )
+        }
+        if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
+            hideKeyboard()
+        } else {
+            typedField = TextFieldValue("")
         }
     }
 
-    fun acknowledgeTeachingAndRequeue() {
+    fun advanceAfterConfirmed(wasSpellingPractice: Boolean) {
         if (queue.isEmpty()) return
         val mutable = queue.toMutableList()
-        var item = mutable.removeAt(0)
-        val downgradedKind = if (item.challengeKind == ChallengeKind.TYPING) {
-            ChallengeKind.MULTIPLE_CHOICE
+        var head = mutable.removeAt(0)
+        if (wasSpellingPractice) {
+            head = head.copy(
+                hadMistakeInRound = true,
+                requiredCorrectInRound = 2,
+                correctInRound = 0,
+            )
+            val insertAt = WordGameEngine.reinsertIndex(mutable.size)
+            mutable.add(insertAt, head)
         } else {
-            item.challengeKind
+            head = head.copy(correctInRound = head.correctInRound + 1)
+            if (head.correctInRound < head.requiredCorrectInRound) {
+                val insertAt = WordGameEngine.reinsertIndex(mutable.size)
+                mutable.add(insertAt, head)
+            } else {
+                graduatedCount += 1
+            }
         }
-        item = item.copy(
+        queue = mutable
+        resetCardInputs()
+        finishRoundIfQueueEmpty(mutable)
+    }
+
+    fun requeueAfterReveal() {
+        if (queue.isEmpty()) return
+        val mutable = queue.toMutableList()
+        val head = mutable.removeAt(0).copy(
             hadMistakeInRound = true,
             requiredCorrectInRound = 2,
             correctInRound = 0,
-            challengeKind = downgradedKind,
         )
         val insertAt = WordGameEngine.reinsertIndex(mutable.size)
-        mutable.add(insertAt, item)
+        mutable.add(insertAt, head)
         queue = mutable
         resetCardInputs()
         cardPresentedAtMs = System.currentTimeMillis()
     }
 
-    fun completeAnswer(isCorrect: Boolean, usedHintOrNearMiss: Boolean) {
+    fun completeImmediate(isCorrect: Boolean, usedHintOrNearMiss: Boolean) {
         val current = queue.firstOrNull() ?: return
         val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
         totalAttempts += 1
@@ -362,26 +438,14 @@ fun WordGameScreen(
         if (isCorrect) {
             item = item.copy(correctInRound = item.correctInRound + 1)
         }
-
         if (item.correctInRound < item.requiredCorrectInRound) {
             val insertAt = WordGameEngine.reinsertIndex(mutable.size)
             mutable.add(insertAt, item)
         } else {
             graduatedCount += 1
         }
-
-        val finishedNow = mutable.isEmpty()
         queue = mutable
         resetCardInputs()
-        if (finishedNow) {
-            roundFinished = true
-            if (!activeProfile.isChild) {
-                AdsManager.recordFinishedRound()
-            }
-        } else {
-            cardPresentedAtMs = System.currentTimeMillis()
-        }
-
         scope.launch {
             val (xp, newly) = userData.recordGameReview(
                 card = item.card,
@@ -392,29 +456,103 @@ fun WordGameScreen(
             )
             sessionXp += xp
             if (newly) newlyLearnedInRound += 1
-            if (finishedNow) {
-                sessionXp += 20
-                userData.recordRoundCompleted(20)
+        }
+        finishRoundIfQueueEmpty(mutable)
+    }
+
+    fun submitText(input: String, item: GameRoundItem) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        when (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers)) {
+            AnswerCheckResult.Exact -> {
+                hideKeyboard()
+                val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
+                val usedAssistance = usedHint || wrongAttemptCountOnCard > 0
+                totalAttempts += 1
+                if (!item.hadMistakeInRound && wrongAttemptCountOnCard == 0) {
+                    firstTryCorrectCount += 1
+                }
+                comboCount += 1
+                lastAttempt = ""
+                lastAttemptWasNearMiss = false
+                cardPhase = CardPhase.Confirmed(word = trimmed, xp = 0, wasSpellingPractice = false)
+                speakSentence(item)
+                val gen = roundGeneration
+                val expectedId = item.card.entryId
+                scope.launch {
+                    val (xp, newly) = userData.recordGameReview(
+                        card = item.card,
+                        isCorrect = true,
+                        usedHintOrNearMiss = usedAssistance,
+                        responseMs = elapsed,
+                        wasRetriedInRound = item.hadMistakeInRound,
+                    )
+                    sessionXp += xp
+                    if (newly) newlyLearnedInRound += 1
+                    val currentPhase = cardPhase
+                    if (roundGeneration == gen &&
+                        queue.firstOrNull()?.card?.entryId == expectedId &&
+                        currentPhase is CardPhase.Confirmed &&
+                        !currentPhase.wasSpellingPractice
+                    ) {
+                        cardPhase = currentPhase.copy(xp = xp)
+                    }
+                }
+                scope.launch {
+                    delay(1000L)
+                    if (roundGeneration != gen ||
+                        queue.firstOrNull()?.card?.entryId != expectedId ||
+                        !cardPhase.isFinished
+                    ) {
+                        return@launch
+                    }
+                    advanceAfterConfirmed(wasSpellingPractice = false)
+                }
+            }
+
+            is AnswerCheckResult.TajikLetterNearMiss -> {
+                lastAttempt = trimmed
+                lastAttemptWasNearMiss = true
+                wrongAttemptCountOnCard += 1
+                usedHint = true
+            }
+
+            AnswerCheckResult.Wrong -> {
+                lastAttempt = trimmed
+                lastAttemptWasNearMiss = false
+                wrongAttemptCountOnCard += 1
+                totalAttempts += 1
+                comboCount = 0
+                if (wrongAttemptCountOnCard >= 2) {
+                    revealAnswer(item, alreadyCountedAttempt = true)
+                }
             }
         }
     }
 
-    fun submitText(input: String, item: GameRoundItem) {
-        hideKeyboard() // Check button and the keyboard's Enter both land here
-        when (val res = WordGameEngine.checkTypedAnswer(input, item.buildTarget, item.acceptedAnswers)) {
-            AnswerCheckResult.Exact -> {
-                nearMissTarget = null
-                speakTarget(item.buildTarget, item.card.entryId)
-                completeAnswer(isCorrect = true, usedHintOrNearMiss = usedHint)
+    fun submitRevealedSpelling(input: String, item: GameRoundItem) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        if (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers) == AnswerCheckResult.Exact) {
+            hideKeyboard()
+            lastAttempt = ""
+            lastAttemptWasNearMiss = false
+            cardPhase = CardPhase.Confirmed(word = item.buildTarget, xp = 0, wasSpellingPractice = true)
+            speakSentence(item)
+            val gen = roundGeneration
+            val expectedId = item.card.entryId
+            scope.launch {
+                delay(1000L)
+                if (roundGeneration != gen ||
+                    queue.firstOrNull()?.card?.entryId != expectedId ||
+                    !cardPhase.isFinished
+                ) {
+                    return@launch
+                }
+                advanceAfterConfirmed(wasSpellingPractice = true)
             }
-            is AnswerCheckResult.TajikLetterNearMiss -> {
-                nearMissTarget = res.target
-                usedHint = true
-            }
-            AnswerCheckResult.Wrong -> {
-                nearMissTarget = null
-                triggerDontKnow()
-            }
+        } else {
+            lastAttempt = trimmed
         }
     }
 
@@ -424,19 +562,9 @@ fun WordGameScreen(
             val mutable = queue.toMutableList()
             mutable.removeAt(0)
             graduatedCount += 1
-            val finishedNow = mutable.isEmpty()
             queue = mutable
             resetCardInputs()
-            if (finishedNow) {
-                roundFinished = true
-                AdsManager.recordFinishedRound()
-                scope.launch {
-                    sessionXp += 20
-                    userData.recordRoundCompleted(20)
-                }
-            } else {
-                cardPresentedAtMs = System.currentTimeMillis()
-            }
+            finishRoundIfQueueEmpty(mutable)
         }
     }
 
@@ -508,7 +636,7 @@ fun WordGameScreen(
             initialCount == 0 -> {
                 EmptyState(
                     icon = Icons.Filled.AutoAwesome,
-                    title = stringResource(R.string.game_empty_title),
+                    title = title,
                     message = stringResource(R.string.game_empty_message),
                     modifier = Modifier.padding(padding),
                 )
@@ -525,13 +653,22 @@ fun WordGameScreen(
                         placementBaselineWords = placementBaselineWords,
                     )
                 }
+                val completedRoundsNow = remember(dailyStats) { dailyStats.sumOf { it.roundsCompleted } }
+                val nextSize = remember(completedRoundsNow, activeProfile.kind) {
+                    WordGameEngine.recommendedRoundSize(completedRoundsNow, activeProfile.kind)
+                }
+                val isStillWarmUp = WordGameEngine.isStarterWarmUp(completedRoundsNow)
                 val accuracy = if (totalAttempts > 0) {
                     ((firstTryCorrectCount.toDouble() / totalAttempts.toDouble()) * 100.0).roundToInt()
                 } else {
                     100
                 }
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -559,7 +696,11 @@ fun WordGameScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        stringResource(R.string.game_round_complete_sub),
+                        if (isStillWarmUp) {
+                            stringResource(R.string.game_warmup_complete_sub, nextSize)
+                        } else {
+                            stringResource(R.string.game_round_complete_sub)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -617,7 +758,15 @@ fun WordGameScreen(
                     Button(
                         onClick = { roundVersion += 1 },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.game_play_again)) }
+                    ) {
+                        Text(
+                            if (isStillWarmUp) {
+                                stringResource(R.string.game_start_next_size_arrow, nextSize)
+                            } else {
+                                stringResource(R.string.game_play_again)
+                            },
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     ShareCardButton(content = { ctx ->
                         ShareCardsContent.round(
@@ -651,7 +800,11 @@ fun WordGameScreen(
                     else -> stringResource(R.string.game_empty_message)
                 }
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -670,13 +823,20 @@ fun WordGameScreen(
 
             else -> {
                 val item = queue.first()
+                LaunchedEffect(item.card.entryId, cardPhase) {
+                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && !cardPhase.isFinished) {
+                        delay(80)
+                        runCatching { answerFocusRequester.requestFocus() }
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     LinearProgressIndicator(
                         progress = { (graduatedCount.toFloat() / max(1, initialCount).toFloat()).coerceIn(0f, 1f) },
@@ -700,19 +860,46 @@ fun WordGameScreen(
                         }
                     }
 
-                    // Prompt Card
+                    if (isStarterRound && graduatedCount == 0 && wrongAttemptCountOnCard == 0 && cardPhase == CardPhase.Answering && item.challengeKind == ChallengeKind.TYPING) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    stringResource(R.string.game_starter_coach_tip),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    // Lingvist Sentence Card
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val badgeText = when {
@@ -720,7 +907,7 @@ fun WordGameScreen(
                                             R.string.game_practice_x,
                                             max(1, item.requiredCorrectInRound - item.correctInRound),
                                         )
-                                        item.isNewWord -> stringResource(R.string.game_badge_new)
+                                        item.isNewWord -> stringResource(R.string.game_tag_new)
                                         else -> stringResource(R.string.game_badge_review)
                                     }
                                     val badgeBg = when {
@@ -733,67 +920,118 @@ fun WordGameScreen(
                                         item.isNewWord -> MaterialTheme.colorScheme.primary
                                         else -> Color(0xFF2E7D32)
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .background(badgeBg, RoundedCornerShape(999.dp))
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(badgeText, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = badgeFg)
+                                    TagPill(badgeText, badgeFg, badgeBg)
+
+                                    if (item.isCollocation) {
+                                        TagPill(
+                                            stringResource(R.string.game_tag_collocation),
+                                            Color(0xFF7B1FA2),
+                                            Color(0xFF7B1FA2).copy(alpha = 0.12f),
+                                        )
+                                    } else {
+                                        item.card.pos?.let {
+                                            TagPill(
+                                                it.localizedLabel(),
+                                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                                MaterialTheme.colorScheme.surfaceVariant,
+                                            )
+                                        }
                                     }
-                                    item.card.pos?.let {
-                                        Text(it.localizedLabel(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                                    item.clozePrompt?.hintTag?.takeIf { it.isNotBlank() }?.let { hintTag ->
+                                        TagPill(
+                                            hintTag,
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                        )
+                                    }
+
+                                    item.card.topic?.takeIf { it.isNotBlank() }?.let { topic ->
+                                        TagPill(
+                                            localizedTopicName(topic),
+                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                        )
                                     }
                                 }
 
-                                if (ttsReady && item.buildTarget.isNotBlank() && item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) {
+                                if (ttsReady && (cardPhase == CardPhase.Revealed || cardPhase.isFinished) && speechTextFor(item).isNotBlank()) {
                                     IconButton(
-                                        onClick = { speakTarget(item.buildTarget, item.card.entryId) },
+                                        onClick = { speakSentence(item) },
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.listen))
                                     }
                                 }
                             }
 
-                            val partnerLangLabel = if (mode.partner == Language.ENGLISH) {
-                                stringResource(R.string.lang_english)
+                            val prompt = item.clozePrompt
+                            if (prompt != null) {
+                                val baseSize = MaterialTheme.typography.titleLarge
+                                ClozeSentenceDisplay(
+                                    prompt = prompt,
+                                    typedText = typedField.text,
+                                    phase = cardPhase,
+                                    fontScale = fontScale.scale,
+                                    baseFontSize = baseSize.fontSize,
+                                )
                             } else {
-                                stringResource(R.string.lang_russian)
+                                val baseSize = MaterialTheme.typography.headlineSmall
+                                Text(
+                                    text = item.card.headword,
+                                    style = baseSize.copy(fontSize = baseSize.fontSize * fontScale.scale),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                val partnerLangLabel = if (mode.partner == Language.ENGLISH) {
+                                    stringResource(R.string.lang_english)
+                                } else {
+                                    stringResource(R.string.lang_russian)
+                                }
+                                Text(
+                                    text = "${stringResource(R.string.lang_tajik)} → $partnerLangLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                item.clozeSentence?.let { cloze ->
+                                    Text(
+                                        text = cloze,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
-                            val baseSize = MaterialTheme.typography.headlineSmall
-                            Text(
-                                text = item.card.headword,
-                                style = baseSize.copy(fontSize = baseSize.fontSize * fontScale.scale),
-                                fontWeight = FontWeight.Bold,
-                            )
-                            // Lingvist-style task label, no underscore/letter-count hint.
-                            val directionLabel =
-                                "${stringResource(R.string.lang_tajik)} → $partnerLangLabel"
-                            Text(
-                                text = directionLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
 
-                            item.clozeSentence?.let { cloze ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                            HorizontalDivider()
+
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // Tajik translation of the missing word/collocation only
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = cloze,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        item.clozeTranslation?.takeIf { it.isNotBlank() }?.let { trans ->
+                                    LangCodeBadge("TJ", Color(0xFF087653))
+                                    Text(
+                                        item.card.headword,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                // Russian translation of the missing word ONLY in TJ_EN mode (never spoiling TJ_RU answers)
+                                if (mode == DictionaryMode.TJ_EN) {
+                                    val ruWord = prompt?.translationRuHighlight?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: item.previewRu?.trim()?.takeIf { it.isNotEmpty() }
+                                    if (ruWord != null) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            LangCodeBadge("RU", Color(0xFF2459C7))
                                             Text(
-                                                text = trans,
-                                                style = MaterialTheme.typography.bodySmall,
+                                                ruWord,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
@@ -812,259 +1050,259 @@ fun WordGameScreen(
                         )
                     }
 
-                    if (showingTeachingSheet) {
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                    if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item.choices.forEach { choice ->
+                                val isPicked = selectedChoice == choice
+                                val isRight = choice.equals(item.targetAnswer, ignoreCase = true)
+                                val bgColor = when {
+                                    cardPhase == CardPhase.Revealed && isRight -> Color(0xFF2E7D32).copy(alpha = 0.22f)
+                                    selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    isRight -> Color(0xFF2E7D32).copy(alpha = 0.22f)
+                                    isPicked -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                }
+                                Surface(
+                                    color = bgColor,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = selectedChoice == null && cardPhase != CardPhase.Revealed) {
+                                            selectedChoice = choice
+                                            if (isRight) {
+                                                positiveFeedback = true
+                                                speakSentence(item)
+                                                val gen = roundGeneration
+                                                val expectedId = item.card.entryId
+                                                scope.launch {
+                                                    delay(300)
+                                                    if (roundGeneration != gen || queue.firstOrNull()?.card?.entryId != expectedId) {
+                                                        return@launch
+                                                    }
+                                                    completeImmediate(isCorrect = true, usedHintOrNearMiss = false)
+                                                }
+                                            } else {
+                                                revealAnswer(item)
+                                            }
+                                        },
                                 ) {
                                     Text(
-                                        stringResource(R.string.game_learn_this_word),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color(0xFFE65100),
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    if (ttsReady && item.buildTarget.isNotBlank()) {
-                                        IconButton(
-                                            onClick = { speakTarget(item.buildTarget, item.card.entryId) },
-                                        ) {
-                                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.listen))
-                                        }
-                                    }
-                                }
-                                Text(
-                                    item.targetAnswer,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                if (!item.card.preview.equals(item.targetAnswer, ignoreCase = true) && item.card.preview.isNotBlank()) {
-                                    Text(
-                                        item.card.preview,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = choice,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(16.dp),
                                     )
                                 }
-                                Text(
-                                    item.card.headword,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                item.card.exampleTg?.takeIf { it.isNotBlank() }?.let { exTg ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            item.card.examplePartner?.takeIf { it.isNotBlank() }?.let { exP ->
-                                                Text(exP, fontWeight = FontWeight.SemiBold)
-                                            }
-                                            Text(exTg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                                Text(
-                                    stringResource(R.string.game_requeue_note),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Button(
-                                    onClick = ::acknowledgeTeachingAndRequeue,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text(stringResource(R.string.game_got_it)) }
+                            }
+                        }
+
+                        if (cardPhase == CardPhase.Revealed) {
+                            Button(
+                                onClick = ::requeueAfterReveal,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.game_got_it)) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { revealAnswer(item) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(stringResource(R.string.game_show_answer))
                             }
                         }
                     } else {
-                        val partnerLangLabel = if (mode.partner == Language.ENGLISH) {
-                            stringResource(R.string.lang_english)
-                        } else {
-                            stringResource(R.string.lang_russian)
-                        }
-                        when (item.challengeKind) {
-                            ChallengeKind.MULTIPLE_CHOICE -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    item.choices.forEach { choice ->
-                                        val isPicked = selectedChoice == choice
-                                        val isRight = choice.equals(item.targetAnswer, ignoreCase = true)
-                                        val bgColor = when {
-                                            selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                            isRight -> Color(0xFF2E7D32).copy(alpha = 0.22f)
-                                            isPicked -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
-                                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                        }
-                                        Surface(
-                                            color = bgColor,
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(enabled = selectedChoice == null) {
-                                                    selectedChoice = choice
-                                                    if (isRight) {
-                                                        positiveFeedback = true
-                                                        speakTarget(item.buildTarget, item.card.entryId)
-                                                        val gen = roundGeneration
-                                                        val expectedId = item.card.entryId
-                                                        scope.launch {
-                                                            delay(300)
-                                                            // A stale round must not advance the new one.
-                                                            if (roundGeneration != gen || queue.firstOrNull()?.card?.entryId != expectedId) {
-                                                                return@launch
-                                                            }
-                                                            completeAnswer(isCorrect = true, usedHintOrNearMiss = false)
-                                                        }
-                                                    } else {
-                                                        triggerDontKnow()
-                                                    }
-                                                },
-                                        ) {
-                                            Text(
-                                                text = choice,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(16.dp),
-                                            )
-                                        }
-                                    }
+                        val confirmed = cardPhase as? CardPhase.Confirmed
+                        if (confirmed != null) {
+                            Surface(
+                                color = Color(0xFF2E7D32).copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { advanceAfterConfirmed(confirmed.wasSpellingPractice) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF2E7D32))
+                                    Text(
+                                        text = when {
+                                            confirmed.wasSpellingPractice -> stringResource(R.string.game_spelling_practiced)
+                                            confirmed.xp > 0 -> "${stringResource(R.string.game_correct)} +${confirmed.xp} XP"
+                                            else -> stringResource(R.string.game_correct)
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF2E7D32),
+                                    )
                                 }
                             }
-
-                            ChallengeKind.WORD_BUILDER -> {
-                                val built = selectedTileIndices.joinToString("") { item.tiles[it] }
+                        } else {
+                            val hasInput = typedField.text.isNotBlank()
+                            if (cardPhase == CardPhase.Revealed) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFFF6D00).copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
-                                            text = built.ifEmpty { stringResource(R.string.game_tap_tiles) },
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (built.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f),
+                                            stringResource(R.string.game_type_to_practice, item.buildTarget),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFE65100),
                                         )
-                                        if (selectedTileIndices.isNotEmpty()) {
-                                            IconButton(onClick = { selectedTileIndices = selectedTileIndices.dropLast(1) }) {
-                                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = null)
-                                            }
+                                        if (lastAttempt.isNotEmpty()) {
+                                            Text(
+                                                text = buildDiffAnnotatedString(lastAttempt, item.buildTarget),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
                                         }
                                     }
                                 }
-
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    item.tiles.forEachIndexed { idx, tile ->
-                                        val used = idx in selectedTileIndices
-                                        FilledTonalButton(
-                                            onClick = { if (!used) selectedTileIndices = selectedTileIndices + idx },
-                                            enabled = !used,
-                                            modifier = Modifier.alpha(if (used) 0.35f else 1f),
-                                        ) {
-                                            Text(tile, style = MaterialTheme.typography.titleMedium)
-                                        }
-                                    }
-                                }
-
-                                Button(
-                                    onClick = { submitText(built, item) },
-                                    enabled = selectedTileIndices.isNotEmpty(),
+                            } else if (lastAttempt.isNotEmpty()) {
+                                Surface(
+                                    color = Color(0xFFFF6D00).copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                ) { Text(stringResource(R.string.game_check)) }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (lastAttemptWasNearMiss) {
+                                                stringResource(R.string.game_almost_check_spelling)
+                                            } else {
+                                                stringResource(R.string.game_not_quite_fix)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFE65100),
+                                        )
+                                        Text(
+                                            text = buildDiffAnnotatedString(lastAttempt, item.buildTarget),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
                             }
 
-                            ChallengeKind.TYPING -> {
-                                OutlinedTextField(
-                                    value = typedField,
-                                    onValueChange = { typedField = it },
-                                    modifier = Modifier.fillMaxWidth().keyboardDismissExempt(),
-                                    placeholder = { Text("$partnerLangLabel (${item.buildTarget.length})…") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { submitText(typedField.text, item) }),
-                                )
-
-                                nearMissTarget?.let { target ->
-                                    Surface(
-                                        color = Color(0xFFFF6D00).copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Text(
-                                                stringResource(R.string.game_near_miss, target),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFE65100),
-                                            )
-                                            OutlinedButton(
-                                                onClick = {
-                                                    speakTarget(item.buildTarget, item.card.entryId)
-                                                    completeAnswer(isCorrect = true, usedHintOrNearMiss = true)
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) { Text(stringResource(R.string.game_use_target, target)) }
+                            val placeholderText = if (item.isCollocation) {
+                                stringResource(R.string.game_type_missing_phrase)
+                            } else {
+                                stringResource(R.string.game_type_missing_word)
+                            }
+                            OutlinedTextField(
+                                value = typedField,
+                                onValueChange = { typedField = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(answerFocusRequester)
+                                    .keyboardDismissExempt(),
+                                placeholder = { Text(placeholderText) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        if (hasInput) {
+                                            if (cardPhase == CardPhase.Revealed) {
+                                                submitRevealedSpelling(typedField.text, item)
+                                            } else {
+                                                submitText(typedField.text, item)
+                                            }
                                         }
-                                    }
-                                }
+                                    },
+                                ),
+                            )
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
+                            val canHint = cardPhase == CardPhase.Answering && WordGameEngine.canUseHint(
+                                currentInput = typedField.text,
+                                target = item.buildTarget,
+                                hintsUsed = hintsUsedOnCard,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (canHint) {
                                             usedHint = true
-                                            val prefix = item.buildTarget.take(2)
-                                            if (!typedField.text.lowercase().startsWith(prefix.lowercase())) {
-                                                typedField = TextFieldValue(prefix, TextRange(prefix.length))
+                                            val nextHint = WordGameEngine.nextHintText(
+                                                currentInput = typedField.text,
+                                                target = item.buildTarget,
+                                                hintsUsed = hintsUsedOnCard,
+                                            )
+                                            hintsUsedOnCard += 1
+                                            typedField = TextFieldValue(nextHint, TextRange(nextHint.length))
+                                        }
+                                    },
+                                    enabled = canHint,
+                                ) {
+                                    Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text(stringResource(R.string.game_hint))
+                                }
+                                if (cardPhase == CardPhase.Answering && !hasInput) {
+                                    Button(
+                                        onClick = { revealAnswer(item) },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(stringResource(R.string.game_learn_word))
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            if (cardPhase == CardPhase.Revealed) {
+                                                submitRevealedSpelling(typedField.text, item)
+                                            } else {
+                                                submitText(typedField.text, item)
                                             }
                                         },
-                                    ) {
-                                        Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.size(6.dp))
-                                        Text(stringResource(R.string.game_hint))
-                                    }
-                                    Button(
-                                        onClick = { submitText(typedField.text, item) },
-                                        enabled = typedField.text.isNotBlank(),
+                                        enabled = hasInput,
                                         modifier = Modifier.weight(1f),
                                     ) { Text(stringResource(R.string.game_check)) }
                                 }
                             }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedButton(
-                                onClick = ::triggerDontKnow,
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text(stringResource(R.string.game_dont_know))
-                            }
+                                if (cardPhase == CardPhase.Revealed) {
+                                    TextButton(onClick = ::requeueAfterReveal) {
+                                        Text(stringResource(R.string.game_skip_practice_later))
+                                    }
+                                } else if (hasInput) {
+                                    TextButton(onClick = { revealAnswer(item) }) {
+                                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(stringResource(R.string.game_show_answer))
+                                    }
+                                } else {
+                                    Spacer(Modifier.size(1.dp))
+                                }
 
-                            if (item.isNewWord && !activeProfile.isChild) {
-                                TextButton(onClick = { markAlreadyKnown(item) }) {
-                                    Text(stringResource(R.string.game_already_know))
+                                if (item.isNewWord && !activeProfile.isChild && cardPhase == CardPhase.Answering && !usedHint && wrongAttemptCountOnCard == 0) {
+                                    TextButton(onClick = { markAlreadyKnown(item) }) {
+                                        Text(stringResource(R.string.game_already_know))
+                                    }
                                 }
                             }
                         }
@@ -1072,6 +1310,96 @@ fun WordGameScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ClozeSentenceDisplay(
+    prompt: ClozePrompt,
+    typedText: String,
+    phase: CardPhase,
+    fontScale: Float,
+    baseFontSize: androidx.compose.ui.unit.TextUnit,
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val annotated = buildAnnotatedString {
+        append(prompt.prefix)
+        when (phase) {
+            CardPhase.Answering -> {
+                val blankDisplay = typedText.ifEmpty { "_____" }
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.Bold,
+                        color = primaryColor,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ) {
+                    append(blankDisplay)
+                }
+            }
+            CardPhase.Revealed -> {
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFE65100),
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ) {
+                    append(prompt.target)
+                }
+            }
+            is CardPhase.Confirmed -> {
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF2E7D32),
+                    ),
+                ) {
+                    append(phase.word)
+                }
+            }
+        }
+        append(prompt.suffix)
+    }
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.titleLarge.copy(
+            fontSize = baseFontSize * fontScale,
+            lineHeight = (baseFontSize * fontScale) * 1.35f,
+        ),
+    )
+}
+
+private fun buildDiffAnnotatedString(typed: String, correct: String): androidx.compose.ui.text.AnnotatedString {
+    val cells = WordGameEngine.diffCharacters(typed, correct)
+    return buildAnnotatedString {
+        for (cell in cells) {
+            withStyle(SpanStyle(color = if (cell.isMatch) Color(0xFF2E7D32) else Color(0xFFC62828))) {
+                append(cell.char)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagPill(text: String, fg: Color, bg: Color) {
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = fg)
+    }
+}
+
+@Composable
+private fun LangCodeBadge(code: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .background(color.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(code, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = color)
     }
 }
 

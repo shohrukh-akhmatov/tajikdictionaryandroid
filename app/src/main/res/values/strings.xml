@@ -98,7 +98,7 @@
     <string name="game_todays_goal">Today\'s goal</string>
     <string name="game_level_progress">Level progress</string>
     <string name="game_trainer_title">Word Trainer</string>
-    <string name="game_trainer_sub">Frequency-ordered new words + smart reviews</string>
+    <string name="game_trainer_sub">Complete sentences · Type the missing word</string>
     <string name="game_due_reviews">%1$d words due for periodic review</string>
     <string name="game_smart_mix">Smart Mix</string>
     <string name="game_start_round">Start 10-Word Round</string>
@@ -147,6 +147,27 @@
     <string name="game_new_started">New words started: %1$d · Periodic reviews scheduled automatically.</string>
     <string name="game_play_again">Play Another Round</string>
     <string name="game_done">Done</string>
+    <string name="game_session_length">Session</string>
+    <string name="game_start_warmup_quick">Start %1$d-Card Quick Warm-Up</string>
+    <string name="game_start_warmup_next">Start %1$d-Card Warm-Up</string>
+    <string name="game_start_warmup_practice">Start %1$d-Card Practice</string>
+    <string name="game_warmup_caption_1">Takes ~1 min · Fill in the missing word</string>
+    <string name="game_warmup_caption_2">Quick 2-min practice to build the habit</string>
+    <string name="game_warmup_caption_3">Almost at full sessions · Keep going!</string>
+    <string name="game_starter_coach_tip">Type the missing word — tap Hint for a letter</string>
+    <string name="game_tag_collocation">Collocation</string>
+    <string name="game_tag_new">New</string>
+    <string name="game_show_answer">Show answer</string>
+    <string name="game_skip_practice_later">Skip &amp; practice later</string>
+    <string name="game_continue">Continue →</string>
+    <string name="game_spelling_practiced">Spelling practiced — we\'ll ask again soon.</string>
+    <string name="game_type_to_practice">Type “%1$s” to practice spelling</string>
+    <string name="game_almost_check_spelling">Almost! Check the spelling</string>
+    <string name="game_not_quite_fix">Not quite — fix the spelling or tap Hint</string>
+    <string name="game_type_missing_word">Type the missing word</string>
+    <string name="game_type_missing_phrase">Type the missing phrase</string>
+    <string name="game_warmup_complete_sub">Great start! Try %1$d cards next to lock in your habit.</string>
+    <string name="game_start_next_size_arrow">Start %1$d-Card Round →</string>
     <string name="cefr_a0">Starter</string>
     <string name="cefr_a1">Elementary</string>
     <string name="cefr_a2">Pre-Intermediate</string>
@@ -369,4 +390,11 @@
     <string name="backup_export_profiles_sub">Save all learner profiles, progress &amp; saved words to a file</string>
     <string name="backup_import_profiles_title">Restore profiles from backup (JSON)</string>
     <string name="backup_import_profiles_sub">Restore from Google Drive, iCloud or another phone</string>
+
+    <!-- Phase B Lingvist trainer, stats & sentence placement -->
+    <string name="game_learn_word">Learn the word</string>
+    <string name="settings_stat_translations">Translations</string>
+    <string name="settings_stat_practice_sentences">Practice sentences</string>
+    <string name="placement_answer_reveal">Answer: %1$s</string>
+    <string name="placement_type_prompt">Type the missing word to test your level</string>
 </resources>

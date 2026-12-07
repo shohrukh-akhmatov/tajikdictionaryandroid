@@ -127,7 +127,10 @@ fun LearnProgressScreen(
                     }
                 },
                 actions = {
-                    ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) })
+                    ShareCardIconButton(
+                        content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) },
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
                 },
             )
         },
@@ -438,7 +441,7 @@ fun LearnProgressScreen(
                                             content = { ctx ->
                                                 ShareCardsContent.badge(ctx, icon, ctx.getString(titleText), ctx.getString(subText), summary)
                                             },
-                                            modifier = Modifier.size(32.dp),
+                                            showLabel = false,
                                         )
                                     }
                                 }

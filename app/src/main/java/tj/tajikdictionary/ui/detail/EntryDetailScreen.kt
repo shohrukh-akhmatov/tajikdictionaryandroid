@@ -288,6 +288,7 @@ private fun DetailContent(
                         CompactActionPill(
                             icon = Icons.Filled.Share,
                             label = stringResource(R.string.share),
+                            highlighted = true,
                             onClick = onShare,
                         )
                     }
