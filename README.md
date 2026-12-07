@@ -14,15 +14,18 @@ An **offline-first** Tajik–Russian–Tajik and Tajik–English–Tajik diction
 * **Saved & History + Backup:** Stored in Room (`user.db`) separately from the read-only dictionary (`dictionary.sqlite`), with cross-platform JSON export/import.
 * **Home Screen Widget & System Lookup:** Offline Word of the Day home screen widget and live `ACTION_PROCESS_TEXT` / `ACTION_SEND` lookup.
 
-## Updating the Word Database (5k / 10k Words)
-All words live in [`data/source/dictionary.csv`](data/source/dictionary.csv). After editing or expanding it:
+## Cloning & Shared Dictionary Database
+Clone with submodules so `shared/dist/dictionary.sqlite` is present:
 
 ```bash
-python3 tools/build_dictionary.py --self-test
-python3 tools/build_dictionary.py
+git clone --recurse-submodules https://github.com/shohrukh-akhmatov/tajikdictionaryandroid.git
 ```
 
-This regenerates `app/src/main/assets/dictionary.sqlite` automatically.
+The CSVs, deterministic SQLite builder, spec, and pre-built `dist/dictionary.sqlite` live in the single shared repository (`tajikdictionary-data`) mounted at `shared/`. After updating `tajikdictionary-data`, bump this repo with:
+
+```bash
+./tools/bump_data.sh
+```
 
 ## Docs
 * [`docs/DATA_AND_SEARCH.md`](docs/DATA_AND_SEARCH.md) — SQLite schema, normalization spec, and search queries

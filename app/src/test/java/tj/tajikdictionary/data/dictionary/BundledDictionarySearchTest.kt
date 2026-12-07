@@ -36,8 +36,12 @@ class BundledDictionarySearchTest {
         @BeforeClass
         @JvmStatic
         fun open() {
-            val db = listOf("src/main/assets/dictionary.sqlite", "app/src/main/assets/dictionary.sqlite")
-                .map(::File).first { it.exists() }
+            val db = listOf(
+                "../shared/dist/dictionary.sqlite",
+                "shared/dist/dictionary.sqlite",
+                "src/main/assets/dictionary.sqlite",
+                "app/src/main/assets/dictionary.sqlite",
+            ).map(::File).first { it.exists() }
             conn = DriverManager.getConnection("jdbc:sqlite:${db.absolutePath}?open_mode=1")
         }
 
@@ -475,5 +479,33 @@ class BundledDictionarySearchTest {
 
         val maktabkhona = exact(listOf(TextNormalizer.searchKey("мактабхона")), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 3)
         assertEquals("school building", maktabkhona.first().preview)
+    }
+
+    @Test
+    fun matchesSharedSearchGoldenCases() {
+        val file = listOf("../shared/spec/search_golden.json", "shared/spec/search_golden.json")
+            .map(::File)
+            .first { it.exists() }
+        val text = file.readText()
+        val entryRegex = Regex(
+            """\{\s*"mode"\s*:\s*"([^"]+)"\s*,\s*"query"\s*:\s*"([^"]+)"\s*,\s*"first"\s*:\s*\[\s*"([^"]+)"\s*\]\s*,\s*"previewContains"\s*:\s*"([^"]+)"\s*\}""",
+        )
+        val cases = entryRegex.findAll(text).toList()
+        assertTrue("Expected golden cases in ${file.path}", cases.size >= 8)
+        for (m in cases) {
+            val mode = if (m.groupValues[1] == "tjEn") DictionaryMode.TJ_EN else DictionaryMode.TJ_RU
+            val query = m.groupValues[2]
+            val expectedFirst = m.groupValues[3]
+            val expectedPreview = m.groupValues[4]
+            val key = TextNormalizer.searchKey(query)
+            val hits = prefix(key, mode.languages, mode, 10)
+            assertTrue("No hits for golden query '$query' ($mode)", hits.isNotEmpty())
+            val actualFirst = "${hits.first().language.code}:${hits.first().headword}"
+            assertEquals("Golden mismatch for '$query' ($mode)", expectedFirst, actualFirst)
+            assertTrue(
+                "Golden preview mismatch for '$query' ($mode): got '${hits.first().preview}', expected '$expectedPreview'",
+                hits.first().preview.contains(expectedPreview),
+            )
+        }
     }
 }

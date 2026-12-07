@@ -96,6 +96,8 @@ android {
         // The bundled dictionary is copied to internal storage on first launch; keep it uncompressed.
         noCompress += "sqlite"
     }
+
+    sourceSets["main"].assets.srcDir("$rootDir/shared/dist")
 }
 
 kotlin {
