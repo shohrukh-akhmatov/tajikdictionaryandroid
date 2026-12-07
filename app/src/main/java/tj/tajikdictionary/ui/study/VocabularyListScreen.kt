@@ -88,7 +88,7 @@ fun VocabularyListScreen(
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val resolvedById by produceState<Map<Long, WordCardCandidate>>(initialValue = emptyMap(), flashcards, studyMode) {
         val ids = flashcards.map { it.entryId }
-        value = dictionary.learningCandidatesForIds(ids, studyMode).associateBy { it.entryId }
+        value = dictionary.learningCandidates(forEntryIds = ids, mode = studyMode).associateBy { it.entryId }
     }
     var filter by remember { mutableStateOf(VocabFilter.ALL) }
     var search by remember { mutableStateOf("") }

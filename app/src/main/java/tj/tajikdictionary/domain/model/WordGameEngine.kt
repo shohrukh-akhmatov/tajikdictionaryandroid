@@ -99,6 +99,10 @@ data class WordCardCandidate(
     val examplePartner: String?,
     /** Usage rank of the English/Russian word this card teaches (1 = most used); null = unranked. */
     val partnerRank: Int? = null,
+    /** True when this Tajik entry is the highest-frequency Tajik word for its primary partner translation. */
+    val isPrimaryConcept: Boolean = true,
+    /** Position in the frequency-ordered curriculum (1 = first word taught), when available. */
+    val curriculumRank: Int? = null,
 )
 
 data class WordProgressSnapshot(
@@ -203,15 +207,24 @@ object WordGameEngine {
     }
 
     /**
-     * Trainer ordering: the most-used English/Russian words first (partner usage rank), then the
-     * dictionary's own frequency, then a stable id order. Unranked words sort after ranked ones.
+     * Trainer ordering (mirrors iOS `trainerOrder`): primary-concept everyday words ordered by the
+     * most-used English/Russian frequency word list first (`partnerRank` ascending), then rare
+     * synonyms/archaisms, then unranked entries by dictionary `frequency` descending, then entry id.
      */
     fun trainerOrder(a: WordCardCandidate, b: WordCardCandidate): Int {
         val ra = a.partnerRank
         val rb = b.partnerRank
-        if (ra != null && rb != null && ra != rb) return ra.compareTo(rb)
-        if (ra != null && rb == null) return -1
-        if (ra == null && rb != null) return 1
+        if (ra != null && rb != null) {
+            if (a.isPrimaryConcept != b.isPrimaryConcept) return if (a.isPrimaryConcept) -1 else 1
+            val aEveryday = a.frequency >= 70
+            val bEveryday = b.frequency >= 70
+            if (aEveryday != bEveryday) return if (aEveryday) -1 else 1
+            if (ra != rb) return ra.compareTo(rb)
+        } else if (ra != null) {
+            return -1
+        } else if (rb != null) {
+            return 1
+        }
         if (a.frequency != b.frequency) return b.frequency.compareTo(a.frequency)
         return a.entryId.compareTo(b.entryId)
     }
@@ -723,19 +736,24 @@ object WordGameEngine {
 
     fun buildPlacementQuestions(pool: List<WordCardCandidate>): List<PlacementQuestion> {
         val usable = pool.filter { it.preview.isNotBlank() }
-        val tiers = listOf(
-            1 to (90..100),
-            2 to (80..89),
-            3 to (70..79),
-            4 to (40..69),
-        )
+        val usesCurriculum = usable.any { it.curriculumRank != null }
+
+        val tierBuckets: List<Pair<Int, List<WordCardCandidate>>> = if (usesCurriculum) {
+            listOf(1 to 1..300, 2 to 301..1000, 3 to 1001..2500, 4 to 2501..Int.MAX_VALUE)
+                .map { (tier, range) ->
+                    tier to usable.filter { it.curriculumRank?.let(range::contains) == true }
+                }
+        } else {
+            listOf(1 to 90..100, 2 to 80..89, 3 to 70..79, 4 to 40..69)
+                .map { (tier, range) -> tier to usable.filter { it.frequency in range } }
+        }
 
         val questions = ArrayList<PlacementQuestion>(12)
         val usedIds = HashSet<Long>()
 
-        for ((tier, range) in tiers) {
-            val tierWords = usable
-                .filter { it.frequency in range && it.entryId !in usedIds }
+        for ((tier, bucket) in tierBuckets) {
+            val tierWords = bucket
+                .filter { it.entryId !in usedIds }
                 .shuffled()
             for (candidate in tierWords.take(3)) {
                 usedIds += candidate.entryId

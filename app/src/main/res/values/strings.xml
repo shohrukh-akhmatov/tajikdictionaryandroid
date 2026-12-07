@@ -49,6 +49,7 @@
     <string name="match_translit_hint">Latin letters read as Tajik: “%1$s”</string>
     <string name="study_action">Study</string>
     <string name="study_flashcards">Flashcards</string>
+    <string name="study_most_common">Most Common</string>
     <string name="study_flashcards_sub">Review saved words or topic decks offline</string>
     <string name="study_topic_title">Study: %1$s</string>
     <string name="study_empty_title">Nothing to study yet</string>

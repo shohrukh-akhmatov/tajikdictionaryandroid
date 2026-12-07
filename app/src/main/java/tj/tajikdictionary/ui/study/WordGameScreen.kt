@@ -126,7 +126,6 @@ fun WordGameScreen(
     val fontScale by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
     val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
-    val placementCeilingFreq by settings.placementCeilingFreq.collectAsStateWithLifecycle(initialValue = 100)
     val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
     val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
@@ -162,6 +161,7 @@ fun WordGameScreen(
     var graduatedCount by remember { mutableIntStateOf(0) }
     var roundFinished by remember { mutableStateOf(false) }
     var roundVersion by remember { mutableIntStateOf(0) }
+    var roundGeneration by remember { mutableIntStateOf(0) }
 
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var typedField by remember { mutableStateOf(TextFieldValue("")) }
@@ -189,6 +189,7 @@ fun WordGameScreen(
     }
 
     LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
+        roundGeneration += 1
         isLoading = true
         roundFinished = false
         graduatedCount = 0
@@ -202,19 +203,24 @@ fun WordGameScreen(
         val roundSize = activeProfile.kind.roundSize
         val progressEntities = userData.flashcards.first()
         val progressMap = progressEntities.associate { it.entryId to it.toSnapshot() }
-        val ceilingFreq = if (hasCompletedPlacement) placementCeilingFreq else 100
+        val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
         val pool: List<WordCardCandidate> = when (source) {
             GameDeckSource.SmartMix -> {
+                val studiedOrSkippedIds = progressEntities
+                    .filter { it.isKnownSkipped || it.lastReviewedAt != null }
+                    .map { it.entryId }
+                    .toSet()
                 val frontierPool = dictionary.learningCandidates(
                     topic = null,
                     mode = mode,
-                    maxFrequency = ceilingFreq,
-                    limit = 450,
+                    startOffset = startOffset,
+                    excludingIds = studiedOrSkippedIds,
+                    limit = 80,
                 )
                 val activeIds = progressEntities
                     .filter { !it.isKnownSkipped && it.lastReviewedAt != null }
                     .map { it.entryId }
-                val activeCandidates = dictionary.learningCandidatesForIds(activeIds, mode)
+                val activeCandidates = dictionary.learningCandidates(forEntryIds = activeIds, mode = mode)
                 val seen = HashSet<Long>()
                 val merged = ArrayList<WordCardCandidate>(activeCandidates.size + frontierPool.size)
                 for (item in activeCandidates + frontierPool) {
@@ -222,27 +228,20 @@ fun WordGameScreen(
                         merged += item
                     }
                 }
-                if (merged.size < roundSize && ceilingFreq < 100) {
-                    for (item in dictionary.learningCandidates(topic = null, mode = mode, maxFrequency = 100, limit = 200)) {
-                        if (seen.add(item.entryId)) {
-                            merged += item
-                        }
-                    }
-                }
                 merged
             }
 
-            is GameDeckSource.Topic -> dictionary.learningCandidates(topic = source.topic, mode = mode, limit = 450)
+            is GameDeckSource.Topic -> dictionary.learningCandidates(topic = source.topic, mode = mode, limit = 250)
             GameDeckSource.Saved -> {
                 val favIds = userData.favorites.first().map { it.entryId }
-                dictionary.learningCandidatesForIds(favIds, mode)
+                dictionary.learningCandidates(forEntryIds = favIds, mode = mode, canonicalizeToTajik = true)
             }
 
             GameDeckSource.DueReviews, GameDeckSource.WeakWords -> {
                 val studiedIds = progressEntities
                     .filter { !it.isKnownSkipped }
                     .map { it.entryId }
-                dictionary.learningCandidatesForIds(studiedIds, mode)
+                dictionary.learningCandidates(forEntryIds = studiedIds, mode = mode)
             }
         }
         val distractorPool = if (pool.size >= 8) {
@@ -271,7 +270,7 @@ fun WordGameScreen(
                 candidates = pool,
                 progressById = progressMap,
                 roundSize = roundSize,
-                targetMaxFrequency = if (source == GameDeckSource.SmartMix) ceilingFreq else null,
+                targetMaxFrequency = null,
             )
         }
         val rawItems = WordGameEngine.makeRoundItems(
@@ -282,7 +281,7 @@ fun WordGameScreen(
         )
         val items = if (activeProfile.isChild) {
             rawItems.map { item ->
-                if (item.challengeKind == ChallengeKind.TYPING) {
+                if (item.challengeKind == ChallengeKind.TYPING || item.challengeKind == ChallengeKind.WORD_BUILDER) {
                     item.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
                 } else {
                     item
@@ -376,7 +375,9 @@ fun WordGameScreen(
         resetCardInputs()
         if (finishedNow) {
             roundFinished = true
-            AdsManager.recordFinishedRound()
+            if (!activeProfile.isChild) {
+                AdsManager.recordFinishedRound()
+            }
         } else {
             cardPresentedAtMs = System.currentTimeMillis()
         }
@@ -907,8 +908,14 @@ fun WordGameScreen(
                                                     if (isRight) {
                                                         positiveFeedback = true
                                                         speakTarget(item.buildTarget, item.card.entryId)
+                                                        val gen = roundGeneration
+                                                        val expectedId = item.card.entryId
                                                         scope.launch {
                                                             delay(300)
+                                                            // A stale round must not advance the new one.
+                                                            if (roundGeneration != gen || queue.firstOrNull()?.card?.entryId != expectedId) {
+                                                                return@launch
+                                                            }
                                                             completeAnswer(isCorrect = true, usedHintOrNearMiss = false)
                                                         }
                                                     } else {

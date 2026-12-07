@@ -94,6 +94,12 @@ data class StudyCard(
     val preview: String,
 )
 
+private sealed interface StudyDeck {
+    data object Frequency : StudyDeck
+    data object Saved : StudyDeck
+    data class Topic(val topic: String) : StudyDeck
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudyScreen(
@@ -104,13 +110,17 @@ fun StudyScreen(
     onBack: () -> Unit,
 ) {
     val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
+    val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
     val progress by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary) {
         value = dictionary.topics()
     }
 
-    var selectedTopic by remember(initialTopic) { mutableStateOf(initialTopic) }
+    var selectedDeck by remember(initialTopic) {
+        mutableStateOf<StudyDeck>(initialTopic?.let { StudyDeck.Topic(it) } ?: StudyDeck.Frequency)
+    }
     var cards by remember { mutableStateOf<List<StudyCard>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var flipped by remember { mutableStateOf(false) }
@@ -118,44 +128,70 @@ fun StudyScreen(
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(selectedTopic, favorites, mode) {
+    LaunchedEffect(selectedDeck, favorites, mode, hasCompletedPlacement, placementBaselineWords) {
         val now = System.currentTimeMillis()
         val dueMap = progress.associateBy { it.entryId }
-        val raw = if (selectedTopic == null) {
-            val resolvedById = dictionary.learningCandidatesForIds(favorites.map { it.entryId }, mode)
-                .associateBy { it.entryId }
-            favorites.mapNotNull { fav ->
-                val cand = resolvedById[fav.entryId]
-                if (cand != null && cand.preview.isNotBlank()) {
-                    StudyCard(cand.entryId, cand.language, cand.headword, cand.preview)
-                } else {
-                    val freshPreview = dictionary.preview(fav.entryId, mode).ifBlank { fav.preview }
-                    if (freshPreview.isNotBlank()) {
-                        StudyCard(fav.entryId, Language.fromCode(fav.lang), fav.headword, freshPreview)
-                    } else {
-                        null
+        val raw: List<StudyCard> = when (val deck = selectedDeck) {
+            StudyDeck.Frequency -> {
+                val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
+                dictionary.learningCandidates(
+                    topic = null,
+                    mode = mode,
+                    startOffset = startOffset,
+                    limit = 100,
+                ).map { StudyCard(it.entryId, it.language, it.headword, it.preview) }
+            }
+
+            is StudyDeck.Topic -> {
+                dictionary.learningCandidates(topic = deck.topic, mode = mode, limit = 200)
+                    .map { StudyCard(it.entryId, it.language, it.headword, it.preview) }
+            }
+
+            StudyDeck.Saved -> {
+                // Saved deck: resolve favourites to their Tajik concept, dedupe, and fall back to the
+                // stored preview for anything the dictionary can no longer resolve.
+                val resolved = dictionary.learningCandidates(
+                    forEntryIds = favorites.map { it.entryId },
+                    mode = mode,
+                    canonicalizeToTajik = true,
+                )
+                val resolvedById = resolved.associateBy { it.entryId }
+                val seen = HashSet<Long>()
+                val list = ArrayList<StudyCard>(resolved.size + favorites.size)
+                for (cand in resolved) {
+                    if (seen.add(cand.entryId)) {
+                        list += StudyCard(cand.entryId, cand.language, cand.headword, cand.preview)
                     }
                 }
+                for (fav in favorites) {
+                    if (fav.entryId in seen || resolvedById[fav.entryId] != null) continue
+                    val freshPreview = dictionary.preview(fav.entryId, mode).ifBlank { fav.preview }
+                    if (freshPreview.isNotBlank() && seen.add(fav.entryId)) {
+                        list += StudyCard(fav.entryId, Language.fromCode(fav.lang), fav.headword, freshPreview)
+                    }
+                }
+                list
             }
-        } else {
-            dictionary.entriesByTopic(selectedTopic!!, mode)
-                .filter { it.preview.isNotBlank() }
-                .map { StudyCard(it.id, it.language, it.headword, it.preview) }
         }
-        // Prioritize cards that are due or never studied yet.
-        cards = raw.sortedBy { card -> dueMap[card.entryId]?.nextReviewAt ?: 0L }
-            .let { list ->
-                val due = list.filter { (dueMap[it.entryId]?.nextReviewAt ?: 0L) <= now }
-                if (due.isNotEmpty()) due else list
-            }
+        // Preserve frequency-list order among cards that are equally due (or not yet studied).
+        val indexed = raw.mapIndexed { index, card -> index to card }
+        val dueOnly = indexed.filter { (_, card) ->
+            val item = dueMap[card.entryId]
+            item?.isKnownSkipped != true && (item?.nextReviewAt ?: 0L) <= now
+        }
+        val chosen = if (dueOnly.isEmpty()) indexed else dueOnly
+        cards = chosen
+            .sortedWith(compareBy({ dueMap[it.second.entryId]?.nextReviewAt ?: 0L }, { it.first }))
+            .map { it.second }
         currentIndex = 0
         flipped = false
         reviewedCount = 0
         cardPresentedAtMs = System.currentTimeMillis()
     }
 
-    val deckTitle = selectedTopic?.let { stringResource(R.string.study_topic_title, localizedTopicName(it)) }
-        ?: stringResource(R.string.study_flashcards)
+    val deckTitle = (selectedDeck as? StudyDeck.Topic)?.let {
+        stringResource(R.string.study_topic_title, localizedTopicName(it.topic))
+    } ?: stringResource(R.string.study_flashcards)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -184,12 +220,23 @@ fun StudyScreen(
                 contentPadding = PaddingValues(end = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "deck_saved") {
+                item(key = "deck_frequency") {
                     AssistChip(
-                        onClick = { selectedTopic = null },
+                        onClick = { selectedDeck = StudyDeck.Frequency },
                         label = {
                             Text(
-                                if (selectedTopic == null) "✓ ${stringResource(R.string.tab_saved)}"
+                                if (selectedDeck == StudyDeck.Frequency) "✓ ${stringResource(R.string.study_most_common)}"
+                                else stringResource(R.string.study_most_common),
+                            )
+                        },
+                    )
+                }
+                item(key = "deck_saved") {
+                    AssistChip(
+                        onClick = { selectedDeck = StudyDeck.Saved },
+                        label = {
+                            Text(
+                                if (selectedDeck == StudyDeck.Saved) "✓ ${stringResource(R.string.tab_saved)}"
                                 else stringResource(R.string.tab_saved),
                             )
                         },
@@ -197,10 +244,11 @@ fun StudyScreen(
                 }
                 items(topics, key = { it.topic }) { topic ->
                     val name = localizedTopicName(topic.topic)
+                    val isSelected = selectedDeck == StudyDeck.Topic(topic.topic)
                     AssistChip(
-                        onClick = { selectedTopic = topic.topic },
+                        onClick = { selectedDeck = StudyDeck.Topic(topic.topic) },
                         label = {
-                            Text(if (selectedTopic == topic.topic) "✓ $name" else name)
+                            Text(if (isSelected) "✓ $name" else name)
                         },
                     )
                 }

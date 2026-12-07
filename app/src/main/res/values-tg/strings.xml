@@ -49,6 +49,7 @@
     <string name="match_translit_hint">Ҳарфҳои лотинӣ ҳамчун «%1$s» хонда шуданд</string>
     <string name="study_action">Омӯзиш</string>
     <string name="study_flashcards">Кортҳо</string>
+    <string name="study_most_common">Калимаҳои маъмул</string>
     <string name="study_flashcards_sub">Калимаҳои захирашуда ва мавзӯъҳоро такрор кунед</string>
     <string name="study_topic_title">Мавзӯъ: %1$s</string>
     <string name="study_empty_title">Ҳоло чизе барои омӯзиш нест</string>

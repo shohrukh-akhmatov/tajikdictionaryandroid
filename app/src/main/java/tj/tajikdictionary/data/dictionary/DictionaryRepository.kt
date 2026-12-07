@@ -22,7 +22,19 @@ import tj.tajikdictionary.domain.model.SearchResult
 import tj.tajikdictionary.domain.model.TopicCount
 import tj.tajikdictionary.domain.model.Translation
 import tj.tajikdictionary.domain.model.WordCardCandidate
+import tj.tajikdictionary.domain.model.WordGameEngine
 import java.time.LocalDate
+
+/**
+ * One row of the curriculum CTE: the partner-frequency rank of the primary translation, whether this
+ * Tajik entry is the primary concept for that rank, and its position in the full curriculum order.
+ */
+internal data class CurriculumMeta(
+    val id: Long,
+    val partnerRank: Int?,
+    val isPrimaryConcept: Boolean,
+    val curriculumRank: Int,
+)
 
 /** Read-only access to the bundled dictionary. SQL follows docs/DATA_AND_SEARCH.md §4. */
 class DictionaryRepository(
@@ -552,53 +564,64 @@ class DictionaryRepository(
         return null
     }
 
-    /** Returns frequency-ordered Tajik candidates (plus optional cloze example) for the word-teaching game. */
+    /**
+     * Returns frequency-ordered Tajik candidates (plus optional cloze example) for the word-teaching game.
+     *
+     * Ordering follows the partner-language frequency word list (same curriculum CTE as iOS):
+     * 1. Ranked primary everyday words (`syn_rn = 1`, `frequency >= 70`) by `partnerRank` ascending,
+     * 2. Ranked primary rarer words (`frequency < 70`),
+     * 3. Secondary Tajik synonyms sharing an already-covered `partnerRank`,
+     * 4. Unranked entries by dictionary `frequency` descending.
+     *
+     * [startOffset] rotates the list (entries after the placement baseline first, then the rest);
+     * [excludingIds] drops already-studied cards before the rotation. Cards with a blank preview
+     * are dropped, exactly like iOS.
+     */
     suspend fun learningCandidates(
         topic: String? = null,
         mode: DictionaryMode,
         maxFrequency: Int = 100,
+        startOffset: Int = 0,
+        excludingIds: Set<Long> = emptySet(),
         limit: Int = 450,
     ): List<WordCardCandidate> = withContext(io) {
-        val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
-        val topicClause = if (topic == null) "" else "AND e.topic = ?"
-        val freqClause = if (maxFrequency < 100) "AND e.frequency <= ?" else ""
-        val sql = """
-            SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
-                   ${previewColumn("e", 4, fixedPartner = true)} AS preview,
-                   (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                   (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
-                   (SELECT MIN(e2.rank)
-                      FROM translations t
-                      JOIN entries e2 ON e2.id = t.to_id
-                     WHERE t.from_id = e.id AND e2.lang = ?) AS partner_rank
-            FROM entries e
-            WHERE e.lang = 'tg' AND e.frequency >= 40 $topicClause $freqClause
-            ORDER BY (partner_rank IS NULL), partner_rank ASC, e.frequency DESC, e.id ASC
-            LIMIT ?
-        """.trimIndent()
-        val args = buildList {
-            add(mode.partner.code)
-            add(mode.partner.code)
-            if (topic != null) add(topic)
-            if (maxFrequency < 100) add(maxFrequency.toString())
-            add(limit.toString())
-        }.toTypedArray()
-
-        db.get().rawQuery(sql, args).use { c ->
+        if (limit <= 0) return@withContext emptyList()
+        val ordered = db.get().rawQuery(
+            curriculumCandidatesSql(topic, maxFrequency),
+            curriculumCandidatesArgs(topic, maxFrequency, mode),
+        ).use { c ->
             c.mapRows {
-                WordCardCandidate(
-                    entryId = getLong(0),
-                    language = Language.fromCode(getString(1)),
-                    headword = getString(2),
-                    preview = stringOrNull(6).orEmpty(),
-                    pos = PartOfSpeech.fromCode(stringOrNull(3)),
-                    frequency = getInt(4),
-                    topic = stringOrNull(5),
-                    exampleTg = stringOrNull(7),
-                    examplePartner = stringOrNull(8),
-                    partnerRank = if (isNull(9)) null else getInt(9),
+                CurriculumMeta(
+                    id = getLong(0),
+                    partnerRank = if (isNull(1)) null else getInt(1),
+                    isPrimaryConcept = getInt(2) == 1,
+                    curriculumRank = getInt(3),
                 )
             }
+        }
+        val selectedMeta = selectCurriculum(ordered, excludingIds, startOffset, limit)
+        if (selectedMeta.isEmpty()) return@withContext emptyList()
+
+        val selectedIds = selectedMeta.map { it.id }
+        val rowsById = HashMap<Long, WordCardCandidate>(selectedIds.size)
+        for (chunkStart in selectedIds.indices step DETAIL_CHUNK_SIZE) {
+            val chunk = selectedIds.subList(chunkStart, minOf(chunkStart + DETAIL_CHUNK_SIZE, selectedIds.size))
+            db.get().rawQuery(
+                learningCandidatesDetailsSql(chunk.size, mode),
+                learningCandidatesDetailsArgs(chunk, mode),
+            ).use { c ->
+                c.mapRows { toWordCardCandidate(entryId = getLong(0)) }.forEach { rowsById[it.entryId] = it }
+            }
+        }
+
+        selectedMeta.mapNotNull { meta ->
+            val row = rowsById[meta.id] ?: return@mapNotNull null
+            if (row.preview.isBlank()) return@mapNotNull null
+            row.copy(
+                partnerRank = meta.partnerRank,
+                isPrimaryConcept = meta.isPrimaryConcept,
+                curriculumRank = meta.curriculumRank,
+            )
         }
     }
 
@@ -628,22 +651,14 @@ class DictionaryRepository(
         }
     }
 
-    /** Samples stratified Tajik entries across all 4 frequency tiers for the quick level placement test. */
+    /** Samples stratified Tajik entries across all 4 curriculum frequency bands for the level placement test. */
     suspend fun placementPool(mode: DictionaryMode): List<WordCardCandidate> = withContext(io) {
-        val ranges = listOf(90 to 100, 80 to 89, 70 to 79, 40 to 69)
+        val bands = listOf(1 to 300, 301 to 1000, 1001 to 2500, 2501 to 6000)
         val combined = ArrayList<WordCardCandidate>(100)
-        for ((lo, hi) in ranges) {
-            val sql = """
-                SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
-                       ${previewColumn("e", 2, fixedPartner = true)} AS preview
-                FROM entries e
-                WHERE e.lang = 'tg' AND e.frequency BETWEEN ? AND ?
-                ORDER BY RANDOM()
-                LIMIT 25
-            """.trimIndent()
+        for ((lo, hi) in bands) {
             db.get().rawQuery(
-                sql,
-                arrayOf(mode.partner.code, lo.toString(), hi.toString()),
+                placementPoolSql(),
+                arrayOf(mode.partner.code, mode.partner.code, lo.toString(), hi.toString()),
             ).use { c ->
                 c.mapRows {
                     WordCardCandidate(
@@ -656,6 +671,9 @@ class DictionaryRepository(
                         topic = stringOrNull(5),
                         exampleTg = null,
                         examplePartner = null,
+                        partnerRank = if (isNull(7)) null else getInt(7),
+                        isPrimaryConcept = getInt(8) == 1,
+                        curriculumRank = if (isNull(9)) null else getInt(9),
                     )
                 }.let { combined.addAll(it) }
             }
@@ -663,33 +681,46 @@ class DictionaryRepository(
         combined
     }
 
+    /**
+     * Fetches candidates for specific entry IDs (favorites / active reviews) in partner mode,
+     * resolving non-Tajik IDs to their primary Tajik entry. Mirrors the iOS overload: chunks of 400,
+     * partner rank of the primary translation, dedupe by resolved id, blank previews dropped, and
+     * [WordGameEngine.trainerOrder] applied across all chunks.
+     */
+    suspend fun learningCandidates(
+        forEntryIds: List<Long>,
+        mode: DictionaryMode,
+        canonicalizeToTajik: Boolean = false,
+    ): List<WordCardCandidate> = withContext(io) {
+        if (forEntryIds.isEmpty()) return@withContext emptyList()
+        val allRows = ArrayList<WordCardCandidate>(forEntryIds.size)
+        val seenIds = HashSet<Long>()
+        for (chunkStart in forEntryIds.indices step DETAIL_CHUNK_SIZE) {
+            val chunk = forEntryIds.subList(chunkStart, minOf(chunkStart + DETAIL_CHUNK_SIZE, forEntryIds.size))
+            db.get().rawQuery(
+                learningCandidatesForEntryIdsSql(chunk.size, mode),
+                learningCandidatesForEntryIdsArgs(chunk, mode),
+            ).use { c ->
+                c.mapRows {
+                    val resolvedId = if (canonicalizeToTajik) getLong(10) else getLong(0)
+                    toWordCardCandidate(
+                        entryId = resolvedId,
+                        partnerRank = if (isNull(9)) null else getInt(9),
+                    )
+                }
+            }.forEach { row ->
+                if (row.preview.isBlank()) return@forEach
+                if (seenIds.add(row.entryId)) allRows += row
+            }
+        }
+        allRows.sortedWith { a, b -> WordGameEngine.trainerOrder(a, b) }
+    }
+
+    /** Convenience wrapper kept for existing callers; delegates to the named overload above. */
     suspend fun learningCandidatesForIds(
         entryIds: List<Long>,
         mode: DictionaryMode,
-    ): List<WordCardCandidate> = withContext(io) {
-        if (entryIds.isEmpty()) return@withContext emptyList()
-        val sql = learningCandidatesForIdsSql(entryIds.size, mode)
-        val args = buildList {
-            add(mode.partner.code)
-            entryIds.forEach { add(it.toString()) }
-        }.toTypedArray()
-
-        db.get().rawQuery(sql, args).use { c ->
-            c.mapRows {
-                WordCardCandidate(
-                    entryId = getLong(0),
-                    language = Language.fromCode(getString(1)),
-                    headword = getString(2),
-                    preview = stringOrNull(6).orEmpty(),
-                    pos = PartOfSpeech.fromCode(stringOrNull(3)),
-                    frequency = getInt(4),
-                    topic = stringOrNull(5),
-                    exampleTg = stringOrNull(7),
-                    examplePartner = stringOrNull(8),
-                )
-            }.filter { it.preview.isNotBlank() }
-        }
-    }
+    ): List<WordCardCandidate> = learningCandidates(forEntryIds = entryIds, mode = mode)
 
     suspend fun topTajikHeadwords(limit: Int = 60): List<String> = withContext(io) {
         db.get().rawQuery(
@@ -699,6 +730,8 @@ class DictionaryRepository(
     }
 
     companion object {
+        /** SQLite caps the number of bound variables, so ids are fetched in chunks. */
+        private const val DETAIL_CHUNK_SIZE = 400
         private val SOVIET_TAJIK_RE = Regex("[цщыьЦЩЫЬ]")
         private val ARABIC_SOFT_SIGN_RE = Regex("([ғқҳҷзбдтсшрлнмвфкпг])ь([ие])", RegexOption.IGNORE_CASE)
         private val TSIYA_RE = Regex("(.)(ция\\w*|цион\\w*)", RegexOption.IGNORE_CASE)
@@ -860,21 +893,154 @@ class DictionaryRepository(
             }.toTypedArray()
 
         /**
-         * Correlated subquery yielding a short `", "`-joined translation preview for the entry aliased [alias].
-         * Consumes exactly one `?` binding: the partner language code.
-         * - By default the preview language is the partner for Tajik entries and Tajik for RU/EN entries;
-         *   [fixedPartner] always uses the bound language.
-         * - Translations with the same spelling (homograph targets like two "ташаккур" entries) are
-         *   collapsed so previews never read "ташаккур, раҳмат, ташаккур". Same SQL as iOS `previewColumn`.
+         * Curriculum CTE shared by [learningCandidates] and [placementPool] — identical to the iOS
+         * `curriculumSQL` from commit 061ccc8. Columns: id, prank, syn_rn, curriculum_pos.
+         * Requires SQLite window-function support (3.25+).
          */
-        internal fun learningCandidatesForIdsSql(idCount: Int, mode: DictionaryMode): String {
+        internal fun curriculumCandidatesSql(topic: String?, maxFrequency: Int): String {
+            val topicClause = if (topic == null) "" else "AND e.topic = ?"
+            val freqClause = if (maxFrequency < 100) "AND e.frequency <= ?" else ""
+            return """
+                WITH primary_t AS (
+                    SELECT t.from_id, e2.rank AS prank,
+                           ROW_NUMBER() OVER (PARTITION BY t.from_id ORDER BY t.position ASC, t.id ASC) AS rn
+                    FROM translations t
+                    JOIN entries e2 ON e2.id = t.to_id
+                    WHERE e2.lang = ?
+                ),
+                ranked AS (
+                    SELECT e.id, e.frequency, pt.prank,
+                           CASE WHEN e.frequency >= 70 THEN 0 ELSE 1 END AS freq_band,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY COALESCE(CAST(pt.prank AS TEXT), 'u_' || e.id)
+                               ORDER BY e.frequency DESC, e.id ASC
+                           ) AS syn_rn
+                    FROM entries e
+                    JOIN primary_t pt ON pt.from_id = e.id AND pt.rn = 1
+                    WHERE e.lang = 'tg' AND e.frequency >= 40 $topicClause $freqClause
+                )
+                SELECT id, prank, syn_rn,
+                       ROW_NUMBER() OVER (
+                           ORDER BY (prank IS NULL) ASC, (syn_rn > 1) ASC, freq_band ASC, prank ASC, frequency DESC, id ASC
+                       ) AS curriculum_pos
+                FROM ranked
+                ORDER BY curriculum_pos ASC
+            """.trimIndent()
+        }
+
+        internal fun curriculumCandidatesArgs(
+            topic: String?,
+            maxFrequency: Int,
+            mode: DictionaryMode,
+        ): Array<String> = buildList {
+            add(mode.partner.code)
+            if (topic != null) add(topic)
+            if (maxFrequency < 100) add(maxFrequency.toString())
+        }.toTypedArray()
+
+        /**
+         * Applies [excludingIds] and the [startOffset] rotation to curriculum-ordered rows:
+         * entries after the offset first, then the ones up to the offset, then `take(limit)`.
+         */
+        internal fun selectCurriculum(
+            ordered: List<CurriculumMeta>,
+            excludingIds: Set<Long>,
+            startOffset: Int,
+            limit: Int,
+        ): List<CurriculumMeta> {
+            if (limit <= 0) return emptyList()
+            val unexcluded = if (excludingIds.isEmpty()) ordered else ordered.filter { it.id !in excludingIds }
+            return if (startOffset > 0) {
+                val fromOffset = unexcluded.filter { it.curriculumRank > startOffset }
+                val beforeOffset = unexcluded.filter { it.curriculumRank <= startOffset }
+                (fromOffset + beforeOffset).take(limit)
+            } else {
+                unexcluded.take(limit)
+            }
+        }
+
+        /** Columns 1-9: id, lang, headword, pos, frequency, topic, preview, ex_tg, ex_partner. */
+        internal fun learningCandidatesDetailsSql(idCount: Int, mode: DictionaryMode): String {
+            val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
+            val placeholders = List(idCount) { "?" }.joinToString(",")
+            return """
+                SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
+                       ${previewColumn("e", 4, fixedPartner = true)} AS preview,
+                       (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
+                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner
+                FROM entries e
+                WHERE e.id IN ($placeholders)
+            """.trimIndent()
+        }
+
+        internal fun learningCandidatesDetailsArgs(ids: List<Long>, mode: DictionaryMode): Array<String> =
+            buildList {
+                add(mode.partner.code)
+                ids.forEach { add(it.toString()) }
+            }.toTypedArray()
+
+        /**
+         * Placement pool CTE: the four curriculum bands (1-300, 301-1000, 1001-2500, 2501-6000),
+         * 25 random rows each. Columns 1-10: id, lang, headword, pos, frequency, topic, preview,
+         * prank, syn_rn, curriculum_pos. Bindings: partner, partner, lo, hi.
+         */
+        internal fun placementPoolSql(): String = """
+            WITH primary_t AS (
+                SELECT t.from_id, e2.rank AS prank,
+                       ROW_NUMBER() OVER (PARTITION BY t.from_id ORDER BY t.position ASC, t.id ASC) AS rn
+                FROM translations t
+                JOIN entries e2 ON e2.id = t.to_id
+                WHERE e2.lang = ?
+            ),
+            ranked AS (
+                SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic, pt.prank,
+                       CASE WHEN e.frequency >= 70 THEN 0 ELSE 1 END AS freq_band,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY COALESCE(CAST(pt.prank AS TEXT), 'u_' || e.id)
+                           ORDER BY e.frequency DESC, e.id ASC
+                       ) AS syn_rn
+                FROM entries e
+                JOIN primary_t pt ON pt.from_id = e.id AND pt.rn = 1
+                WHERE e.lang = 'tg' AND e.frequency >= 40
+            ),
+            curriculum AS (
+                SELECT *,
+                       ROW_NUMBER() OVER (
+                           ORDER BY (prank IS NULL) ASC, (syn_rn > 1) ASC, freq_band ASC, prank ASC, frequency DESC, id ASC
+                       ) AS curriculum_pos
+                FROM ranked
+            )
+            SELECT c.id, c.lang, c.headword, c.pos, c.frequency, c.topic,
+                   ${previewColumn("c", 2, fixedPartner = true)} AS preview,
+                   c.prank,
+                   c.syn_rn,
+                   c.curriculum_pos
+            FROM curriculum c
+            WHERE c.curriculum_pos BETWEEN ? AND ?
+            ORDER BY RANDOM()
+            LIMIT 25
+        """.trimIndent()
+
+        /**
+         * Fetches candidates for explicit entry ids, resolving non-Tajik entries to their primary
+         * Tajik translation. Columns 1-9 as in [learningCandidatesDetailsSql], 10 = partner rank of
+         * the primary translation, 11 = canonical Tajik entry id. Bindings: partner, partner, ids.
+         */
+        internal fun learningCandidatesForEntryIdsSql(idCount: Int, mode: DictionaryMode): String {
             val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
                 SELECT req.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
                        (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner
+                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
+                       (SELECT e2.rank
+                          FROM translations t
+                          JOIN entries e2 ON e2.id = t.to_id
+                         WHERE t.from_id = e.id AND e2.lang = ?
+                         ORDER BY t.position ASC, t.id ASC
+                         LIMIT 1) AS partner_rank,
+                       e.id AS canonical_tg_id
                 FROM entries req
                 JOIN entries e ON e.id = CASE
                     WHEN req.lang = 'tg' THEN req.id
@@ -886,9 +1052,16 @@ class DictionaryRepository(
                     )
                 END
                 WHERE req.id IN ($placeholders)
-                ORDER BY e.frequency DESC, req.id ASC
+                ORDER BY (partner_rank IS NULL) ASC, partner_rank ASC, e.frequency DESC, req.id ASC
             """.trimIndent()
         }
+
+        internal fun learningCandidatesForEntryIdsArgs(ids: List<Long>, mode: DictionaryMode): Array<String> =
+            buildList {
+                add(mode.partner.code)
+                add(mode.partner.code)
+                ids.forEach { add(it.toString()) }
+            }.toTypedArray()
 
         internal fun previewColumn(alias: String, limit: Int, fixedPartner: Boolean = false): String {
             val langCondition = if (fixedPartner) "?" else "CASE WHEN $alias.lang = 'tg' THEN ? ELSE 'tg' END"
@@ -911,6 +1084,30 @@ class DictionaryRepository(
         pos = PartOfSpeech.fromCode(stringOrNull(3)),
         frequency = getInt(4),
         topic = stringOrNull(5),
+    )
+
+    /**
+     * Maps columns 1-9 of a candidate query (id, lang, headword, pos, frequency, topic, preview,
+     * ex_tg, ex_partner) to [WordCardCandidate]; curriculum columns are supplied by the caller.
+     */
+    private fun Cursor.toWordCardCandidate(
+        entryId: Long,
+        partnerRank: Int? = null,
+        isPrimaryConcept: Boolean = true,
+        curriculumRank: Int? = null,
+    ) = WordCardCandidate(
+        entryId = entryId,
+        language = Language.fromCode(getString(1)),
+        headword = getString(2),
+        preview = stringOrNull(6).orEmpty(),
+        pos = PartOfSpeech.fromCode(stringOrNull(3)),
+        frequency = getInt(4),
+        topic = stringOrNull(5),
+        exampleTg = stringOrNull(7),
+        examplePartner = stringOrNull(8),
+        partnerRank = partnerRank,
+        isPrimaryConcept = isPrimaryConcept,
+        curriculumRank = curriculumRank,
     )
 }
 

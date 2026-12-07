@@ -49,6 +49,7 @@
     <string name="match_translit_hint">Латиница прочитана как таджикское «%1$s»</string>
     <string name="study_action">Учить</string>
     <string name="study_flashcards">Карточки</string>
+    <string name="study_most_common">Частые слова</string>
     <string name="study_flashcards_sub">Повторяйте сохранённые слова и темы офлайн</string>
     <string name="study_topic_title">Тема: %1$s</string>
     <string name="study_empty_title">Пока нечего учить</string>

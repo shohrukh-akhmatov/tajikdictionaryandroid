@@ -190,15 +190,16 @@ class BundledDictionarySearchTest {
 
     @Test
     fun learningCandidatesForIdsResolvesRussianEntriesToEnglishWhenStudyModeIsEnglish() {
-        // Find a Russian entry ("дом") and verify learningCandidatesForIdsSql returns its Tajik headword ("хона")
+        // Find a Russian entry ("дом") and verify learningCandidatesForEntryIdsSql returns its Tajik headword ("хона")
         // paired with English translations when studyMode == TJ_EN (never Russian!).
         val domHits = exact(listOf(TextNormalizer.searchKey("дом")), setOf(Language.RUSSIAN), DictionaryMode.TJ_RU, 3)
         val domId = domHits.first { it.headword.lowercase() == "дом" }.id
 
-        val sql = DictionaryRepository.learningCandidatesForIdsSql(1, DictionaryMode.TJ_EN)
+        val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(1, DictionaryMode.TJ_EN)
         conn.prepareStatement(sql).use { st ->
             st.setString(1, DictionaryMode.TJ_EN.partner.code)
-            st.setString(2, domId.toString())
+            st.setString(2, DictionaryMode.TJ_EN.partner.code)
+            st.setString(3, domId.toString())
             st.executeQuery().use { rs ->
                 assertTrue(rs.next())
                 assertEquals(domId, rs.getLong(1))
@@ -206,8 +207,188 @@ class BundledDictionarySearchTest {
                 assertEquals("хона", rs.getString(3))
                 val preview = rs.getString(7).orEmpty()
                 assertTrue("Expected English preview for 'дом' in TJ_EN mode, got: $preview", preview.contains("house"))
+                assertTrue(rs.getObject(10) != null)
             }
         }
+    }
+
+    private fun queryCurriculum(
+        mode: DictionaryMode,
+        topic: String? = null,
+        maxFrequency: Int = 100,
+    ): List<CurriculumMeta> {
+        val sql = DictionaryRepository.curriculumCandidatesSql(topic, maxFrequency)
+        val args = DictionaryRepository.curriculumCandidatesArgs(topic, maxFrequency, mode)
+        return conn.prepareStatement(sql).use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(
+                            CurriculumMeta(
+                                id = rs.getLong(1),
+                                partnerRank = rs.getObject(2)?.let { (it as Number).toInt() },
+                                isPrimaryConcept = rs.getInt(3) == 1,
+                                curriculumRank = rs.getInt(4),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fetchCandidateDetails(meta: List<CurriculumMeta>, mode: DictionaryMode): List<WordCardCandidate> {
+        if (meta.isEmpty()) return emptyList()
+        val sql = DictionaryRepository.learningCandidatesDetailsSql(meta.size, mode)
+        val args = DictionaryRepository.learningCandidatesDetailsArgs(meta.map { it.id }, mode)
+        val byId = HashMap<Long, WordCardCandidate>(meta.size)
+        conn.prepareStatement(sql).use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val cand = WordCardCandidate(
+                        entryId = rs.getLong(1),
+                        language = Language.fromCode(rs.getString(2)),
+                        headword = rs.getString(3),
+                        preview = rs.getString(7).orEmpty(),
+                        pos = PartOfSpeech.fromCode(rs.getString(4)),
+                        frequency = rs.getInt(5),
+                        topic = rs.getString(6),
+                        exampleTg = rs.getString(8),
+                        examplePartner = rs.getString(9),
+                    )
+                    byId[cand.entryId] = cand
+                }
+            }
+        }
+        return meta.mapNotNull { m ->
+            val row = byId[m.id] ?: return@mapNotNull null
+            if (row.preview.isBlank()) return@mapNotNull null
+            row.copy(
+                partnerRank = m.partnerRank,
+                isPrimaryConcept = m.isPrimaryConcept,
+                curriculumRank = m.curriculumRank,
+            )
+        }
+    }
+
+    @Test
+    fun frequencyWordListOrderingAndDeduplication() {
+        val rareOrArchaic = setOf("инҷониб", "валек", "валекин", "ҳу", "бадон", "эдар", "ҳува", "маа")
+        for (mode in listOf(DictionaryMode.TJ_EN, DictionaryMode.TJ_RU)) {
+            val ordered = queryCurriculum(mode)
+            val topMeta = DictionaryRepository.selectCurriculum(ordered, emptySet(), 0, 40)
+            val top = fetchCandidateDetails(topMeta, mode)
+            assertEquals(40, top.size)
+            for (item in top) {
+                assertFalse("Unexpected rare/archaic word ${item.headword} in top 40 for $mode", item.headword in rareOrArchaic)
+                assertTrue(item.isPrimaryConcept)
+                assertTrue(item.frequency >= 70)
+            }
+            val ranks = top.mapNotNull { it.partnerRank }
+            assertEquals(40, ranks.size)
+            assertEquals("Duplicate partnerRank in top 40 for $mode", 40, ranks.toSet().size)
+            assertEquals("Non-monotonic partnerRank in top 40 for $mode", ranks.sorted(), ranks)
+        }
+    }
+
+    @Test
+    fun learningCandidatesExcludingIdsAndStartOffset() {
+        val ordered = queryCurriculum(DictionaryMode.TJ_EN)
+        val first500 = DictionaryRepository.selectCurriculum(ordered, emptySet(), 0, 500)
+        assertEquals(500, first500.size)
+        val excluded = first500.map { it.id }.toSet()
+
+        val nextBatch = DictionaryRepository.selectCurriculum(ordered, excluded, 0, 20)
+        assertEquals(20, nextBatch.size)
+        assertTrue(nextBatch.all { it.id !in excluded })
+        assertEquals(501, nextBatch.first().curriculumRank)
+
+        val offsetMeta = DictionaryRepository.selectCurriculum(ordered, emptySet(), 150, 15)
+        val offsetDetails = fetchCandidateDetails(offsetMeta, DictionaryMode.TJ_EN)
+        assertEquals(15, offsetDetails.size)
+        assertEquals(151, offsetDetails.first().curriculumRank)
+        assertFalse(offsetDetails.any { it.headword == "инҷониб" })
+    }
+
+    @Test
+    fun learningCandidatesForEntryIdsCanonicalizesAndDeduplicates() {
+        val waterEn = exact(listOf(TextNormalizer.searchKey("water")), setOf(Language.ENGLISH), DictionaryMode.TJ_EN, 3)
+            .first { it.headword == "water" }
+        val waterRu = exact(listOf(TextNormalizer.searchKey("вода")), setOf(Language.RUSSIAN), DictionaryMode.TJ_RU, 3)
+            .first { it.headword == "вода" }
+        val obTg = exact(listOf(TextNormalizer.searchKey("об")), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 3)
+            .first { it.headword == "об" && it.language == Language.TAJIK }
+
+        val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(3, DictionaryMode.TJ_EN)
+        val args = DictionaryRepository.learningCandidatesForEntryIdsArgs(listOf(waterEn.id, waterRu.id, obTg.id), DictionaryMode.TJ_EN)
+        val seen = HashSet<Long>()
+        val resolved = ArrayList<WordCardCandidate>()
+        conn.prepareStatement(sql).use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val canonicalId = rs.getLong(11)
+                    val preview = rs.getString(7).orEmpty()
+                    if (preview.isBlank() || !seen.add(canonicalId)) continue
+                    resolved += WordCardCandidate(
+                        entryId = canonicalId,
+                        language = Language.fromCode(rs.getString(2)),
+                        headword = rs.getString(3),
+                        preview = preview,
+                        pos = PartOfSpeech.fromCode(rs.getString(4)),
+                        frequency = rs.getInt(5),
+                        topic = rs.getString(6),
+                        exampleTg = rs.getString(8),
+                        examplePartner = rs.getString(9),
+                        partnerRank = rs.getObject(10)?.let { (it as Number).toInt() },
+                    )
+                }
+            }
+        }
+        assertEquals(1, resolved.size)
+        assertEquals(obTg.id, resolved.first().entryId)
+        assertEquals("об", resolved.first().headword)
+        assertTrue(resolved.first().partnerRank != null)
+    }
+
+    @Test
+    fun placementPoolUsesCurriculumRanks() {
+        val bands = listOf(1 to 300, 301 to 1000, 1001 to 2500, 2501 to 6000)
+        val sql = DictionaryRepository.placementPoolSql()
+        val pool = ArrayList<WordCardCandidate>(100)
+        for ((lo, hi) in bands) {
+            conn.prepareStatement(sql).use { st ->
+                st.setString(1, DictionaryMode.TJ_EN.partner.code)
+                st.setString(2, DictionaryMode.TJ_EN.partner.code)
+                st.setInt(3, lo)
+                st.setInt(4, hi)
+                st.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        pool += WordCardCandidate(
+                            entryId = rs.getLong(1),
+                            language = Language.fromCode(rs.getString(2)),
+                            headword = rs.getString(3),
+                            preview = rs.getString(7).orEmpty(),
+                            pos = PartOfSpeech.fromCode(rs.getString(4)),
+                            frequency = rs.getInt(5),
+                            topic = rs.getString(6),
+                            exampleTg = null,
+                            examplePartner = null,
+                            partnerRank = rs.getObject(8)?.let { (it as Number).toInt() },
+                            isPrimaryConcept = rs.getInt(9) == 1,
+                            curriculumRank = rs.getObject(10)?.let { (it as Number).toInt() },
+                        )
+                    }
+                }
+            }
+        }
+        assertTrue(pool.isNotEmpty())
+        assertTrue(pool.all { it.curriculumRank != null })
+        val questions = WordGameEngine.buildPlacementQuestions(pool)
+        assertEquals(12, questions.size)
+        assertEquals(setOf(1, 2, 3, 4), questions.map { it.tier }.toSet())
     }
 
     @Test

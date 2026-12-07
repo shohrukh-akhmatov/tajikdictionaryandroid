@@ -92,8 +92,10 @@ fun PlacementTestScreen(
     var selectedChoice by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<PlacementResult?>(null) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
+    var testGeneration by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(mode, reloadTrigger) {
+        testGeneration += 1
         isLoading = true
         currentIndex = 0
         answers = emptyList()
@@ -307,8 +309,16 @@ fun PlacementTestScreen(
                                         if (selectedChoice == null) {
                                             selectedChoice = choice
                                             val isCorrect = choice == q.candidate.preview
+                                            val gen = testGeneration
                                             scope.launch {
                                                 delay(250)
+                                                // A restarted/retaken test must ignore the stale delayed answer.
+                                                if (testGeneration != gen ||
+                                                    currentIndex >= questions.size ||
+                                                    questions[currentIndex].candidate.entryId != q.candidate.entryId
+                                                ) {
+                                                    return@launch
+                                                }
                                                 recordAndAdvance(q, isCorrect)
                                             }
                                         }
