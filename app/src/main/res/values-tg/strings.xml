@@ -437,4 +437,7 @@
     <string name="days_short">%1$d р</string>
     <string name="missing_word_subject">Калимаи наёфташуда: %1$s</string>
     <string name="missing_word_body">Лутфан илова кунед: %1$s (%2$s)</string>
+    <string name="support_dialog_title">Паём ба дастгирӣ</string>
+    <string name="support_dialog_message">Барои зудтар муайян кардани мушкилӣ (аз ҷумла бо шабака ё VPN), маълумоти зерини дастгоҳ ва барнома ба мактуб илова карда мешавад:</string>
+    <string name="support_dialog_send">Кушодани почта</string>
 </resources>

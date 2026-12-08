@@ -1,7 +1,7 @@
 package com.shohlabs.langlearn.ui.search
 
-import android.content.Intent
-import android.net.Uri
+import com.shohlabs.langlearn.core.SupportDiagnostics
+import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -111,6 +111,7 @@ fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val speaker = rememberTtsSpeaker()
     var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    var pendingMissingWord by remember { mutableStateOf<String?>(null) }
     if (fieldValue.text != query) {
         // Query changed from outside (share / "process text" intent): put the caret at the end.
         fieldValue = TextFieldValue(query, TextRange(query.length))
@@ -313,13 +314,7 @@ fun SearchScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(
-                            onClick = {
-                                val q = query.trim()
-                                val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
-                                    .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.missing_word_subject, q))
-                                    .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.missing_word_body, q, mode.title))
-                                runCatching { context.startActivity(mail) }
-                            },
+                            onClick = { pendingMissingWord = query.trim() },
                         ) {
                             Text(stringResource(R.string.report_missing_word))
                         }
@@ -359,13 +354,7 @@ fun SearchScreen(
                                         )
                                         if (outcome.matchType == SearchMatchType.WORDS) {
                                             TextButton(
-                                                onClick = {
-                                                    val q = query.trim()
-                                                    val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
-                                                        .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.missing_word_subject, q))
-                                                        .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.missing_word_body, q, mode.title))
-                                                    runCatching { context.startActivity(mail) }
-                                                },
+                                                onClick = { pendingMissingWord = query.trim() },
                                                 contentPadding = PaddingValues(0.dp),
                                             ) {
                                                 Text(
@@ -430,6 +419,22 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    pendingMissingWord?.let { missingWord ->
+        val context = LocalContext.current
+        val diagnostics = remember(missingWord, mode) {
+            SupportDiagnostics.buildSummary(
+                context = context,
+                extraContext = linkedMapOf("Dictionary mode" to mode.title),
+            )
+        }
+        SupportFeedbackDialog(
+            subject = context.getString(R.string.missing_word_subject, missingWord),
+            initialNote = context.getString(R.string.missing_word_body, missingWord, mode.title),
+            diagnostics = diagnostics,
+            onDismiss = { pendingMissingWord = null },
+        )
     }
 }
 
@@ -510,6 +515,7 @@ private fun CompactSearchBar(
             }
         }
     }
+
 }
 
 @Composable
@@ -551,6 +557,7 @@ private fun TopicPill(
             }
         }
     }
+
 }
 
 @Composable

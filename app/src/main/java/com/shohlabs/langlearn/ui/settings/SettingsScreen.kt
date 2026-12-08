@@ -3,6 +3,9 @@ package com.shohlabs.langlearn.ui.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.shohlabs.langlearn.BuildConfig
+import com.shohlabs.langlearn.core.SupportDiagnostics
+import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import java.text.NumberFormat
 import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -120,6 +123,7 @@ fun SettingsScreen(
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
+    var showSupportDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -505,11 +509,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable {
-                        val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
-                            .putExtra(Intent.EXTRA_SUBJECT, "Tajik Dictionary feedback")
-                        runCatching { context.startActivity(mail) }
-                    },
+                    modifier = Modifier.clickable { showSupportDialog = true },
                     leadingContent = { Icon(Icons.Filled.Feedback, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
@@ -581,6 +581,25 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showSupportDialog) {
+        val diagnostics = remember(appLanguage, mode, activeProfile.kind) {
+            SupportDiagnostics.buildSummary(
+                context = context,
+                extraContext = linkedMapOf(
+                    "App language" to appLanguage,
+                    "Dictionary mode" to mode.title,
+                    "Kid mode" to activeProfile.isChild.toString(),
+                    "Ads enabled" to BuildConfig.ADS_ENABLED.toString(),
+                ),
+            )
+        }
+        SupportFeedbackDialog(
+            subject = "Tajik Dictionary feedback",
+            diagnostics = diagnostics,
+            onDismiss = { showSupportDialog = false },
+        )
     }
 
     if (showProfileSwitcher) {

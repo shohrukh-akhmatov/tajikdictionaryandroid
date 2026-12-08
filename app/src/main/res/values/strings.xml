@@ -437,4 +437,7 @@
     <string name="days_short">%1$dd</string>
     <string name="missing_word_subject">Missing word: %1$s</string>
     <string name="missing_word_body">Please add: %1$s (%2$s)</string>
+    <string name="support_dialog_title">Send support email</string>
+    <string name="support_dialog_message">To help diagnose issues (such as network or VPN problems), your email will include the following device and app info:</string>
+    <string name="support_dialog_send">Open Email</string>
 </resources>

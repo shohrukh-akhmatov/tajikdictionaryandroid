@@ -130,12 +130,12 @@ Everything else (name, email, contacts, photos, messages, precise location, fina
 | App or game | App |
 | Category | **Education** *(alternative: Books & Reference)* |
 | Tags (up to 5) | Dictionary, Language learning, Vocabulary, Flashcards, Translation |
-| Email | support email (see note) |
+| Email | `shohlabs.dev@gmail.com` |
 | Website | `https://shohrukh-akhmatov.github.io/tajikdictionary/` |
 | Phone | optional — leave empty |
 | External marketing | ✅ allowed |
 
-> ⚠️ The app's Settings screen opens `support@tajikdictionary.tj`. Make sure that mailbox exists, or change it (`SettingsScreen.kt:403`) to an address you actually read and use the same one here.
+> Support emails in the app (`SupportDiagnostics.kt`) and store metadata both use `shohlabs.dev@gmail.com`.
 
 ---
 

@@ -437,4 +437,7 @@
     <string name="days_short">%1$d д</string>
     <string name="missing_word_subject">Пропущенное слово: %1$s</string>
     <string name="missing_word_body">Пожалуйста, добавьте: %1$s (%2$s)</string>
+    <string name="support_dialog_title">Написать в поддержку</string>
+    <string name="support_dialog_message">Чтобы быстрее разобраться с проблемой (в том числе связанной с сетью или VPN), в письмо будут добавлены следующие данные об устройстве и приложении:</string>
+    <string name="support_dialog_send">Открыть почту</string>
 </resources>
