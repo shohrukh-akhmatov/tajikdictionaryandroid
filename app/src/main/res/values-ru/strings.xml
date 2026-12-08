@@ -420,4 +420,8 @@
     <string name="share_show_name">Показывать моё имя</string>
     <string name="share_copy_code">Скопировать код</string>
     <string name="share_copied">Скопировано</string>
+    <string name="settings_website">Веб-сайт</string>
+    <string name="settings_support">Поддержка</string>
+    <string name="settings_privacy_policy">Политика конфиденциальности</string>
+    <string name="settings_terms_of_use">Условия использования</string>
 </resources>

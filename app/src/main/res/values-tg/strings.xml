@@ -420,4 +420,8 @@
     <string name="share_show_name">Номи маро нишон деҳ</string>
     <string name="share_copy_code">Нусхабардории рамз</string>
     <string name="share_copied">Нусха шуд</string>
+    <string name="settings_website">Сомона</string>
+    <string name="settings_support">Дастгирӣ</string>
+    <string name="settings_privacy_policy">Сиёсати махфият</string>
+    <string name="settings_terms_of_use">Шартҳои истифода</string>
 </resources>

@@ -420,4 +420,8 @@
     <string name="share_show_name">Show my name</string>
     <string name="share_copy_code">Copy code</string>
     <string name="share_copied">Copied</string>
+    <string name="settings_website">Website</string>
+    <string name="settings_support">Support</string>
+    <string name="settings_privacy_policy">Privacy Policy</string>
+    <string name="settings_terms_of_use">Terms of Use</string>
 </resources>

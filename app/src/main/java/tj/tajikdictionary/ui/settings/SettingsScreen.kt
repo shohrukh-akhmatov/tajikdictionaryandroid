@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import java.text.NumberFormat
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -15,14 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tune
@@ -478,6 +482,44 @@ fun SettingsScreen(
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
                 )
+                val isRu = Locale.getDefault().language == "ru"
+                val webLinks = listOf(
+                    Triple(
+                        Icons.Filled.Language,
+                        R.string.settings_website,
+                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/",
+                    ),
+                    Triple(
+                        Icons.AutoMirrored.Filled.Help,
+                        R.string.settings_support,
+                        if (isRu) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/",
+                    ),
+                    Triple(
+                        Icons.Filled.PrivacyTip,
+                        R.string.settings_privacy_policy,
+                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html",
+                    ),
+                    Triple(
+                        Icons.Filled.Description,
+                        R.string.settings_terms_of_use,
+                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html",
+                    ),
+                )
+                webLinks.forEach { (icon, titleRes, url) ->
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        },
+                        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        headlineContent = { Text(stringResource(titleRes)) },
+                    )
+                }
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
