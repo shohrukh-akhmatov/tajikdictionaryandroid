@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -221,7 +222,7 @@ fun SettingsScreen(
                                 shape = SegmentedButtonDefaults.itemShape(index, languages.size),
                                 colors = segmentedColors,
                             ) {
-                                Text(label, maxLines = 1)
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

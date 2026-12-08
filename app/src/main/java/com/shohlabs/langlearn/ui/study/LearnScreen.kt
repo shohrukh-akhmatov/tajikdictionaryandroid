@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -431,7 +432,7 @@ fun LearnScreen(
                     ) {
                         Button(
                             onClick = { onStartGame(selectedSource, activeRoundSize, completedRounds == 0) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null)
@@ -453,7 +454,7 @@ fun LearnScreen(
                     val topicName = (selectedSource as? GameDeckSource.Topic)?.topic
                     OutlinedButton(
                         onClick = { onOpenFlashcards(topicName) },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(18.dp))

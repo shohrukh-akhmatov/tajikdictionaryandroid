@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +71,7 @@ fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modif
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // English first so it is the leading/default choice.
@@ -79,13 +80,14 @@ fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modif
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainer,
                         )
-                        .clickable(role = Role.Tab) { scope.launch { settings.setStudyMode(item) } },
+                        .clickable(role = Role.Tab) { scope.launch { settings.setStudyMode(item) } }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

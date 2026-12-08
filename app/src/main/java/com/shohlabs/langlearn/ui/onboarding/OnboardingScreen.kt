@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -247,7 +248,7 @@ private fun ColumnScope.WelcomeStep(onStart: () -> Unit) {
     }
     Button(
         onClick = onStart,
-        modifier = Modifier.fillMaxWidth().height(52.dp).padding(bottom = 0.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(bottom = 0.dp),
         shape = RoundedCornerShape(14.dp),
     ) {
         Text(stringResource(R.string.onboarding_get_started), style = MaterialTheme.typography.titleMedium)
