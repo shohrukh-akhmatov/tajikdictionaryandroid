@@ -734,41 +734,46 @@ class DictionaryRepository(
     /** Samples stratified cloze-backed Tajik entries across all 4 curriculum frequency bands for the sentence placement test. */
     suspend fun placementPool(mode: DictionaryMode): List<WordCardCandidate> = withContext(io) {
         val bands = listOf(1 to 250, 251 to 1000, 1001 to 3000, 3001 to 20000)
-        val combined = ArrayList<WordCardCandidate>(100)
-        for ((lo, hi) in bands) {
-            db.get().rawQuery(
-                placementPoolSql(mode),
-                arrayOf(mode.partner.code, Language.RUSSIAN.code, lo.toString(), hi.toString()),
-            ).use { c ->
-                c.mapRows {
-                    val rank = if (isNull(7)) null else getInt(7)
-                    WordCardCandidate(
-                        entryId = getLong(0),
-                        language = Language.fromCode(getString(1)),
-                        headword = getString(2),
-                        preview = stringOrNull(6).orEmpty(),
-                        pos = PartOfSpeech.fromCode(stringOrNull(3)),
-                        frequency = getInt(4),
-                        topic = stringOrNull(5),
-                        exampleTg = null,
-                        examplePartner = null,
-                        partnerRank = rank,
-                        isPrimaryConcept = true,
-                        curriculumRank = rank,
-                        previewRu = stringOrNull(8),
-                        clozeEn = stringOrNull(9),
-                        clozeRu = stringOrNull(10),
-                        clozeTgSentence = stringOrNull(11),
-                        clozeHintEn = stringOrNull(12),
-                        clozeHintRu = stringOrNull(13),
-                        clozeAcceptedEn = splitAcceptedList(stringOrNull(14)),
-                        clozeAcceptedRu = splitAcceptedList(stringOrNull(15)),
-                        clozeDifficulty = if (isNull(16)) null else getInt(16),
-                    )
-                }.let { combined.addAll(it) }
+        fun queryBands(sql: String): List<WordCardCandidate> {
+            val combined = ArrayList<WordCardCandidate>(100)
+            for ((lo, hi) in bands) {
+                db.get().rawQuery(
+                    sql,
+                    arrayOf(mode.partner.code, Language.RUSSIAN.code, lo.toString(), hi.toString()),
+                ).use { c ->
+                    c.mapRows {
+                        val rank = if (isNull(7)) null else getInt(7)
+                        WordCardCandidate(
+                            entryId = getLong(0),
+                            language = Language.fromCode(getString(1)),
+                            headword = getString(2),
+                            preview = stringOrNull(6).orEmpty(),
+                            pos = PartOfSpeech.fromCode(stringOrNull(3)),
+                            frequency = getInt(4),
+                            topic = stringOrNull(5),
+                            exampleTg = null,
+                            examplePartner = null,
+                            partnerRank = rank,
+                            isPrimaryConcept = true,
+                            curriculumRank = rank,
+                            previewRu = stringOrNull(8),
+                            clozeEn = stringOrNull(9),
+                            clozeRu = stringOrNull(10),
+                            clozeTgSentence = stringOrNull(11),
+                            clozeHintEn = stringOrNull(12),
+                            clozeHintRu = stringOrNull(13),
+                            clozeAcceptedEn = splitAcceptedList(stringOrNull(14)),
+                            clozeAcceptedRu = splitAcceptedList(stringOrNull(15)),
+                            clozeDifficulty = if (isNull(16)) null else getInt(16),
+                        )
+                    }.let { combined.addAll(it) }
+                }
             }
+            return combined
         }
-        combined
+
+        val clozeBacked = queryBands(placementPoolSql(mode, requireCloze = true))
+        if (clozeBacked.size >= 12) clozeBacked else queryBands(placementPoolSql(mode, requireCloze = false))
     }
 
     /**
@@ -1199,8 +1204,9 @@ class DictionaryRepository(
          * (1-250, 251-1000, 1001-3000, 3001-20000). Columns 0-16: id, lang, headword, pos,
          * frequency, topic, preview, learn_rank, preview_ru, cloze cols. Bindings: partner, "ru", lo, hi.
          */
-        internal fun placementPoolSql(mode: DictionaryMode): String {
+        internal fun placementPoolSql(mode: DictionaryMode, requireCloze: Boolean = true): String {
             val rankCol = learnRankColumn(mode)
+            val joinKeyword = if (requireCloze) "JOIN" else "LEFT JOIN"
             return """
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
@@ -1209,7 +1215,7 @@ class DictionaryRepository(
                        cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
                        cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries e
-                JOIN cloze_cards cc ON cc.id = (
+                $joinKeyword cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
                     WHERE cc2.entry_id = e.id
                     ORDER BY cc2.difficulty ASC, cc2.id ASC

@@ -125,4 +125,15 @@ class AdsAvailabilityTest {
         assertTrue(AdsAvailability.shouldTryAds())
         assertTrue(AdsAvailability.shouldTryYandex())
     }
+
+    @Test
+    fun `offline failures do not trip yandex or whole-ads breakers`() {
+        repeat(5) {
+            AdsAvailability.recordYandexFailure(isOnline = false)
+            AdsAvailability.recordAdsFailure(isOnline = false)
+        }
+
+        assertTrue(AdsAvailability.shouldTryYandex())
+        assertTrue(AdsAvailability.shouldTryAds())
+    }
 }

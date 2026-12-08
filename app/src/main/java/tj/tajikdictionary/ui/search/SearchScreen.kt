@@ -316,8 +316,8 @@ fun SearchScreen(
                             onClick = {
                                 val q = query.trim()
                                 val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
-                                    .putExtra(Intent.EXTRA_SUBJECT, "Missing word: $q")
-                                    .putExtra(Intent.EXTRA_TEXT, "Please add: $q (${mode.title})")
+                                    .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.missing_word_subject, q))
+                                    .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.missing_word_body, q, mode.title))
                                 runCatching { context.startActivity(mail) }
                             },
                         ) {
@@ -362,8 +362,8 @@ fun SearchScreen(
                                                 onClick = {
                                                     val q = query.trim()
                                                     val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@tajikdictionary.tj"))
-                                                        .putExtra(Intent.EXTRA_SUBJECT, "Missing word: $q")
-                                                        .putExtra(Intent.EXTRA_TEXT, "Please add: $q (${mode.title})")
+                                                        .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.missing_word_subject, q))
+                                                        .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.missing_word_body, q, mode.title))
                                                     runCatching { context.startActivity(mail) }
                                                 },
                                                 contentPadding = PaddingValues(0.dp),

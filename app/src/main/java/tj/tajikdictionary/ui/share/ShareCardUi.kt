@@ -141,6 +141,10 @@ object ShareCardsContent {
             subtitle = context.getString(R.string.share_headline_level, cefr),
             stats = stats,
             identity = identity,
+            footerPills = ShareCardContent.defaultFooterPills(context),
+            appTitle = context.getString(R.string.app_name),
+            defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+            defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
     }
 
@@ -162,6 +166,10 @@ object ShareCardsContent {
             ShareStat("${result.correctCount}/${result.totalCount}", context.getString(R.string.share_stat_score)),
         ),
         identity = identity,
+        footerPills = ShareCardContent.defaultFooterPills(context),
+        appTitle = context.getString(R.string.app_name),
+        defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+        defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
 
     fun progress(
@@ -184,6 +192,10 @@ object ShareCardsContent {
             ShareStat(summary.cefrLevel.code, context.getString(R.string.share_stat_level)),
         ),
         identity = identity,
+        footerPills = ShareCardContent.defaultFooterPills(context),
+        appTitle = context.getString(R.string.app_name),
+        defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+        defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
 
     fun badge(
@@ -202,6 +214,10 @@ object ShareCardsContent {
             ShareStat("${summary.longestStreakDays}", context.getString(R.string.share_stat_best_streak)),
         ),
         identity = identity,
+        footerPills = ShareCardContent.defaultFooterPills(context),
+        appTitle = context.getString(R.string.app_name),
+        defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+        defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
 
     fun weekly(
@@ -229,9 +245,13 @@ object ShareCardsContent {
             ),
             badge = weekBadge,
             identity = identity,
+            footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = if (validCode != null) context.getString(R.string.share_qr_challenge) else null,
             shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.SHARE_URL,
             code = validCode,
+            appTitle = context.getString(R.string.app_name),
+            defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+            defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
     }
 
@@ -247,7 +267,11 @@ object ShareCardsContent {
         stats = emptyList(),
         badge = badgeLabel ?: context.getString(R.string.share_spotlight_subtitle),
         identity = identity,
+        footerPills = ShareCardContent.defaultFooterPills(context),
         spotlight = spotlight,
+        appTitle = context.getString(R.string.app_name),
+        defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+        defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
 
     fun podium(
@@ -266,10 +290,14 @@ object ShareCardsContent {
             stats = emptyList(),
             badge = "${context.getString(R.string.weekly_leaderboard)} · ${week.key}",
             identity = identity,
+            footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = if (validCode != null) context.getString(R.string.share_qr_challenge) else null,
             shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.SHARE_URL,
             code = validCode,
             podium = entries,
+            appTitle = context.getString(R.string.app_name),
+            defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+            defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
     }
 }

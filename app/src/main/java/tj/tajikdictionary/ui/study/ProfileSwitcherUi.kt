@@ -416,7 +416,7 @@ fun FamilyLearnersCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                "${stat.currentStreakDays}d",
+                                stringResource(R.string.days_short, stat.currentStreakDays),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (stat.currentStreakDays > 0) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -546,7 +546,7 @@ fun ProfileSwitcherSheet(
                                 }
                             }
                             val subText = if (stat != null) {
-                                "\uD83D\uDD25 ${stat.currentStreakDays}d · ${stat.totalXp} XP · ${stat.cefrCode}"
+                                "\uD83D\uDD25 ${stringResource(R.string.days_short, stat.currentStreakDays)} · ${stat.totalXp} XP · ${stat.cefrCode}"
                             } else {
                                 stringResource(
                                     if (profile.isChild) R.string.profile_kind_child_sub else R.string.profile_kind_adult_sub,

@@ -424,4 +424,17 @@
     <string name="settings_support">Support</string>
     <string name="settings_privacy_policy">Privacy Policy</string>
     <string name="settings_terms_of_use">Terms of Use</string>
+    <string name="settings_app_language">App language</string>
+    <string name="app_language_ru">Русский</string>
+    <string name="app_language_tg">Тоҷикӣ</string>
+    <string name="app_language_en">English</string>
+    <string name="settings_frequency_attribution">Frequency data: Leipzig Corpora Collection (CC BY 4.0) &amp; OpenSubtitles 2018</string>
+    <string name="share_pill_offline">100% Offline</string>
+    <string name="share_pill_free">Free</string>
+    <string name="share_pill_platforms">iOS &amp; Android</string>
+    <string name="share_challenge_cta">Can you beat my score? Same 10 words, free offline!</string>
+    <string name="share_qr_download">SCAN TO GET FREE</string>
+    <string name="days_short">%1$dd</string>
+    <string name="missing_word_subject">Missing word: %1$s</string>
+    <string name="missing_word_body">Please add: %1$s (%2$s)</string>
 </resources>

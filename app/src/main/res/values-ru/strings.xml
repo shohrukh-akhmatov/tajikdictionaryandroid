@@ -424,4 +424,17 @@
     <string name="settings_support">Поддержка</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>
     <string name="settings_terms_of_use">Условия использования</string>
+    <string name="settings_app_language">Язык приложения</string>
+    <string name="app_language_ru">Русский</string>
+    <string name="app_language_tg">Тоҷикӣ</string>
+    <string name="app_language_en">English</string>
+    <string name="settings_frequency_attribution">Данные о частотности: Leipzig Corpora Collection (CC BY 4.0) и OpenSubtitles 2018</string>
+    <string name="share_pill_offline">100% офлайн</string>
+    <string name="share_pill_free">Бесплатно</string>
+    <string name="share_pill_platforms">iOS и Android</string>
+    <string name="share_challenge_cta">Побьёшь мой результат? Те же 10 слов, бесплатно и офлайн!</string>
+    <string name="share_qr_download">СКАЧАТЬ БЕСПЛАТНО</string>
+    <string name="days_short">%1$d д</string>
+    <string name="missing_word_subject">Пропущенное слово: %1$s</string>
+    <string name="missing_word_body">Пожалуйста, добавьте: %1$s (%2$s)</string>
 </resources>

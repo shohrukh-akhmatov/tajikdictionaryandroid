@@ -70,6 +70,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.material.icons.filled.PrivacyTip
 import tj.tajikdictionary.ads.AdsManager
 import tj.tajikdictionary.data.dictionary.DictionaryRepository
+import tj.tajikdictionary.data.settings.AppLanguage
 import tj.tajikdictionary.data.settings.FontScaleSetting
 import tj.tajikdictionary.data.settings.SettingsRepository
 import tj.tajikdictionary.data.settings.ThemeSetting
@@ -99,6 +100,7 @@ fun SettingsScreen(
 ) {
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = AppLanguage.currentActive())
     val theme by settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
     val speechRate by settings.speechRate.collectAsStateWithLifecycle(initialValue = 1.0f)
     val fontScale by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
@@ -192,6 +194,36 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            SectionHeader(title = stringResource(R.string.settings_app_language))
+            AppCard {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    val languages = listOf(
+                        AppLanguage.RUSSIAN to stringResource(R.string.app_language_ru),
+                        AppLanguage.TAJIK to stringResource(R.string.app_language_tg),
+                        AppLanguage.ENGLISH to stringResource(R.string.app_language_en),
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        languages.forEachIndexed { index, (code, label) ->
+                            SegmentedButton(
+                                selected = appLanguage == code,
+                                onClick = {
+                                    if (appLanguage != code) {
+                                        scope.launch {
+                                            settings.setAppLanguage(code)
+                                            AppLanguage.apply(code)
+                                        }
+                                    }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index, languages.size),
+                                colors = segmentedColors,
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
             SectionHeader(title = stringResource(R.string.settings_default_mode))
             AppCard {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -482,27 +514,27 @@ fun SettingsScreen(
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
                 )
-                val isRu = Locale.getDefault().language == "ru"
+                val useRuLinks = appLanguage != AppLanguage.ENGLISH
                 val webLinks = listOf(
                     Triple(
                         Icons.Filled.Language,
                         R.string.settings_website,
-                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/",
+                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/",
                     ),
                     Triple(
                         Icons.AutoMirrored.Filled.Help,
                         R.string.settings_support,
-                        if (isRu) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/",
+                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/",
                     ),
                     Triple(
                         Icons.Filled.PrivacyTip,
                         R.string.settings_privacy_policy,
-                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html",
+                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html",
                     ),
                     Triple(
                         Icons.Filled.Description,
                         R.string.settings_terms_of_use,
-                        if (isRu) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html",
+                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html",
                     ),
                 )
                 webLinks.forEach { (icon, titleRes, url) ->
@@ -526,7 +558,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Text(
-                    text = "Frequency data: Leipzig Corpora Collection (CC BY 4.0) & OpenSubtitles 2018",
+                    text = stringResource(R.string.settings_frequency_attribution),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

@@ -712,7 +712,7 @@ fun WordGameScreen(
                     ) {
                         SummaryStatTile("+$sessionXp", "XP", Modifier.weight(1f))
                         SummaryStatTile("$accuracy%", stringResource(R.string.game_accuracy), Modifier.weight(1f))
-                        SummaryStatTile("${summary.currentStreakDays}d", stringResource(R.string.game_streak), Modifier.weight(1f))
+                        SummaryStatTile(stringResource(R.string.days_short, summary.currentStreakDays), stringResource(R.string.game_streak), Modifier.weight(1f))
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(

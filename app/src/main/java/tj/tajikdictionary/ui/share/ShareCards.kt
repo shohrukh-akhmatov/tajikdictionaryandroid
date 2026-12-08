@@ -81,6 +81,9 @@ data class ShareCardContent(
     val code: String? = null,
     val spotlight: WordSpotlight? = null,
     val podium: List<PodiumEntry>? = null,
+    val appTitle: String = "Tajik Dictionary",
+    val defaultQrDownloadLabel: String = "SCAN TO GET FREE",
+    val defaultQrChallengeLabel: String = "SCAN TO BEAT ME",
 ) {
     fun withTheme(theme: ShareTheme): ShareCardContent = copy(theme = theme)
 
@@ -93,7 +96,7 @@ data class ShareCardContent(
         if (stats.isNotEmpty()) add(stats.joinToString(" · ") { "${it.label}: ${it.value}" })
         code?.takeIf { it.isNotBlank() }?.let { challengeCode ->
             add(context.getString(R.string.share_cta))
-            add("$SHARE_CHALLENGE_CTA $challengeCode")
+            add("${context.getString(R.string.share_challenge_cta)} $challengeCode")
             add(challengeUrl(challengeCode))
             add("${AppLinks.challengeDeepLink(challengeCode)}")
         } ?: run {
@@ -104,11 +107,16 @@ data class ShareCardContent(
 
     companion object {
         val DEFAULT_FOOTER_PILLS = listOf("100% Offline", "Free", "iOS & Android")
+
+        fun defaultFooterPills(context: Context): List<String> = listOf(
+            context.getString(R.string.share_pill_offline),
+            context.getString(R.string.share_pill_free),
+            context.getString(R.string.share_pill_platforms),
+        )
     }
 }
 
 private val DEFAULT_FOOTER_PILLS = ShareCardContent.DEFAULT_FOOTER_PILLS
-private const val SHARE_CHALLENGE_CTA = "Can you beat my score? Same 10 words, free offline!"
 
 private fun challengeUrl(code: String): String =
     "${AppLinks.SHARE_URL}?c=$code"
@@ -320,7 +328,7 @@ object ShareCards {
         }
         val nameX = pad + mark + 22f * s
         val namePaint = paint(42f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD))
-        c.drawText("Tajik Dictionary", nameX, pad + 38f * s, namePaint)
+        c.drawText(content.appTitle, nameX, pad + 38f * s, namePaint)
         c.drawText("Луғати тоҷикӣ", nameX, pad + 76f * s, paint(30f * s, WHITE, Typeface.DEFAULT, alpha = 0.78f))
 
         val datePaint = paint(28f * s, WHITE, Typeface.DEFAULT, alpha = 0.75f).apply { textAlign = Paint.Align.RIGHT }
@@ -615,7 +623,7 @@ object ShareCards {
             c.drawBitmap(it, null, RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize), null)
         }
         val labelText = content.qrLabel?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (content.code != null) "SCAN TO BEAT ME" else "SCAN TO GET FREE"
+            ?: if (content.code != null) content.defaultQrChallengeLabel else content.defaultQrDownloadLabel
         val labelPaint = paint(17f * s, 0xFF101820.toInt(), Typeface.create(Typeface.DEFAULT, Typeface.BOLD)).apply {
             letterSpacing = 0.03f
             textAlign = Paint.Align.CENTER

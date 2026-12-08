@@ -164,14 +164,17 @@ fun TajikDictionaryRoot(
         activity?.let { AdsManager.start(it) }
     }
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    // A pinned banner on every screen except Settings (and off for child profiles); the word detail screen has its own ad unit.
-    // Hidden while the keyboard is up, so it never sits between the text field and the keys.
-    val bannerPlacement = when {
-        currentRoute == null || showOnboarding || currentRoute == TopTab.SETTINGS.route || activeProfile.isChild -> null
-        currentRoute.startsWith("entry/") -> AdPlacement.ENTRY_BANNER
-        else -> AdPlacement.BANNER
+    LaunchedEffect(activeProfile.isChild) {
+        AdsManager.isChildProfileActive = activeProfile.isChild
     }
-    val bannerVisible = bannerPlacement != null && !isImeVisible()
+    // A pinned banner on every screen except Settings and trainer sessions (and off for child profiles);
+    // the word detail screen has its own ad unit. Hidden while the keyboard is up.
+    val bannerPlacement = bannerPlacementForRoute(
+        route = currentRoute,
+        showOnboarding = showOnboarding,
+        isChildProfile = activeProfile.isChild,
+    )
+    val visiblePlacement = bannerPlacement?.takeIf { !isImeVisible() }
 
     Box(Modifier.fillMaxSize()) {
     KeyboardDismissRoot { dismissModifier ->
@@ -180,9 +183,9 @@ fun TajikDictionaryRoot(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            if (showBottomBar || bannerVisible) {
+            if (showBottomBar || visiblePlacement != null) {
                 Column {
-                    if (bannerVisible && bannerPlacement != null) PinnedBanner(bannerPlacement)
+                    if (visiblePlacement != null) PinnedBanner(visiblePlacement)
                     if (!showBottomBar) {
                         // No navigation bar on this screen: keep the banner above the system nav bar.
                         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -471,3 +474,19 @@ fun TajikDictionaryRoot(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun isImeVisible(): Boolean = WindowInsets.isImeVisible
+
+/**
+ * Returns the bottom banner [AdPlacement] for [route], or `null` on Settings, trainer sessions
+ * (word game, flashcards, placement test), onboarding, or child profiles.
+ */
+internal fun bannerPlacementForRoute(
+    route: String?,
+    showOnboarding: Boolean,
+    isChildProfile: Boolean,
+): AdPlacement? = when {
+    route == null || showOnboarding || isChildProfile -> null
+    route == TopTab.SETTINGS.route -> null
+    route.startsWith("game") || route.startsWith("study") || route == "placement" -> null
+    route.startsWith("entry/") -> AdPlacement.ENTRY_BANNER
+    else -> AdPlacement.BANNER
+}

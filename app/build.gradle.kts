@@ -39,8 +39,10 @@ val admobAppId = adSetting("ADMOB_APP_ID")
 val admobUnits = adUnitKinds.associateWith { adSetting("ADMOB_${it}_ID") }
 val yandexUnits = adUnitKinds.associateWith { adSetting("YANDEX_${it}_ID") }
 val admobTestDeviceIds = adSetting("ADMOB_TEST_DEVICE_IDS")
-// A release with any production ID missing ships with ads off rather than with test ads.
-val productionAdsConfigured = (listOf(admobAppId) + admobUnits.values + yandexUnits.values).all(String::isNotBlank)
+// A release with at least one network configured enables ads (Yandex -> Google waterfall).
+val hasGoogleProd = admobAppId.isNotBlank() && admobUnits.values.any(String::isNotBlank)
+val hasYandexProd = yandexUnits.values.any(String::isNotBlank)
+val productionAdsConfigured = hasGoogleProd || hasYandexProd
 
 android {
     namespace = "tj.tajikdictionary"
@@ -112,6 +114,7 @@ ksp {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

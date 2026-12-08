@@ -47,12 +47,14 @@ object AdsAvailability {
         adsCooldownUntil.set(0)
     }
 
-    fun recordYandexFailure() {
+    fun recordYandexFailure(isOnline: Boolean = true) {
+        if (!isOnline) return
         val failures = yandexFailures.incrementAndGet()
         yandexCooldownUntil.set(uptimeMillis() + yandexBackoffFor(failures))
     }
 
-    fun recordAdsFailure() {
+    fun recordAdsFailure(isOnline: Boolean = true) {
+        if (!isOnline) return
         if (adsFailures.incrementAndGet() >= ADS_FAILURE_THRESHOLD) {
             adsFailures.set(0)
             adsCooldownUntil.set(uptimeMillis() + ADS_COOLDOWN_MILLIS)

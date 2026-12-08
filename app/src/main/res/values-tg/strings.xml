@@ -348,7 +348,7 @@
     <string name="progress_title">Пешрафт</string>
 
     <!-- Ads and GDPR consent (iOS StickyBannerView, Settings privacy row) -->
-    <string name="ad_label">Реклама</string>
+    <string name="ad_label">Таблиғ</string>
     <string name="settings_privacy">Танзимоти махфият</string>
 
     <!-- Multi-user learner profiles, Family Board & Cloud Restore -->
@@ -412,7 +412,7 @@
     <string name="weekly_leaderboard">Ҷадвали ҳафта</string>
     <string name="share_qr_challenge">Скан кунед ва рақобат кунед</string>
     <string name="share_spotlight_subtitle">Калимаи тоҷикӣ</string>
-    <string name="share_format_feed">4:5 Пост</string>
+    <string name="share_format_feed">4:5 Нашр</string>
     <string name="share_format_story">9:16 Сторис</string>
     <string name="share_theme_emerald">Зумуррад</string>
     <string name="share_theme_pamir">Шаби Помир</string>
@@ -424,4 +424,17 @@
     <string name="settings_support">Дастгирӣ</string>
     <string name="settings_privacy_policy">Сиёсати махфият</string>
     <string name="settings_terms_of_use">Шартҳои истифода</string>
+    <string name="settings_app_language">Забони барнома</string>
+    <string name="app_language_ru">Русский</string>
+    <string name="app_language_tg">Тоҷикӣ</string>
+    <string name="app_language_en">English</string>
+    <string name="settings_frequency_attribution">Маълумоти басомад: Leipzig Corpora Collection (CC BY 4.0) ва OpenSubtitles 2018</string>
+    <string name="share_pill_offline">100% офлайн</string>
+    <string name="share_pill_free">Ройгон</string>
+    <string name="share_pill_platforms">iOS ва Android</string>
+    <string name="share_challenge_cta">Оё натиҷаи маро мегузарӣ? Ҳамон 10 калима, ройгон ва офлайн!</string>
+    <string name="share_qr_download">РОЙГОН ЗЕРКАШӢ КУНЕД</string>
+    <string name="days_short">%1$d р</string>
+    <string name="missing_word_subject">Калимаи наёфташуда: %1$s</string>
+    <string name="missing_word_body">Лутфан илова кунед: %1$s (%2$s)</string>
 </resources>

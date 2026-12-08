@@ -1,12 +1,7 @@
 package tj.tajikdictionary.ui.onboarding
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +18,8 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,14 +74,19 @@ fun OnboardingScreen(
     settings: SettingsRepository,
     onFinish: (startPlacement: Boolean) -> Unit,
 ) {
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(pageCount = { STEP_COUNT })
+    val step = pagerState.currentPage
     val scope = rememberCoroutineScope()
-    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = null)
-    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 0)
+    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
+    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
 
-    val next = { step = (step + 1).coerceAtMost(STEP_COUNT - 1) }
+    val goToStep: (Int) -> Unit = { target ->
+        val clamped = target.coerceIn(0, STEP_COUNT - 1)
+        scope.launch { pagerState.animateScrollToPage(clamped) }
+    }
+    val next: () -> Unit = { goToStep(pagerState.currentPage + 1) }
 
-    BackHandler(enabled = step > 0) { step -= 1 }
+    BackHandler(enabled = step > 0) { goToStep(step - 1) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -96,7 +95,7 @@ fun OnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (step > 0) {
-                    IconButton(onClick = { step -= 1 }) {
+                    IconButton(onClick = { goToStep(step - 1) }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
@@ -112,13 +111,16 @@ fun OnboardingScreen(
                 }
             }
 
-            AnimatedContent(
-                targetState = step,
-                transitionSpec = { (slideInHorizontally { it / 3 } + fadeIn()) togetherWith fadeOut() },
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = true,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-                label = "onboardingStep",
+                verticalAlignment = Alignment.Top,
             ) { current ->
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -190,6 +192,7 @@ fun OnboardingScreen(
                             ) { onFinish(false) }
                         }
                     }
+                }
                 }
             }
 

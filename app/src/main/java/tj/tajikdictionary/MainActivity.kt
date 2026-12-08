@@ -1,26 +1,77 @@
 package tj.tajikdictionary
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.getValue
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import tj.tajikdictionary.data.settings.AppLanguage
 import tj.tajikdictionary.data.settings.ThemeSetting
 import tj.tajikdictionary.ui.LaunchRequest
 import tj.tajikdictionary.ui.TajikDictionaryRoot
 import tj.tajikdictionary.ui.theme.TajikDictionaryTheme
 import tj.tajikdictionary.widget.WordOfTheDayWidget
 
-class MainActivity : ComponentActivity() {
+/**
+ * Extends [AppCompatActivity] so per-app language switching in Settings
+ * (`AppCompatDelegate.setApplicationLocales`) recreates the running activity cleanly.
+ */
+class MainActivity : AppCompatActivity() {
     private val launchRequest = MutableStateFlow(LaunchRequest())
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialAppLocales = AppCompatDelegate.getApplicationLocales()
+        val syncedLanguage: String? = if (initialAppLocales.isEmpty) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val systemPrimary = AppLanguage.primarySystemLanguage()
+                if (AppLanguage.requiresExplicitRussianOverride(systemPrimary)) {
+                    AppCompatDelegate.setApplicationLocales(
+                        LocaleListCompat.forLanguageTags(AppLanguage.RUSSIAN),
+                    )
+                }
+                AppLanguage.defaultFromSystemLanguage(systemPrimary)
+            } else {
+                null
+            }
+        } else {
+            AppLanguage.resolveSupported(initialAppLocales[0]?.language)
+                ?: AppLanguage.defaultForSystem()
+        }
+        super.onCreate(savedInstanceState)
         val container = (application as TajikDictionaryApp).container
+        if (syncedLanguage != null) {
+            lifecycleScope.launch { container.settings.setAppLanguage(syncedLanguage) }
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val postCreateLocales = AppCompatDelegate.getApplicationLocales()
+            if (!postCreateLocales.isEmpty) {
+                val activeLang = AppLanguage.resolveSupported(postCreateLocales[0]?.language)
+                    ?: AppLanguage.defaultForSystem()
+                lifecycleScope.launch { container.settings.setAppLanguage(activeLang) }
+            } else {
+                lifecycleScope.launch {
+                    val stored = container.settings.storedAppLanguageOrNull()
+                    if (AppCompatDelegate.getApplicationLocales().isEmpty) {
+                        if (stored != null) {
+                            AppLanguage.apply(stored)
+                        } else {
+                            val systemPrimary = AppLanguage.primarySystemLanguage()
+                            if (AppLanguage.requiresExplicitRussianOverride(systemPrimary)) {
+                                AppLanguage.apply(AppLanguage.RUSSIAN)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         launchRequest.value = extractLaunchRequest(intent, seq = 1L)
 
         setContent {

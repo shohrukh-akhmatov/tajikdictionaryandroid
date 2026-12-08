@@ -3,6 +3,8 @@ package tj.tajikdictionary.ads
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,32 +52,44 @@ import kotlinx.coroutines.launch
 fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
     val canShowAds by AdsManager.canShowAds.collectAsState()
     if (!canShowAds || !AdsAvailability.shouldTryAds()) return
+    val context = LocalContext.current
+    if (!context.isCurrentlyOnline()) return
     val ids = remember(placement) { placement.ids() } ?: return
+    val hasYandexUnit = ids.yandex.isNotBlank()
+    val hasGoogleUnit = ids.google.isNotBlank()
+    if (!hasYandexUnit && !hasGoogleUnit) return
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val widthDp = maxWidth.value.roundToInt()
         if (widthDp < MIN_BANNER_WIDTH_DP) return@BoxWithConstraints
 
-        var waterfall by remember(placement, widthDp) {
-            // Skip Yandex while its breaker is open: saves every slot a full timeout before Google.
-            mutableStateOf(initialBannerWaterfallState(AdsAvailability.shouldTryYandex()))
+        var waterfall by remember(placement, widthDp, hasYandexUnit, hasGoogleUnit) {
+            // Skip Yandex while its breaker is open or its unit ID is empty.
+            mutableStateOf(
+                initialBannerWaterfallState(
+                    tryYandex = AdsAvailability.shouldTryYandex(),
+                    hasYandexUnit = hasYandexUnit,
+                    hasGoogleUnit = hasGoogleUnit,
+                ),
+            )
         }
         if (waterfall.provider == BannerProvider.EXHAUSTED) return@BoxWithConstraints
 
         val scope = rememberCoroutineScope()
         val eventReducer = rememberUpdatedState<(BannerWaterfallEvent) -> Unit> { event ->
             val previous = waterfall
-            val next = reduceBannerWaterfall(previous, event)
+            val next = reduceBannerWaterfall(previous, event, hasGoogleUnit = hasGoogleUnit)
             if (next != previous) {
+                val isOnline = context.isCurrentlyOnline()
                 when (event) {
                     is BannerWaterfallEvent.YandexLoaded -> AdsAvailability.recordYandexSuccess()
                     is BannerWaterfallEvent.GoogleLoaded -> AdsAvailability.recordAdsSuccess()
                     is BannerWaterfallEvent.YandexFailed,
                     is BannerWaterfallEvent.YandexTimedOut,
-                    -> AdsAvailability.recordYandexFailure()
+                    -> AdsAvailability.recordYandexFailure(isOnline = isOnline)
                     else -> Unit
                 }
-                if (next.provider == BannerProvider.EXHAUSTED) AdsAvailability.recordAdsFailure()
+                if (next.provider == BannerProvider.EXHAUSTED) AdsAvailability.recordAdsFailure(isOnline = isOnline)
             }
             waterfall = next
         }
@@ -90,13 +104,14 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
         val attemptId = waterfall.attemptId
         LaunchedEffect(placement, widthDp, waterfall.provider, attemptId, waterfall.loaded) {
             if (waterfall.loaded) return@LaunchedEffect
-            delay(BANNER_LOAD_TIMEOUT_MILLIS)
             when (waterfall.provider) {
                 BannerProvider.YANDEX -> {
+                    delay(YANDEX_BANNER_TIMEOUT_MILLIS)
                     Log.w(TAG, "Yandex banner timed out for $placement")
                     dispatchEvent(BannerWaterfallEvent.YandexTimedOut(attemptId))
                 }
                 BannerProvider.GOOGLE -> {
+                    delay(GOOGLE_BANNER_TIMEOUT_MILLIS)
                     Log.w(TAG, "Google banner timed out for $placement")
                     dispatchEvent(BannerWaterfallEvent.GoogleTimedOut(attemptId))
                 }
@@ -124,7 +139,7 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
                     modifier = bannerModifier,
                     onLoaded = { dispatchEvent(BannerWaterfallEvent.GoogleLoaded(attemptId)) },
                     onFailed = { error ->
-                        Log.w(TAG, "Google banner failed for $placement: ${error.message}")
+                        Log.w(TAG, "Google banner failed for $placement: $error")
                         dispatchEvent(BannerWaterfallEvent.GoogleFailed(attemptId))
                     },
                 )
@@ -150,10 +165,16 @@ private fun GoogleAnchoredBanner(
     widthDp: Int,
     modifier: Modifier,
     onLoaded: () -> Unit,
-    onFailed: (LoadAdError) -> Unit,
+    onFailed: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() } ?: return
+    val activity = remember(context) { context.findActivity() }
+    if (activity == null) {
+        LaunchedEffect(adUnitId) {
+            onFailed("Google banner requires an Activity context")
+        }
+        return
+    }
     AndroidView(
         factory = {
             AdView(activity).apply {
@@ -162,7 +183,7 @@ private fun GoogleAnchoredBanner(
                     BannerAdRequest.Builder(adUnitId, adSize).build(),
                     object : AdLoadCallback<BannerAd> {
                         override fun onAdLoaded(ad: BannerAd) = onLoaded()
-                        override fun onAdFailedToLoad(adError: LoadAdError) = onFailed(adError)
+                        override fun onAdFailedToLoad(adError: LoadAdError) = onFailed(adError.message)
                     },
                 )
             }
@@ -199,7 +220,10 @@ private fun YandexStickyBanner(
         },
         modifier = modifier,
         onReset = null,
-        onRelease = { it.destroy() },
+        onRelease = {
+            it.setBannerAdEventListener(null)
+            it.destroy()
+        },
     )
 }
 
@@ -213,10 +237,17 @@ internal data class BannerWaterfallState(
 
 /**
  * Starts at Google (attempt 1, the id the Yandex leg would have advanced to) when the Yandex
- * breaker is open, so late callbacks from an earlier attempt still cannot touch this one.
+ * breaker is open or Yandex has no unit ID, so late callbacks cannot touch this leg.
  */
-internal fun initialBannerWaterfallState(tryYandex: Boolean): BannerWaterfallState =
-    if (tryYandex) BannerWaterfallState() else BannerWaterfallState(provider = BannerProvider.GOOGLE, attemptId = 1)
+internal fun initialBannerWaterfallState(
+    tryYandex: Boolean,
+    hasYandexUnit: Boolean = true,
+    hasGoogleUnit: Boolean = true,
+): BannerWaterfallState = when {
+    hasYandexUnit && tryYandex -> BannerWaterfallState()
+    hasGoogleUnit -> BannerWaterfallState(provider = BannerProvider.GOOGLE, attemptId = 1)
+    else -> BannerWaterfallState(provider = BannerProvider.EXHAUSTED, attemptId = 2)
+}
 
 internal sealed interface BannerWaterfallEvent {
     val attemptId: Int
@@ -229,7 +260,11 @@ internal sealed interface BannerWaterfallEvent {
     data class GoogleTimedOut(override val attemptId: Int) : BannerWaterfallEvent
 }
 
-internal fun reduceBannerWaterfall(state: BannerWaterfallState, event: BannerWaterfallEvent): BannerWaterfallState {
+internal fun reduceBannerWaterfall(
+    state: BannerWaterfallState,
+    event: BannerWaterfallEvent,
+    hasGoogleUnit: Boolean = true,
+): BannerWaterfallState {
     if (event.attemptId != state.attemptId) return state
     return when (event) {
         is BannerWaterfallEvent.YandexLoaded ->
@@ -237,7 +272,11 @@ internal fun reduceBannerWaterfall(state: BannerWaterfallState, event: BannerWat
         is BannerWaterfallEvent.YandexFailed,
         is BannerWaterfallEvent.YandexTimedOut,
         -> if (state.provider == BannerProvider.YANDEX && !state.loaded) {
-            BannerWaterfallState(provider = BannerProvider.GOOGLE, attemptId = state.attemptId + 1)
+            if (hasGoogleUnit) {
+                BannerWaterfallState(provider = BannerProvider.GOOGLE, attemptId = state.attemptId + 1)
+            } else {
+                BannerWaterfallState(provider = BannerProvider.EXHAUSTED, attemptId = state.attemptId + 1)
+            }
         } else {
             state
         }
@@ -253,6 +292,15 @@ internal fun reduceBannerWaterfall(state: BannerWaterfallState, event: BannerWat
     }
 }
 
+internal fun Context.isCurrentlyOnline(): Boolean =
+    runCatching {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching true
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(true)
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -261,4 +309,5 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 private const val TAG = "BannerWaterfall"
 private const val MIN_BANNER_WIDTH_DP = 32
-private const val BANNER_LOAD_TIMEOUT_MILLIS = 30_000L
+private const val YANDEX_BANNER_TIMEOUT_MILLIS = 8_000L
+private const val GOOGLE_BANNER_TIMEOUT_MILLIS = 15_000L

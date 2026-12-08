@@ -94,6 +94,18 @@ object AdsManager {
     /** Drives the "Ad privacy settings" row in Settings. */
     val isPrivacyOptionsRequired: StateFlow<Boolean> = _isPrivacyOptionsRequired.asStateFlow()
 
+    /** True when the active learner profile is a child profile (no banners, no interstitials, no preloads). */
+    @Volatile
+    var isChildProfileActive: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                interstitial = null
+                interstitialAttempt++
+                isLoadingInterstitial = false
+            }
+        }
+
     // ---- Consent -------------------------------------------------------------------------------
 
     /** Requests fresh consent information once per process. Safe to call on every recomposition. */
@@ -293,12 +305,21 @@ object AdsManager {
     @MainThread
     private fun loadInterstitial() {
         val ids = AdPlacement.INTERSTITIAL.ids() ?: return
-        if (!_canShowAds.value || isLoadingInterstitial) return
+        if (isChildProfileActive || !_canShowAds.value || isLoadingInterstitial) return
         interstitial?.let { if (SystemClock.elapsedRealtime() - it.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS) return }
         interstitial = null
-        if (!AdsAvailability.shouldTryAds()) return
+        if (!appContext.isCurrentlyOnline() || !AdsAvailability.shouldTryAds()) return
+        val hasYandex = ids.yandex.isNotBlank()
+        val hasGoogle = ids.google.isNotBlank()
+        if (!hasYandex && !hasGoogle) return
         isLoadingInterstitial = true
-        if (AdsAvailability.shouldTryYandex()) loadYandexInterstitial(ids) else loadGoogleInterstitial(ids)
+        if (hasYandex && AdsAvailability.shouldTryYandex()) {
+            loadYandexInterstitial(ids)
+        } else if (hasGoogle) {
+            loadGoogleInterstitial(ids)
+        } else {
+            isLoadingInterstitial = false
+        }
     }
 
     @MainThread
@@ -306,8 +327,13 @@ object AdsManager {
         val attempt = ++interstitialAttempt
         val onFailed = {
             if (attempt == interstitialAttempt) {
-                AdsAvailability.recordYandexFailure()
-                loadGoogleInterstitial(ids)
+                AdsAvailability.recordYandexFailure(isOnline = appContext.isCurrentlyOnline())
+                if (ids.google.isNotBlank()) {
+                    loadGoogleInterstitial(ids)
+                } else {
+                    interstitialAttempt++
+                    isLoadingInterstitial = false
+                }
             }
         }
         scope.launch {
@@ -336,11 +362,15 @@ object AdsManager {
 
     @MainThread
     private fun loadGoogleInterstitial(ids: AdPlacement.Ids) {
+        if (ids.google.isBlank()) {
+            isLoadingInterstitial = false
+            return
+        }
         val attempt = ++interstitialAttempt
         val onFailed = {
             if (attempt == interstitialAttempt) {
                 interstitialAttempt++
-                AdsAvailability.recordAdsFailure()
+                AdsAvailability.recordAdsFailure(isOnline = appContext.isCurrentlyOnline())
                 isLoadingInterstitial = false
             }
         }
@@ -372,6 +402,7 @@ object AdsManager {
 
     /** Call once per finished game round. */
     fun recordFinishedRound() {
+        if (isChildProfileActive) return
         roundsSinceLastInterstitial += 1
         if (::appContext.isInitialized) loadInterstitial()
     }
@@ -386,7 +417,7 @@ object AdsManager {
         val now = SystemClock.elapsedRealtime()
         val due = isInterstitialDue(roundsSinceLastInterstitial, lastInterstitialAtMs, now)
         val fresh = ready != null && now - ready.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS
-        if (activity == null || !_canShowAds.value || !fresh || !due) {
+        if (activity == null || isChildProfileActive || !_canShowAds.value || !fresh || !due) {
             onDone()
             return
         }

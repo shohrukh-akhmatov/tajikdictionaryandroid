@@ -45,6 +45,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val studyModeKey = stringPreferencesKey("study_mode")
     private val themeKey = stringPreferencesKey("theme")
+    private val appLanguageKey = stringPreferencesKey("app_language")
     private val speechRateKey = floatPreferencesKey("speech_rate")
     private val fontScaleKey = stringPreferencesKey("font_scale")
     private val dailyGoalKey = intPreferencesKey("daily_goal")
@@ -129,6 +130,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     val theme: Flow<ThemeSetting> = store.data.map { prefs ->
         prefs[themeKey]?.let { runCatching { ThemeSetting.valueOf(it) }.getOrNull() } ?: ThemeSetting.SYSTEM
+    }
+
+    val appLanguage: Flow<String> = store.data.map { prefs ->
+        AppLanguage.resolveSupported(prefs[appLanguageKey]) ?: AppLanguage.currentActive()
     }
 
     val speechRate: Flow<Float> = store.data.map { prefs ->
@@ -251,6 +256,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setTheme(theme: ThemeSetting) {
         store.edit { it[themeKey] = theme.name }
+    }
+
+    suspend fun storedAppLanguageOrNull(): String? =
+        AppLanguage.resolveSupported(store.data.first()[appLanguageKey])
+
+    suspend fun setAppLanguage(code: String) {
+        val resolved = AppLanguage.resolveSupported(code) ?: return
+        store.edit { it[appLanguageKey] = resolved }
     }
 
     suspend fun setSpeechRate(rate: Float) {

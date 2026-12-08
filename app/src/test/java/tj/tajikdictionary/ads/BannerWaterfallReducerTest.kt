@@ -139,4 +139,27 @@ class BannerWaterfallReducerTest {
         assertEquals(BannerProvider.GOOGLE, afterFailure.provider)
         assertTrue(afterFailure.loaded)
     }
+
+    @Test
+    fun `empty yandex unit falls back immediately to google`() {
+        val initial = initialBannerWaterfallState(
+            tryYandex = true,
+            hasYandexUnit = false,
+            hasGoogleUnit = true,
+        )
+
+        assertEquals(BannerProvider.GOOGLE, initial.provider)
+        assertEquals(1, initial.attemptId)
+    }
+
+    @Test
+    fun `missing both units starts exhausted`() {
+        val initial = initialBannerWaterfallState(
+            tryYandex = true,
+            hasYandexUnit = false,
+            hasGoogleUnit = false,
+        )
+
+        assertEquals(BannerProvider.EXHAUSTED, initial.provider)
+    }
 }
