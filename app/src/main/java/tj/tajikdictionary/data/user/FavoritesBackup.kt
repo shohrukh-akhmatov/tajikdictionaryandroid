@@ -41,6 +41,8 @@ object FavoritesBackup {
         val favorites: List<FavoriteEntity>,
         val flashcards: List<FlashcardEntity>,
         val dailyLogs: List<DailyStatsEntity>,
+        /** Weekly Challenges v1 state (spec §7); optional in the JSON for backward compatibility. */
+        val weeklyChallenges: List<WeeklyChallengeEntity> = emptyList(),
     )
 
     data class MultiProfileBackupData(
@@ -226,7 +228,27 @@ object FavoritesBackup {
                 if (idx + 1 < entry.dailyLogs.size) sb.append(',')
                 sb.append('\n')
             }
-            sb.append(if (entry.dailyLogs.isNotEmpty()) "      ]\n" else "]\n")
+            sb.append(if (entry.dailyLogs.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"weeklyChallenges\": [")
+            if (entry.weeklyChallenges.isNotEmpty()) sb.append('\n')
+            entry.weeklyChallenges.forEachIndexed { idx, w ->
+                sb.append("        {\n")
+                sb.append("          \"weekKey\": \"").append(escapeJson(w.weekKey)).append("\",\n")
+                sb.append("          \"bestScore\": ").append(w.bestScore).append(",\n")
+                sb.append("          \"bestAccuracy\": ").append(w.bestAccuracy).append(",\n")
+                sb.append("          \"attempts\": ").append(w.attempts).append(",\n")
+                sb.append("          \"bestStreakDays\": ").append(w.bestStreakDays).append(",\n")
+                sb.append("          \"bestWeeklyXp\": ").append(w.bestWeeklyXp).append(",\n")
+                sb.append("          \"lastPlayedAt\": ").append(w.lastPlayedAtMs).append(",\n")
+                sb.append("          \"sprintXpClaimed\": ").append(w.sprintXpClaimed).append(",\n")
+                sb.append("          \"explorerXpClaimed\": ").append(w.explorerXpClaimed).append(",\n")
+                sb.append("          \"habitXpClaimed\": ").append(w.habitXpClaimed).append(",\n")
+                sb.append("          \"shieldGranted\": ").append(w.shieldGranted).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.weeklyChallenges.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.weeklyChallenges.isNotEmpty()) "      ]\n" else "]\n")
             sb.append("    }")
             if (pIdx + 1 < profiles.size) sb.append(',')
             sb.append('\n')
@@ -261,12 +283,15 @@ object FavoritesBackup {
                 val cardList = ((obj["progress"] ?: obj["flashcards"]) as? List<Any?>).orEmpty()
                 @Suppress("UNCHECKED_CAST")
                 val logList = (obj["dailyLogs"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val weeklyList = (obj["weeklyChallenges"] as? List<Any?>).orEmpty()
                 ProfileEntryBackup(
                     profile = profile,
                     settings = settings,
                     favorites = parseFavorites(favList),
                     flashcards = parseFlashcards(cardList),
                     dailyLogs = parseDailyLogs(logList),
+                    weeklyChallenges = parseWeeklyChallenges(weeklyList),
                 )
             }
             val resolvedActive = activeId?.takeIf { id -> entries.any { it.profile.id == id } }
@@ -342,7 +367,11 @@ object FavoritesBackup {
             sb.append("\"todayReviewed\":").append(s.todayReviewed).append(',')
             sb.append("\"dailyGoal\":").append(s.dailyGoal).append(',')
             sb.append("\"cefrCode\":\"").append(escapeJson(s.cefrCode)).append("\",")
-            sb.append("\"lastActiveDateKey\":").append(s.lastActiveDateKey?.let { "\"${escapeJson(it)}\"" } ?: "null")
+            sb.append("\"lastActiveDateKey\":").append(s.lastActiveDateKey?.let { "\"${escapeJson(it)}\"" } ?: "null").append(',')
+            sb.append("\"weeklyWeekKey\":\"").append(escapeJson(s.weeklyWeekKey)).append("\",")
+            sb.append("\"weeklyScore\":").append(s.weeklyScore).append(',')
+            sb.append("\"weeklyAccuracy\":").append(s.weeklyAccuracy).append(',')
+            sb.append("\"weeklyXp\":").append(s.weeklyXp)
             sb.append('}')
         }
         sb.append(']')
@@ -366,6 +395,10 @@ object FavoritesBackup {
                 dailyGoal = (obj["dailyGoal"] as? Number)?.toInt() ?: 10,
                 cefrCode = (obj["cefrCode"] as? String) ?: "A0",
                 lastActiveDateKey = obj["lastActiveDateKey"] as? String,
+                weeklyWeekKey = (obj["weeklyWeekKey"] as? String) ?: "",
+                weeklyScore = (obj["weeklyScore"] as? Number)?.toInt() ?: 0,
+                weeklyAccuracy = (obj["weeklyAccuracy"] as? Number)?.toInt() ?: 0,
+                weeklyXp = (obj["weeklyXp"] as? Number)?.toInt() ?: 0,
             )
         }.toMap()
     }
@@ -475,6 +508,50 @@ object FavoritesBackup {
             studySeconds = (obj["studySeconds"] as? Number)?.toInt() ?: 0,
             correctReviews = (obj["correctReviews"] as? Number)?.toInt() ?: 0,
         )
+    }
+
+    /**
+     * Parses the optional `weeklyChallenges` array (spec §7). Missing fields decode to defaults and
+     * malformed rows are skipped, so backups written before Weekly Challenges v1 still load.
+     */
+    private fun parseWeeklyChallenges(array: List<Any?>): List<WeeklyChallengeEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val weekKey = (obj["weekKey"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        WeeklyChallengeEntity(
+            weekKey = weekKey,
+            bestScore = intOf(obj["bestScore"]) ?: 0,
+            bestAccuracy = intOf(obj["bestAccuracy"]) ?: 0,
+            attempts = intOf(obj["attempts"]) ?: 0,
+            bestStreakDays = intOf(obj["bestStreakDays"]) ?: 0,
+            bestWeeklyXp = intOf(obj["bestWeeklyXp"]) ?: 0,
+            // Spec key is `lastPlayedAt`; accept the entity spelling too for lenient round-trips.
+            lastPlayedAtMs = longOf(obj["lastPlayedAt"]) ?: longOf(obj["lastPlayedAtMs"]) ?: 0L,
+            sprintXpClaimed = flagOf(obj["sprintXpClaimed"]) ?: false,
+            explorerXpClaimed = flagOf(obj["explorerXpClaimed"]) ?: false,
+            habitXpClaimed = flagOf(obj["habitXpClaimed"]) ?: false,
+            shieldGranted = flagOf(obj["shieldGranted"]) ?: false,
+        )
+    }.distinctBy { it.weekKey }
+
+    /** Lenient number: accepts JSON numbers and numeric strings. */
+    private fun longOf(raw: Any?): Long? = when (raw) {
+        is Number -> raw.toLong()
+        is String -> raw.trim().toLongOrNull()
+        else -> null
+    }
+
+    private fun intOf(raw: Any?): Int? = longOf(raw)?.toInt()
+
+    /** Lenient boolean: accepts `true`/`false`, `1`/`0` and `"true"`/`"false"`. */
+    private fun flagOf(raw: Any?): Boolean? = when (raw) {
+        is Boolean -> raw
+        is Number -> raw.toInt() != 0
+        is String -> when {
+            raw.equals("true", ignoreCase = true) || raw == "1" -> true
+            raw.equals("false", ignoreCase = true) || raw == "0" -> false
+            else -> null
+        }
+        else -> null
     }
 
     private fun escapeJson(value: String): String {

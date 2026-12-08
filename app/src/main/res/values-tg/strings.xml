@@ -397,4 +397,27 @@
     <string name="settings_stat_practice_sentences">Ҷумлаҳои машқӣ</string>
     <string name="placement_answer_reveal">Ҷавоб: %1$s</string>
     <string name="placement_type_prompt">Калимаи намерасидаро нависед, то сатҳатон санҷида шавад</string>
+
+    <!-- Share Cards v2 & Weekly Challenges -->
+    <string name="weekly_theme_core">Луғати асосӣ</string>
+    <string name="weekly_medal_none">Анҷом ёфт</string>
+    <string name="weekly_medal_bronze">Бринҷӣ</string>
+    <string name="weekly_medal_silver">Нуқрагӣ</string>
+    <string name="weekly_medal_gold">Тиллоӣ</string>
+    <string name="weekly_medal_diamond">Алмосӣ</string>
+    <string name="weekly_challenge_title">Озмуни ҳафта</string>
+    <string name="weekly_challenge_week_badge">Ҳафтаи #%1$d</string>
+    <string name="weekly_stat_words">Калимаҳо</string>
+    <string name="weekly_stat_attempt">Кӯшиш</string>
+    <string name="weekly_leaderboard">Ҷадвали ҳафта</string>
+    <string name="share_qr_challenge">Скан кунед ва рақобат кунед</string>
+    <string name="share_spotlight_subtitle">Калимаи тоҷикӣ</string>
+    <string name="share_format_feed">4:5 Пост</string>
+    <string name="share_format_story">9:16 Сторис</string>
+    <string name="share_theme_emerald">Зумуррад</string>
+    <string name="share_theme_pamir">Шаби Помир</string>
+    <string name="share_theme_navruz">Наврӯз</string>
+    <string name="share_show_name">Номи маро нишон деҳ</string>
+    <string name="share_copy_code">Нусхабардории рамз</string>
+    <string name="share_copied">Нусха шуд</string>
 </resources>

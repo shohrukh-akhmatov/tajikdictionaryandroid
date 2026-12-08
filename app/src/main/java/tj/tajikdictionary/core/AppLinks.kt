@@ -11,4 +11,8 @@ object AppLinks {
     /** Host + path without scheme, for printing on the card ("shohrukh-akhmatov.github.io/tajikdictionary"). */
     val displayUrl: String
         get() = SHARE_URL.removePrefix("https://").removePrefix("http://").removeSuffix("/")
+
+    fun challengeUrl(code: String): String = "${SHARE_URL}?c=$code"
+
+    fun challengeDeepLink(code: String): String = "tajikdictionary://c/$code"
 }

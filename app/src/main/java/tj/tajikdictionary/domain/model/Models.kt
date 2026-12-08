@@ -132,6 +132,11 @@ data class ProfileStatsSnapshot(
     val dailyGoal: Int = 10,
     val cefrCode: String = "A0",
     val lastActiveDateKey: String? = null,
+    /** ISO week of [weeklyScore]/[weeklyXp], e.g. "2026-W50" (empty before Weekly Challenges v1). */
+    val weeklyWeekKey: String = "",
+    val weeklyScore: Int = 0,
+    val weeklyAccuracy: Int = 0,
+    val weeklyXp: Int = 0,
 ) {
     fun practicedToday(todayDateKey: String): Boolean =
         lastActiveDateKey == todayDateKey && todayReviewed > 0

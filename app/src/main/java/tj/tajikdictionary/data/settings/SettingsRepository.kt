@@ -13,7 +13,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import tj.tajikdictionary.data.user.FavoritesBackup
 import tj.tajikdictionary.domain.model.CefrLevel
 import tj.tajikdictionary.domain.model.DictionaryMode
@@ -21,6 +24,7 @@ import tj.tajikdictionary.domain.model.LearnerProfile
 import tj.tajikdictionary.domain.model.PlacementResult
 import tj.tajikdictionary.domain.model.ProfileKind
 import tj.tajikdictionary.domain.model.ProfileStatsSnapshot
+import java.security.SecureRandom
 import java.util.UUID
 
 enum class ThemeSetting { SYSTEM, LIGHT, DARK }
@@ -68,6 +72,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun placementCeilingFreqKeyFor(profileId: String) = intPreferencesKey("placement_ceiling_freq_$profileId")
     private fun placementBaselineWordsKeyFor(profileId: String) = intPreferencesKey("placement_baseline_words_$profileId")
     private fun hasCompletedPlacementKeyFor(profileId: String) = booleanPreferencesKey("has_completed_placement_$profileId")
+
+    // Weekly Challenges v1 per-profile keys (spec §7).
+    private fun senderTagKeyFor(profileId: String) = intPreferencesKey("sender_tag_$profileId")
+    private fun showNameOnShareCardsKeyFor(profileId: String) = booleanPreferencesKey("show_name_on_share_cards_$profileId")
+    private fun streakShieldsKeyFor(profileId: String) = intPreferencesKey("streak_shields_$profileId")
+
+    private val senderTagMutex = Mutex()
 
     private fun resolveActiveProfile(prefs: Preferences): LearnerProfile {
         val list = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
@@ -183,6 +194,40 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     /**
+     * Stable per-profile 24-bit nonzero id embedded in Challenge Codes (spec §6.1/§7). Generated on
+     * first read with [SecureRandom] and persisted, so it survives restarts and switches back.
+     */
+    val senderTag: Flow<Int> = flow { emit(ensureSenderTag()) }
+
+    /** Returns (generating and persisting on first use) the active profile's stable sender tag. */
+    suspend fun ensureSenderTag(): Int = senderTagMutex.withLock {
+        val profile = activeProfile.first()
+        val key = senderTagKeyFor(profile.id)
+        prefsTag(key)?.let { return@withLock it }
+        val generated = generateSenderTag()
+        store.edit { prefs ->
+            val current = prefs[key]
+            if (current == null || current !in 1..MAX_SENDER_TAG) prefs[key] = generated
+        }
+        prefsTag(key) ?: generated
+    }
+
+    private suspend fun prefsTag(key: Preferences.Key<Int>): Int? =
+        store.data.first()[key]?.takeIf { it in 1..MAX_SENDER_TAG }
+
+    /** Share-card name visibility; always `false` while the active profile is a child. */
+    val showNameOnShareCards: Flow<Boolean> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        if (profile.isChild) false else prefs[showNameOnShareCardsKeyFor(profile.id)] ?: true
+    }
+
+    /** Streak Shields available for the active profile (Steady Habit grants +1, spec §4). */
+    val streakShieldsAvailable: Flow<Int> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        (prefs[streakShieldsKeyFor(profile.id)] ?: 0).coerceAtLeast(0)
+    }
+
+    /**
      * Whether the first-launch onboarding was finished or skipped. Never set on installs that predate
      * onboarding, so any setting they already saved counts as "done": existing users never see it.
      */
@@ -232,6 +277,23 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setAskWhoIsLearning(ask: Boolean) {
         store.edit { it[askWhoIsLearningKey] = ask }
+    }
+
+    suspend fun setShowNameOnShareCards(value: Boolean) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs[showNameOnShareCardsKeyFor(profile.id)] = value
+        }
+    }
+
+    /** Adds [count] Streak Shields to the active profile (ignores non-positive [count]). */
+    suspend fun addStreakShield(count: Int = 1) {
+        if (count <= 0) return
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val key = streakShieldsKeyFor(profile.id)
+            prefs[key] = (prefs[key] ?: 0).coerceAtLeast(0) + count
+        }
     }
 
     suspend fun recordProfileConfirmed(nowMs: Long = System.currentTimeMillis()) {
@@ -496,9 +558,25 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(placementCeilingFreqKeyFor(profileId))
         prefs.remove(placementBaselineWordsKeyFor(profileId))
         prefs.remove(hasCompletedPlacementKeyFor(profileId))
+        prefs.remove(senderTagKeyFor(profileId))
+        prefs.remove(showNameOnShareCardsKeyFor(profileId))
+        prefs.remove(streakShieldsKeyFor(profileId))
     }
 
     internal companion object {
+        /** Largest value of the 24-bit `senderTag` field (spec §6.1); zero is reserved/invalid. */
+        const val MAX_SENDER_TAG = 0xFFFFFF
+
+        private val SECURE_RANDOM: SecureRandom by lazy { SecureRandom() }
+
+        /** A uniformly random valid 24-bit nonzero sender tag (spec §7). */
+        internal fun generateSenderTag(random: SecureRandom = SECURE_RANDOM): Int {
+            while (true) {
+                val value = random.nextInt(MAX_SENDER_TAG + 1)
+                if (value != 0) return value
+            }
+        }
+
         fun parseMode(raw: String?): DictionaryMode? = raw?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() }
 
         /** Saved study mode, else TJ_EN. */

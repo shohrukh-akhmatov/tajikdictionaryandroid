@@ -52,7 +52,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +83,10 @@ import tj.tajikdictionary.ui.components.TtsSpeaker
 import tj.tajikdictionary.ui.components.localizedLabel
 import tj.tajikdictionary.ui.components.localizedTopicName
 import tj.tajikdictionary.ui.components.rememberTtsSpeaker
+import tj.tajikdictionary.ui.share.ShareCardContent
+import tj.tajikdictionary.ui.share.ShareCardDialog
+import tj.tajikdictionary.ui.share.ShareCardsContent
+import tj.tajikdictionary.ui.share.WordSpotlight
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +99,7 @@ fun EntryDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
+    var spotlightShare by remember { mutableStateOf<ShareCardContent?>(null) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -154,7 +161,34 @@ fun EntryDetailScreen(
                     fontScale = state.fontScale.scale,
                     cardProgress = state.cardProgress,
                     onCopy = { copyEntry(context, detail) },
-                    onShare = { shareEntry(context, detail) },
+                    onShare = {
+                        val preferred = state.mode.translationTarget(detail.entry.language)
+                        val translations = (detail.translations[preferred]
+                            ?: detail.translations.values.flatten())
+                            .map { it.headword }
+                            .distinct()
+                            .take(3)
+                        val ex = detail.examples.firstOrNull()
+                        val examplePartner = ex?.let {
+                            if (preferred == Language.RUSSIAN) {
+                                it.ru?.takeIf { text -> text.isNotBlank() } ?: it.en
+                            } else {
+                                it.en?.takeIf { text -> text.isNotBlank() } ?: it.ru
+                            }
+                        }?.takeIf { text -> text.isNotBlank() }
+                        val spotlight = WordSpotlight(
+                            headword = detail.entry.headword,
+                            transliteration = if (detail.entry.language == Language.TAJIK) {
+                                TajikTransliterator.toLatin(detail.entry.headword).takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            },
+                            translations = translations,
+                            exampleTg = ex?.tg?.takeIf { it.isNotBlank() },
+                            examplePartner = examplePartner,
+                        )
+                        spotlightShare = ShareCardsContent.wordSpotlight(context, spotlight)
+                    },
                     onQueueForPractice = {
                         viewModel.queueForPractice()
                         Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
@@ -170,6 +204,7 @@ fun EntryDetailScreen(
             }
         }
     }
+    spotlightShare?.let { ShareCardDialog(it, onDismiss = { spotlightShare = null }) }
 }
 
 private data class SenseGroup(

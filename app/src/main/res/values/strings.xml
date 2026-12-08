@@ -397,4 +397,27 @@
     <string name="settings_stat_practice_sentences">Practice sentences</string>
     <string name="placement_answer_reveal">Answer: %1$s</string>
     <string name="placement_type_prompt">Type the missing word to test your level</string>
+
+    <!-- Share Cards v2 & Weekly Challenges -->
+    <string name="weekly_theme_core">Core Survival Mix</string>
+    <string name="weekly_medal_none">Completed</string>
+    <string name="weekly_medal_bronze">Bronze</string>
+    <string name="weekly_medal_silver">Silver</string>
+    <string name="weekly_medal_gold">Gold</string>
+    <string name="weekly_medal_diamond">Diamond</string>
+    <string name="weekly_challenge_title">Weekly Challenge</string>
+    <string name="weekly_challenge_week_badge">Week #%1$d</string>
+    <string name="weekly_stat_words">Words</string>
+    <string name="weekly_stat_attempt">Attempt</string>
+    <string name="weekly_leaderboard">Weekly Leaderboard</string>
+    <string name="share_qr_challenge">Scan to beat my score</string>
+    <string name="share_spotlight_subtitle">Tajik Word Spotlight</string>
+    <string name="share_format_feed">4:5 Post</string>
+    <string name="share_format_story">9:16 Story</string>
+    <string name="share_theme_emerald">Emerald</string>
+    <string name="share_theme_pamir">Pamir Night</string>
+    <string name="share_theme_navruz">Navruz</string>
+    <string name="share_show_name">Show my name</string>
+    <string name="share_copy_code">Copy code</string>
+    <string name="share_copied">Copied</string>
 </resources>

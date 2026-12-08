@@ -6,13 +6,17 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import tj.tajikdictionary.data.dictionary.DictionaryRepository
 import tj.tajikdictionary.data.settings.SettingsRepository
 import tj.tajikdictionary.domain.model.CefrLevel
+import tj.tajikdictionary.domain.model.ChallengeCodeData
+import tj.tajikdictionary.domain.model.ChallengeCodePlatform
 import tj.tajikdictionary.domain.model.DailyStudySnapshot
 import tj.tajikdictionary.domain.model.FlashcardScheduler
 import tj.tajikdictionary.domain.model.FlashcardState
@@ -21,9 +25,12 @@ import tj.tajikdictionary.domain.model.LearnerProfile
 import tj.tajikdictionary.domain.model.LexiconStats
 import tj.tajikdictionary.domain.model.ProfileStatsSnapshot
 import tj.tajikdictionary.domain.model.ReviewRating
+import tj.tajikdictionary.domain.model.WeeklyChallengeEngine
+import tj.tajikdictionary.domain.model.WeeklyQuest
 import tj.tajikdictionary.domain.model.WordCardCandidate
 import tj.tajikdictionary.domain.model.WordGameEngine
 import tj.tajikdictionary.domain.model.WordProgressSnapshot
+import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -49,6 +56,22 @@ class UserDataRepository(
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
     val dailyStats: Flow<List<DailyStatsEntity>> = activeDbFlow.flatMapLatest { it.dailyStats().observeAll() }
 
+    /** All weekly challenge records of the active profile, newest ISO week first. */
+    val weeklyRecords: Flow<List<WeeklyChallengeEntity>> =
+        activeDbFlow.flatMapLatest { it.weeklyChallenges().observeAll() }
+
+    /** Imported challenge friends of the active profile, ranked by score (§6.3/§7). */
+    val leaderboardPeers: Flow<List<LeaderboardPeerEntity>> =
+        activeDbFlow.flatMapLatest { it.leaderboardPeers().observeAll() }
+
+    fun observeWeeklyRecord(weekKey: String): Flow<WeeklyChallengeEntity?> =
+        activeDbFlow
+            .flatMapLatest { it.weeklyChallenges().observeAll() }
+            .map { records -> records.firstOrNull { it.weekKey == weekKey } }
+            .distinctUntilChanged()
+
+    suspend fun weeklyRecord(weekKey: String): WeeklyChallengeEntity? = db.weeklyChallenges().get(weekKey)
+
     fun isFavorite(entryId: Long): Flow<Boolean> = activeDbFlow.flatMapLatest { it.favorites().observeIsFavorite(entryId) }
 
     fun flashcard(entryId: Long): Flow<FlashcardEntity?> = activeDbFlow.flatMapLatest { it.flashcards().observeOne(entryId) }
@@ -71,6 +94,8 @@ class UserDataRepository(
             defaultDb.history().clear()
             defaultDb.flashcards().clearAll()
             defaultDb.dailyStats().clearAll()
+            defaultDb.weeklyChallenges().clearAll()
+            defaultDb.leaderboardPeers().clearAll()
         } else {
             val removed = synchronized(dbsByProfile) { dbsByProfile.remove(profileId) }
             runCatching { removed?.close() }
@@ -253,6 +278,126 @@ class UserDataRepository(
         )
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Weekly Challenges v1 (spec §3.3, §4, §7)
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Records one finished ranked sprint for [weekKey]. `attempts` is incremented only while it is
+     * below [MAX_RANKED_ATTEMPTS] (3); the best score/accuracy/streak/xp are always kept. The row is
+     * created when absent and [WeeklyChallengeEntity.lastPlayedAtMs] is updated on every call.
+     *
+     * Unranked practice must not call this method (spec §3.3).
+     */
+    suspend fun recordWeeklyAttempt(
+        weekKey: String,
+        score: Int,
+        accuracy: Int,
+        streakDays: Int,
+        weeklyXp: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WeeklyChallengeEntity = writeMutex.withLock {
+        val existing = db.weeklyChallenges().get(weekKey)
+        val base = existing ?: WeeklyChallengeEntity(
+            weekKey = weekKey,
+            bestScore = 0,
+            bestAccuracy = 0,
+            attempts = 0,
+            bestStreakDays = 0,
+            bestWeeklyXp = 0,
+            lastPlayedAtMs = nowMs,
+        )
+        val better = score > base.bestScore || (score == base.bestScore && accuracy > base.bestAccuracy)
+        val updated = base.copy(
+            bestScore = max(base.bestScore, score),
+            bestAccuracy = if (better) accuracy else base.bestAccuracy,
+            attempts = if (base.attempts < MAX_RANKED_ATTEMPTS) base.attempts + 1 else base.attempts,
+            bestStreakDays = max(base.bestStreakDays, streakDays),
+            bestWeeklyXp = max(base.bestWeeklyXp, weeklyXp),
+            lastPlayedAtMs = nowMs,
+        )
+        db.weeklyChallenges().upsert(updated)
+        updated
+    }
+
+    /**
+     * Claims the once-per-week XP reward of [quest] (§4). Returns `true` only on the first claim;
+     * the caller is responsible for actually adding the XP via [addBonusXp]. [WeeklyQuest.HABIT]
+     * also marks [WeeklyChallengeEntity.shieldGranted].
+     */
+    suspend fun claimWeeklyQuest(weekKey: String, quest: WeeklyQuest): Boolean = writeMutex.withLock {
+        val existing = db.weeklyChallenges().get(weekKey) ?: WeeklyChallengeEntity(
+            weekKey = weekKey,
+            bestScore = 0,
+            bestAccuracy = 0,
+            attempts = 0,
+            bestStreakDays = 0,
+            bestWeeklyXp = 0,
+            lastPlayedAtMs = 0L,
+        )
+        val alreadyClaimed = when (quest) {
+            WeeklyQuest.SPRINT -> existing.sprintXpClaimed
+            WeeklyQuest.EXPLORER -> existing.explorerXpClaimed
+            WeeklyQuest.HABIT -> existing.habitXpClaimed
+        }
+        if (alreadyClaimed) return@withLock false
+        val updated = when (quest) {
+            WeeklyQuest.SPRINT -> existing.copy(sprintXpClaimed = true)
+            WeeklyQuest.EXPLORER -> existing.copy(explorerXpClaimed = true)
+            WeeklyQuest.HABIT -> existing.copy(habitXpClaimed = true, shieldGranted = true)
+        }
+        db.weeklyChallenges().upsert(updated)
+        true
+    }
+
+    /** Adds quest/bonus XP to today's [DailyStatsEntity.xpEarned], preserving all other fields. */
+    suspend fun addBonusXp(xp: Int, nowMs: Long = System.currentTimeMillis()) = writeMutex.withLock {
+        if (xp <= 0) return@withLock
+        recordDailyActivityLocked(nowMs = nowMs, xpDelta = xp)
+    }
+
+    /**
+     * Imports a decoded Challenge Code v1 as a challenge friend (§6.3/§7). Ignores the anonymous
+     * `senderTag == 0`; replaces the row when it is a new peer, a newer week, or an equal/higher
+     * score in the same week. Returns `true` when the peer row was stored.
+     */
+    suspend fun importLeaderboardPeer(
+        code: ChallengeCodeData,
+        weekKey: String,
+        weekIndex: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = writeMutex.withLock {
+        if (code.senderTag == 0) return@withLock false
+        val existing = db.leaderboardPeers().getAll().firstOrNull { it.senderTag == code.senderTag }
+        val shouldStore = existing == null ||
+            weekIndex > existing.weekIndex ||
+            (weekIndex == existing.weekIndex && code.score >= existing.score)
+        if (!shouldStore) return@withLock false
+        db.leaderboardPeers().upsert(
+            LeaderboardPeerEntity(
+                senderTag = code.senderTag,
+                name = code.name?.takeIf { it.isNotBlank() },
+                avatarIndex = code.avatarIndex,
+                weekKey = weekKey,
+                weekIndex = weekIndex,
+                score = code.score,
+                accuracy = code.accuracy,
+                streakDays = code.streakDays,
+                weeklyXp = code.weeklyXp,
+                platform = when (code.platform) {
+                    ChallengeCodePlatform.IOS -> "ios"
+                    ChallengeCodePlatform.ANDROID -> "android"
+                },
+                importedAtMs = nowMs,
+            ),
+        )
+        true
+    }
+
+    suspend fun clearLeaderboardPeers() = writeMutex.withLock {
+        db.leaderboardPeers().clearAll()
+    }
+
     suspend fun applyPlacementAnswers(
         knownCards: List<WordCardCandidate>,
         focusCards: List<WordCardCandidate>,
@@ -303,6 +448,7 @@ class UserDataRepository(
                 favorites = targetDb.favorites().getAll(),
                 flashcards = targetDb.flashcards().getAll(),
                 dailyLogs = targetDb.dailyStats().getAll(),
+                weeklyChallenges = targetDb.weeklyChallenges().getAll(),
             )
         }
         FavoritesBackup.encodeProfiles(entries, activeProfileId = activeId)
@@ -338,7 +484,13 @@ class UserDataRepository(
                 makeActive = shouldMakeActive,
             ) ?: continue
             val targetDb = databaseForProfile(targetProfile.id)
-            totalImported += importIntoDbLocked(targetDb, entry.favorites, entry.flashcards, entry.dailyLogs)
+            totalImported += importIntoDbLocked(
+                targetDb,
+                entry.favorites,
+                entry.flashcards,
+                entry.dailyLogs,
+                entry.weeklyChallenges,
+            )
             refreshProfileStatsLocked(targetProfile.id, targetDb, settings)
         }
         val activeId = settings.activeProfileId.first()
@@ -371,6 +523,8 @@ class UserDataRepository(
             placementBaselineWords = cfg.placementBaselineWords,
         )
         val latestDateKey = logs.filter { it.wordsReviewed > 0 }.maxByOrNull { it.dateKey }?.dateKey
+        val currentWeek = WeeklyChallengeEngine.weekForLocalDate(Date())
+        val weekly = targetDb.weeklyChallenges().get(currentWeek.key)
         settings.updateProfileStats(
             ProfileStatsSnapshot(
                 profileId = profileId,
@@ -383,6 +537,10 @@ class UserDataRepository(
                 dailyGoal = summary.dailyGoal,
                 cefrCode = summary.cefrLevel.code,
                 lastActiveDateKey = latestDateKey,
+                weeklyWeekKey = currentWeek.key,
+                weeklyScore = weekly?.bestScore ?: 0,
+                weeklyAccuracy = weekly?.bestAccuracy ?: 0,
+                weeklyXp = weekly?.bestWeeklyXp ?: 0,
             ),
         )
     }
@@ -392,6 +550,7 @@ class UserDataRepository(
         favorites: List<FavoriteEntity>,
         flashcards: List<FlashcardEntity>,
         dailyLogs: List<DailyStatsEntity>,
+        weeklyRecords: List<WeeklyChallengeEntity> = emptyList(),
     ): Int {
         favorites.forEach { targetDb.favorites().upsert(it) }
         for (card in flashcards) {
@@ -419,6 +578,10 @@ class UserDataRepository(
                     ),
                 )
             }
+        }
+        for (record in weeklyRecords) {
+            val existing = targetDb.weeklyChallenges().get(record.weekKey)
+            targetDb.weeklyChallenges().upsert(mergeWeeklyRecords(record, existing))
         }
         return favorites.size + flashcards.size
     }
@@ -517,11 +680,38 @@ class UserDataRepository(
     companion object {
         private const val PREF_RELINKED_DATA_VERSION = "relinked_data_version"
 
+        /** Ranked weekly sprint attempts per ISO week (spec §3.3); further runs are practice only. */
+        const val MAX_RANKED_ATTEMPTS = 3
+
         internal fun mergeFavorites(incoming: FavoriteEntity, existing: FavoriteEntity?): FavoriteEntity =
             if (existing == null) incoming else existing.copy(addedAt = min(existing.addedAt, incoming.addedAt))
 
         internal fun mergeHistory(incoming: HistoryEntity, existing: HistoryEntity?): HistoryEntity =
             if (existing == null) incoming else existing.copy(viewedAt = max(existing.viewedAt, incoming.viewedAt))
+
+        /** Backup import merge: keeps the higher best attempt, the max streak/xp visits and any claim. */
+        internal fun mergeWeeklyRecords(
+            incoming: WeeklyChallengeEntity,
+            existing: WeeklyChallengeEntity?,
+        ): WeeklyChallengeEntity {
+            if (existing == null) return incoming
+            val winner = when {
+                incoming.bestScore > existing.bestScore -> incoming
+                existing.bestScore > incoming.bestScore -> existing
+                incoming.bestAccuracy >= existing.bestAccuracy -> incoming
+                else -> existing
+            }
+            return winner.copy(
+                attempts = min(max(incoming.attempts, existing.attempts), MAX_RANKED_ATTEMPTS),
+                bestStreakDays = max(incoming.bestStreakDays, existing.bestStreakDays),
+                bestWeeklyXp = max(incoming.bestWeeklyXp, existing.bestWeeklyXp),
+                lastPlayedAtMs = max(incoming.lastPlayedAtMs, existing.lastPlayedAtMs),
+                sprintXpClaimed = incoming.sprintXpClaimed || existing.sprintXpClaimed,
+                explorerXpClaimed = incoming.explorerXpClaimed || existing.explorerXpClaimed,
+                habitXpClaimed = incoming.habitXpClaimed || existing.habitXpClaimed,
+                shieldGranted = incoming.shieldGranted || existing.shieldGranted,
+            )
+        }
 
         internal fun mergeFlashcards(incoming: FlashcardEntity, existing: FlashcardEntity?): FlashcardEntity {
             if (existing == null) return incoming

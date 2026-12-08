@@ -83,6 +83,9 @@ import tj.tajikdictionary.ui.components.WordRow
 import tj.tajikdictionary.ui.components.localizedLabel
 import tj.tajikdictionary.ui.components.localizedTopicName
 import tj.tajikdictionary.ui.components.rememberTtsSpeaker
+import tj.tajikdictionary.ui.share.ShareCardIconButton
+import tj.tajikdictionary.ui.share.ShareCardsContent
+import tj.tajikdictionary.ui.share.WordSpotlight
 
 private enum class SearchViewState {
     HOME,
@@ -665,6 +668,39 @@ private fun WordOfTheDayCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ShareCardIconButton(
+                    content = { ctx ->
+                        val meanings = item.preview
+                            .split(",", ";")
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .take(3)
+                        val spotlight = WordSpotlight(
+                            headword = item.entry.headword,
+                            transliteration = if (item.entry.language == Language.TAJIK) {
+                                TajikTransliterator.toLatin(item.entry.headword).takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            },
+                            translations = meanings,
+                            exampleTg = null,
+                            examplePartner = null,
+                        )
+                        ShareCardsContent.wordSpotlight(
+                            ctx,
+                            spotlight,
+                            badgeLabel = ctx.getString(R.string.word_of_the_day),
+                        )
+                    },
                 )
             }
         }

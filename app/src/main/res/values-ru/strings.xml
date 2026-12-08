@@ -397,4 +397,27 @@
     <string name="settings_stat_practice_sentences">Предложения для практики</string>
     <string name="placement_answer_reveal">Ответ: %1$s</string>
     <string name="placement_type_prompt">Введите пропущенное слово, чтобы проверить уровень</string>
+
+    <!-- Share Cards v2 & Weekly Challenges -->
+    <string name="weekly_theme_core">Базовый словарь</string>
+    <string name="weekly_medal_none">Пройдено</string>
+    <string name="weekly_medal_bronze">Бронза</string>
+    <string name="weekly_medal_silver">Серебро</string>
+    <string name="weekly_medal_gold">Золото</string>
+    <string name="weekly_medal_diamond">Бриллиант</string>
+    <string name="weekly_challenge_title">Недельный челлендж</string>
+    <string name="weekly_challenge_week_badge">Неделя №%1$d</string>
+    <string name="weekly_stat_words">Слова</string>
+    <string name="weekly_stat_attempt">Попытка</string>
+    <string name="weekly_leaderboard">Рейтинг недели</string>
+    <string name="share_qr_challenge">Сканируй и побей результат</string>
+    <string name="share_spotlight_subtitle">Слово на таджикском</string>
+    <string name="share_format_feed">4:5 Пост</string>
+    <string name="share_format_story">9:16 Сторис</string>
+    <string name="share_theme_emerald">Изумруд</string>
+    <string name="share_theme_pamir">Ночной Памир</string>
+    <string name="share_theme_navruz">Навруз</string>
+    <string name="share_show_name">Показывать моё имя</string>
+    <string name="share_copy_code">Скопировать код</string>
+    <string name="share_copied">Скопировано</string>
 </resources>

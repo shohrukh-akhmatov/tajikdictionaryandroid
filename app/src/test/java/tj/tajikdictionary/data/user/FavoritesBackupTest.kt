@@ -1,6 +1,8 @@
 package tj.tajikdictionary.data.user
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FavoritesBackupTest {
@@ -147,5 +149,177 @@ class FavoritesBackupTest {
         assertEquals("Zarina", decoded.profiles[1].profile.name)
         assertEquals(tj.tajikdictionary.domain.model.ProfileKind.CHILD, decoded.profiles[1].profile.kind)
         assertEquals(5, decoded.profiles[1].settings.dailyGoal)
+    }
+
+    @Test
+    fun weeklyChallengesRoundTripWithSpecKeys() {
+        val adultWeek = WeeklyChallengeEntity(
+            weekKey = "2026-W50",
+            bestScore = 860,
+            bestAccuracy = 92,
+            attempts = 2,
+            bestStreakDays = 12,
+            bestWeeklyXp = 340,
+            lastPlayedAtMs = 1_765_000_000_000L,
+            sprintXpClaimed = true,
+            explorerXpClaimed = true,
+            habitXpClaimed = false,
+            shieldGranted = true,
+        )
+        val oldWeek = WeeklyChallengeEntity(
+            weekKey = "2026-W49",
+            bestScore = 610,
+            bestAccuracy = 80,
+            attempts = 3,
+            bestStreakDays = 5,
+            bestWeeklyXp = 120,
+            lastPlayedAtMs = 1_764_000_000_000L,
+        )
+        val p1 = tj.tajikdictionary.domain.model.LearnerProfile.defaultProfile(name = "Parent")
+        val p2 = tj.tajikdictionary.domain.model.LearnerProfile(
+            id = "p_child1",
+            name = "Zarina",
+            avatar = "🦊",
+            colorHex = "#E65100",
+            kind = tj.tajikdictionary.domain.model.ProfileKind.CHILD,
+        )
+        val json = FavoritesBackup.encodeProfiles(
+            profiles = listOf(
+                FavoritesBackup.ProfileEntryBackup(
+                    profile = p1,
+                    settings = FavoritesBackup.ProfileSettingsBackup(),
+                    favorites = emptyList(),
+                    flashcards = emptyList(),
+                    dailyLogs = emptyList(),
+                    weeklyChallenges = listOf(adultWeek, oldWeek),
+                ),
+                FavoritesBackup.ProfileEntryBackup(
+                    profile = p2,
+                    settings = FavoritesBackup.ProfileSettingsBackup(dailyGoal = 5),
+                    favorites = emptyList(),
+                    flashcards = emptyList(),
+                    dailyLogs = emptyList(),
+                ),
+            ),
+            activeProfileId = "default",
+            exportedAtMs = 1_765_000_100_000L,
+        )
+
+        // Spec §7 key names are part of the cross-platform contract.
+        for (key in listOf(
+            "\"weekKey\"", "\"bestScore\"", "\"bestAccuracy\"", "\"attempts\"", "\"bestStreakDays\"",
+            "\"bestWeeklyXp\"", "\"lastPlayedAt\"", "\"sprintXpClaimed\"", "\"explorerXpClaimed\"",
+            "\"habitXpClaimed\"", "\"shieldGranted\"",
+        )) {
+            assertTrue("missing $key", json.contains(key))
+        }
+
+        val decoded = FavoritesBackup.decodeProfiles(json)
+        assertEquals(2, decoded.profiles.size)
+        assertEquals(
+            listOf(adultWeek, oldWeek),
+            decoded.profiles[0].weeklyChallenges,
+        )
+        assertTrue("empty weekly lists must still decode", decoded.profiles[1].weeklyChallenges.isEmpty())
+    }
+
+    @Test
+    fun oldProfileBackupWithoutWeeklyChallengesStillDecodes() {
+        // Shape written by the previous app version: no "weeklyChallenges" key anywhere.
+        val legacyJson = """
+            {
+              "format": "tajikdictionary.profile-backup",
+              "version": 1,
+              "exportedAt": 1731000000000,
+              "activeProfileId": "default",
+              "profiles": [
+                {
+                  "profile": {
+                    "id": "default",
+                    "name": "Me",
+                    "avatar": "🦊",
+                    "color": "#087653",
+                    "kind": "adult",
+                    "createdAt": 1731000000000
+                  },
+                  "settings": {
+                    "studyMode": "TJ_EN",
+                    "dailyGoal": 10,
+                    "placementLevel": null,
+                    "placementCeilingFreq": 100,
+                    "placementBaselineWords": 0
+                  },
+                  "favorites": [
+                    {"entryId": 42, "lang": "tg", "headword": "китоб", "preview": "книга", "addedAt": 1731000000000}
+                  ],
+                  "progress": [],
+                  "dailyLogs": []
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = FavoritesBackup.decodeProfiles(legacyJson)
+        assertEquals(1, decoded.profiles.size)
+        assertTrue(decoded.profiles.first().weeklyChallenges.isEmpty())
+        assertEquals(1, decoded.profiles.first().favorites.size)
+    }
+
+    @Test
+    fun weeklyChallengesTolerantParsingFillsDefaults() {
+        // Partial rows: only weekKey + a couple of fields; unknown keys and stringified numbers/flags.
+        val json = """
+            {
+              "profiles": [
+                {
+                  "profile": {"id": "default", "name": "Me"},
+                  "weeklyChallenges": [
+                    {"weekKey": "2026-W48", "bestScore": 500},
+                    {"weekKey": "2026-W47", "bestScore": "700", "bestAccuracy": 88,
+                     "sprintXpClaimed": "true", "shieldGranted": 1, "futureField": 5},
+                    {"bestScore": 999},
+                    "not-an-object"
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = FavoritesBackup.decodeProfiles(json)
+        val weekly = decoded.profiles.first().weeklyChallenges
+        assertEquals(2, weekly.size)
+        assertEquals(WeeklyChallengeEntity("2026-W48", 500, 0, 0, 0, 0, 0L), weekly[0])
+        assertEquals("2026-W47", weekly[1].weekKey)
+        assertEquals(700, weekly[1].bestScore)
+        assertEquals(88, weekly[1].bestAccuracy)
+        assertTrue(weekly[1].sprintXpClaimed)
+        assertTrue(weekly[1].shieldGranted)
+        assertFalse(weekly[1].explorerXpClaimed)
+        assertEquals(0L, weekly[1].lastPlayedAtMs)
+    }
+
+    @Test
+    fun profileStatsSnapshotPersistsWeeklyFieldsAndStaysBackwardCompatible() {
+        val stats = mapOf(
+            "default" to tj.tajikdictionary.domain.model.ProfileStatsSnapshot(
+                profileId = "default",
+                currentStreakDays = 3,
+                totalXp = 500,
+                weeklyWeekKey = "2026-W50",
+                weeklyScore = 880,
+                weeklyAccuracy = 94,
+                weeklyXp = 260,
+            ),
+        )
+        val decoded = FavoritesBackup.decodeProfileStats(FavoritesBackup.encodeProfileStats(stats))
+        assertEquals(stats["default"], decoded["default"])
+
+        // Stats JSON written before Weekly Challenges v1 has none of the new keys.
+        val legacy = """[{"profileId":"p1","currentStreakDays":2,"totalXp":10}]"""
+        val legacyDecoded = FavoritesBackup.decodeProfileStats(legacy)["p1"]!!
+        assertEquals("", legacyDecoded.weeklyWeekKey)
+        assertEquals(0, legacyDecoded.weeklyScore)
+        assertEquals(0, legacyDecoded.weeklyAccuracy)
+        assertEquals(0, legacyDecoded.weeklyXp)
     }
 }

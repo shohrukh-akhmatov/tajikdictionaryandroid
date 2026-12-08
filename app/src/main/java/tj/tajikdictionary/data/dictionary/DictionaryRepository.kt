@@ -21,6 +21,7 @@ import tj.tajikdictionary.domain.model.SearchOutcome
 import tj.tajikdictionary.domain.model.SearchResult
 import tj.tajikdictionary.domain.model.TopicCount
 import tj.tajikdictionary.domain.model.Translation
+import tj.tajikdictionary.domain.model.WeeklyDeckCandidate
 import tj.tajikdictionary.domain.model.WordCardCandidate
 import tj.tajikdictionary.domain.model.WordGameEngine
 import java.time.LocalDate
@@ -819,6 +820,38 @@ class DictionaryRepository(
             "SELECT headword FROM entries WHERE lang = 'tg' ORDER BY frequency DESC, id ASC LIMIT ?",
             arrayOf(limit.toString()),
         ).use { c -> c.mapRows { getString(0) } }
+    }
+
+    /**
+     * Eligible weekly-challenge pool (WEEKLY_CHALLENGES.md §2.1): Tajik entries with a build-time
+     * curriculum rank for the learner's partner language, ordered strictly by `id ASC`.
+     */
+    suspend fun weeklyChallengePool(theme: String?, mode: DictionaryMode): List<WeeklyDeckCandidate> = withContext(io) {
+        val rankCol = learnRankColumn(mode)
+        val sql: String
+        val args: Array<String>
+        if (!theme.isNullOrBlank()) {
+            sql = """
+                SELECT id, $rankCol AS rank
+                FROM entries
+                WHERE lang = 'tg' AND topic = ? AND $rankCol IS NOT NULL
+                ORDER BY id ASC
+            """.trimIndent()
+            args = arrayOf(theme)
+        } else {
+            sql = """
+                SELECT id, $rankCol AS rank
+                FROM entries
+                WHERE lang = 'tg' AND topic IS NULL AND $rankCol IS NOT NULL AND $rankCol <= 6000
+                ORDER BY id ASC
+            """.trimIndent()
+            args = emptyArray()
+        }
+        db.get().rawQuery(sql, args).use { c ->
+            c.mapRows {
+                WeeklyDeckCandidate(id = getLong(0), rank = getInt(1))
+            }
+        }
     }
 
     companion object {
