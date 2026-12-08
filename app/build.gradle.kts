@@ -61,7 +61,7 @@ android {
             buildConfigField("boolean", "ADS_ENABLED", "true")
             buildConfigField("String", "ADMOB_APP_ID", quoted(googleTestAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(admobTestDeviceIds))
-            adUnitKinds.forEach { kind ->
+            for (kind in adUnitKinds) {
                 buildConfigField("String", "ADMOB_${kind}_ID", quoted(googleTestUnits.getValue(kind)))
                 buildConfigField("String", "YANDEX_${kind}_ID", quoted(yandexDemoUnits.getValue(kind)))
             }
@@ -72,7 +72,7 @@ android {
             buildConfigField("boolean", "ADS_ENABLED", productionAdsConfigured.toString())
             buildConfigField("String", "ADMOB_APP_ID", quoted(admobAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(""))
-            adUnitKinds.forEach { kind ->
+            for (kind in adUnitKinds) {
                 buildConfigField("String", "ADMOB_${kind}_ID", quoted(admobUnits.getValue(kind)))
                 buildConfigField("String", "YANDEX_${kind}_ID", quoted(yandexUnits.getValue(kind)))
             }
