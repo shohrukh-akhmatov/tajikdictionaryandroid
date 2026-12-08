@@ -45,11 +45,11 @@ val hasYandexProd = yandexUnits.values.any(String::isNotBlank)
 val productionAdsConfigured = hasGoogleProd || hasYandexProd
 
 android {
-    namespace = "tj.tajikdictionary"
+    namespace = "com.shohlabs.langlearn"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "tj.tajikdictionary"
+        applicationId = "com.shohlabs.langlearn"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
