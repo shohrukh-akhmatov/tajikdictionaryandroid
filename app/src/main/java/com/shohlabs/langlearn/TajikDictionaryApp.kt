@@ -1,0 +1,99 @@
+package com.shohlabs.langlearn
+
+import android.app.Application
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import com.shohlabs.langlearn.data.dictionary.DictionaryDatabase
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.UserDatabase
+import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.LexiconStats
+import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.WordGameEngine
+
+/** Manual dependency container — manages shared dictionary + multi-learner profile session. */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val dictionary: DictionaryRepository by lazy { DictionaryRepository(DictionaryDatabase(appContext)) }
+    val userData: UserDataRepository by lazy {
+        UserDataRepository(
+            initialDb = UserDatabase.create(appContext, LearnerProfile.DEFAULT_PROFILE_ID),
+            dbFactory = { profileId -> UserDatabase.create(appContext, profileId) },
+        )
+    }
+    val settings: SettingsRepository by lazy { SettingsRepository(appContext) }
+
+    init {
+        appScope.launch {
+            settings.activeProfileId.collectLatest { profileId ->
+                userData.switchProfile(profileId)
+                runCatching {
+                    val prefs = appContext.getSharedPreferences("user_data_relink_$profileId", Context.MODE_PRIVATE)
+                    userData.relinkIfNeeded(dictionary, prefs)
+                }
+            }
+        }
+        appScope.launch {
+            val lexicon = runCatching { dictionary.lexiconStats() }.getOrDefault(LexiconStats.FALLBACK)
+            combine(
+                settings.activeProfileId,
+                userData.flashcards,
+                userData.dailyStats,
+                settings.dailyGoal,
+                combine(settings.placementLevel, settings.placementBaselineWords, ::Pair),
+            ) { profileId, cards, logs, goal, (placementLvl, baseline) ->
+                val summary = WordGameEngine.computeSummary(
+                    progress = cards.map { it.toSnapshot() },
+                    logs = logs.map { it.toSnapshot() },
+                    dailyGoal = goal,
+                    lexiconStats = lexicon,
+                    placementLevel = placementLvl,
+                    placementBaselineWords = baseline,
+                )
+                val latestDateKey = logs.filter { it.wordsReviewed > 0 }.maxByOrNull { it.dateKey }?.dateKey
+                ProfileStatsSnapshot(
+                    profileId = profileId,
+                    currentStreakDays = summary.currentStreakDays,
+                    longestStreakDays = summary.longestStreakDays,
+                    totalXp = summary.totalXp,
+                    masteredCount = summary.masteredCount,
+                    knownWordsCount = summary.estimatedKnownWords,
+                    todayReviewed = summary.todayReviewed,
+                    dailyGoal = summary.dailyGoal,
+                    cefrCode = summary.cefrLevel.code,
+                    lastActiveDateKey = latestDateKey,
+                )
+            }.collectLatest { snapshot ->
+                runCatching { settings.updateProfileStats(snapshot) }
+            }
+        }
+    }
+
+    suspend fun deleteLearnerProfile(profileId: String): Boolean {
+        val deleted = settings.deleteProfile(profileId)
+        if (deleted) {
+            userData.deleteProfileData(appContext, profileId)
+        }
+        return deleted
+    }
+}
+
+class TajikDictionaryApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}

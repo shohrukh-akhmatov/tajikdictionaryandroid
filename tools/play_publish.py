@@ -26,7 +26,7 @@ import json
 import sys
 from pathlib import Path
 
-PACKAGE = "tj.tajikdictionary"
+PACKAGE = "com.shohlabs.langlearn"
 ROOT = Path(__file__).resolve().parent.parent
 PLAY = ROOT / "play"
 SINGLE_IMAGES = ("icon", "featureGraphic")

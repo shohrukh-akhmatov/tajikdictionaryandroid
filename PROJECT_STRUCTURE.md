@@ -14,10 +14,10 @@
 | Type | Android app (offline dictionary + trainer) |
 | Stack | Kotlin 2.3.0, Jetpack Compose (BOM 2025.10.01), Material 3, Room 2.8.3 (KSP), DataStore Preferences 1.1.7, Navigation Compose 2.9.5, ZXing core 3.5.4, Yandex Mobile Ads 8.7.0 + Google Mobile Ads 1.3.1 + UMP 4.0.0 |
 | Min platform | Android 8.0 (API 26); `compileSdk`/`targetSdk` 37 |
-| Package / bundle id | `tj.tajikdictionary` |
+| Package / bundle id | `com.shohlabs.langlearn` |
 | Build system | Gradle 9.0.0 (Kotlin DSL) + version catalog `gradle/libs.versions.toml` + KSP for Room |
-| Entry point | `app/src/main/java/tj/tajikdictionary/MainActivity.kt:17` → `TajikDictionaryRoot` (`app/src/main/java/tj/tajikdictionary/ui/AppNavigation.kt:106`) |
-| Tests | `app/src/test/java/tj/tajikdictionary` — 17 JUnit 4 classes + 1 helper; `BundledDictionarySearchTest` runs the real SQL against the bundled asset over JDBC |
+| Entry point | `app/src/main/java/com/shohlabs/langlearn/MainActivity.kt:17` → `TajikDictionaryRoot` (`app/src/main/java/com/shohlabs/langlearn/ui/AppNavigation.kt:106`) |
+| Tests | `app/src/test/java/com/shohlabs/langlearn` — 17 JUnit 4 classes + 1 helper; `BundledDictionarySearchTest` runs the real SQL against the bundled asset over JDBC |
 | CI | none — no `.github/` directory |
 | Docs here | `README.md` and `docs/`: `DATA_AND_SEARCH.md`, `FEATURES_AND_UI.md`, `ROADMAP.md`, `FAMILY_PROFILES_ROADMAP.md`, `PLAY_CONSOLE.md`, `APP_ANALYSIS.md`, `DATABASE_ANALYSIS.md`, `MULTI_AGENT_CROSSCHECK_TASK.md`, `privacy-policy.html` |
 | Size | 117 tracked files, ~16.4k Kotlin LOC (50 main / 18 test files), 11.56 MB tracked `dictionary.sqlite`; last code commit `e6090f0` (`2026-11-30`) |
@@ -67,7 +67,7 @@
 ```
 .
 ├── app/                                  single Android module
-│   ├── src/main/java/tj/tajikdictionary/
+│   ├── src/main/java/com/shohlabs/langlearn/
 │   │   ├── MainActivity.kt               single activity; intent → LaunchRequest
 │   │   ├── TajikDictionaryApp.kt         Application + manual AppContainer (DI)
 │   │   ├── ads/                          UMP consent, Yandex→Google waterfall, pacing
@@ -105,22 +105,22 @@ with constructor-injected ViewModels.
 ## 3. Architecture
 
 **Layers.** Single module, no Hilt/Koin: `TajikDictionaryApp` builds one `AppContainer`
-(`app/src/main/java/tj/tajikdictionary/TajikDictionaryApp.kt:23`) holding `DictionaryRepository`,
+(`app/src/main/java/com/shohlabs/langlearn/TajikDictionaryApp.kt:23`) holding `DictionaryRepository`,
 `UserDataRepository`, `SettingsRepository` and an `appScope`; screens build ViewModels through nested `Factory`
-classes (e.g. `app/src/main/java/tj/tajikdictionary/ui/search/SearchViewModel.kt:91`).
+classes (e.g. `app/src/main/java/com/shohlabs/langlearn/ui/search/SearchViewModel.kt:91`).
 
 **Two databases, on purpose.** `app/src/main/assets/dictionary.sqlite` is read-only and replaced wholesale —
 `DictionaryDatabase` copies it to `databases/dictionary.sqlite` on first launch and after every app update, keyed
 by `PackageInfo.lastUpdateTime`
-(`app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryDatabase.kt:25-38`). Room (`user.db` for the
+(`app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryDatabase.kt:25-38`). Room (`user.db` for the
 default profile, `learning_<profileId>.db` for the others, v4) holds favorites/history/flashcards/daily stats
-(`app/src/main/java/tj/tajikdictionary/data/user/UserDatabase.kt:225-240`). DataStore holds theme, font scale,
+(`app/src/main/java/com/shohlabs/langlearn/data/user/UserDatabase.kt:225-240`). DataStore holds theme, font scale,
 speech rate, dictionary mode, the profile registry and per-profile goal/study-mode/placement keys.
 
 **Threading.** Repository methods are `suspend`/`Flow` on an injected dispatcher; `UserDataRepository` serializes
 writes with a `Mutex` and swaps the active DB via `MutableStateFlow<UserDatabase>` + `flatMapLatest` (`:44-50`).
 
-**Navigation.** One `NavHost` (`app/src/main/java/tj/tajikdictionary/ui/AppNavigation.kt:235`) with 5 bottom tabs
+**Navigation.** One `NavHost` (`app/src/main/java/com/shohlabs/langlearn/ui/AppNavigation.kt:235`) with 5 bottom tabs
 (`search`, `learn`, `favorites`, `history`, `settings`) plus `topic/{topic}`, `entry/{entryId}`,
 `game?source=…&topic=…`, `study?topic=…`, `grammar`, `placement`, `progress`, `vocabulary`. `MainActivity` turns
 widget extras / `PROCESS_TEXT` / `SEND` into a `LaunchRequest(query, entryId, seq)`; the root navigates on `seq`.
@@ -141,14 +141,14 @@ flowchart LR
     VM --> UI["Compose screens"]
 ```
 
-**Search pipeline** (`app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:33` → `:88`):
+**Search pipeline** (`app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:33` → `:88`):
 `LanguageDetector` picks candidate languages, `TextNormalizer.searchKey` normalizes the query, then the fallback
 stages run prefix → stem → fuzzy → word-by-word, each tagged with a `SearchMatchType` the UI turns into a hint
 chip. Latin-script queries also run `TajikTransliterator.fromLatin` and merge the Tajik hits as `TRANSLIT`.
 
-**External services.** Only the ad SDKs use the network (`app/src/main/java/tj/tajikdictionary/ads/AdsManager.kt:58`).
+**External services.** Only the ad SDKs use the network (`app/src/main/java/com/shohlabs/langlearn/ads/AdsManager.kt:58`).
 Ads start after onboarding and never show for child profiles
-(`app/src/main/java/tj/tajikdictionary/ui/AppNavigation.kt:156-173`). No analytics, backend or accounts.
+(`app/src/main/java/com/shohlabs/langlearn/ui/AppNavigation.kt:156-173`). No analytics, backend or accounts.
 
 ## 4. Dependencies
 
@@ -194,7 +194,7 @@ links, 136 examples, 21,588 ranked words; `schema_version = 3`, `data_version = 
 
 ### 5.2 User data — Room v4, one DB per profile
 
-Entities in `app/src/main/java/tj/tajikdictionary/data/user/UserDatabase.kt`:
+Entities in `app/src/main/java/com/shohlabs/langlearn/data/user/UserDatabase.kt`:
 
 | Table | Primary key | Columns | Notes |
 |---|---|---|---|
@@ -204,13 +204,13 @@ Entities in `app/src/main/java/tj/tajikdictionary/data/user/UserDatabase.kt`:
 | `daily_stats` | `dateKey` (`YYYY-MM-DD`) | `wordsReviewed`, `wordsLearned`, `xpEarned`, `roundsCompleted`, `studySeconds`, `correctReviews` | feeds streak/XP/CEFR |
 
 Rows keep `(lang, headword, preview)` next to `entryId`, so data survives a rebuild: `relinkIfNeeded`
-(`app/src/main/java/tj/tajikdictionary/data/user/UserDataRepository.kt:430`) runs when `metadata.data_version`
+(`app/src/main/java/com/shohlabs/langlearn/data/user/UserDataRepository.kt:430`) runs when `metadata.data_version`
 differs from the stored `relinked_data_version` (`:518`) and calls `relinkAllLocked` (`:448`) inside
 `db.withTransaction` (`:451`). Resolution uses `resolveEntryId(lang, headword, preview)`
-(`app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:485`): for a **homograph**
+(`app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:485`): for a **homograph**
 (`боз`, `дар`, `яд`) `chooseByPreview` (`:507`) scores each candidate's translation headwords against the stored
 preview via `PreviewMatcher.bestIndex`
-(`app/src/main/java/tj/tajikdictionary/data/dictionary/PreviewMatcher.kt:21`), so a saved word never jumps to
+(`app/src/main/java/com/shohlabs/langlearn/data/dictionary/PreviewMatcher.kt:21`), so a saved word never jumps to
 another sense. Migrations: `MIGRATION_1_2` (`:175`), `2_3` (`:196`), `3_4` (`:218`). Exported schemas go to
 `app/schemas/`, which is **gitignored**.
 
@@ -220,7 +220,7 @@ Device-wide: `dictionary_mode`, `theme`, `speech_rate`, `font_scale`, `has_compl
 registry: `profiles_json`, `active_profile_id`, `profile_stats_json`, `ask_who_is_learning`,
 `last_profile_switch_ms`. Per profile (suffix `_<profileId>`): `study_mode`, `daily_goal`, `placement_level`,
 `placement_ceiling_freq`, `placement_baseline_words`, `has_completed_placement`; the `default` profile mirrors the
-legacy un-suffixed keys (`app/src/main/java/tj/tajikdictionary/data/settings/SettingsRepository.kt:108-183`).
+legacy un-suffixed keys (`app/src/main/java/com/shohlabs/langlearn/data/settings/SettingsRepository.kt:108-183`).
 
 ### 5.4 Seed data
 
@@ -229,7 +229,7 @@ legacy un-suffixed keys (`app/src/main/java/tj/tajikdictionary/data/settings/Set
 OpenSubtitles 2018 50k lists (`D:\My Projects\tajik-dictionary-books\scripts\build_partner_ranks.py`);
 `tools/build_dictionary.py --ranks` copies it into `entries.rank`, and it only reorders training, never a
 translation. `ProfileBackup v1` is written/parsed by
-`app/src/main/java/tj/tajikdictionary/data/user/FavoritesBackup.kt` (`:142` encode, `:239` decode; the legacy
+`app/src/main/java/com/shohlabs/langlearn/data/user/FavoritesBackup.kt` (`:142` encode, `:239` decode; the legacy
 favorites-only format still imports via `:393`). Auto Backup rules:
 `app/src/main/res/xml/backup_rules.xml` and `app/src/main/res/xml/data_extraction_rules.xml` include databases,
 DataStore and shared prefs, excluding `dictionary.sqlite`.
@@ -283,48 +283,48 @@ Every `Where` path is relative to the project root; `:123` suffixes are line num
 
 | Feature / responsibility | Where | Notes |
 |---|---|---|
-| App entry, intents, text-selection lookup | `app/src/main/java/tj/tajikdictionary/MainActivity.kt:42` | widget extra, `PROCESS_TEXT`, `SEND` (manifest `:35`/`:41`) |
-| DI container, profile session wiring | `app/src/main/java/tj/tajikdictionary/TajikDictionaryApp.kt:23` | also recomputes profile stats |
-| Navigation, tabs, routes, ad gating | `app/src/main/java/tj/tajikdictionary/ui/AppNavigation.kt:86` / `:235` | bottom bar only on the 5 tab routes |
-| First-launch onboarding (4 steps) | `app/src/main/java/tj/tajikdictionary/ui/onboarding/OnboardingScreen.kt:79` | welcome → mode → goal → placement/beginner |
-| Search screen: modes, letter bar, topics, home | `app/src/main/java/tj/tajikdictionary/ui/search/SearchScreen.kt:90` | `ModeSwitcher` `:128`, letter bar `:144`, topics `:197`, recents `:222` |
-| Search state / 150 ms debounce | `app/src/main/java/tj/tajikdictionary/ui/search/SearchViewModel.kt:63` | emits `SearchOutcome` |
-| Query language detection | `app/src/main/java/tj/tajikdictionary/core/text/LanguageDetector.kt:13` | Latin→en, `ғ ӣ қ ӯ ҳ ҷ`→tg, `ц щ ы ь`→ru, else tg+ru |
-| Keyboard folding / normalization | `app/src/main/java/tj/tajikdictionary/core/text/TextNormalizer.kt:19`,`:38` | must match `tools/build_dictionary.py::normalize` |
-| Stem hints + typo distance | `app/src/main/java/tj/tajikdictionary/core/text/WordStemmer.kt:40` / `:97` | affix + present→infinitive tables; Levenshtein with early exit |
-| Latin→Cyrillic fallback / readings | `app/src/main/java/tj/tajikdictionary/core/text/TajikTransliterator.kt:85` / `:12` | `looksLatin` `:105` |
-| Search SQL (prefix/exact/fuzzy/preview) | `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:188`,`:166`,`:210`,`:893` | `previewColumn` is the single source of every preview |
-| Phrase word-by-word fallback | `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:153` / `:800` | keeps query word order |
-| Entry detail screen + state | `app/src/main/java/tj/tajikdictionary/ui/detail/EntryDetailScreen.kt:86` | favorite `:120`, copy `:155`, share `:156`; VM `app/src/main/java/tj/tajikdictionary/ui/detail/EntryDetailViewModel.kt:31` |
-| TTS (voice check, rate, locale) | `app/src/main/java/tj/tajikdictionary/ui/components/Components.kt:291` (`speak` `:317`) | Tajik only if a `tg` voice exists |
-| Tajik letter bar widget | `app/src/main/java/tj/tajikdictionary/ui/components/Components.kt:207` / `:238` | used by search and the game |
-| Keyboard dismiss on tap/scroll | `app/src/main/java/tj/tajikdictionary/ui/components/KeyboardDismiss.kt:58` | letter bar and fields are exempt |
-| Topics list + topic screen | `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:263` / `:274` | by frequency; `app/src/main/java/tj/tajikdictionary/ui/search/TopicEntriesScreen.kt:42` |
-| Topic/saved deck inherits dictionary mode | `app/src/main/java/tj/tajikdictionary/ui/AppNavigation.kt:271` / `:316` | `setStudyMode(settings.mode.first())` before `game` |
-| Favorites screen (+ Study button) | `app/src/main/java/tj/tajikdictionary/ui/favorites/FavoritesScreen.kt:44` | `:76` starts a Saved deck |
-| History screen (max 200) | `app/src/main/java/tj/tajikdictionary/ui/history/HistoryScreen.kt:44` | trim `app/src/main/java/tj/tajikdictionary/data/user/UserDatabase.kt:112-118` |
-| Word of the Day (algorithm) | `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:438` | `floorMod(epochDay, count)` over `frequency >= 50` |
-| Learn tab + learning-language switch | `app/src/main/java/tj/tajikdictionary/ui/study/LearnScreen.kt:99` | picker `app/src/main/java/tj/tajikdictionary/ui/study/StudyLanguagePicker.kt:60`, also Settings `:199` |
-| Word game screen / round wiring | `app/src/main/java/tj/tajikdictionary/ui/study/WordGameScreen.kt:202` | kid rewrite `:285`, retry downgrade `:336`, task label `:768` |
-| Trainer order + Lingvist progression | `app/src/main/java/tj/tajikdictionary/domain/model/WordGameEngine.kt:209` / `:412` | rank → frequency → id; MC until seen, then typing |
-| Partner-rank SQL (deck source) | `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt:556` | subquery `:570`, `ORDER BY` `:576`, limit 450 |
-| Answer evaluation, XP, mastery | `app/src/main/java/tj/tajikdictionary/domain/model/WordGameEngine.kt:602` | `evaluateClassicFlashcard` `:665` |
-| SM-2 scheduler | `app/src/main/java/tj/tajikdictionary/domain/model/FlashcardScheduler.kt:21` (`next` `:24`) | `Again` re-queues in 10 min |
-| Flashcard review screen | `app/src/main/java/tj/tajikdictionary/ui/study/StudyScreen.kt:99` | writes via `app/src/main/java/tj/tajikdictionary/data/user/UserDataRepository.kt:109` |
-| Progress screen (CEFR, tiers, badges) | `app/src/main/java/tj/tajikdictionary/ui/study/LearnProgressScreen.kt:96` | share buttons `:130`, `:437` |
-| Placement test (12 questions) | `app/src/main/java/tj/tajikdictionary/ui/study/PlacementTestScreen.kt:79` | `WordGameEngine.kt:724` / `:766` |
-| Vocabulary / weak-word list | `app/src/main/java/tj/tajikdictionary/ui/study/VocabularyListScreen.kt:79` | "drill weak" → `game?source=weak` |
-| Grammar guide | `app/src/main/java/tj/tajikdictionary/ui/settings/GrammarGuideScreen.kt:35` | static reference sheet |
-| Profile switcher sheet / editor / family board | `app/src/main/java/tj/tajikdictionary/ui/study/ProfileSwitcherUi.kt:447` / `:632` / `:182` | header chip `:114` |
-| Profile model, 3-profile limit, kid defaults | `app/src/main/java/tj/tajikdictionary/domain/model/Models.kt:87`, `:98`, `:72-74` | `MAX_PROFILES = 3`, child round = 6 |
-| Profile CRUD, registry, per-profile DB | `app/src/main/java/tj/tajikdictionary/data/settings/SettingsRepository.kt:270`,`:348`,`:376` | switch `app/src/main/java/tj/tajikdictionary/data/user/UserDataRepository.kt:56-60` |
-| Post-update re-link (homograph-safe) | `app/src/main/java/tj/tajikdictionary/data/user/UserDataRepository.kt:430` / `:448` | transactional `:451`; matcher `app/src/main/java/tj/tajikdictionary/data/dictionary/PreviewMatcher.kt:21` |
-| Backup export / import + JSON format | `app/src/main/java/tj/tajikdictionary/ui/settings/SettingsScreen.kt:117` / `:141` | writer `app/src/main/java/tj/tajikdictionary/data/user/UserDataRepository.kt:294`,`:315`; format `app/src/main/java/tj/tajikdictionary/data/user/FavoritesBackup.kt:14` |
-| Settings (theme/font/speech/ads privacy) | `app/src/main/java/tj/tajikdictionary/ui/settings/SettingsScreen.kt:85` | backup `:394`, privacy `:477-489` |
-| Word-of-the-Day widget | `app/src/main/java/tj/tajikdictionary/widget/WordOfTheDayWidget.kt:19` | layout `app/src/main/res/layout/widget_word_of_the_day.xml` |
-| Share cards (PNG + QR) | `app/src/main/java/tj/tajikdictionary/ui/share/ShareCards.kt:78` (`qrCode` `:181`) | link `app/src/main/java/tj/tajikdictionary/core/AppLinks.kt:8` |
-| Ads: consent + waterfall + pacing | `app/src/main/java/tj/tajikdictionary/ads/AdsManager.kt:58`,`:101`,`:384` | banner `app/src/main/java/tj/tajikdictionary/ads/WaterfallBanner.kt:50`, pacing `app/src/main/java/tj/tajikdictionary/ads/AdConfig.kt:8-14` |
-| Theme / brand and language colors | `app/src/main/java/tj/tajikdictionary/ui/theme/Theme.kt:31`,`:175`,`:193` | dynamic color exists but is off by default |
+| App entry, intents, text-selection lookup | `app/src/main/java/com/shohlabs/langlearn/MainActivity.kt:42` | widget extra, `PROCESS_TEXT`, `SEND` (manifest `:35`/`:41`) |
+| DI container, profile session wiring | `app/src/main/java/com/shohlabs/langlearn/TajikDictionaryApp.kt:23` | also recomputes profile stats |
+| Navigation, tabs, routes, ad gating | `app/src/main/java/com/shohlabs/langlearn/ui/AppNavigation.kt:86` / `:235` | bottom bar only on the 5 tab routes |
+| First-launch onboarding (4 steps) | `app/src/main/java/com/shohlabs/langlearn/ui/onboarding/OnboardingScreen.kt:79` | welcome → mode → goal → placement/beginner |
+| Search screen: modes, letter bar, topics, home | `app/src/main/java/com/shohlabs/langlearn/ui/search/SearchScreen.kt:90` | `ModeSwitcher` `:128`, letter bar `:144`, topics `:197`, recents `:222` |
+| Search state / 150 ms debounce | `app/src/main/java/com/shohlabs/langlearn/ui/search/SearchViewModel.kt:63` | emits `SearchOutcome` |
+| Query language detection | `app/src/main/java/com/shohlabs/langlearn/core/text/LanguageDetector.kt:13` | Latin→en, `ғ ӣ қ ӯ ҳ ҷ`→tg, `ц щ ы ь`→ru, else tg+ru |
+| Keyboard folding / normalization | `app/src/main/java/com/shohlabs/langlearn/core/text/TextNormalizer.kt:19`,`:38` | must match `tools/build_dictionary.py::normalize` |
+| Stem hints + typo distance | `app/src/main/java/com/shohlabs/langlearn/core/text/WordStemmer.kt:40` / `:97` | affix + present→infinitive tables; Levenshtein with early exit |
+| Latin→Cyrillic fallback / readings | `app/src/main/java/com/shohlabs/langlearn/core/text/TajikTransliterator.kt:85` / `:12` | `looksLatin` `:105` |
+| Search SQL (prefix/exact/fuzzy/preview) | `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:188`,`:166`,`:210`,`:893` | `previewColumn` is the single source of every preview |
+| Phrase word-by-word fallback | `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:153` / `:800` | keeps query word order |
+| Entry detail screen + state | `app/src/main/java/com/shohlabs/langlearn/ui/detail/EntryDetailScreen.kt:86` | favorite `:120`, copy `:155`, share `:156`; VM `app/src/main/java/com/shohlabs/langlearn/ui/detail/EntryDetailViewModel.kt:31` |
+| TTS (voice check, rate, locale) | `app/src/main/java/com/shohlabs/langlearn/ui/components/Components.kt:291` (`speak` `:317`) | Tajik only if a `tg` voice exists |
+| Tajik letter bar widget | `app/src/main/java/com/shohlabs/langlearn/ui/components/Components.kt:207` / `:238` | used by search and the game |
+| Keyboard dismiss on tap/scroll | `app/src/main/java/com/shohlabs/langlearn/ui/components/KeyboardDismiss.kt:58` | letter bar and fields are exempt |
+| Topics list + topic screen | `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:263` / `:274` | by frequency; `app/src/main/java/com/shohlabs/langlearn/ui/search/TopicEntriesScreen.kt:42` |
+| Topic/saved deck inherits dictionary mode | `app/src/main/java/com/shohlabs/langlearn/ui/AppNavigation.kt:271` / `:316` | `setStudyMode(settings.mode.first())` before `game` |
+| Favorites screen (+ Study button) | `app/src/main/java/com/shohlabs/langlearn/ui/favorites/FavoritesScreen.kt:44` | `:76` starts a Saved deck |
+| History screen (max 200) | `app/src/main/java/com/shohlabs/langlearn/ui/history/HistoryScreen.kt:44` | trim `app/src/main/java/com/shohlabs/langlearn/data/user/UserDatabase.kt:112-118` |
+| Word of the Day (algorithm) | `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:438` | `floorMod(epochDay, count)` over `frequency >= 50` |
+| Learn tab + learning-language switch | `app/src/main/java/com/shohlabs/langlearn/ui/study/LearnScreen.kt:99` | picker `app/src/main/java/com/shohlabs/langlearn/ui/study/StudyLanguagePicker.kt:60`, also Settings `:199` |
+| Word game screen / round wiring | `app/src/main/java/com/shohlabs/langlearn/ui/study/WordGameScreen.kt:202` | kid rewrite `:285`, retry downgrade `:336`, task label `:768` |
+| Trainer order + Lingvist progression | `app/src/main/java/com/shohlabs/langlearn/domain/model/WordGameEngine.kt:209` / `:412` | rank → frequency → id; MC until seen, then typing |
+| Partner-rank SQL (deck source) | `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt:556` | subquery `:570`, `ORDER BY` `:576`, limit 450 |
+| Answer evaluation, XP, mastery | `app/src/main/java/com/shohlabs/langlearn/domain/model/WordGameEngine.kt:602` | `evaluateClassicFlashcard` `:665` |
+| SM-2 scheduler | `app/src/main/java/com/shohlabs/langlearn/domain/model/FlashcardScheduler.kt:21` (`next` `:24`) | `Again` re-queues in 10 min |
+| Flashcard review screen | `app/src/main/java/com/shohlabs/langlearn/ui/study/StudyScreen.kt:99` | writes via `app/src/main/java/com/shohlabs/langlearn/data/user/UserDataRepository.kt:109` |
+| Progress screen (CEFR, tiers, badges) | `app/src/main/java/com/shohlabs/langlearn/ui/study/LearnProgressScreen.kt:96` | share buttons `:130`, `:437` |
+| Placement test (12 questions) | `app/src/main/java/com/shohlabs/langlearn/ui/study/PlacementTestScreen.kt:79` | `WordGameEngine.kt:724` / `:766` |
+| Vocabulary / weak-word list | `app/src/main/java/com/shohlabs/langlearn/ui/study/VocabularyListScreen.kt:79` | "drill weak" → `game?source=weak` |
+| Grammar guide | `app/src/main/java/com/shohlabs/langlearn/ui/settings/GrammarGuideScreen.kt:35` | static reference sheet |
+| Profile switcher sheet / editor / family board | `app/src/main/java/com/shohlabs/langlearn/ui/study/ProfileSwitcherUi.kt:447` / `:632` / `:182` | header chip `:114` |
+| Profile model, 3-profile limit, kid defaults | `app/src/main/java/com/shohlabs/langlearn/domain/model/Models.kt:87`, `:98`, `:72-74` | `MAX_PROFILES = 3`, child round = 6 |
+| Profile CRUD, registry, per-profile DB | `app/src/main/java/com/shohlabs/langlearn/data/settings/SettingsRepository.kt:270`,`:348`,`:376` | switch `app/src/main/java/com/shohlabs/langlearn/data/user/UserDataRepository.kt:56-60` |
+| Post-update re-link (homograph-safe) | `app/src/main/java/com/shohlabs/langlearn/data/user/UserDataRepository.kt:430` / `:448` | transactional `:451`; matcher `app/src/main/java/com/shohlabs/langlearn/data/dictionary/PreviewMatcher.kt:21` |
+| Backup export / import + JSON format | `app/src/main/java/com/shohlabs/langlearn/ui/settings/SettingsScreen.kt:117` / `:141` | writer `app/src/main/java/com/shohlabs/langlearn/data/user/UserDataRepository.kt:294`,`:315`; format `app/src/main/java/com/shohlabs/langlearn/data/user/FavoritesBackup.kt:14` |
+| Settings (theme/font/speech/ads privacy) | `app/src/main/java/com/shohlabs/langlearn/ui/settings/SettingsScreen.kt:85` | backup `:394`, privacy `:477-489` |
+| Word-of-the-Day widget | `app/src/main/java/com/shohlabs/langlearn/widget/WordOfTheDayWidget.kt:19` | layout `app/src/main/res/layout/widget_word_of_the_day.xml` |
+| Share cards (PNG + QR) | `app/src/main/java/com/shohlabs/langlearn/ui/share/ShareCards.kt:78` (`qrCode` `:181`) | link `app/src/main/java/com/shohlabs/langlearn/core/AppLinks.kt:8` |
+| Ads: consent + waterfall + pacing | `app/src/main/java/com/shohlabs/langlearn/ads/AdsManager.kt:58`,`:101`,`:384` | banner `app/src/main/java/com/shohlabs/langlearn/ads/WaterfallBanner.kt:50`, pacing `app/src/main/java/com/shohlabs/langlearn/ads/AdConfig.kt:8-14` |
+| Theme / brand and language colors | `app/src/main/java/com/shohlabs/langlearn/ui/theme/Theme.kt:31`,`:175`,`:193` | dynamic color exists but is off by default |
 
 ### Common tasks
 
@@ -335,12 +335,12 @@ Every `Where` path is relative to the project root; `:123` suffixes are line num
 - **Regenerate usage ranks** → `python scripts/build_partner_ranks.py` in the books repo, copy
   `data/source/partner_ranks.csv` over, rebuild the asset and let the script sync iOS.
 - **Change search ranking or preview** → `previewColumn` (`:893`) and `prefixSearchSql` (`:844`) in
-  `app/src/main/java/tj/tajikdictionary/data/dictionary/DictionaryRepository.kt`.
+  `app/src/main/java/com/shohlabs/langlearn/data/dictionary/DictionaryRepository.kt`.
 - **Add a dictionary field** → CSV columns + `REQUIRED_COLUMNS` + `SCHEMA` in `tools/build_dictionary.py` (bump
   `SCHEMA_VERSION` `:54`), rebuild, then update SQL, `Entry` in `Models.kt` and the iOS twin (byte-parity check).
 - **Add a screen** → new file under `ui/<area>/`, a `composable("route")` block in `AppNavigation.kt:235`,
   repositories from `AppContainer`, a `ViewModel.Factory` if it holds state.
-- **Add an ad slot** → `AdPlacement` (`app/src/main/java/tj/tajikdictionary/ads/AdConfig.kt:18`), a key in
+- **Add an ad slot** → `AdPlacement` (`app/src/main/java/com/shohlabs/langlearn/ads/AdConfig.kt:18`), a key in
   `Config/AdUnits.properties`, and the `adUnitKinds`/`buildConfigField` loop in `app/build.gradle.kts:37-78`.
 
 ## 8. Conventions & gotchas
@@ -352,9 +352,9 @@ Every `Where` path is relative to the project root; `:123` suffixes are line num
   CSV heavily, and the re-link became transactional and homograph-aware for exactly that reason.
 - **`data_version` is content-addressed** (`sha256:<16 hex>` of `dictionary.csv`). A rebuild with identical data
   keeps the same version and does **not** re-trigger the client re-link; any real change does. No timestamps there.
-- **Normalization is a three-platform contract.** `app/src/main/java/tj/tajikdictionary/core/text/TextNormalizer.kt`,
+- **Normalization is a three-platform contract.** `app/src/main/java/com/shohlabs/langlearn/core/text/TextNormalizer.kt`,
   `tools/build_dictionary.py::normalize` and the iOS `TextNormalizer.swift` must stay identical; 14 vectors are
-  asserted by `--self-test` and by `app/src/test/java/tj/tajikdictionary/core/text/TextNormalizerTest.kt`.
+  asserted by `--self-test` and by `app/src/test/java/com/shohlabs/langlearn/core/text/TextNormalizerTest.kt`.
 - **Docs are behind the code.** `docs/DATA_AND_SEARCH.md` still documents `PRAGMA user_version = 1` and an
   `entries` table without `rank` (actual v3), and only the **iOS** copy has a "Training order" section;
   `docs/ROADMAP.md` still says 8,041 Tajik / 29,893 total entries (actual 18,487 / 63,663), and
@@ -411,4 +411,4 @@ From `docs/ROADMAP.md`, `docs/FAMILY_PROFILES_ROADMAP.md`, the analysis docs, an
 | iOS twin `tajikdictionaryios` | `D:\My Projects\dictionaryios` | SwiftUI/SwiftData, same algorithms. Ships a **byte-identical** `dictionary.sqlite` (SHA-256), `dictionary.csv`, `partner_ranks.csv` and `build_dictionary.py`; it also carries audit docs the Android repo lacks (`D:\My Projects\dictionaryios\docs\AUDIT_REPORT_2026-11.md`, `D:\My Projects\dictionaryios\docs\ENTRY_ID_MIGRATION_2026-11.md`). |
 | Book corpus + audit tooling | `D:\My Projects\tajik-dictionary-books` | Farhangi 2006 / Muller 2007 sources, `datasets/` (incl. `frequency/{en,ru}_50k.txt`), `extracted/` audit artefacts, and the scripts behind the corrections and ranks: `scripts/build_partner_ranks.py`, `scripts/build_trilingual_shards.py`, `scripts/apply_verified_patches.py`, `scripts/audit_dict.py`. |
 | Source PDFs | `D:\My Projects\books` | The raw dictionaries the CSV content is distilled from. |
-| Landing page / legal | `D:\My Projects\shohrukh-akhmatov.github.io` | Hosts the `tajikdictionary/` landing page, `privacy-policy.html` and `app-ads.txt` used by share cards, the Play listing (`play/details.json`) and ad networks (`app/src/main/java/tj/tajikdictionary/core/AppLinks.kt:8`). |
+| Landing page / legal | `D:\My Projects\shohrukh-akhmatov.github.io` | Hosts the `tajikdictionary/` landing page, `privacy-policy.html` and `app-ads.txt` used by share cards, the Play listing (`play/details.json`) and ad networks (`app/src/main/java/com/shohlabs/langlearn/core/AppLinks.kt:8`). |

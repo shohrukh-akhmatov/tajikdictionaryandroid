@@ -1,6 +1,6 @@
 # Google Play Console — Complete Answer Sheet
 
-Based on analysis of the code at `versionName 0.1.0` / `versionCode 1` (package `tj.tajikdictionary`).
+Based on analysis of the code at `versionName 0.1.0` / `versionCode 1` (package `com.shohlabs.langlearn`).
 
 > **The app shows ads: Yandex Mobile Ads first, Google AdMob as the fallback** (same waterfall as the Somoni app). Every Console answer below is written for this version.
 > The "What the code actually does" table further down describes the pre-ads code; the ad SDKs add network access and the data listed in 2.8.
@@ -24,7 +24,7 @@ Based on analysis of the code at `versionName 0.1.0` / `versionCode 1` (package 
 | Analytics / crash reporting | **None.** No Firebase, Crashlytics, Sentry, etc. |
 | Accounts / login | **None.** |
 | In-app purchases / billing | **None.** No Play Billing library. |
-| Dangerous permissions | **None.** Only `tj.tajikdictionary.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (auto-added by AndroidX, signature-level, internal). |
+| Dangerous permissions | **None.** Only `com.shohlabs.langlearn.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (auto-added by AndroidX, signature-level, internal). |
 | Data stored | Saved words, history, flashcard progress, settings — **on the device only** (Room `user.db` + DataStore). |
 | User-initiated actions | Share text/image (system share sheet), copy, export/import favorites JSON (system file picker), email support (opens the mail app), TTS (system engine). None of these send data to the developer. |
 | Third-party libraries | AndroidX, Jetpack Compose, Material 3, Room, DataStore, ZXing core (QR generation, offline). |
