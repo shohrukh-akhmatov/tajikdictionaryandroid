@@ -326,7 +326,15 @@
     <string name="onboarding_feature_game">Учите слова в короткой ежедневной игре</string>
     <string name="onboarding_feature_save">Сохраняйте слова и следите за прогрессом</string>
     <string name="onboarding_get_started">Начать</string>
+    <string name="onboarding_next">Далее</string>
     <string name="onboarding_skip">Пропустить</string>
+    <string name="onboarding_slide1_title">Офлайн-словарь таджикского</string>
+    <string name="onboarding_slide1_desc">Ищите более 16 000 слов на таджикском, русском и английском — даже без интернета, с поддержкой латиницы.</string>
+    <string name="onboarding_slide2_title">Ежедневная тренировка слов</string>
+    <string name="onboarding_slide2_desc">Запоминайте слова в коротких раундах, слушайте произношение и повторяйте карточки.</string>
+    <string name="onboarding_slide3_title">Избранное и прогресс</string>
+    <string name="onboarding_slide3_desc">Сохраняйте слова, просматривайте историю, поддерживайте серию дней и делитесь карточками.</string>
+    <string name="training_start_from_beginning">Начать с начала</string>
     <string name="onboarding_language_title">Какой язык вы знаете?</string>
     <string name="onboarding_language_sub">Он будет использоваться для переводов и игры. Его можно изменить в любой момент.</string>
     <string name="onboarding_goal_title">Выберите цель на день</string>

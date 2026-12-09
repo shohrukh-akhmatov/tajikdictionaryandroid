@@ -326,7 +326,15 @@
     <string name="onboarding_feature_game">Learn words with a short daily game</string>
     <string name="onboarding_feature_save">Save words and track your progress</string>
     <string name="onboarding_get_started">Get started</string>
+    <string name="onboarding_next">Next</string>
     <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_slide1_title">Offline Tajik Dictionary</string>
+    <string name="onboarding_slide1_desc">Search 16,000+ words in Tajik, Russian, and English — even without internet, with Latin-to-Cyrillic support.</string>
+    <string name="onboarding_slide2_title">Daily Word Training</string>
+    <string name="onboarding_slide2_desc">Learn new words with quick daily rounds, audio pronunciation, and smart flashcards.</string>
+    <string name="onboarding_slide3_title">Save &amp; Track Progress</string>
+    <string name="onboarding_slide3_desc">Bookmark favorites, review search history, build daily streaks, and share word cards.</string>
+    <string name="training_start_from_beginning">Start from the beginning</string>
     <string name="onboarding_language_title">Which language do you know?</string>
     <string name="onboarding_language_sub">Translations and the learning game will use it. You can change it anytime.</string>
     <string name="onboarding_goal_title">Set a daily goal</string>

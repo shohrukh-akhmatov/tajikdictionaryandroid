@@ -326,7 +326,15 @@
     <string name="onboarding_feature_game">Калимаҳоро бо бозии кӯтоҳи ҳаррӯза омӯзед</string>
     <string name="onboarding_feature_save">Калимаҳоро нигоҳ доред ва пешрафти худро пайгирӣ кунед</string>
     <string name="onboarding_get_started">Оғоз кардан</string>
+    <string name="onboarding_next">Навбатӣ</string>
     <string name="onboarding_skip">Гузаштан</string>
+    <string name="onboarding_slide1_title">Луғати офлайни тоҷикӣ</string>
+    <string name="onboarding_slide1_desc">Зиёда аз 16 000 калимаро ба забонҳои тоҷикӣ, русӣ ва англисӣ ҷустуҷӯ кунед — ҳатто бе интернет ва бо лотинӣ.</string>
+    <string name="onboarding_slide2_title">Машқи ҳаррӯзаи калимаҳо</string>
+    <string name="onboarding_slide2_desc">Бо раундҳои кӯтоҳи ҳаррӯза, талаффузи овозӣ ва кортҳои омӯзишӣ калимаҳоро ёд гиред.</string>
+    <string name="onboarding_slide3_title">Нигоҳдорӣ ва пешрафт</string>
+    <string name="onboarding_slide3_desc">Калимаҳои дӯстдоштаро нигоҳ доред, таърихро бинед, силсилаи рӯзҳоро нигоҳ доред ва кортҳоро мубодила кунед.</string>
+    <string name="training_start_from_beginning">Аз аввал оғоз кардан</string>
     <string name="onboarding_language_title">Шумо кадом забонро медонед?</string>
     <string name="onboarding_language_sub">Он барои тарҷумаҳо ва бозии омӯзишӣ истифода мешавад. Онро ҳар вақт иваз кардан мумкин аст.</string>
     <string name="onboarding_goal_title">Ҳадафи рӯзонаро интихоб кунед</string>

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -139,6 +140,8 @@ fun LearnScreen(
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
     var whoIsLearningChecked by rememberSaveable { mutableStateOf(false) }
+    var showTrainingPlacementPrompt by remember { mutableStateOf(false) }
+    var skippedPlacementOffer by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(profiles.size, askWhoIsLearning, lastProfileSwitchMs) {
         if (!whoIsLearningChecked && profiles.size >= 2) {
@@ -431,7 +434,13 @@ fun LearnScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Button(
-                            onClick = { onStartGame(selectedSource, activeRoundSize, completedRounds == 0) },
+                            onClick = {
+                                if (!hasCompletedPlacement && completedRounds == 0 && !skippedPlacementOffer) {
+                                    showTrainingPlacementPrompt = true
+                                } else {
+                                    onStartGame(selectedSource, activeRoundSize, completedRounds == 0)
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -503,6 +512,35 @@ fun LearnScreen(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showTrainingPlacementPrompt) {
+        AlertDialog(
+            onDismissRequest = { showTrainingPlacementPrompt = false },
+            title = { Text(stringResource(R.string.onboarding_level_title)) },
+            text = { Text(stringResource(R.string.onboarding_level_sub)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showTrainingPlacementPrompt = false
+                        onOpenPlacement()
+                    },
+                ) {
+                    Text(stringResource(R.string.onboarding_level_check))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showTrainingPlacementPrompt = false
+                        skippedPlacementOffer = true
+                        onStartGame(selectedSource, activeRoundSize, completedRounds == 0)
+                    },
+                ) {
+                    Text(stringResource(R.string.training_start_from_beginning))
+                }
+            },
+        )
     }
 
     if (showProfileSwitcher) {
