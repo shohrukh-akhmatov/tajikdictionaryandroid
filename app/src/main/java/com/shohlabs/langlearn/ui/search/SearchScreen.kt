@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -82,7 +81,6 @@ import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
-import com.shohlabs.langlearn.ui.components.localizedTopicName
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.share.ShareCardIconButton
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
@@ -99,7 +97,6 @@ private enum class SearchViewState {
 fun SearchScreen(
     viewModel: SearchViewModel,
     onEntryClick: (Long) -> Unit,
-    onTopicClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -107,7 +104,6 @@ fun SearchScreen(
     val outcome by viewModel.outcome.collectAsStateWithLifecycle()
     val wordOfTheDay by viewModel.wordOfTheDay.collectAsStateWithLifecycle()
     val recent by viewModel.recent.collectAsStateWithLifecycle()
-    val topics by viewModel.topics.collectAsStateWithLifecycle()
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
     val speaker = rememberTtsSpeaker()
@@ -200,31 +196,6 @@ fun SearchScreen(
                                     onClick = { onEntryClick(wotd.entry.id) },
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
-                                Spacer(Modifier.height(20.dp))
-                            }
-                        }
-
-                        if (topics.isNotEmpty()) {
-                            item(key = "topics_header") {
-                                SectionHeader(
-                                    title = stringResource(R.string.topics_title),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                            }
-                            item(key = "topics_row") {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(topics, key = { it.topic }) { item ->
-                                        TopicPill(
-                                            topic = item.topic,
-                                            count = item.count,
-                                            onClick = { onTopicClick(item.topic) },
-                                        )
-                                    }
-                                }
                                 Spacer(Modifier.height(20.dp))
                             }
                         }
@@ -513,48 +484,6 @@ private fun CompactSearchBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-            }
-        }
-    }
-
-}
-
-@Composable
-private fun TopicPill(
-    topic: String,
-    count: Int,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = localizedTopicName(topic),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Box(
-                modifier = Modifier
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        RoundedCornerShape(8.dp),
-                    )
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "$count",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.Bold,
-                )
             }
         }
     }

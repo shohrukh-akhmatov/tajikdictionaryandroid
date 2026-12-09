@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -17,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -33,7 +35,6 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
-import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 
@@ -89,24 +90,31 @@ fun TopicEntriesScreen(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
         ) {
-            if (entries.isNotEmpty()) {
-                item(key = "topic_card") {
-                    AppCard {
-                        entries.forEachIndexed { idx, row ->
-                            WordRow(
-                                language = row.language,
-                                headword = row.headword,
-                                preview = row.preview,
-                                pos = row.pos,
-                                onClick = { onEntryClick(row.id) },
+            itemsIndexed(entries, key = { _, row -> row.id }) { idx, row ->
+                val shape = when {
+                    entries.size == 1 -> RoundedCornerShape(16.dp)
+                    idx == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                    idx == entries.lastIndex -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                Surface(
+                    shape = shape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                ) {
+                    androidx.compose.foundation.layout.Column {
+                        WordRow(
+                            language = row.language,
+                            headword = row.headword,
+                            preview = row.preview,
+                            pos = row.pos,
+                            onClick = { onEntryClick(row.id) },
+                        )
+                        if (idx < entries.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
                             )
-                            if (idx < entries.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
                         }
                     }
                 }

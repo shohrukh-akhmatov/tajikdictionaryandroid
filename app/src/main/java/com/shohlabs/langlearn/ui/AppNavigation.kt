@@ -267,7 +267,6 @@ fun TajikDictionaryRoot(
                 SearchScreen(
                     viewModel = vm,
                     onEntryClick = openEntry,
-                    onTopicClick = openTopic,
                 )
             }
             composable(

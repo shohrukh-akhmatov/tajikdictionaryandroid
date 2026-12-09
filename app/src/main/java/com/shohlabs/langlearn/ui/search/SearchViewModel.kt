@@ -21,9 +21,13 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.SearchOutcome
-import com.shohlabs.langlearn.domain.model.TopicCount
 
 data class WordOfTheDayUi(val entry: Entry, val preview: String)
+
+private data class CachedWordOfTheDay(
+    val entry: Entry,
+    val previews: Map<DictionaryMode, String>,
+)
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class SearchViewModel(
@@ -36,8 +40,10 @@ class SearchViewModel(
     private val _query = MutableStateFlow(initialQuery)
     val query: StateFlow<String> = _query
 
-    val mode: StateFlow<DictionaryMode> = settings.mode
-        .stateIn(viewModelScope, SharingStarted.Eagerly, DictionaryMode.TJ_RU)
+    private val optimisticMode = MutableStateFlow<DictionaryMode?>(null)
+    val mode: StateFlow<DictionaryMode> = combine(settings.mode, optimisticMode) { persisted, pending ->
+        pending ?: persisted
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, DictionaryMode.TJ_RU)
 
     val speechRate: StateFlow<Float> = settings.speechRate
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1.0f)
@@ -45,20 +51,19 @@ class SearchViewModel(
     val recent: StateFlow<List<HistoryEntity>> = userData.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val topics: StateFlow<List<TopicCount>> = flow { emit(dictionary.topics()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val wordOfTheDay: StateFlow<WordOfTheDayUi?> = mode.flatMapLatest { currentMode ->
-        flow {
-            val entry = dictionary.wordOfTheDay()
-            if (entry == null) {
-                emit(null)
-            } else {
-                val preview = dictionary.preview(entry.id, currentMode)
-                emit(WordOfTheDayUi(entry, preview))
-            }
+    private val cachedWordOfTheDay: StateFlow<CachedWordOfTheDay?> = flow {
+        val entry = dictionary.wordOfTheDay()
+        if (entry == null) {
+            emit(null)
+        } else {
+            val previews = DictionaryMode.entries.associateWith { dictionary.preview(entry.id, it) }
+            emit(CachedWordOfTheDay(entry, previews))
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val wordOfTheDay: StateFlow<WordOfTheDayUi?> = combine(cachedWordOfTheDay, mode) { cached, currentMode ->
+        cached?.let { WordOfTheDayUi(it.entry, it.previews[currentMode].orEmpty()) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val outcome: StateFlow<SearchOutcome> = combine(
         _query.debounce { if (it.isBlank()) 0L else 150L },
@@ -81,7 +86,14 @@ class SearchViewModel(
     }
 
     fun onModeChange(newMode: DictionaryMode) {
-        viewModelScope.launch { settings.setMode(newMode) }
+        if (mode.value == newMode) return
+        optimisticMode.value = newMode
+        viewModelScope.launch {
+            settings.setMode(newMode)
+            if (optimisticMode.value == newMode) {
+                optimisticMode.value = null
+            }
+        }
     }
 
     fun clearHistory() {

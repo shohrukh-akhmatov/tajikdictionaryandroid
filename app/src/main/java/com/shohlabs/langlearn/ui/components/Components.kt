@@ -3,6 +3,7 @@ package com.shohlabs.langlearn.ui.components
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -178,10 +179,12 @@ fun ModeSwitcher(
                 val selected = item == mode
                 val bg by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    animationSpec = tween(160),
                     label = "modeBg",
                 )
                 val fg by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = tween(160),
                     label = "modeFg",
                 )
                 Box(
