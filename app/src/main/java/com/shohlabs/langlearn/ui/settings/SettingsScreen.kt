@@ -84,7 +84,6 @@ import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.ui.components.AppCard
-import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.study.ProfileAvatarCircle
 import com.shohlabs.langlearn.ui.study.ProfileEditorDialog
@@ -103,7 +102,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
-    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = AppLanguage.currentActive())
     val theme by settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
     val speechRate by settings.speechRate.collectAsStateWithLifecycle(initialValue = 1.0f)
@@ -226,26 +224,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
-
-            SectionHeader(title = stringResource(R.string.settings_default_mode))
-            AppCard {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    ModeSwitcher(
-                        mode = mode,
-                        onModeChange = { newMode -> scope.launch { settings.setMode(newMode) } },
-                    )
-                }
-            }
-
-            SectionHeader(title = stringResource(R.string.study_language))
-            AppCard {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    ModeSwitcher(
-                        mode = studyMode,
-                        onModeChange = { newMode -> scope.launch { settings.setStudyMode(newMode) } },
-                    )
                 }
             }
 

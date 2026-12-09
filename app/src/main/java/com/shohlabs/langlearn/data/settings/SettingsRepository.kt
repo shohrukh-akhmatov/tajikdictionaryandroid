@@ -74,6 +74,28 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun placementBaselineWordsKeyFor(profileId: String) = intPreferencesKey("placement_baseline_words_$profileId")
     private fun hasCompletedPlacementKeyFor(profileId: String) = booleanPreferencesKey("has_completed_placement_$profileId")
 
+    private fun placementLevelKeyFor(profileId: String, mode: DictionaryMode) =
+        stringPreferencesKey("placement_level_${profileId}_${mode.name}")
+    private fun placementCeilingFreqKeyFor(profileId: String, mode: DictionaryMode) =
+        intPreferencesKey("placement_ceiling_freq_${profileId}_${mode.name}")
+    private fun placementBaselineWordsKeyFor(profileId: String, mode: DictionaryMode) =
+        intPreferencesKey("placement_baseline_words_${profileId}_${mode.name}")
+    private fun hasCompletedPlacementKeyFor(profileId: String, mode: DictionaryMode) =
+        booleanPreferencesKey("has_completed_placement_${profileId}_${mode.name}")
+
+    private fun resolveStudyMode(prefs: Preferences, profile: LearnerProfile): DictionaryMode {
+        val scoped = prefs[studyModeKeyFor(profile.id)]
+        val raw = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+            prefs[studyModeKey]
+        } else {
+            scoped
+        }
+        return resolveStudyMode(raw, prefs[modeKey])
+    }
+
+    private fun hasAnyModeScopedPlacement(prefs: Preferences, profileId: String): Boolean =
+        DictionaryMode.entries.any { prefs[hasCompletedPlacementKeyFor(profileId, it)] == true }
+
     // Weekly Challenges v1 per-profile keys (spec §7).
     private fun senderTagKeyFor(profileId: String) = intPreferencesKey("sender_tag_$profileId")
     private fun showNameOnShareCardsKeyFor(profileId: String) = booleanPreferencesKey("show_name_on_share_cards_$profileId")
@@ -158,43 +180,54 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     val placementLevel: Flow<CefrLevel?> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[placementLevelKeyFor(profile.id)]
-        val raw = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-            prefs[placementLevelKey]
-        } else {
-            scoped
+        val activeStudyMode = resolveStudyMode(prefs, profile)
+        val modeScoped = prefs[placementLevelKeyFor(profile.id, activeStudyMode)]
+        val raw = when {
+            modeScoped != null -> modeScoped
+            hasAnyModeScopedPlacement(prefs, profile.id) -> null
+            else -> prefs[placementLevelKeyFor(profile.id)]
+                ?: if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[placementLevelKey] else null
         }
         raw?.let { r -> runCatching { CefrLevel.valueOf(r) }.getOrNull() }
     }
 
     val placementCeilingFreq: Flow<Int> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[placementCeilingFreqKeyFor(profile.id)]
-        val ceiling = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-            prefs[placementCeilingFreqKey] ?: 100
-        } else {
-            scoped ?: 100
+        val activeStudyMode = resolveStudyMode(prefs, profile)
+        val modeScoped = prefs[placementCeilingFreqKeyFor(profile.id, activeStudyMode)]
+        val ceiling = when {
+            modeScoped != null -> modeScoped
+            hasAnyModeScopedPlacement(prefs, profile.id) -> 100
+            else -> prefs[placementCeilingFreqKeyFor(profile.id)]
+                ?: (if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[placementCeilingFreqKey] else null)
+                ?: 100
         }
         if (ceiling in 40..100) ceiling else 100
     }
 
     val placementBaselineWords: Flow<Int> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[placementBaselineWordsKeyFor(profile.id)]
-        if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-            prefs[placementBaselineWordsKey] ?: 0
-        } else {
-            scoped ?: 0
+        val activeStudyMode = resolveStudyMode(prefs, profile)
+        val modeScoped = prefs[placementBaselineWordsKeyFor(profile.id, activeStudyMode)]
+        when {
+            modeScoped != null -> modeScoped
+            hasAnyModeScopedPlacement(prefs, profile.id) -> 0
+            else -> prefs[placementBaselineWordsKeyFor(profile.id)]
+                ?: (if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[placementBaselineWordsKey] else null)
+                ?: 0
         }
     }
 
     val hasCompletedPlacement: Flow<Boolean> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[hasCompletedPlacementKeyFor(profile.id)]
-        if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-            prefs[hasCompletedPlacementKey] ?: false
-        } else {
-            scoped ?: false
+        val activeStudyMode = resolveStudyMode(prefs, profile)
+        val modeScoped = prefs[hasCompletedPlacementKeyFor(profile.id, activeStudyMode)]
+        when {
+            modeScoped != null -> modeScoped
+            hasAnyModeScopedPlacement(prefs, profile.id) -> false
+            else -> prefs[hasCompletedPlacementKeyFor(profile.id)]
+                ?: (if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[hasCompletedPlacementKey] else null)
+                ?: false
         }
     }
 
@@ -316,16 +349,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun applyPlacement(result: PlacementResult) {
         store.edit { prefs ->
             val profile = resolveActiveProfile(prefs)
-            prefs[placementLevelKeyFor(profile.id)] = result.cefrLevel.name
-            prefs[placementCeilingFreqKeyFor(profile.id)] = result.cefrLevel.recommendedCeilingFrequency
-            prefs[placementBaselineWordsKeyFor(profile.id)] = result.cefrLevel.baselineKnownWords
-            prefs[hasCompletedPlacementKeyFor(profile.id)] = true
-            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs[placementLevelKey] = result.cefrLevel.name
-                prefs[placementCeilingFreqKey] = result.cefrLevel.recommendedCeilingFrequency
-                prefs[placementBaselineWordsKey] = result.cefrLevel.baselineKnownWords
-                prefs[hasCompletedPlacementKey] = true
-            }
+            val activeStudyMode = resolveStudyMode(prefs, profile)
+            writePlacementForProfile(
+                prefs = prefs,
+                profileId = profile.id,
+                level = result.cefrLevel,
+                ceilingFreq = result.cefrLevel.recommendedCeilingFrequency,
+                baselineWords = result.cefrLevel.baselineKnownWords,
+                studyMode = activeStudyMode,
+            )
         }
     }
 
@@ -334,7 +366,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             ?: return
         store.edit { prefs ->
             val profile = resolveActiveProfile(prefs)
-            writePlacementForProfile(prefs, profile.id, level, ceilingFreq, baselineWords)
+            val activeStudyMode = resolveStudyMode(prefs, profile)
+            writePlacementForProfile(prefs, profile.id, level, ceilingFreq, baselineWords, activeStudyMode)
         }
     }
 
@@ -551,7 +584,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         level: CefrLevel,
         ceilingFreq: Int,
         baselineWords: Int,
+        studyMode: DictionaryMode = DictionaryMode.TJ_EN,
     ) {
+        prefs[placementLevelKeyFor(profileId, studyMode)] = level.name
+        prefs[placementCeilingFreqKeyFor(profileId, studyMode)] = ceilingFreq
+        prefs[placementBaselineWordsKeyFor(profileId, studyMode)] = baselineWords
+        prefs[hasCompletedPlacementKeyFor(profileId, studyMode)] = true
         prefs[placementLevelKeyFor(profileId)] = level.name
         prefs[placementCeilingFreqKeyFor(profileId)] = ceilingFreq
         prefs[placementBaselineWordsKeyFor(profileId)] = baselineWords
@@ -571,6 +609,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(placementCeilingFreqKeyFor(profileId))
         prefs.remove(placementBaselineWordsKeyFor(profileId))
         prefs.remove(hasCompletedPlacementKeyFor(profileId))
+        DictionaryMode.entries.forEach { m ->
+            prefs.remove(placementLevelKeyFor(profileId, m))
+            prefs.remove(placementCeilingFreqKeyFor(profileId, m))
+            prefs.remove(placementBaselineWordsKeyFor(profileId, m))
+            prefs.remove(hasCompletedPlacementKeyFor(profileId, m))
+        }
         prefs.remove(senderTagKeyFor(profileId))
         prefs.remove(showNameOnShareCardsKeyFor(profileId))
         prefs.remove(streakShieldsKeyFor(profileId))
