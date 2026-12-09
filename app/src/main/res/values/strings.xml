@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Tajik Dictionary</string>
-    <string name="process_text_label">Tajik Dictionary</string>
+    <string name="app_name">ЗАБОНОМУЗ</string>
+    <string name="process_text_label">ЗАБОНОМУЗ</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_saved">Saved</string>
     <string name="tab_history">History</string>
