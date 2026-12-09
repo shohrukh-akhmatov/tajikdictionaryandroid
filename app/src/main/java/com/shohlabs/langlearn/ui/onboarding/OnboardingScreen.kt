@@ -37,8 +37,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,9 +66,24 @@ fun OnboardingScreen(
     @Suppress("UNUSED_PARAMETER") settings: SettingsRepository,
     onFinish: (startPlacement: Boolean) -> Unit,
 ) {
-    val pagerState = rememberPagerState(pageCount = { STEP_COUNT })
-    val step = pagerState.currentPage
+    // Include a trailing sentinel page so swiping forward on the last slide completes onboarding.
+    val pagerState = rememberPagerState(pageCount = { STEP_COUNT + 1 })
+    val step = pagerState.currentPage.coerceAtMost(STEP_COUNT - 1)
     val scope = rememberCoroutineScope()
+    var finished by remember { mutableStateOf(false) }
+
+    val finishOnboarding: () -> Unit = {
+        if (!finished) {
+            finished = true
+            onFinish(false)
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage >= STEP_COUNT) {
+            finishOnboarding()
+        }
+    }
 
     val goToStep: (Int) -> Unit = { target ->
         val clamped = target.coerceIn(0, STEP_COUNT - 1)
@@ -90,7 +109,7 @@ fun OnboardingScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { onFinish(false) }) {
+                TextButton(onClick = finishOnboarding) {
                     Text(stringResource(R.string.onboarding_skip), fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -101,42 +120,46 @@ fun OnboardingScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) { current ->
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 520.dp)
-                            .padding(horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                if (current >= STEP_COUNT) {
+                    Box(modifier = Modifier.fillMaxSize())
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        when (current) {
-                            0 -> IntroSlide(
-                                icon = Icons.AutoMirrored.Filled.MenuBook,
-                                title = stringResource(R.string.onboarding_slide1_title),
-                                subtitle = "Луғати тоҷикӣ",
-                                description = stringResource(R.string.onboarding_slide1_desc),
-                                actionLabel = stringResource(R.string.onboarding_next),
-                                onAction = next,
-                            )
-                            1 -> IntroSlide(
-                                icon = Icons.Filled.SportsEsports,
-                                title = stringResource(R.string.onboarding_slide2_title),
-                                subtitle = null,
-                                description = stringResource(R.string.onboarding_slide2_desc),
-                                actionLabel = stringResource(R.string.onboarding_next),
-                                onAction = next,
-                            )
-                            else -> IntroSlide(
-                                icon = Icons.Filled.Star,
-                                title = stringResource(R.string.onboarding_slide3_title),
-                                subtitle = null,
-                                description = stringResource(R.string.onboarding_slide3_desc),
-                                actionLabel = stringResource(R.string.onboarding_get_started),
-                                onAction = { onFinish(false) },
-                            )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 520.dp)
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            when (current) {
+                                0 -> IntroSlide(
+                                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                                    title = stringResource(R.string.onboarding_slide1_title),
+                                    subtitle = "Луғати тоҷикӣ",
+                                    description = stringResource(R.string.onboarding_slide1_desc),
+                                    actionLabel = stringResource(R.string.onboarding_next),
+                                    onAction = next,
+                                )
+                                1 -> IntroSlide(
+                                    icon = Icons.Filled.SportsEsports,
+                                    title = stringResource(R.string.onboarding_slide2_title),
+                                    subtitle = null,
+                                    description = stringResource(R.string.onboarding_slide2_desc),
+                                    actionLabel = stringResource(R.string.onboarding_next),
+                                    onAction = next,
+                                )
+                                else -> IntroSlide(
+                                    icon = Icons.Filled.Star,
+                                    title = stringResource(R.string.onboarding_slide3_title),
+                                    subtitle = null,
+                                    description = stringResource(R.string.onboarding_slide3_desc),
+                                    actionLabel = stringResource(R.string.onboarding_get_started),
+                                    onAction = finishOnboarding,
+                                )
+                            }
                         }
                     }
                 }

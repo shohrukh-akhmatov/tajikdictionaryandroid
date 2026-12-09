@@ -344,7 +344,7 @@
     <string name="onboarding_goal_serious">Серьёзно</string>
     <string name="onboarding_goal_intense">Интенсивно</string>
     <string name="onboarding_goal_words_a_day">%1$d слов в день</string>
-    <string name="onboarding_level_title">Вы уже немного знаете таджикский?</string>
+    <string name="onboarding_level_title">Уже знаете часть слов?</string>
     <string name="onboarding_level_sub">Минутный тест поможет игре пропускать слова, которые вы уже знаете.</string>
     <string name="onboarding_level_check">Проверить уровень</string>
     <string name="onboarding_level_check_sub">Тест на 1 минуту</string>

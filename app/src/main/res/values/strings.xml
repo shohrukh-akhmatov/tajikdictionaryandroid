@@ -344,7 +344,7 @@
     <string name="onboarding_goal_serious">Serious</string>
     <string name="onboarding_goal_intense">Intense</string>
     <string name="onboarding_goal_words_a_day">%1$d words a day</string>
-    <string name="onboarding_level_title">Do you already know some Tajik?</string>
+    <string name="onboarding_level_title">Already know some words?</string>
     <string name="onboarding_level_sub">A 1-minute test lets the game skip words you already know.</string>
     <string name="onboarding_level_check">Check my level</string>
     <string name="onboarding_level_check_sub">1-minute test</string>
