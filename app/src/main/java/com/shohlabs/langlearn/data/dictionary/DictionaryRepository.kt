@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.core.text.LanguageDetector
 import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.core.text.TextNormalizer
+import com.shohlabs.langlearn.core.text.UzbekTransliterator
 import com.shohlabs.langlearn.core.text.WordStemmer
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -44,17 +45,58 @@ class DictionaryRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
+    private val hasV4Schema: Boolean by lazy {
+        runCatching {
+            db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1) == "stressed_headword") return@use true
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun search(rawQuery: String, mode: DictionaryMode, limit: Int = 50): SearchOutcome =
         withContext(io) {
             val key = TextNormalizer.searchKey(rawQuery)
             if (key.isEmpty()) return@withContext SearchOutcome.Empty
 
-            val candidates = LanguageDetector.candidates(rawQuery)
+            val rawCandidates = LanguageDetector.candidates(rawQuery)
+            val candidates = if (Language.ENGLISH in rawCandidates) {
+                rawCandidates + Language.UZBEK
+            } else {
+                rawCandidates
+            }
             val languages = candidates intersect mode.languages
             val primary = if (languages.isNotEmpty()) searchIn(key, rawQuery, languages, mode, limit) else null
 
+            // Cyrillic Uzbek query ("китоб", "ўзбек") -> canonical Latin Uzbek ("kitob", "ozbek") when Uzbek is active.
+            if (Language.UZBEK in mode.languages && UzbekTransliterator.looksCyrillic(rawQuery)) {
+                val uzLatin = TextNormalizer.searchKey(UzbekTransliterator.toLatin(rawQuery))
+                if (uzLatin.isNotEmpty()) {
+                    val uzHits = searchIn(uzLatin, rawQuery, setOf(Language.UZBEK), mode, limit)
+                    if (uzHits.results.isNotEmpty() && (primary == null || primary.results.isEmpty())) {
+                        return@withContext uzHits.copy(
+                            matchType = SearchMatchType.TRANSLIT,
+                            transliteratedQuery = UzbekTransliterator.toLatin(rawQuery),
+                        )
+                    }
+                    if (uzHits.results.isNotEmpty() && primary != null) {
+                        val merged = (primary.results + uzHits.results).distinctBy { it.id }.take(limit)
+                        return@withContext primary.copy(
+                            results = merged,
+                            searchedLanguages = primary.searchedLanguages + Language.UZBEK,
+                        )
+                    }
+                }
+            }
+
             // Latin-script Tajik ("salom", "kitob", "rahmat"): learners often lack a Tajik keyboard.
-            val cyrillic = if (TajikTransliterator.looksLatin(rawQuery)) TajikTransliterator.fromLatin(rawQuery) else ""
+            val cyrillic = if (Language.TAJIK in mode.languages && TajikTransliterator.looksLatin(rawQuery)) {
+                TajikTransliterator.fromLatin(rawQuery)
+            } else {
+                ""
+            }
             val translitKey = TextNormalizer.searchKey(cyrillic)
             if (translitKey.isNotEmpty() && translitKey.none { it in 'a'..'z' }) {
                 val tajik = searchIn(translitKey, rawQuery, setOf(Language.TAJIK), mode, limit)
@@ -190,7 +232,7 @@ class DictionaryRepository(
     ): List<SearchResult> {
         val tokenGroups = phraseTokenVariants(key, languages)
         if (tokenGroups.size < 2) return emptyList()
-        val sql = allTokensPhraseSql(tokenGroups.map { it.size }, languages.size, limit)
+        val sql = allTokensPhraseSql(tokenGroups.map { it.size }, languages.size, limit, mode.base.code)
         val args = allTokensPhraseArgs(tokenGroups, languages, mode)
         return db.get().rawQuery(sql, args).use { c ->
             c.mapRows {
@@ -213,7 +255,7 @@ class DictionaryRepository(
         limit: Int,
     ): List<SearchResult> {
         if (' ' in token || token.length < 2 || languages.isEmpty()) return emptyList()
-        val sql = phrasesContainingSql(languages.size, excludingId != null, limit)
+        val sql = phrasesContainingSql(languages.size, excludingId != null, limit, mode.base.code)
         val args = phrasesContainingArgs(token, languages, mode, excludingId)
         return db.get().rawQuery(sql, args).use { c ->
             c.mapRows {
@@ -251,7 +293,7 @@ class DictionaryRepository(
         mode: DictionaryMode,
         limit: Int,
     ): List<SearchResult> {
-        val sql = exactMatchesSql(keys.size, languages.size, limit)
+        val sql = exactMatchesSql(keys.size, languages.size, limit, mode.base.code)
         val args = exactMatchesArgs(keys, languages, mode)
 
         return db.get().rawQuery(sql, args).use { c ->
@@ -273,7 +315,7 @@ class DictionaryRepository(
         mode: DictionaryMode,
         limit: Int,
     ): List<SearchResult> {
-        val sql = prefixSearchSql(languages.size, limit)
+        val sql = prefixSearchSql(languages.size, limit, mode.base.code)
         val args = prefixSearchArgs(key, languages, mode)
 
         return db.get().rawQuery(sql, args).use { c ->
@@ -377,10 +419,12 @@ class DictionaryRepository(
     }
 
     suspend fun entry(id: Long): Entry? = withContext(io) {
-        db.get().rawQuery(
-            "SELECT id, lang, headword, pos, frequency, topic FROM entries WHERE id = ?",
-            arrayOf(id.toString()),
-        ).use { c -> c.mapRows { toEntry() }.firstOrNull() }
+        val sql = if (hasV4Schema) {
+            "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level FROM entries WHERE id = ?"
+        } else {
+            "SELECT id, lang, headword, pos, frequency, topic FROM entries WHERE id = ?"
+        }
+        db.get().rawQuery(sql, arrayOf(id.toString())).use { c -> c.mapRows { toEntry() }.firstOrNull() }
     }
 
     suspend fun detail(id: Long, mode: DictionaryMode = DictionaryMode.TJ_RU): EntryDetail? = withContext(io) {
@@ -404,24 +448,41 @@ class DictionaryRepository(
                 )
             }
         }
-        var examples = db.get().rawQuery(
-            "SELECT tg, ru, en FROM examples WHERE entry_id = ?",
-            arrayOf(id.toString()),
-        ).use { c -> c.mapRows { Example(getString(0), stringOrNull(1), stringOrNull(2)) } }
+        val exSql = if (hasV4Schema) {
+            "SELECT tg, ru, en, uz FROM examples WHERE entry_id = ?"
+        } else {
+            "SELECT tg, ru, en FROM examples WHERE entry_id = ?"
+        }
+        var examples = db.get().rawQuery(exSql, arrayOf(id.toString())).use { c ->
+            c.mapRows {
+                Example(
+                    tg = getString(0),
+                    ru = stringOrNull(1),
+                    en = stringOrNull(2),
+                    uz = if (columnCount > 3) stringOrNull(3) else null,
+                )
+            }
+        }
 
-        // Reverse-direction entries (RU/EN) link examples via their primary Tajik translation.
+        // Reverse-direction entries (RU/EN/UZ) link examples via their primary Tajik translation.
         if (examples.isEmpty() && entry.language != Language.TAJIK) {
             val primaryTgId = translations.firstOrNull { it.language == Language.TAJIK }?.entryId
             if (primaryTgId != null) {
-                examples = db.get().rawQuery(
-                    "SELECT tg, ru, en FROM examples WHERE entry_id = ? LIMIT 3",
-                    arrayOf(primaryTgId.toString()),
-                ).use { c -> c.mapRows { Example(getString(0), stringOrNull(1), stringOrNull(2)) } }
+                examples = db.get().rawQuery("$exSql LIMIT 3", arrayOf(primaryTgId.toString())).use { c ->
+                    c.mapRows {
+                        Example(
+                            tg = getString(0),
+                            ru = stringOrNull(1),
+                            en = stringOrNull(2),
+                            uz = if (columnCount > 3) stringOrNull(3) else null,
+                        )
+                    }
+                }
             }
         }
 
         val entryKey = TextNormalizer.searchKey(entry.headword)
-        val previewPartner = if (entry.language == Language.TAJIK) mode.partner.code else Language.TAJIK.code
+        val previewPartner = mode.translationTarget(entry.language).code
 
         val homographs = if (entryKey.isNotEmpty()) {
             db.get().rawQuery(
@@ -542,7 +603,7 @@ class DictionaryRepository(
     /** Short translation preview for an entry (used by Word of the Day, history, favorites). */
     suspend fun preview(id: Long, mode: DictionaryMode): String = withContext(io) {
         db.get().rawQuery(
-            "SELECT ${previewColumn("e", 4)} FROM entries e WHERE e.id = ?",
+            "SELECT ${previewColumn("e", 4, baseCode = mode.base.code)} FROM entries e WHERE e.id = ?",
             arrayOf(mode.partner.code, id.toString()),
         ).use { c -> if (c.moveToFirst()) c.stringOrNull(0).orEmpty() else "" }
     }
@@ -986,9 +1047,9 @@ class DictionaryRepository(
         }
 
         /** Columns: id, lang, headword, pos, preview. Bindings: [exactMatchesArgs]. */
-        internal fun exactMatchesSql(keyCount: Int, langCount: Int, limit: Int): String = """
+        internal fun exactMatchesSql(keyCount: Int, langCount: Int, limit: Int, baseCode: String = "tg"): String = """
             SELECT e.id, e.lang, e.headword, e.pos,
-                   ${previewColumn("e", 4)} AS preview
+                   ${previewColumn("e", 4, baseCode = baseCode)} AS preview
             FROM entries e
             WHERE e.lang IN (${List(langCount) { "?" }.joinToString(",")})
               AND e.search_key IN (${List(keyCount) { "?" }.joinToString(",")})
@@ -1026,7 +1087,7 @@ class DictionaryRepository(
             }
         }
 
-        internal fun allTokensPhraseSql(tokenGroupSizes: List<Int>, langCount: Int, limit: Int): String {
+        internal fun allTokensPhraseSql(tokenGroupSizes: List<Int>, langCount: Int, limit: Int, baseCode: String = "tg"): String {
             val langPlaceholders = List(langCount) { "?" }.joinToString(",")
             val intersectSelects = tokenGroupSizes.joinToString(" INTERSECT ") { sz ->
                 val ph = List(sz) { "?" }.joinToString(",")
@@ -1034,7 +1095,7 @@ class DictionaryRepository(
             }
             return """
                 SELECT e.id, e.lang, e.headword, e.pos,
-                       ${previewColumn("e", 4)} AS preview
+                       ${previewColumn("e", 4, baseCode = baseCode)} AS preview
                 FROM ($intersectSelects) m
                 JOIN entries e ON e.id = m.entry_id
                 WHERE e.lang IN ($langPlaceholders)
@@ -1054,12 +1115,12 @@ class DictionaryRepository(
             languages.sortedBy { it.code }.forEach { add(it.code) }
         }.toTypedArray()
 
-        internal fun phrasesContainingSql(langCount: Int, excludeId: Boolean, limit: Int): String {
+        internal fun phrasesContainingSql(langCount: Int, excludeId: Boolean, limit: Int, baseCode: String = "tg"): String {
             val langPlaceholders = List(langCount) { "?" }.joinToString(",")
             val excludeClause = if (excludeId) "AND e.id != ?" else ""
             return """
                 SELECT e.id, e.lang, e.headword, e.pos,
-                       ${previewColumn("e", 4)} AS preview
+                       ${previewColumn("e", 4, baseCode = baseCode)} AS preview
                 FROM phrase_tokens pt
                 JOIN entries e ON e.id = pt.entry_id
                 WHERE pt.token = ?
@@ -1082,9 +1143,9 @@ class DictionaryRepository(
             if (excludingId != null) add(excludingId.toString())
         }.toTypedArray()
 
-        internal fun prefixSearchSql(langCount: Int, limit: Int): String = """
+        internal fun prefixSearchSql(langCount: Int, limit: Int, baseCode: String = "tg"): String = """
             SELECT e.id, e.lang, e.headword, e.pos,
-                   ${previewColumn("e", 4)} AS preview
+                   ${previewColumn("e", 4, baseCode = baseCode)} AS preview
             FROM entries e
             WHERE e.lang IN (${List(langCount) { "?" }.joinToString(",")})
               AND e.search_key >= ?
@@ -1100,8 +1161,11 @@ class DictionaryRepository(
                 add(key); add(key); add(key)
             }.toTypedArray()
 
-        private fun learnRankColumn(mode: DictionaryMode): String =
-            if (mode.partner == Language.RUSSIAN) "learn_rank_ru" else "learn_rank_en"
+        private fun learnRankColumn(mode: DictionaryMode): String = when (mode.partner) {
+            Language.RUSSIAN -> "learn_rank_ru"
+            Language.UZBEK -> "learn_rank_uz"
+            else -> "learn_rank_en"
+        }
 
         /**
          * Reads the build-time Zipf curriculum (`entries.learn_rank_en` / `learn_rank_ru`).
@@ -1275,8 +1339,13 @@ class DictionaryRepository(
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
 
-        internal fun previewColumn(alias: String, limit: Int, fixedPartner: Boolean = false): String {
-            val langCondition = if (fixedPartner) "?" else "CASE WHEN $alias.lang = 'tg' THEN ? ELSE 'tg' END"
+        internal fun previewColumn(
+            alias: String,
+            limit: Int,
+            fixedPartner: Boolean = false,
+            baseCode: String = "tg",
+        ): String {
+            val langCondition = if (fixedPartner) "?" else "CASE WHEN $alias.lang = '$baseCode' THEN ? ELSE '$baseCode' END"
             return """
                 (SELECT group_concat(h, ', ') FROM (
                     SELECT pe.headword AS h, MIN(pt.position) AS p, MIN(pt.id) AS first_id
@@ -1296,6 +1365,8 @@ class DictionaryRepository(
         pos = PartOfSpeech.fromCode(stringOrNull(3)),
         frequency = getInt(4),
         topic = stringOrNull(5),
+        stressedHeadword = if (columnCount > 6) stringOrNull(6) else null,
+        cefrLevel = if (columnCount > 7) stringOrNull(7) else null,
     )
 
     private fun splitAcceptedList(raw: String?): List<String> =

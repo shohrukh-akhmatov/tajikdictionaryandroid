@@ -292,11 +292,7 @@
     <string name="grammar_pat_obj_ex">Дарро пӯшед. (Закройте дверь.)</string>
     <string name="grammar_pat_pres_title">Настоящее время: ме- + основа + окончание</string>
     <string name="grammar_pat_pres_ex">рафтан → меравам (иду / хожу)</string>
-
-    <!-- Phrase fallback -->
     <string name="match_words_hint">Фраза не найдена — показаны отдельные слова</string>
-
-    <!-- Share cards -->
     <string name="share_chooser_title">Поделиться успехами</string>
     <string name="share_failed">Не удалось создать карточку</string>
     <string name="share_action">Поделиться результатом</string>
@@ -319,8 +315,6 @@
     <string name="share_stat_best_streak">Лучшая серия</string>
     <string name="share_cta">Учите таджикский бесплатно, даже офлайн</string>
     <string name="study_language">Язык обучения</string>
-
-    <!-- Onboarding and Learn/Progress split (iOS OnboardingView, LearnProgressView) -->
     <string name="onboarding_welcome_title">Добро пожаловать в Таджикский словарь</string>
     <string name="onboarding_feature_search">Поиск по 16 000+ словам, даже без интернета</string>
     <string name="onboarding_feature_game">Учите слова в короткой ежедневной игре</string>
@@ -354,12 +348,8 @@
     <string name="progress_link_title">Прогресс и достижения</string>
     <string name="progress_link_words">слов</string>
     <string name="progress_title">Прогресс</string>
-
-    <!-- Ads and GDPR consent (iOS StickyBannerView, Settings privacy row) -->
     <string name="ad_label">Реклама</string>
     <string name="settings_privacy">Настройки конфиденциальности</string>
-
-    <!-- Multi-user learner profiles, Family Board & Cloud Restore -->
     <string name="profile_default_name">Я</string>
     <string name="profile_who_is_learning">Кто сейчас учится?</string>
     <string name="profile_who_is_learning_sub">Выберите профиль: у каждого своя серия, уровень и сохранённые слова.</string>
@@ -398,15 +388,11 @@
     <string name="backup_export_profiles_sub">Сохранить все профили, прогресс и слова в файл</string>
     <string name="backup_import_profiles_title">Восстановить профили из копии (JSON)</string>
     <string name="backup_import_profiles_sub">Восстановить с Google Диска, iCloud или другого телефона</string>
-
-    <!-- Phase B Lingvist trainer, stats & sentence placement -->
     <string name="game_learn_word">Выучить слово</string>
     <string name="settings_stat_translations">Переводы</string>
     <string name="settings_stat_practice_sentences">Предложения для практики</string>
     <string name="placement_answer_reveal">Ответ: %1$s</string>
     <string name="placement_type_prompt">Введите пропущенное слово, чтобы проверить уровень</string>
-
-    <!-- Share Cards v2 & Weekly Challenges -->
     <string name="weekly_theme_core">Базовый словарь</string>
     <string name="weekly_medal_none">Пройдено</string>
     <string name="weekly_medal_bronze">Бронза</string>
@@ -448,4 +434,83 @@
     <string name="support_dialog_title">Написать в поддержку</string>
     <string name="support_dialog_message">Чтобы быстрее разобраться с проблемой (в том числе связанной с сетью или VPN), в письмо будут добавлены следующие данные об устройстве и приложении:</string>
     <string name="support_dialog_send">Открыть почту</string>
+    <string name="tab_today">Сегодня</string>
+    <string name="tab_my_words">Мои слова</string>
+    <string name="tab_you">Профиль</string>
+    <string name="app_language_uz">Oʻzbekcha</string>
+    <string name="lang_uzbek">Узбекский</string>
+    <string name="search_hint_generic">Поиск слова…</string>
+    <string name="continue_learning">Продолжить</string>
+    <string name="continue_subtitle_min">~%1$d мин · %2$d карт.</string>
+    <string name="session_30s">30 сек (1 карта)</string>
+    <string name="session_1m">1 мин (5 карт)</string>
+    <string name="session_3m">3 мин (10 карт)</string>
+    <string name="weekly_goal_title">Цель на неделю</string>
+    <string name="weekly_goal_days">%1$d из %2$d дней учёбы на этой неделе</string>
+    <string name="weekly_streak_weeks">Серия недель: %1$d нед.</string>
+    <string name="weekly_streak_paused">На паузе — можно вернуться в любой день</string>
+    <string name="comeback_title">С возвращением! Прогресс сохранён.</string>
+    <string name="comeback_sub">Вы всё ещё помните ~%1$d%% слов. Начнём с 5 лёгких побед.</string>
+    <string name="recommended_reason_lookups">Рекомендовано, так как вы недавно искали %1$d сл.</string>
+    <string name="recommended_reason_due">Рекомендовано, так как %1$d слов готовы к повторению</string>
+    <string name="milestone_greetings">Приветствия и вывески</string>
+    <string name="milestone_cafe">Кафе, меню и покупки</string>
+    <string name="milestone_travel">Путешествия и маршруты</string>
+    <string name="milestone_work">Работа и повседневные дела</string>
+    <string name="milestone_media">Новости, статьи и фильмы</string>
+    <string name="real_world_milestones">Реальный прогресс</string>
+    <string name="detail_slow_audio">Медленно 0.65×</string>
+    <string name="detail_synthetic_tts">Синтез речи (TTS)</string>
+    <string name="detail_suggest_example">Предложить пример</string>
+    <string name="detail_suggest_example_hint">Напишите короткое естественное предложение с этим словом</string>
+    <string name="detail_explain_ai">Объяснить с ИИ</string>
+    <string name="ai_assistant_title">ИИ-помощник</string>
+    <string name="ai_grounded_badge">На основе проверенного словаря</string>
+    <string name="ai_action_explain">Объяснить просто</string>
+    <string name="ai_action_compare">Сравнить слова</string>
+    <string name="ai_action_correct">Проверить предложение</string>
+    <string name="ai_memory_title">Память ИИ-помощника</string>
+    <string name="ai_memory_clear">Очистить память ИИ</string>
+    <string name="practice_i_was_right">Я ответил верно</string>
+    <string name="practice_appeal_sent">Принято! Отправлено на проверку.</string>
+    <string name="hint_tier_1">Подсказка (категория)</string>
+    <string name="hint_tier_2">Контекст (5 монет)</string>
+    <string name="hint_tier_3">Первая буква (5 монет)</string>
+    <string name="summary_competence_title">Что улучшилось сегодня</string>
+    <string name="listening_mode_title">Аудиорежим без рук</string>
+    <string name="listening_mode_sub">Повторение на слух в дороге или на прогулке</string>
+    <string name="reader_mode_title">Чтение с переводом</string>
+    <string name="reader_mode_sub">Вставьте текст и нажимайте слова для сохранения</string>
+    <string name="reader_known_pct">Вы знаете %1$d%% слов в этом тексте</string>
+    <string name="reader_practice_unknown">Учить незнакомые слова</string>
+    <string name="wallet_title">Кошелёк монет</string>
+    <string name="wallet_balance">%1$d монет</string>
+    <string name="wallet_how_to_earn">Зарабатывайте монеты за недельные цели, повторение и приглашения. Обучение всегда бесплатно.</string>
+    <string name="referral_title">Пригласи друга (30 + 30 монет)</string>
+    <string name="referral_rule">Вы и ваш друг получите по 30 монет после его первых 5 заданий. Переходы по ссылке монеты не дают.</string>
+    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_subtitle">Без рекламы, больше ИИ, офлайн-аудио, экзаменационные пакеты и семейный план.</string>
+    <string name="plus_remove_ads_only">Разовая покупка: убрать рекламу</string>
+    <string name="plus_restore">Восстановить покупки</string>
+    <string name="ad_badge_label">Реклама</string>
+    <string name="parent_gate_title">Проверка для родителей</string>
+    <string name="parent_gate_prompt">Чтобы продолжить, решите: %1$d + %2$d = ?</string>
+    <string name="anchor_prompt_title">Когда вам удобно уделить 1 минуту?</string>
+    <string name="anchor_morning_tea">После утреннего чая</string>
+    <string name="anchor_commute">В дороге</string>
+    <string name="anchor_lunch">В обеденный перерыв</string>
+    <string name="anchor_evening">Перед сном</string>
+    <string name="sync_code_title">Код синхронизации без входа</string>
+    <string name="sync_code_sub">Резервная копия между Android и iOS без аккаунта и личных данных.</string>
+    <string name="quick_lookup_save_learn">Сохранить и учить</string>
+    <string name="quick_lookup_open_full">Открыть полностью</string>
+    <string name="ambient_notif_know">Знаю ✓</string>
+    <string name="ambient_notif_reveal">Показать перевод</string>
+    <string name="filter_saved">Сохранённые</string>
+    <string name="filter_learning">Изучаю</string>
+    <string name="filter_known">Знаю</string>
+    <string name="filter_looked_up">Искал</string>
+    <string name="export_csv">Экспорт CSV / Anki</string>
+    <string name="submit">Отправить</string>
+    <string name="save">Сохранить</string>
 </resources>

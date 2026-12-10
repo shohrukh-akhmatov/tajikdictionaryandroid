@@ -31,12 +31,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,15 +49,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.user.FlashcardEntity
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import com.shohlabs.langlearn.ui.ai.AiExplainSheet
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchResult
@@ -99,7 +110,32 @@ fun EntryDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
+    val scope = rememberCoroutineScope()
     var spotlightShare by remember { mutableStateOf<ShareCardContent?>(null) }
+    var showAiSheet by remember { mutableStateOf(false) }
+    var showSuggestDialog by remember { mutableStateOf(false) }
+    var suggestedSentence by remember { mutableStateOf("") }
+
+    val buildSpotlight: (EntryDetail) -> ShareCardContent = { d ->
+        val preferred = state.mode.translationTarget(d.entry.language)
+        val translations = (d.translations[preferred] ?: d.translations.values.flatten())
+            .map { it.headword }.distinct().take(3)
+        val ex = d.examples.firstOrNull()
+        val examplePartner = ex?.let {
+            if (preferred == Language.RUSSIAN) it.ru?.takeIf { t -> t.isNotBlank() } ?: it.en
+            else it.en?.takeIf { t -> t.isNotBlank() } ?: it.ru
+        }?.takeIf { t -> t.isNotBlank() }
+        ShareCardsContent.wordSpotlight(
+            context,
+            WordSpotlight(
+                headword = d.entry.headword,
+                transliteration = if (d.entry.language == Language.TAJIK) TajikTransliterator.toLatin(d.entry.headword).takeIf { it.isNotBlank() } else null,
+                translations = translations,
+                exampleTg = ex?.tg?.takeIf { it.isNotBlank() },
+                examplePartner = examplePartner,
+            ),
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -137,6 +173,74 @@ fun EntryDetailScreen(
                 },
             )
         },
+        bottomBar = {
+            state.detail?.let { d ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 2.dp,
+                ) {
+                    Column {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (speaker.canSpeak(d.entry.language)) {
+                                        speaker.speak(d.entry.headword, d.entry.language, state.speechRate, "bar_${d.entry.id}")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.listen), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::toggleFavorite,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    if (state.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.save), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            Button(
+                                onClick = {
+                                    viewModel.queueForPractice()
+                                    Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.study_action), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { spotlightShare = buildSpotlight(d) },
+                                modifier = Modifier.weight(0.85f),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
     ) { padding ->
         val detail = state.detail
         when {
@@ -161,34 +265,9 @@ fun EntryDetailScreen(
                     fontScale = state.fontScale.scale,
                     cardProgress = state.cardProgress,
                     onCopy = { copyEntry(context, detail) },
-                    onShare = {
-                        val preferred = state.mode.translationTarget(detail.entry.language)
-                        val translations = (detail.translations[preferred]
-                            ?: detail.translations.values.flatten())
-                            .map { it.headword }
-                            .distinct()
-                            .take(3)
-                        val ex = detail.examples.firstOrNull()
-                        val examplePartner = ex?.let {
-                            if (preferred == Language.RUSSIAN) {
-                                it.ru?.takeIf { text -> text.isNotBlank() } ?: it.en
-                            } else {
-                                it.en?.takeIf { text -> text.isNotBlank() } ?: it.ru
-                            }
-                        }?.takeIf { text -> text.isNotBlank() }
-                        val spotlight = WordSpotlight(
-                            headword = detail.entry.headword,
-                            transliteration = if (detail.entry.language == Language.TAJIK) {
-                                TajikTransliterator.toLatin(detail.entry.headword).takeIf { it.isNotBlank() }
-                            } else {
-                                null
-                            },
-                            translations = translations,
-                            exampleTg = ex?.tg?.takeIf { it.isNotBlank() },
-                            examplePartner = examplePartner,
-                        )
-                        spotlightShare = ShareCardsContent.wordSpotlight(context, spotlight)
-                    },
+                    onShare = { spotlightShare = buildSpotlight(detail) },
+                    onOpenAi = { showAiSheet = true },
+                    onSuggestExample = { showSuggestDialog = true },
                     onQueueForPractice = {
                         viewModel.queueForPractice()
                         Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
@@ -205,6 +284,58 @@ fun EntryDetailScreen(
         }
     }
     spotlightShare?.let { ShareCardDialog(it, onDismiss = { spotlightShare = null }) }
+    if (showAiSheet && state.detail != null) {
+        AiExplainSheet(
+            detail = state.detail!!,
+            preferredLanguage = state.mode.translationTarget(state.detail!!.entry.language),
+            appLanguage = state.appLanguage,
+            learnerLevel = state.learnerLevel,
+            learnerGoal = state.learnerGoalTag,
+            installId = state.installId,
+            aiMemoryEnabled = state.aiMemoryEnabled,
+            onDismiss = { showAiSheet = false },
+        )
+    }
+    if (showSuggestDialog && state.detail != null) {
+        AlertDialog(
+            onDismissRequest = { showSuggestDialog = false },
+            title = { Text(stringResource(R.string.detail_suggest_example)) },
+            text = {
+                OutlinedTextField(
+                    value = suggestedSentence,
+                    onValueChange = { suggestedSentence = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.detail_suggest_example_hint)) },
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = suggestedSentence.isNotBlank(),
+                    onClick = {
+                        val d = state.detail!!
+                        val txt = suggestedSentence.trim()
+                        showSuggestDialog = false
+                        suggestedSentence = ""
+                        Toast.makeText(context, context.getString(R.string.practice_appeal_sent), Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            SupabaseSyncClient.submitContentFeedback(
+                                installId = state.installId.takeIf { it.isNotBlank() },
+                                entryId = d.entry.id,
+                                headword = d.entry.headword,
+                                feedbackType = "example_suggestion",
+                                payloadJson = JSONObject().put("sentence", txt),
+                            )
+                        }
+                    },
+                ) { Text(stringResource(R.string.submit)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSuggestDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 }
 
 private data class SenseGroup(
@@ -223,6 +354,8 @@ private fun DetailContent(
     cardProgress: FlashcardEntity?,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onOpenAi: () -> Unit,
+    onSuggestExample: () -> Unit,
     onQueueForPractice: () -> Unit,
     onMarkKnown: () -> Unit,
     onEntryClick: (Long) -> Unit,
@@ -259,6 +392,7 @@ private fun DetailContent(
                     ) {
                         LanguageTag(detail.entry.language)
                         detail.entry.pos?.let { PosBadge(it.localizedLabel()) }
+                        detail.entry.cefrLevel?.takeIf { it.isNotBlank() }?.let { PosBadge(it) }
                         detail.entry.topic?.let { topic ->
                             Surface(
                                 onClick = { onTopicClick(topic) },
@@ -278,7 +412,7 @@ private fun DetailContent(
 
                     val baseHeadline = MaterialTheme.typography.displaySmall
                     Text(
-                        text = detail.entry.headword,
+                        text = detail.entry.stressedHeadword ?: detail.entry.headword,
                         style = baseHeadline.copy(fontSize = baseHeadline.fontSize * fontScale),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -296,9 +430,9 @@ private fun DetailContent(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (speaker.canSpeak(detail.entry.language)) {
                             CompactActionPill(
@@ -314,17 +448,36 @@ private fun DetailContent(
                                     )
                                 },
                             )
+                            CompactActionPill(
+                                icon = Icons.Filled.SlowMotionVideo,
+                                label = stringResource(R.string.detail_slow_audio),
+                                onClick = {
+                                    speaker.speak(
+                                        detail.entry.headword,
+                                        detail.entry.language,
+                                        0.65f,
+                                        "entry_slow_${detail.entry.id}",
+                                    )
+                                },
+                            )
                         }
+                        CompactActionPill(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = stringResource(R.string.detail_explain_ai),
+                            highlighted = true,
+                            onClick = onOpenAi,
+                        )
                         CompactActionPill(
                             icon = Icons.Filled.ContentCopy,
                             label = stringResource(R.string.copy),
                             onClick = onCopy,
                         )
-                        CompactActionPill(
-                            icon = Icons.Filled.Share,
-                            label = stringResource(R.string.share),
-                            highlighted = true,
-                            onClick = onShare,
+                    }
+                    if (speaker.canSpeak(detail.entry.language)) {
+                        Text(
+                            text = stringResource(R.string.detail_synthetic_tts),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -492,7 +645,27 @@ private fun DetailContent(
                                 onSpeak = { speaker.speak(enText, Language.ENGLISH, speechRate, "ex_en") },
                             )
                         }
+                        ex.uz?.let { uzText ->
+                            ExampleTranslationLine(
+                                language = Language.UZBEK,
+                                text = uzText,
+                                canSpeak = speaker.canSpeak(Language.UZBEK),
+                                onSpeak = { speaker.speak(uzText, Language.UZBEK, speechRate, "ex_uz") },
+                            )
+                        }
                     }
+                }
+            }
+        } else {
+            item(key = "suggest_example") {
+                OutlinedButton(
+                    onClick = onSuggestExample,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.detail_suggest_example))
                 }
             }
         }

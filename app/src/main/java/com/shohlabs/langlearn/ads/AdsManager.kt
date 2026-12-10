@@ -106,6 +106,23 @@ object AdsManager {
             }
         }
 
+    /** True when Plus or Remove Ads is active (no banners, no interstitials, no preloads). */
+    @Volatile
+    var isAdsSuppressed: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                interstitial = null
+                interstitialAttempt++
+                isLoadingInterstitial = false
+            }
+        }
+
+    @Volatile
+    var lifetimeCompletedRounds: Int = AdConfig.newUserGraceRounds
+    @Volatile
+    var installTimestampMs: Long = 0L
+
     // ---- Consent -------------------------------------------------------------------------------
 
     /** Requests fresh consent information once per process. Safe to call on every recomposition. */
@@ -301,11 +318,13 @@ object AdsManager {
     private var isLoadingInterstitial = false
     private var roundsSinceLastInterstitial = 0
     private var lastInterstitialAtMs: Long? = null
+    private var interstitialsShownToday = 0
+    private var lastShownDayIndex: Long = -1L
 
     @MainThread
     private fun loadInterstitial() {
         val ids = AdPlacement.INTERSTITIAL.ids() ?: return
-        if (isChildProfileActive || !_canShowAds.value || isLoadingInterstitial) return
+        if (isChildProfileActive || isAdsSuppressed || !_canShowAds.value || isLoadingInterstitial) return
         interstitial?.let { if (SystemClock.elapsedRealtime() - it.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS) return }
         interstitial = null
         if (!appContext.isCurrentlyOnline() || !AdsAvailability.shouldTryAds()) return
@@ -402,7 +421,8 @@ object AdsManager {
 
     /** Call once per finished game round. */
     fun recordFinishedRound() {
-        if (isChildProfileActive) return
+        lifetimeCompletedRounds += 1
+        if (isChildProfileActive || isAdsSuppressed) return
         roundsSinceLastInterstitial += 1
         if (::appContext.isInitialized) loadInterstitial()
     }
@@ -415,9 +435,25 @@ object AdsManager {
     fun showInterstitialIfDue(activity: Activity?, onDone: () -> Unit) {
         val ready = interstitial
         val now = SystemClock.elapsedRealtime()
-        val due = isInterstitialDue(roundsSinceLastInterstitial, lastInterstitialAtMs, now)
+        val wallNow = System.currentTimeMillis()
+        val dayIndex = wallNow / 86_400_000L
+        if (lastShownDayIndex != dayIndex) interstitialsShownToday = 0
+        val daysSinceInstall = if (installTimestampMs > 0L) {
+            ((wallNow - installTimestampMs) / 86_400_000L).toInt().coerceAtLeast(0)
+        } else {
+            AdConfig.newUserGraceDays
+        }
+        val due = isInterstitialDue(
+            roundsSinceLast = roundsSinceLastInterstitial,
+            lastShownAtMs = lastInterstitialAtMs,
+            nowMs = now,
+            daysSinceInstall = daysSinceInstall,
+            lifetimeRounds = lifetimeCompletedRounds,
+            interstitialsShownToday = interstitialsShownToday,
+            adsSuppressed = isAdsSuppressed,
+        )
         val fresh = ready != null && now - ready.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS
-        if (activity == null || isChildProfileActive || !_canShowAds.value || !fresh || !due) {
+        if (activity == null || isChildProfileActive || isAdsSuppressed || !_canShowAds.value || !fresh || !due) {
             onDone()
             return
         }
@@ -433,6 +469,12 @@ object AdsManager {
         val markShown = {
             roundsSinceLastInterstitial = 0
             lastInterstitialAtMs = SystemClock.elapsedRealtime()
+            val curDay = System.currentTimeMillis() / 86_400_000L
+            if (lastShownDayIndex != curDay) {
+                lastShownDayIndex = curDay
+                interstitialsShownToday = 0
+            }
+            interstitialsShownToday += 1
         }
         when (ready) {
             is ReadyInterstitial.Yandex -> {
@@ -463,8 +505,19 @@ object AdsManager {
         }
     }
 
-    /** Every [AdConfig.roundsPerInterstitial] rounds, at most once per [AdConfig.minSecondsBetweenInterstitials]. */
-    internal fun isInterstitialDue(roundsSinceLast: Int, lastShownAtMs: Long?, nowMs: Long): Boolean {
+    /** Every [AdConfig.roundsPerInterstitial] rounds, after grace period and within daily cap. */
+    internal fun isInterstitialDue(
+        roundsSinceLast: Int,
+        lastShownAtMs: Long?,
+        nowMs: Long,
+        daysSinceInstall: Int = AdConfig.newUserGraceDays,
+        lifetimeRounds: Int = AdConfig.newUserGraceRounds,
+        interstitialsShownToday: Int = 0,
+        adsSuppressed: Boolean = false,
+    ): Boolean {
+        if (adsSuppressed) return false
+        if (daysSinceInstall < AdConfig.newUserGraceDays || lifetimeRounds < AdConfig.newUserGraceRounds) return false
+        if (interstitialsShownToday >= AdConfig.maxInterstitialsPerDay) return false
         if (roundsSinceLast < AdConfig.roundsPerInterstitial) return false
         val last = lastShownAtMs ?: return true
         return nowMs - last >= AdConfig.minSecondsBetweenInterstitials * 1000

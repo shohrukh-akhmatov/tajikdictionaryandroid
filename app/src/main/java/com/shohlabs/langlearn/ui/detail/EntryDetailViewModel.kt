@@ -26,6 +26,11 @@ data class EntryDetailUiState(
     val mode: DictionaryMode = DictionaryMode.TJ_RU,
     val speechRate: Float = 1.0f,
     val fontScale: FontScaleSetting = FontScaleSetting.MEDIUM,
+    val appLanguage: String = "en",
+    val learnerLevel: String = "A1",
+    val learnerGoalTag: String = "",
+    val installId: String = "",
+    val aiMemoryEnabled: Boolean = true,
 )
 
 class EntryDetailViewModel(
@@ -38,11 +43,12 @@ class EntryDetailViewModel(
     private val loaded = MutableStateFlow<Pair<EntryDetail?, Boolean>>(null to true)
 
     val uiState: StateFlow<EntryDetailUiState> = combine(
-        loaded,
-        userData.isFavorite(entryId),
-        userData.flashcard(entryId),
+        combine(loaded, userData.isFavorite(entryId), userData.flashcard(entryId), ::Triple),
         combine(settings.mode, settings.speechRate, settings.fontScale, ::Triple),
-    ) { (detail, loading), fav, card, (mode, rate, scale) ->
+        combine(settings.appLanguage, settings.learnerGoalTag, settings.aiMemoryEnabled, ::Triple),
+        combine(settings.placementLevel, settings.installId, ::Pair),
+    ) { (loadPair, fav, card), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId) ->
+        val (detail, loading) = loadPair
         EntryDetailUiState(
             detail = detail,
             isLoading = loading,
@@ -51,6 +57,11 @@ class EntryDetailViewModel(
             mode = mode,
             speechRate = rate,
             fontScale = scale,
+            appLanguage = appLang,
+            learnerLevel = lvl?.code ?: "A1",
+            learnerGoalTag = goalTag,
+            installId = instId,
+            aiMemoryEnabled = aiMem,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EntryDetailUiState())
 

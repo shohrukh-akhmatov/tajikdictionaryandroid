@@ -1,0 +1,396 @@
+package com.shohlabs.langlearn.ui.today
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.RoutineAnchor
+import com.shohlabs.langlearn.domain.model.VocabState
+import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.study.localizedDisplayName
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TodayScreen(
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenListening: () -> Unit,
+    onOpenReader: () -> Unit,
+    onOpenWallet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
+    val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
+    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
+
+    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
+
+    var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
+    val nowMs = remember { System.currentTimeMillis() }
+
+    val cardSnapshots = remember(flashcards) { flashcards.map { it.toSnapshot() } }
+    val logSnapshots = remember(dailyStats) { dailyStats.map { it.toSnapshot() } }
+
+    val habit = remember(logSnapshots, weeklyGoalDays) {
+        ZeroWillpowerEngine.computeWeeklyHabit(logSnapshots, weeklyGoalDays)
+    }
+    val comebackPlan = remember(cardSnapshots, logSnapshots, nowMs) {
+        ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
+    }
+    val cappedDue = remember(cardSnapshots, nowMs) {
+        ZeroWillpowerEngine.capVisibleDueQueue(cardSnapshots, nowMs)
+    }
+    val autoCaptureIds = remember(history, flashcards, autoLearnAll) {
+        val counts = history.associate { it.entryId to it.lookupCount }
+        val existingIds = flashcards.map { it.entryId }.toSet()
+        ZeroWillpowerEngine.autoCaptureCandidateIds(counts, existingIds, autoLearnAll = autoLearnAll)
+    }
+    val knownCount = remember(flashcards) {
+        flashcards.count { it.isKnownSkipped || it.vocabState == VocabState.KNOWN.code || it.masteryStage >= 4 }
+    }
+    val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
+    val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
+
+    val approxMinutes = when (selectedCardsCount) {
+        1 -> 1
+        10 -> 3
+        else -> 1
+    }
+
+    Scaffold(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = {
+                    Column {
+                        Text(stringResource(R.string.tab_today), fontWeight = FontWeight.Bold)
+                        Text(
+                            activeProfile.localizedDisplayName(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    Surface(
+                        onClick = onOpenWallet,
+                        shape = RoundedCornerShape(999.dp),
+                        color = LocalExtendedColors.current.accentContainer,
+                        modifier = Modifier.padding(end = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.MonetizationOn,
+                                contentDescription = stringResource(R.string.wallet_title),
+                                tint = LocalExtendedColors.current.accentAmber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                "$coinBalance",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "search_shortcut") {
+                Surface(
+                    onClick = onOpenSearch,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 1.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            stringResource(R.string.search_hint_generic),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (comebackPlan != null) {
+                item(key = "comeback_card") {
+                    AppCard(
+                        containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.comeback_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Button(
+                                onClick = { onContinuePractice(5, false) },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(stringResource(R.string.continue_learning))
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "primary_continue") {
+                AppCard(
+                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val anchorLabel = when (anchor) {
+                            RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
+                            RoutineAnchor.COMMUTE -> stringResource(R.string.anchor_commute)
+                            RoutineAnchor.LUNCH -> stringResource(R.string.anchor_lunch)
+                            RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
+                        }
+                        Text(
+                            anchorLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            listOf(
+                                1 to stringResource(R.string.session_30s),
+                                5 to stringResource(R.string.session_1m),
+                                10 to stringResource(R.string.session_3m),
+                            ).forEach { (size, label) ->
+                                FilterChip(
+                                    selected = selectedCardsCount == size,
+                                    onClick = { selectedCardsCount = size },
+                                    label = { Text(label, maxLines = 1) },
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { onContinuePractice(selectedCardsCount, flashcards.isEmpty()) },
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${stringResource(R.string.continue_learning)} · ${stringResource(R.string.continue_subtitle_min, approxMinutes, selectedCardsCount)}",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "weekly_goal") {
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.weekly_goal_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LinearProgressIndicator(
+                            progress = { habit.fraction },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                        )
+                        if (habit.isPausedThisWeek) {
+                            Text(
+                                stringResource(R.string.weekly_streak_paused),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalExtendedColors.current.success,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (autoCaptureIds.isNotEmpty() || cappedDue.isNotEmpty()) {
+                item(key = "explainable_rec") {
+                    AppCard(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onContinuePractice(selectedCardsCount, false) }
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                            }
+                            Text(
+                                text = if (autoCaptureIds.isNotEmpty()) {
+                                    stringResource(R.string.recommended_reason_lookups, autoCaptureIds.size)
+                                } else {
+                                    stringResource(R.string.recommended_reason_due, cappedDue.size)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "quick_modes") {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onOpenListening,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.listening_mode_title), maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenReader,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.reader_mode_title), maxLines = 1)
+                    }
+                }
+            }
+
+            item(key = "next_milestone") {
+                val mLabel = when (nextMilestone.id) {
+                    "greetings" -> stringResource(R.string.milestone_greetings)
+                    "cafe" -> stringResource(R.string.milestone_cafe)
+                    "travel" -> stringResource(R.string.milestone_travel)
+                    "work" -> stringResource(R.string.milestone_work)
+                    else -> stringResource(R.string.milestone_media)
+                }
+                AppCard {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(stringResource(R.string.real_world_milestones), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(mLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        LinearProgressIndicator(
+                            progress = { nextMilestone.progress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        )
+                        Text(
+                            "${minOf(nextMilestone.currentKnownWords, nextMilestone.targetKnownWords)} / ${nextMilestone.targetKnownWords}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

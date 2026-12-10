@@ -4,7 +4,8 @@ package com.shohlabs.langlearn.domain.model
 enum class Language(val code: String, val tag: String) {
     TAJIK("tg", "TJ"),
     RUSSIAN("ru", "RU"),
-    ENGLISH("en", "EN");
+    ENGLISH("en", "EN"),
+    UZBEK("uz", "UZ");
 
     companion object {
         fun fromCode(code: String): Language =
@@ -12,16 +13,23 @@ enum class Language(val code: String, val tag: String) {
     }
 }
 
-/** The two dictionary modes. Each searches Tajik + one partner language at the same time. */
-enum class DictionaryMode(val partner: Language, val title: String) {
-    TJ_RU(Language.RUSSIAN, "TJK ⇄ RUS"),
-    TJ_EN(Language.ENGLISH, "TJK ⇄ ENG");
+/**
+ * Bidirectional dictionary & learning modes.
+ * Keeps `TJ_RU` and `TJ_EN` backward-compatible while supporting `RU_EN`, `UZ_EN`, `UZ_RU`, and `TJ_UZ`.
+ */
+enum class DictionaryMode(val partner: Language, val title: String, val base: Language = Language.TAJIK) {
+    TJ_RU(Language.RUSSIAN, "TJK ⇄ RUS", Language.TAJIK),
+    TJ_EN(Language.ENGLISH, "TJK ⇄ ENG", Language.TAJIK),
+    RU_EN(Language.ENGLISH, "RUS ⇄ ENG", Language.RUSSIAN),
+    UZ_EN(Language.ENGLISH, "UZB ⇄ ENG", Language.UZBEK),
+    UZ_RU(Language.RUSSIAN, "UZB ⇄ RUS", Language.UZBEK),
+    TJ_UZ(Language.UZBEK, "TJK ⇄ UZB", Language.TAJIK);
 
-    val languages: Set<Language> get() = setOf(Language.TAJIK, partner)
+    val languages: Set<Language> get() = setOf(base, partner)
 
     /** Languages to show translations in, for an entry of [language], in this mode. */
     fun translationTarget(language: Language): Language =
-        if (language == Language.TAJIK) partner else Language.TAJIK
+        if (language == base) partner else base
 }
 
 /** Part-of-speech codes used in the database. */

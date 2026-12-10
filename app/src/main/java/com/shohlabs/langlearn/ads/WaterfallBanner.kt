@@ -7,7 +7,15 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.shohlabs.langlearn.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -51,7 +59,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
     val canShowAds by AdsManager.canShowAds.collectAsState()
-    if (!canShowAds || !AdsAvailability.shouldTryAds()) return
+    if (!canShowAds || AdsManager.isAdsSuppressed || !AdsAvailability.shouldTryAds()) return
     val context = LocalContext.current
     if (!context.isCurrentlyOnline()) return
     val ids = remember(placement) { placement.ids() } ?: return
@@ -132,28 +140,39 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
             }
 
         key(placement, waterfall.provider, attemptId, widthDp) {
-            when (waterfall.provider) {
-                BannerProvider.GOOGLE -> GoogleAnchoredBanner(
-                    adUnitId = ids.google,
-                    widthDp = widthDp,
-                    modifier = bannerModifier,
-                    onLoaded = { dispatchEvent(BannerWaterfallEvent.GoogleLoaded(attemptId)) },
-                    onFailed = { error ->
-                        Log.w(TAG, "Google banner failed for $placement: $error")
-                        dispatchEvent(BannerWaterfallEvent.GoogleFailed(attemptId))
-                    },
-                )
-                BannerProvider.YANDEX -> YandexStickyBanner(
-                    adUnitId = ids.yandex,
-                    widthDp = widthDp,
-                    modifier = bannerModifier,
-                    onLoaded = { dispatchEvent(BannerWaterfallEvent.YandexLoaded(attemptId)) },
-                    onFailed = { error ->
-                        Log.w(TAG, "Yandex banner failed for $placement: ${error.description}")
-                        dispatchEvent(BannerWaterfallEvent.YandexFailed(attemptId))
-                    },
-                )
-                BannerProvider.EXHAUSTED -> Unit
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (loaded) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Text(
+                        text = stringResource(R.string.ad_badge_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
+                when (waterfall.provider) {
+                    BannerProvider.GOOGLE -> GoogleAnchoredBanner(
+                        adUnitId = ids.google,
+                        widthDp = widthDp,
+                        modifier = bannerModifier,
+                        onLoaded = { dispatchEvent(BannerWaterfallEvent.GoogleLoaded(attemptId)) },
+                        onFailed = { error ->
+                            Log.w(TAG, "Google banner failed for $placement: $error")
+                            dispatchEvent(BannerWaterfallEvent.GoogleFailed(attemptId))
+                        },
+                    )
+                    BannerProvider.YANDEX -> YandexStickyBanner(
+                        adUnitId = ids.yandex,
+                        widthDp = widthDp,
+                        modifier = bannerModifier,
+                        onLoaded = { dispatchEvent(BannerWaterfallEvent.YandexLoaded(attemptId)) },
+                        onFailed = { error ->
+                            Log.w(TAG, "Yandex banner failed for $placement: ${error.description}")
+                            dispatchEvent(BannerWaterfallEvent.YandexFailed(attemptId))
+                        },
+                    )
+                    BannerProvider.EXHAUSTED -> Unit
+                }
             }
         }
     }

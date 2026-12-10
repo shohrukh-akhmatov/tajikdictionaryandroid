@@ -35,6 +35,7 @@ data class HistoryEntity(
     val headword: String,
     val preview: String,
     val viewedAt: Long,
+    val lookupCount: Int = 1,
 )
 
 @Entity(tableName = "flashcards", indices = [Index(value = ["nextReviewAt"])])
@@ -52,6 +53,32 @@ data class FlashcardEntity(
     val lapses: Int = 0,
     val lastReviewedAt: Long? = null,
     val isKnownSkipped: Boolean = false,
+    val difficulty: Double = 5.0,
+    val vocabState: String = "LEARNING",
+    val recognitionReps: Int = 0,
+    val productionReps: Int = 0,
+    val contextReps: Int = 0,
+    val listeningReps: Int = 0,
+    val isSuspended: Int = 0,
+)
+
+@Entity(tableName = "coin_ledger", indices = [Index(value = ["createdAtMs"])])
+data class CoinLedgerEntity(
+    @PrimaryKey val id: String,
+    val amount: Int,
+    val kind: String,
+    val reason: String,
+    val status: String,
+    val createdAtMs: Long,
+    val synced: Int = 0,
+)
+
+@Entity(tableName = "weekly_habit_state")
+data class WeeklyHabitEntity(
+    @PrimaryKey val weekKey: String,
+    val goalDays: Int,
+    val completedDays: Int,
+    val pausedRestUsed: Int = 0,
 )
 
 @Entity(tableName = "daily_stats")
@@ -269,6 +296,45 @@ internal object WeeklyChallengeSchema {
             "PRIMARY KEY(`senderTag`))"
 }
 
+@Dao
+interface CoinLedgerDao {
+    @Query("SELECT * FROM coin_ledger ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<CoinLedgerEntity>>
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE status != 'reversed' AND status != 'rejected'")
+    fun observeBalance(): Flow<Int>
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE status != 'reversed' AND status != 'rejected'")
+    suspend fun getBalance(): Int
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE amount > 0 AND createdAtMs >= :sinceMs AND kind LIKE 'earn_%'")
+    suspend fun earnedSince(sinceMs: Long): Int
+
+    @Query("SELECT * FROM coin_ledger WHERE id = :id")
+    suspend fun get(id: String): CoinLedgerEntity?
+
+    @Upsert
+    suspend fun upsert(item: CoinLedgerEntity)
+
+    @Query("DELETE FROM coin_ledger")
+    suspend fun clearAll()
+}
+
+@Dao
+interface WeeklyHabitDao {
+    @Query("SELECT * FROM weekly_habit_state ORDER BY weekKey DESC")
+    fun observeAll(): Flow<List<WeeklyHabitEntity>>
+
+    @Query("SELECT * FROM weekly_habit_state WHERE weekKey = :weekKey")
+    suspend fun get(weekKey: String): WeeklyHabitEntity?
+
+    @Upsert
+    suspend fun upsert(item: WeeklyHabitEntity)
+
+    @Query("DELETE FROM weekly_habit_state")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         FavoriteEntity::class,
@@ -277,8 +343,10 @@ internal object WeeklyChallengeSchema {
         DailyStatsEntity::class,
         WeeklyChallengeEntity::class,
         LeaderboardPeerEntity::class,
+        CoinLedgerEntity::class,
+        WeeklyHabitEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -288,6 +356,8 @@ abstract class UserDatabase : RoomDatabase() {
     abstract fun dailyStats(): DailyStatsDao
     abstract fun weeklyChallenges(): WeeklyChallengeDao
     abstract fun leaderboardPeers(): LeaderboardPeerDao
+    abstract fun coinLedger(): CoinLedgerDao
+    abstract fun weeklyHabit(): WeeklyHabitDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -351,6 +421,32 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `history` ADD COLUMN `lookupCount` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `difficulty` REAL NOT NULL DEFAULT 5.0")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `vocabState` TEXT NOT NULL DEFAULT 'LEARNING'")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `recognitionReps` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `productionReps` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `contextReps` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `listeningReps` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `flashcards` ADD COLUMN `isSuspended` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `coin_ledger` (" +
+                        "`id` TEXT NOT NULL, `amount` INTEGER NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`reason` TEXT NOT NULL, `status` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, " +
+                        "`synced` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_coin_ledger_createdAtMs` ON `coin_ledger` (`createdAtMs`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `weekly_habit_state` (" +
+                        "`weekKey` TEXT NOT NULL, `goalDays` INTEGER NOT NULL, " +
+                        "`completedDays` INTEGER NOT NULL, `pausedRestUsed` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`weekKey`))",
+                )
+            }
+        }
+
         fun dbFileName(profileId: String): String {
             if (profileId == "default" || profileId.isBlank()) return "user.db"
             val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -359,7 +455,7 @@ abstract class UserDatabase : RoomDatabase() {
 
         fun create(context: Context, profileId: String = "default"): UserDatabase =
             Room.databaseBuilder(context, UserDatabase::class.java, dbFileName(profileId))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
 
         fun deleteForProfile(context: Context, profileId: String) {

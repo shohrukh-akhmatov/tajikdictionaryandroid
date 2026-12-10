@@ -10,8 +10,8 @@ import java.text.Normalizer
  */
 object TextNormalizer {
     private const val BREVE = '\u0306' // keeps "й" distinct from "и"
-    private val fold = mapOf('ғ' to 'г', 'қ' to 'к', 'ҳ' to 'х', 'ҷ' to 'ч')
-    private val apostrophes = Regex("['\u2018\u2019\u02BC`]")
+    private val fold = mapOf('ғ' to 'г', 'қ' to 'к', 'ҳ' to 'х', 'ҷ' to 'ч', 'ў' to 'у')
+    private val apostrophes = Regex("['\u2018\u2019\u02BB\u02BC`]")
     private val nonWord = Regex("[^\\p{L}\\p{N} ]+")
     private val spaces = Regex("\\s+")
 
@@ -27,6 +27,7 @@ object TextNormalizer {
         }
         val composed = Normalizer.normalize(stripped, Normalizer.Form.NFC)
         return composed
+            .replace('ў', 'у')
             .replace(apostrophes, "")
             .replace('_', ' ')
             .replace(nonWord, " ")

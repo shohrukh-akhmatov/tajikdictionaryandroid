@@ -93,6 +93,8 @@ class MainActivity : AppCompatActivity() {
     private fun extractLaunchRequest(intent: Intent?, seq: Long): LaunchRequest {
         val widgetEntryId = intent?.getLongExtra(WordOfTheDayWidget.EXTRA_ENTRY_ID, -1L)
             ?.takeIf { it > 0L }
+        val openPractice = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_PRACTICE"
+        val openSearch = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_SEARCH"
         val query = when (intent?.action) {
             Intent.ACTION_PROCESS_TEXT ->
                 intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
@@ -100,6 +102,12 @@ class MainActivity : AppCompatActivity() {
                 intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
             else -> ""
         }
-        return LaunchRequest(query = query, entryId = widgetEntryId, seq = seq)
+        return LaunchRequest(
+            query = query,
+            entryId = widgetEntryId,
+            openPractice = openPractice,
+            openSearch = openSearch,
+            seq = seq,
+        )
     }
 }

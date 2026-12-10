@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,7 +84,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.ads.AdsManager
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.domain.model.LearningSkill
+import com.shohlabs.langlearn.domain.model.ProgressiveHintTier
+import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.components.insertAtCaret
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import org.json.JSONObject
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -187,12 +197,24 @@ fun WordGameScreen(
     var lastAttemptWasNearMiss by remember { mutableStateOf(false) }
     var wrongAttemptCountOnCard by remember { mutableIntStateOf(0) }
     var positiveFeedback by remember { mutableStateOf(false) }
+    var progressiveHintText by remember { mutableStateOf<String?>(null) }
+    var progressiveHintTier by remember { mutableIntStateOf(0) }
+    var appealSent by remember { mutableStateOf(false) }
 
     var comboCount by remember { mutableIntStateOf(0) }
     var sessionXp by remember { mutableIntStateOf(0) }
     var firstTryCorrectCount by remember { mutableIntStateOf(0) }
     var totalAttempts by remember { mutableIntStateOf(0) }
     var newlyLearnedInRound by remember { mutableIntStateOf(0) }
+    var coinsEarnedInRound by remember { mutableIntStateOf(0) }
+    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
+    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+
+    fun skillForItem(item: GameRoundItem): LearningSkill = when {
+        item.clozePrompt != null && item.challengeKind == ChallengeKind.TYPING -> LearningSkill.CONTEXT
+        item.challengeKind == ChallengeKind.TYPING || item.challengeKind == ChallengeKind.WORD_BUILDER -> LearningSkill.PRODUCTION
+        else -> LearningSkill.RECOGNITION
+    }
 
     fun resetCardInputs() {
         typedField = TextFieldValue("")
@@ -204,6 +226,9 @@ fun WordGameScreen(
         lastAttemptWasNearMiss = false
         wrongAttemptCountOnCard = 0
         positiveFeedback = false
+        progressiveHintText = null
+        progressiveHintTier = 0
+        appealSent = false
     }
 
     LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
@@ -216,6 +241,7 @@ fun WordGameScreen(
         firstTryCorrectCount = 0
         totalAttempts = 0
         newlyLearnedInRound = 0
+        coinsEarnedInRound = 0
         resetCardInputs()
 
         val completedRoundsNow = userData.dailyStats.first().sumOf { it.roundsCompleted }
@@ -353,6 +379,23 @@ fun WordGameScreen(
             scope.launch {
                 sessionXp += 20
                 userData.recordRoundCompleted(20)
+                val todayKey = WordGameEngine.dateKey(System.currentTimeMillis())
+                val granted = userData.grantLearningCoins(
+                    amount = 5,
+                    kind = "earn_learning_round",
+                    reason = "Completed practice round",
+                    idempotencyKey = "round_${todayKey}_${System.currentTimeMillis() / 15000L}",
+                )
+                if (granted) coinsEarnedInRound += 5
+                val totalPrompts = settings.incrementReferralPromptCount(initialCount.coerceAtLeast(1))
+                val refBy = settings.referredByCode.first()
+                if (totalPrompts >= 5 && refBy.isNotBlank()) {
+                    val inst = settings.getOrCreateInstallId()
+                    if (SupabaseSyncClient.activateQualifiedReferral(inst, refBy, totalPrompts)) {
+                        userData.grantLearningCoins(30, "earn_referral", "Referral welcome bonus", "ref_welcome_$refBy")
+                        coinsEarnedInRound += 30
+                    }
+                }
             }
         } else {
             cardPresentedAtMs = System.currentTimeMillis()
@@ -376,6 +419,7 @@ fun WordGameScreen(
                 usedHintOrNearMiss = false,
                 responseMs = elapsed,
                 wasRetriedInRound = item.hadMistakeInRound,
+                skill = skillForItem(item),
             )
         }
         if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
@@ -453,6 +497,7 @@ fun WordGameScreen(
                 usedHintOrNearMiss = usedHintOrNearMiss,
                 responseMs = elapsed,
                 wasRetriedInRound = item.hadMistakeInRound,
+                skill = skillForItem(item),
             )
             sessionXp += xp
             if (newly) newlyLearnedInRound += 1
@@ -486,6 +531,7 @@ fun WordGameScreen(
                         usedHintOrNearMiss = usedAssistance,
                         responseMs = elapsed,
                         wasRetriedInRound = item.hadMistakeInRound,
+                        skill = skillForItem(item),
                     )
                     sessionXp += xp
                     if (newly) newlyLearnedInRound += 1
@@ -597,14 +643,14 @@ fun WordGameScreen(
                                     Icon(
                                         Icons.Filled.LocalFireDepartment,
                                         contentDescription = null,
-                                        tint = Color(0xFFFF6D00),
+                                        tint = LocalExtendedColors.current.accentAmber,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
                                         "${comboCount}×",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFFF6D00),
+                                        color = LocalExtendedColors.current.accentAmber,
                                     )
                                 }
                             }
@@ -696,6 +742,13 @@ fun WordGameScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
+                        stringResource(R.string.summary_competence_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
                         if (isStillWarmUp) {
                             stringResource(R.string.game_warmup_complete_sub, nextSize)
                         } else {
@@ -704,6 +757,17 @@ fun WordGameScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    val weeklyHabit = remember(dailyStats, weeklyGoalDays) {
+                        ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
+                    }
+                    Text(
+                        stringResource(R.string.weekly_goal_days, weeklyHabit.completedDaysThisWeek, weeklyHabit.goalDays) +
+                            if (coinsEarnedInRound > 0) " · +$coinsEarnedInRound coins" else "",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = LocalExtendedColors.current.success,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(20.dp))
                     Row(
@@ -734,14 +798,14 @@ fun WordGameScreen(
                         if (summary.todayReviewed >= dailyGoal) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFF2E7D32).copy(alpha = 0.14f),
+                                color = LocalExtendedColors.current.successContainer,
                             ) {
                                 Text(
                                     stringResource(R.string.game_daily_goal_met),
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF2E7D32),
+                                    color = LocalExtendedColors.current.success,
                                 )
                             }
                         }
@@ -1227,6 +1291,115 @@ fun WordGameScreen(
                                     },
                                 ),
                             )
+
+                            SpecialCharKeyboardBar(
+                                targetLanguage = mode.partner,
+                                onInsert = { tok -> typedField = typedField.insertAtCaret(tok) },
+                            )
+
+                            if (progressiveHintText != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        progressiveHintText!!,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
+
+                            if (cardPhase == CardPhase.Answering) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            progressiveHintTier = 1
+                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
+                                                tier = ProgressiveHintTier.CATEGORY,
+                                                posLabel = item.card.pos?.label,
+                                                topic = item.card.topic,
+                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                targetAnswer = item.buildTarget,
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    ) { Text(stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+
+                                    OutlinedButton(
+                                        enabled = coinBalance >= 5,
+                                        onClick = {
+                                            scope.launch {
+                                                if (userData.spendCoins(5, "spend_hint_2", "Context hint")) {
+                                                    progressiveHintTier = 2
+                                                    progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
+                                                        tier = ProgressiveHintTier.COLLOCATION,
+                                                        posLabel = item.card.pos?.label,
+                                                        topic = item.card.topic,
+                                                        contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                        targetAnswer = item.buildTarget,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    ) { Text(stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+
+                                    OutlinedButton(
+                                        enabled = coinBalance >= 5,
+                                        onClick = {
+                                            scope.launch {
+                                                if (userData.spendCoins(5, "spend_hint_3", "Letter hint")) {
+                                                    progressiveHintTier = 3
+                                                    progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
+                                                        tier = ProgressiveHintTier.FORM,
+                                                        posLabel = item.card.pos?.label,
+                                                        topic = item.card.topic,
+                                                        contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                        targetAnswer = item.buildTarget,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    ) { Text(stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                }
+                            }
+
+                            if (lastAttempt.isNotBlank() && cardPhase != CardPhase.Answering && !appealSent) {
+                                TextButton(
+                                    onClick = {
+                                        appealSent = true
+                                        val appealedInput = lastAttempt
+                                        scope.launch {
+                                            val inst = settings.getOrCreateInstallId()
+                                            SupabaseSyncClient.submitContentFeedback(
+                                                installId = inst,
+                                                entryId = item.card.entryId,
+                                                headword = item.card.headword,
+                                                feedbackType = "answer_appeal",
+                                                payloadJson = JSONObject()
+                                                    .put("typed", appealedInput)
+                                                    .put("expected", item.buildTarget),
+                                            )
+                                            userData.recordGameReview(
+                                                card = item.card,
+                                                isCorrect = true,
+                                                usedHintOrNearMiss = false,
+                                                responseMs = 2000L,
+                                                wasRetriedInRound = false,
+                                                skill = skillForItem(item),
+                                            )
+                                        }
+                                        Toast.makeText(context, context.getString(R.string.practice_appeal_sent), Toast.LENGTH_SHORT).show()
+                                    },
+                                ) { Text(stringResource(R.string.practice_i_was_right)) }
+                            }
 
                             val canHint = cardPhase == CardPhase.Answering && WordGameEngine.canUseHint(
                                 currentInput = typedField.text,

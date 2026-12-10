@@ -62,6 +62,25 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val askWhoIsLearningKey = booleanPreferencesKey("ask_who_is_learning")
     private val lastProfileSwitchMsKey = longPreferencesKey("last_profile_switch_ms")
 
+    // ZABONOMUZ v2 keys (Zero-Willpower, Accountless Sync, Ambient Learning, Ads & Plus)
+    private val installIdKey = stringPreferencesKey("install_id_v2")
+    private val installTimestampMsKey = longPreferencesKey("install_timestamp_ms_v2")
+    private val weeklyGoalDaysKey = intPreferencesKey("weekly_goal_days_v2")
+    private val routineAnchorKey = stringPreferencesKey("routine_anchor_v2")
+    private val notificationsEnabledKey = booleanPreferencesKey("notifications_enabled_v2")
+    private val notificationCadenceKey = stringPreferencesKey("notification_cadence_v2")
+    private val ignoredNotificationCountKey = intPreferencesKey("ignored_notif_count_v2")
+    private val lockScreenPrivateKey = booleanPreferencesKey("lock_screen_private_v2")
+    private val autoLearnAllLookupsKey = booleanPreferencesKey("auto_learn_all_lookups_v2")
+    private val aiMemoryEnabledKey = booleanPreferencesKey("ai_memory_enabled_v2")
+    private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
+    private val plusActiveKey = booleanPreferencesKey("plus_active_v2")
+    private val adsRemovedKey = booleanPreferencesKey("ads_removed_v2")
+    private val referralCodeKey = stringPreferencesKey("referral_code_v2")
+    private val referredByCodeKey = stringPreferencesKey("referred_by_code_v2")
+    private val referralPromptCountKey = intPreferencesKey("referral_prompt_count_v2")
+    private val syncCodeKey = stringPreferencesKey("sync_code_v2")
+
     /** Keys only an existing install can have written; used to skip onboarding for upgraders. */
     private val legacyUsageMarkers: List<Preferences.Key<*>> = listOf(
         modeKey, themeKey, speechRateKey, fontScaleKey, dailyGoalKey, hasCompletedPlacementKey,
@@ -130,6 +149,69 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val lastProfileSwitchMs: Flow<Long> = store.data.map { prefs ->
         prefs[lastProfileSwitchMsKey] ?: 0L
     }
+
+    val installId: Flow<String> = store.data.map { prefs ->
+        prefs[installIdKey].orEmpty()
+    }
+
+    suspend fun getOrCreateInstallId(): String {
+        val existing = store.data.first()[installIdKey]
+        if (!existing.isNullOrBlank()) return existing
+        val fresh = UUID.randomUUID().toString()
+        store.edit { prefs ->
+            if (prefs[installIdKey].isNullOrBlank()) prefs[installIdKey] = fresh
+            if (prefs[installTimestampMsKey] == null) prefs[installTimestampMsKey] = System.currentTimeMillis()
+        }
+        return store.data.first()[installIdKey] ?: fresh
+    }
+
+    val installTimestampMs: Flow<Long> = store.data.map { prefs -> prefs[installTimestampMsKey] ?: 0L }
+    val weeklyGoalDays: Flow<Int> = store.data.map { prefs -> (prefs[weeklyGoalDaysKey] ?: 3).coerceIn(1, 7) }
+    val routineAnchor: Flow<String> = store.data.map { prefs -> prefs[routineAnchorKey] ?: "evening" }
+    val notificationsEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[notificationsEnabledKey] ?: false }
+    val notificationCadence: Flow<String> = store.data.map { prefs -> prefs[notificationCadenceKey] ?: "daily" }
+    val ignoredNotificationCount: Flow<Int> = store.data.map { prefs -> prefs[ignoredNotificationCountKey] ?: 0 }
+    val lockScreenPrivate: Flow<Boolean> = store.data.map { prefs -> prefs[lockScreenPrivateKey] ?: true }
+    val autoLearnAllLookups: Flow<Boolean> = store.data.map { prefs -> prefs[autoLearnAllLookupsKey] ?: false }
+    val aiMemoryEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[aiMemoryEnabledKey] ?: true }
+    val learnerGoalTag: Flow<String> = store.data.map { prefs -> prefs[learnerGoalTagKey] ?: "" }
+    val plusActive: Flow<Boolean> = store.data.map { prefs -> prefs[plusActiveKey] ?: false }
+    val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
+    val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
+    val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }
+    val referralPromptCount: Flow<Int> = store.data.map { prefs -> prefs[referralPromptCountKey] ?: 0 }
+    val syncCode: Flow<String> = store.data.map { prefs -> prefs[syncCodeKey].orEmpty() }
+
+    suspend fun setWeeklyGoalDays(days: Int) { store.edit { it[weeklyGoalDaysKey] = days.coerceIn(1, 7) } }
+    suspend fun setRoutineAnchor(anchor: String) { store.edit { it[routineAnchorKey] = anchor } }
+    suspend fun setNotificationsEnabled(enabled: Boolean) { store.edit { it[notificationsEnabledKey] = enabled } }
+    suspend fun setNotificationCadence(cadence: String, ignoredCount: Int) {
+        store.edit {
+            it[notificationCadenceKey] = cadence
+            it[ignoredNotificationCountKey] = ignoredCount
+        }
+    }
+    suspend fun setLockScreenPrivate(priv: Boolean) { store.edit { it[lockScreenPrivateKey] = priv } }
+    suspend fun setAutoLearnAllLookups(all: Boolean) { store.edit { it[autoLearnAllLookupsKey] = all } }
+    suspend fun setAiMemoryEnabled(enabled: Boolean) { store.edit { it[aiMemoryEnabledKey] = enabled } }
+    suspend fun setLearnerGoalTag(goal: String) { store.edit { it[learnerGoalTagKey] = goal } }
+    suspend fun setPlusEntitlement(plus: Boolean, adsRemoved: Boolean) {
+        store.edit {
+            it[plusActiveKey] = plus
+            it[adsRemovedKey] = adsRemoved
+        }
+    }
+    suspend fun setReferralCode(code: String) { store.edit { it[referralCodeKey] = code } }
+    suspend fun setReferredByCode(code: String) { store.edit { it[referredByCodeKey] = code } }
+    suspend fun incrementReferralPromptCount(delta: Int = 1): Int {
+        var next = 0
+        store.edit {
+            next = (it[referralPromptCountKey] ?: 0) + delta
+            it[referralPromptCountKey] = next
+        }
+        return next
+    }
+    suspend fun setSyncCode(code: String) { store.edit { it[syncCodeKey] = code } }
 
     val mode: Flow<DictionaryMode> = store.data.map { prefs ->
         prefs[modeKey]?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() } ?: DictionaryMode.TJ_RU

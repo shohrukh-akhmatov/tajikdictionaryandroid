@@ -1,0 +1,524 @@
+package com.shohlabs.langlearn.ui.you
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.VocabState
+import com.shohlabs.langlearn.domain.model.WordGameEngine
+import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.ParentGateDialog
+import com.shohlabs.langlearn.ui.components.SectionHeader
+import com.shohlabs.langlearn.ui.study.ProfileHeaderChip
+import com.shohlabs.langlearn.ui.study.ProfileSwitcherSheet
+import com.shohlabs.langlearn.ui.study.localizedDisplayName
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YouScreen(
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    onOpenWallet: () -> Unit,
+    onOpenReferral: () -> Unit,
+    onOpenPlus: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenProgress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val profiles by settings.profiles.collectAsStateWithLifecycle(initialValue = listOf(LearnerProfile.defaultProfile()))
+    val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
+    val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val learnerGoalTag by settings.learnerGoalTag.collectAsStateWithLifecycle(initialValue = "")
+    val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+
+    val habit = remember(dailyStats, weeklyGoalDays) {
+        ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
+    }
+    val recognitionCount = remember(flashcards) { flashcards.count { it.recognitionReps > 0 || it.repetitions > 0 } }
+    val contextRecallCount = remember(flashcards) { flashcards.count { it.contextReps > 0 || it.masteryStage >= 2 } }
+    val productionCount = remember(flashcards) { flashcards.count { it.productionReps > 0 || it.vocabState == VocabState.KNOWN.code } }
+    val knownCount = remember(flashcards) {
+        flashcards.count { it.isKnownSkipped || it.vocabState == VocabState.KNOWN.code || it.masteryStage >= 4 }
+    }
+    val milestones = remember(knownCount, activeProfile, profileStats) {
+        val estimated = maxOf(knownCount, profileStats[activeProfile.id]?.knownWordsCount ?: 0)
+        ZeroWillpowerEngine.realWorldMilestones(estimated)
+    }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showProfileSwitcher by remember { mutableStateOf(false) }
+    var showRestoreDialog by remember { mutableStateOf(false) }
+    var restoreInput by remember { mutableStateOf("") }
+    var syncBusy by remember { mutableStateOf(false) }
+    var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val guardAdultAction: (() -> Unit) -> Unit = { action ->
+        if (activeProfile.isChild) {
+            parentGateAction = action
+        } else {
+            action()
+        }
+    }
+
+    val transparentRow = ListItemDefaults.colors(containerColor = Color.Transparent)
+
+    Scaffold(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = { Text(stringResource(R.string.tab_you), fontWeight = FontWeight.Bold) },
+                actions = {
+                    ProfileHeaderChip(
+                        activeProfile = activeProfile,
+                        profileCount = profiles.size,
+                        onClick = { guardAdultAction { showProfileSwitcher = true } },
+                    )
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "habit_card") {
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(activeProfile.localizedDisplayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LinearProgressIndicator(
+                            progress = { habit.fraction },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                        )
+                        if (habit.isPausedThisWeek) {
+                            Text(
+                                stringResource(R.string.weekly_streak_paused),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalExtendedColors.current.success,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "skills") {
+                SectionHeader(
+                    title = "Skills & Progress",
+                    actionLabel = stringResource(R.string.progress_link_title),
+                    onAction = onOpenProgress,
+                )
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SkillMetricColumn("Recognition", recognitionCount, Modifier.weight(1f))
+                        SkillMetricColumn("Context / Recall", contextRecallCount, Modifier.weight(1f))
+                        SkillMetricColumn("Production", productionCount, Modifier.weight(1f))
+                    }
+                }
+            }
+
+            item(key = "milestones") {
+                SectionHeader(title = stringResource(R.string.real_world_milestones))
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        milestones.forEach { m ->
+                            val label = when (m.id) {
+                                "greetings" -> stringResource(R.string.milestone_greetings)
+                                "cafe" -> stringResource(R.string.milestone_cafe)
+                                "travel" -> stringResource(R.string.milestone_travel)
+                                "work" -> stringResource(R.string.milestone_work)
+                                else -> stringResource(R.string.milestone_media)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (m.unlocked) "✓ $label" else label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (m.unlocked) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (m.unlocked) LocalExtendedColors.current.success else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        "${minOf(m.currentKnownWords, m.targetKnownWords)} / ${m.targetKnownWords}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { m.progress },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "rewards_plus") {
+                AppCard {
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable(onClick = onOpenWallet),
+                        leadingContent = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = LocalExtendedColors.current.accentAmber) },
+                        headlineContent = { Text(stringResource(R.string.wallet_title)) },
+                        supportingContent = { Text(stringResource(R.string.wallet_balance, coinBalance)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable { guardAdultAction(onOpenReferral) },
+                        leadingContent = { Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        headlineContent = { Text(stringResource(R.string.referral_title)) },
+                        supportingContent = { Text("Share & earn after first 5 prompts") },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable { guardAdultAction(onOpenPlus) },
+                        leadingContent = { Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                        headlineContent = { Text(stringResource(R.string.plus_title)) },
+                        supportingContent = { Text(if (plusActive) "Active" else stringResource(R.string.plus_subtitle), maxLines = 1) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                    )
+                }
+            }
+
+            item(key = "accountless_sync") {
+                SectionHeader(title = stringResource(R.string.sync_code_title))
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.sync_code_sub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val displayCode = syncCode.ifBlank { "Tap Backup to generate" }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = displayCode,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (syncCode.isNotBlank()) {
+                                IconButton(onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Sync Code", syncCode))
+                                    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !syncBusy,
+                                onClick = {
+                                    syncBusy = true
+                                    scope.launch {
+                                        val code = syncCode.ifBlank {
+                                            val chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+                                            val generated = buildString {
+                                                repeat(12) { idx ->
+                                                    if (idx > 0 && idx % 4 == 0) append('-')
+                                                    append(chars.random())
+                                                }
+                                            }
+                                            settings.setSyncCode(generated)
+                                            generated
+                                        }
+                                        val json = userData.exportAllProfiles(settings)
+                                        val ok = SupabaseSyncClient.pushSyncSnapshot(code, json)
+                                        syncBusy = false
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Backed up anonymously" else "Offline — backup will wait",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Backup Now")
+                            }
+                            OutlinedButton(
+                                enabled = !syncBusy,
+                                onClick = { showRestoreDialog = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Restore")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "ai_memory") {
+                AppCard {
+                    ListItem(
+                        colors = transparentRow,
+                        leadingContent = { Icon(Icons.Filled.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                        headlineContent = { Text(stringResource(R.string.ai_memory_title)) },
+                        supportingContent = {
+                            Text(
+                                if (learnerGoalTag.isBlank()) "Goal: General · Level personalization on device"
+                                else "Goal: $learnerGoalTag",
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = aiMemoryEnabled,
+                                onCheckedChange = { enabled -> scope.launch { settings.setAiMemoryEnabled(enabled) } },
+                            )
+                        },
+                    )
+                    if (learnerGoalTag.isNotBlank()) {
+                        HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    settings.setLearnerGoalTag("")
+                                    settings.setAiMemoryEnabled(true)
+                                }
+                                Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Text(stringResource(R.string.ai_memory_clear))
+                        }
+                    }
+                }
+            }
+
+            item(key = "history_settings") {
+                AppCard {
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable(onClick = onOpenHistory),
+                        leadingContent = { Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        headlineContent = { Text(stringResource(R.string.tab_history)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        colors = transparentRow,
+                        modifier = Modifier.clickable { guardAdultAction(onOpenSettings) },
+                        leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        headlineContent = { Text(stringResource(R.string.tab_settings)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                    )
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    if (showProfileSwitcher) {
+        ProfileSwitcherSheet(
+            profiles = profiles,
+            activeProfile = activeProfile,
+            statsByProfile = profileStats,
+            onSelectProfile = { id ->
+                scope.launch { settings.switchProfile(id) }
+                showProfileSwitcher = false
+            },
+            onAddProfileClick = {
+                showProfileSwitcher = false
+                onOpenSettings()
+            },
+            onEditProfileClick = {
+                showProfileSwitcher = false
+                onOpenSettings()
+            },
+            onDismiss = { showProfileSwitcher = false },
+        )
+    }
+
+    if (showRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestoreDialog = false },
+            title = { Text(stringResource(R.string.sync_code_title)) },
+            text = {
+                OutlinedTextField(
+                    value = restoreInput,
+                    onValueChange = { restoreInput = it.uppercase() },
+                    singleLine = true,
+                    label = { Text("XXXX-XXXX-XXXX") },
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = restoreInput.trim().length >= 8 && !syncBusy,
+                    onClick = {
+                        val code = restoreInput.trim()
+                        showRestoreDialog = false
+                        syncBusy = true
+                        scope.launch {
+                            val raw = SupabaseSyncClient.pullSyncSnapshot(code)
+                            val count = if (raw != null) {
+                                runCatching { userData.importProfilesBackup(raw, settings) }.getOrNull()
+                            } else {
+                                null
+                            }
+                            if (count != null) settings.setSyncCode(code)
+                            syncBusy = false
+                            Toast.makeText(
+                                context,
+                                if (count != null) "Restored $count words" else "Sync code not found",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    parentGateAction?.let { action ->
+        ParentGateDialog(
+            onSuccess = {
+                parentGateAction = null
+                action()
+            },
+            onDismiss = { parentGateAction = null },
+        )
+    }
+}
+
+@Composable
+private fun SkillMetricColumn(title: String, count: Int, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("$count", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

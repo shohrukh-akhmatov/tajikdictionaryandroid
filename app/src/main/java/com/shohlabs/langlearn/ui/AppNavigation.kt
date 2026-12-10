@@ -12,7 +12,20 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.WbSunny
+import com.shohlabs.langlearn.ui.mywords.MyWordsScreen
+import com.shohlabs.langlearn.ui.reader.ReaderScreen
+import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
+import com.shohlabs.langlearn.ui.today.TodayScreen
+import com.shohlabs.langlearn.ui.wallet.PlusPaywallSheet
+import com.shohlabs.langlearn.ui.wallet.ReferralScreen
+import com.shohlabs.langlearn.ui.wallet.WalletScreen
+import com.shohlabs.langlearn.ui.you.YouScreen
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -33,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -91,16 +105,18 @@ private enum class TopTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
+    TODAY("today", R.string.tab_today, Icons.Filled.WbSunny, Icons.Outlined.WbSunny),
     SEARCH("search", R.string.tab_dictionary, Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     LEARN("learn", R.string.tab_learn, Icons.Filled.School, Icons.Outlined.School),
-    SAVED("favorites", R.string.tab_saved, Icons.Filled.Star, Icons.Outlined.StarBorder),
-    HISTORY("history", R.string.tab_history, Icons.Filled.History, Icons.Outlined.History),
-    SETTINGS("settings", R.string.tab_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
+    MY_WORDS("my_words", R.string.tab_my_words, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
+    YOU("you", R.string.tab_you, Icons.Filled.Person, Icons.Outlined.Person),
 }
 
 data class LaunchRequest(
     val query: String = "",
     val entryId: Long? = null,
+    val openPractice: Boolean = false,
+    val openSearch: Boolean = false,
     val seq: Long = 0L,
 )
 
@@ -114,12 +130,15 @@ fun TajikDictionaryRoot(
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
+    var defaultTabApplied by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(launchRequest.seq) {
         if (launchRequest.seq == 0L) return@LaunchedEffect
         val entryId = launchRequest.entryId
         if (entryId != null && entryId > 0L) {
             navController.navigate("entry/$entryId") { launchSingleTop = true }
-        } else if (launchRequest.query.isNotBlank()) {
+        } else if (launchRequest.openPractice) {
+            navController.navigate("game?source=smart&roundSize=5") { launchSingleTop = true }
+        } else if (launchRequest.openSearch || launchRequest.query.isNotBlank()) {
             navController.navigate(TopTab.SEARCH.route) {
                 popUpTo(navController.graph.findStartDestination().id)
                 launchSingleTop = true
@@ -165,6 +184,48 @@ fun TajikDictionaryRoot(
         activity?.let { AdsManager.start(it) }
     }
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val visibleTabs = remember(activeProfile.isChild) {
+        if (activeProfile.isChild) {
+            listOf(TopTab.LEARN, TopTab.MY_WORDS, TopTab.SEARCH)
+        } else {
+            TopTab.entries.toList()
+        }
+    }
+    var showPlusSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(onboardingChecked, showOnboarding) {
+        if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
+        defaultTabApplied = true
+        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch) {
+            return@LaunchedEffect
+        }
+        val goal = container.settings.learnerGoalTag.first()
+        val favCount = container.userData.favorites.first().size
+        val cardCount = container.userData.flashcards.first().size
+        val target = when {
+            activeProfile.isChild -> TopTab.LEARN.route
+            goal.isNotBlank() || favCount + cardCount >= 3 -> TopTab.TODAY.route
+            else -> TopTab.SEARCH.route
+        }
+        if (target != TopTab.SEARCH.route) {
+            navController.navigate(target) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val adsRemoved by container.settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
+    val installTsMs by container.settings.installTimestampMs.collectAsStateWithLifecycle(initialValue = 0L)
+    LaunchedEffect(plusActive, adsRemoved) {
+        AdsManager.isAdsSuppressed = plusActive || adsRemoved
+    }
+    LaunchedEffect(installTsMs) {
+        if (installTsMs > 0L) AdsManager.installTimestampMs = installTsMs
+        val rounds = container.userData.dailyStats.first().sumOf { it.roundsCompleted }
+        AdsManager.lifetimeCompletedRounds = rounds
+    }
     LaunchedEffect(activeProfile.isChild) {
         AdsManager.isChildProfileActive = activeProfile.isChild
     }
@@ -200,7 +261,7 @@ fun TajikDictionaryRoot(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         tonalElevation = 0.dp,
                     ) {
-                        TopTab.entries.forEach { tab ->
+                        visibleTabs.forEach { tab ->
                             val selected = backStackEntry?.destination?.hierarchy?.any { it.route == tab.route } == true
                             NavigationBarItem(
                                 selected = selected,
@@ -288,6 +349,80 @@ fun TajikDictionaryRoot(
                     },
                 )
             }
+            composable(TopTab.TODAY.route) {
+                TodayScreen(
+                    userData = container.userData,
+                    settings = container.settings,
+                    onContinuePractice = { size, isStarter ->
+                        navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
+                    },
+                    onOpenSearch = {
+                        navController.navigate(TopTab.SEARCH.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onOpenListening = { navController.navigate("listening") },
+                    onOpenReader = { navController.navigate("reader") },
+                    onOpenWallet = { navController.navigate("wallet") },
+                )
+            }
+            composable(TopTab.MY_WORDS.route) {
+                MyWordsScreen(
+                    userData = container.userData,
+                    onEntryClick = openEntry,
+                    onPracticeSaved = {
+                        scope.launch {
+                            container.settings.setStudyMode(container.settings.mode.first())
+                            navController.navigate("game?source=saved")
+                        }
+                    },
+                )
+            }
+            composable(TopTab.YOU.route) {
+                YouScreen(
+                    userData = container.userData,
+                    settings = container.settings,
+                    onOpenWallet = { navController.navigate("wallet") },
+                    onOpenReferral = { navController.navigate("referral") },
+                    onOpenPlus = { showPlusSheet = true },
+                    onOpenHistory = { navController.navigate("history") },
+                    onOpenSettings = { navController.navigate("settings") },
+                    onOpenProgress = { navController.navigate("progress") },
+                )
+            }
+            composable("listening") {
+                ListeningSessionScreen(
+                    dictionary = container.dictionary,
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("reader") {
+                ReaderScreen(
+                    dictionary = container.dictionary,
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                    onPracticeUnknown = { navController.navigate("game?source=smart&roundSize=5") },
+                    onOpenEntry = openEntry,
+                )
+            }
+            composable("wallet") {
+                WalletScreen(
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("referral") {
+                ReferralScreen(
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                )
+            }
             composable(TopTab.LEARN.route) {
                 LearnScreen(
                     dictionary = container.dictionary,
@@ -309,6 +444,8 @@ fun TajikDictionaryRoot(
                     },
                     onOpenPlacement = { navController.navigate("placement") },
                     onOpenProgress = { navController.navigate("progress") },
+                    onOpenListening = { navController.navigate("listening") },
+                    onOpenReader = { navController.navigate("reader") },
                 )
             }
             composable("progress") {
@@ -321,7 +458,7 @@ fun TajikDictionaryRoot(
                     onOpenVocabulary = { navController.navigate("vocabulary") },
                 )
             }
-            composable(TopTab.SAVED.route) {
+            composable("favorites") {
                 FavoritesScreen(
                     userData = container.userData,
                     onEntryClick = openEntry,
@@ -333,10 +470,10 @@ fun TajikDictionaryRoot(
                     },
                 )
             }
-            composable(TopTab.HISTORY.route) {
+            composable("history") {
                 HistoryScreen(userData = container.userData, onEntryClick = openEntry)
             }
-            composable(TopTab.SETTINGS.route) {
+            composable("settings") {
                 SettingsScreen(
                     dictionary = container.dictionary,
                     userData = container.userData,
@@ -474,6 +611,12 @@ fun TajikDictionaryRoot(
             },
         )
     }
+    if (showPlusSheet) {
+        PlusPaywallSheet(
+            settings = container.settings,
+            onDismiss = { showPlusSheet = false },
+        )
+    }
     }
 }
 
@@ -483,7 +626,7 @@ private fun isImeVisible(): Boolean = WindowInsets.isImeVisible
 
 /**
  * Returns the bottom banner [AdPlacement] for [route], or `null` on Settings, trainer sessions
- * (word game, flashcards, placement test), onboarding, or child profiles.
+ * (word game, flashcards, placement test, listening, wallet, referral), onboarding, or child profiles.
  */
 internal fun bannerPlacementForRoute(
     route: String?,
@@ -491,7 +634,7 @@ internal fun bannerPlacementForRoute(
     isChildProfile: Boolean,
 ): AdPlacement? = when {
     route == null || showOnboarding || isChildProfile -> null
-    route == TopTab.SETTINGS.route -> null
+    route == "settings" || route == "listening" || route == "wallet" || route == "referral" -> null
     route.startsWith("game") || route.startsWith("study") || route == "placement" -> null
     route.startsWith("entry/") -> AdPlacement.ENTRY_BANNER
     else -> AdPlacement.BANNER

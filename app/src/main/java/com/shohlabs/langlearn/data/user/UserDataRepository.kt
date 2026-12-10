@@ -25,11 +25,17 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.ReviewRating
+import com.shohlabs.langlearn.domain.model.FsrsRating
+import com.shohlabs.langlearn.domain.model.FsrsScheduler
+import com.shohlabs.langlearn.domain.model.FsrsState
+import com.shohlabs.langlearn.domain.model.LearningSkill
+import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine
 import com.shohlabs.langlearn.domain.model.WeeklyQuest
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.domain.model.WordProgressSnapshot
+import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
@@ -55,6 +61,9 @@ class UserDataRepository(
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
     val dailyStats: Flow<List<DailyStatsEntity>> = activeDbFlow.flatMapLatest { it.dailyStats().observeAll() }
+
+    val coinBalance: Flow<Int> = activeDbFlow.flatMapLatest { it.coinLedger().observeBalance() }
+    val coinTransactions: Flow<List<CoinLedgerEntity>> = activeDbFlow.flatMapLatest { it.coinLedger().observeAll() }
 
     /** All weekly challenge records of the active profile, newest ISO week first. */
     val weeklyRecords: Flow<List<WeeklyChallengeEntity>> =
@@ -96,6 +105,8 @@ class UserDataRepository(
             defaultDb.dailyStats().clearAll()
             defaultDb.weeklyChallenges().clearAll()
             defaultDb.leaderboardPeers().clearAll()
+            defaultDb.coinLedger().clearAll()
+            defaultDb.weeklyHabit().clearAll()
         } else {
             val removed = synchronized(dbsByProfile) { dbsByProfile.remove(profileId) }
             runCatching { removed?.close() }
@@ -121,9 +132,20 @@ class UserDataRepository(
         return items.size
     }
 
-    /** Records a viewed entry; re-viewing moves it to the top. */
+    /** Records a viewed entry; re-viewing moves it to the top and increments lookupCount for auto-capture. */
     suspend fun recordView(entryId: Long, language: Language, headword: String, preview: String) {
-        db.history().upsert(HistoryEntity(entryId, language.code, headword, preview, System.currentTimeMillis()))
+        val existing = db.history().get(entryId)
+        val count = (existing?.lookupCount ?: 0) + 1
+        db.history().upsert(
+            HistoryEntity(
+                entryId = entryId,
+                language.code,
+                headword,
+                preview,
+                System.currentTimeMillis(),
+                lookupCount = count,
+            ),
+        )
         db.history().trim()
     }
 
@@ -186,6 +208,7 @@ class UserDataRepository(
         usedHintOrNearMiss: Boolean,
         responseMs: Long,
         wasRetriedInRound: Boolean,
+        skill: LearningSkill = LearningSkill.RECOGNITION,
     ): Pair<Int, Boolean> = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(card.entryId)
@@ -200,21 +223,40 @@ class UserDataRepository(
             nowMs = now,
         )
 
+        val currentFsrs = existing?.toFsrsState() ?: FsrsState()
+        val rating = when {
+            !isCorrect -> FsrsRating.AGAIN
+            usedHintOrNearMiss || wasRetriedInRound -> FsrsRating.HARD
+            responseMs < 2_500L -> FsrsRating.EASY
+            else -> FsrsRating.GOOD
+        }
+        val elapsedDays = existing?.lastReviewedAt?.let {
+            max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
+        } ?: 0.0
+        val fsrsResult = FsrsScheduler.review(currentFsrs, rating, elapsedDays, now, skill)
+
         db.flashcards().upsert(
             FlashcardEntity(
                 entryId = card.entryId,
                 lang = card.language.code,
                 headword = card.headword,
                 preview = card.preview,
-                repetitions = eval.updated.repetitions,
-                intervalDays = max(1, eval.updated.stabilityDays.roundToInt()),
+                repetitions = fsrsResult.state.reps,
+                intervalDays = max(1, fsrsResult.intervalDays),
                 easeFactor = existing?.easeFactor ?: 2.5,
-                nextReviewAt = eval.updated.nextReviewAtMs,
+                nextReviewAt = fsrsResult.nextReviewAtMs,
                 masteryStage = eval.updated.masteryStage,
-                stabilityDays = eval.updated.stabilityDays,
-                lapses = eval.updated.lapses,
-                lastReviewedAt = eval.updated.lastReviewedAtMs,
+                stabilityDays = fsrsResult.state.stabilityDays,
+                lapses = fsrsResult.state.lapses,
+                lastReviewedAt = now,
                 isKnownSkipped = false,
+                difficulty = fsrsResult.state.difficulty,
+                vocabState = fsrsResult.state.vocabState.code,
+                recognitionReps = fsrsResult.state.recognitionReps,
+                productionReps = fsrsResult.state.productionReps,
+                contextReps = fsrsResult.state.contextReps,
+                listeningReps = fsrsResult.state.listeningReps,
+                isSuspended = existing?.isSuspended ?: 0,
             ),
         )
 
@@ -228,6 +270,106 @@ class UserDataRepository(
             correctDelta = if (isCorrect) 1 else 0,
         )
         eval.xpAwarded to eval.newlyLearned
+    }
+
+    /** Records an instant 3-second ambient review (notification or interactive widget) without opening a full round. */
+    suspend fun recordAmbientReview(
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+        knewIt: Boolean,
+        skill: LearningSkill = LearningSkill.RECOGNITION,
+    ) = writeMutex.withLock {
+        val now = System.currentTimeMillis()
+        val existing = db.flashcards().get(entryId)
+        val currentFsrs = existing?.toFsrsState() ?: FsrsState()
+        val elapsedDays = existing?.lastReviewedAt?.let {
+            max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
+        } ?: 0.0
+        val rating = if (knewIt) FsrsRating.GOOD else FsrsRating.AGAIN
+        val res = FsrsScheduler.review(currentFsrs, rating, elapsedDays, now, skill)
+        db.flashcards().upsert(
+            FlashcardEntity(
+                entryId = entryId,
+                lang = language.code,
+                headword = headword,
+                preview = preview,
+                repetitions = res.state.reps,
+                intervalDays = res.intervalDays,
+                easeFactor = existing?.easeFactor ?: 2.5,
+                nextReviewAt = res.nextReviewAtMs,
+                masteryStage = if (res.state.vocabState == VocabState.KNOWN) 4 else min(3, res.state.reps),
+                stabilityDays = res.state.stabilityDays,
+                lapses = res.state.lapses,
+                lastReviewedAt = now,
+                isKnownSkipped = false,
+                difficulty = res.state.difficulty,
+                vocabState = res.state.vocabState.code,
+                recognitionReps = res.state.recognitionReps,
+                productionReps = res.state.productionReps,
+                contextReps = res.state.contextReps,
+                listeningReps = res.state.listeningReps,
+                isSuspended = existing?.isSuspended ?: 0,
+            ),
+        )
+        recordDailyActivityLocked(
+            nowMs = now,
+            wordsReviewedDelta = 1,
+            xpDelta = if (knewIt) 8 else 3,
+            studySecondsDelta = 3,
+            correctDelta = if (knewIt) 1 else 0,
+        )
+    }
+
+    suspend fun grantLearningCoins(amount: Int, kind: String, reason: String, idempotencyKey: String): Boolean =
+        writeMutex.withLock {
+            if (amount <= 0) return@withLock false
+            if (db.coinLedger().get(idempotencyKey) != null) return@withLock false
+            val dayStart = System.currentTimeMillis() - ZeroWillpowerEngine.QUIET_END_HOUR * 3_600_000L
+            val earnedToday = db.coinLedger().earnedSince(dayStart)
+            if (kind.startsWith("earn_learning") && earnedToday >= ZeroWillpowerEngine.DEFAULT_DAILY_COIN_CAP) {
+                return@withLock false
+            }
+            db.coinLedger().upsert(
+                CoinLedgerEntity(
+                    id = idempotencyKey,
+                    amount = amount,
+                    kind = kind,
+                    reason = reason,
+                    status = "credited",
+                    createdAtMs = System.currentTimeMillis(),
+                ),
+            )
+            true
+        }
+
+    suspend fun spendCoins(amount: Int, kind: String, reason: String): Boolean =
+        writeMutex.withLock {
+            if (amount <= 0) return@withLock false
+            val balance = db.coinLedger().getBalance()
+            if (balance < amount) return@withLock false
+            db.coinLedger().upsert(
+                CoinLedgerEntity(
+                    id = "spend_${System.currentTimeMillis()}_${kind}",
+                    amount = -amount,
+                    kind = kind,
+                    reason = reason,
+                    status = "credited",
+                    createdAtMs = System.currentTimeMillis(),
+                ),
+            )
+            true
+        }
+
+    suspend fun setFlashcardSuspended(entryId: Long, suspended: Boolean) = writeMutex.withLock {
+        val existing = db.flashcards().get(entryId) ?: return@withLock
+        db.flashcards().upsert(
+            existing.copy(
+                isSuspended = if (suspended) 1 else 0,
+                vocabState = if (suspended) VocabState.SUSPENDED.code else VocabState.REVIEW.code,
+            ),
+        )
     }
 
     suspend fun markWordKnown(card: WordCardCandidate) = writeMutex.withLock {
@@ -783,6 +925,23 @@ class UserDataRepository(
             ),
         )
     }
+}
+
+fun FlashcardEntity.toFsrsState(): FsrsState {
+    if (stabilityDays > 0.0 || recognitionReps > 0 || productionReps > 0 || contextReps > 0) {
+        return FsrsState(
+            stabilityDays = stabilityDays,
+            difficulty = difficulty,
+            reps = repetitions,
+            lapses = lapses,
+            vocabState = VocabState.fromCode(vocabState),
+            recognitionReps = recognitionReps,
+            productionReps = productionReps,
+            contextReps = contextReps,
+            listeningReps = listeningReps,
+        )
+    }
+    return FsrsScheduler.fromLegacySm2(repetitions, intervalDays, easeFactor, lapses, stabilityDays)
 }
 
 fun FlashcardEntity.toSnapshot() = WordProgressSnapshot(

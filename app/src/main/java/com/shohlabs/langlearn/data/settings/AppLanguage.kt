@@ -17,8 +17,9 @@ object AppLanguage {
     const val RUSSIAN = "ru"
     const val TAJIK = "tg"
     const val ENGLISH = "en"
+    const val UZBEK = "uz"
 
-    val supportedCodes: List<String> = listOf(RUSSIAN, TAJIK, ENGLISH)
+    val supportedCodes: List<String> = listOf(RUSSIAN, TAJIK, ENGLISH, UZBEK)
 
     private fun normalizePrimarySubtag(languageOrTag: String?): String? =
         languageOrTag
@@ -44,6 +45,7 @@ object AppLanguage {
             RUSSIAN -> RUSSIAN
             TAJIK -> TAJIK
             ENGLISH -> ENGLISH
+            UZBEK -> UZBEK
             else -> null
         }
 

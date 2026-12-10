@@ -292,11 +292,7 @@
     <string name="grammar_pat_obj_ex">Дарро пӯшед. (Close the door.)</string>
     <string name="grammar_pat_pres_title">Present tense: ме- + stem + ending</string>
     <string name="grammar_pat_pres_ex">рафтан → меравам (I go / am going)</string>
-
-    <!-- Phrase fallback -->
     <string name="match_words_hint">Phrase not found — showing each word separately</string>
-
-    <!-- Share cards -->
     <string name="share_chooser_title">Share your progress</string>
     <string name="share_failed">Couldn\'t create the share card</string>
     <string name="share_action">Share result</string>
@@ -319,8 +315,6 @@
     <string name="share_stat_best_streak">Best streak</string>
     <string name="share_cta">Learn Tajik for free, even offline</string>
     <string name="study_language">Learning language</string>
-
-    <!-- Onboarding and Learn/Progress split (iOS OnboardingView, LearnProgressView) -->
     <string name="onboarding_welcome_title">Welcome to Tajik Dictionary</string>
     <string name="onboarding_feature_search">Search 16,000+ words, even offline</string>
     <string name="onboarding_feature_game">Learn words with a short daily game</string>
@@ -354,12 +348,8 @@
     <string name="progress_link_title">Progress &amp; achievements</string>
     <string name="progress_link_words">words</string>
     <string name="progress_title">Progress</string>
-
-    <!-- Ads and GDPR consent (iOS StickyBannerView, Settings privacy row) -->
     <string name="ad_label">Advertisement</string>
     <string name="settings_privacy">Privacy settings</string>
-
-    <!-- Multi-user learner profiles, Family Board & Cloud Restore -->
     <string name="profile_default_name">Me</string>
     <string name="profile_who_is_learning">Who\'s learning?</string>
     <string name="profile_who_is_learning_sub">Tap a profile to switch streaks, progress and saved words.</string>
@@ -398,15 +388,11 @@
     <string name="backup_export_profiles_sub">Save all learner profiles, progress &amp; saved words to a file</string>
     <string name="backup_import_profiles_title">Restore profiles from backup (JSON)</string>
     <string name="backup_import_profiles_sub">Restore from Google Drive, iCloud or another phone</string>
-
-    <!-- Phase B Lingvist trainer, stats & sentence placement -->
     <string name="game_learn_word">Learn the word</string>
     <string name="settings_stat_translations">Translations</string>
     <string name="settings_stat_practice_sentences">Practice sentences</string>
     <string name="placement_answer_reveal">Answer: %1$s</string>
     <string name="placement_type_prompt">Type the missing word to test your level</string>
-
-    <!-- Share Cards v2 & Weekly Challenges -->
     <string name="weekly_theme_core">Core Survival Mix</string>
     <string name="weekly_medal_none">Completed</string>
     <string name="weekly_medal_bronze">Bronze</string>
@@ -448,4 +434,83 @@
     <string name="support_dialog_title">Send support email</string>
     <string name="support_dialog_message">To help diagnose issues (such as network or VPN problems), your email will include the following device and app info:</string>
     <string name="support_dialog_send">Open Email</string>
+    <string name="tab_today">Today</string>
+    <string name="tab_my_words">My Words</string>
+    <string name="tab_you">You</string>
+    <string name="app_language_uz">Oʻzbekcha</string>
+    <string name="lang_uzbek">Uzbek</string>
+    <string name="search_hint_generic">Search any word…</string>
+    <string name="continue_learning">Continue</string>
+    <string name="continue_subtitle_min">~%1$d min · %2$d cards</string>
+    <string name="session_30s">30 sec (1 card)</string>
+    <string name="session_1m">1 min (5 cards)</string>
+    <string name="session_3m">3 min (10 cards)</string>
+    <string name="weekly_goal_title">Weekly Goal</string>
+    <string name="weekly_goal_days">%1$d of %2$d learning days this week</string>
+    <string name="weekly_streak_weeks">Weekly streak: %1$d wk</string>
+    <string name="weekly_streak_paused">Paused safely — pick up anytime</string>
+    <string name="comeback_title">Welcome back! Nothing was lost.</string>
+    <string name="comeback_sub">You still know ~%1$d%% of your words. Let\'s start with 5 easy wins.</string>
+    <string name="recommended_reason_lookups">Suggested because you looked up %1$d words recently</string>
+    <string name="recommended_reason_due">Suggested because %1$d words are ready for a quick refresh</string>
+    <string name="milestone_greetings">Everyday greetings &amp; signs</string>
+    <string name="milestone_cafe">Café, menu &amp; shopping</string>
+    <string name="milestone_travel">Travel &amp; city directions</string>
+    <string name="milestone_work">Workplace &amp; daily tasks</string>
+    <string name="milestone_media">News, articles &amp; films</string>
+    <string name="real_world_milestones">Real-world progress</string>
+    <string name="detail_slow_audio">Slow 0.65×</string>
+    <string name="detail_synthetic_tts">Synthetic speech</string>
+    <string name="detail_suggest_example">Suggest an example</string>
+    <string name="detail_suggest_example_hint">Write a short natural sentence using this word</string>
+    <string name="detail_explain_ai">Explain with AI</string>
+    <string name="ai_assistant_title">AI Assistant</string>
+    <string name="ai_grounded_badge">Grounded in verified dictionary</string>
+    <string name="ai_action_explain">Explain simply</string>
+    <string name="ai_action_compare">Compare words</string>
+    <string name="ai_action_correct">Check my sentence</string>
+    <string name="ai_memory_title">AI learning memory</string>
+    <string name="ai_memory_clear">Clear AI memory</string>
+    <string name="practice_i_was_right">I was right</string>
+    <string name="practice_appeal_sent">Accepted! Sent for dictionary review.</string>
+    <string name="hint_tier_1">Free hint (Category)</string>
+    <string name="hint_tier_2">Context clue (5 coins)</string>
+    <string name="hint_tier_3">First letter (5 coins)</string>
+    <string name="summary_competence_title">What improved today</string>
+    <string name="listening_mode_title">Hands-free Listening</string>
+    <string name="listening_mode_sub">Spaced audio review while walking or commuting</string>
+    <string name="reader_mode_title">Contextual Reader</string>
+    <string name="reader_mode_sub">Paste any text, tap words to save &amp; learn</string>
+    <string name="reader_known_pct">You know %1$d%% of words in this text</string>
+    <string name="reader_practice_unknown">Practice unknown words</string>
+    <string name="wallet_title">Coin Wallet</string>
+    <string name="wallet_balance">%1$d coins</string>
+    <string name="wallet_how_to_earn">Earn coins by hitting weekly goals, delayed recall &amp; qualified invites. Core learning is always free.</string>
+    <string name="referral_title">Invite a Learner (30 + 30 Coins)</string>
+    <string name="referral_rule">You and your friend each receive 30 coins after they finish their first 5-prompt session. Raw link clicks earn 0 coins.</string>
+    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_subtitle">Zero ads, larger AI allowance, offline audio packs, exam packs &amp; Family plan.</string>
+    <string name="plus_remove_ads_only">One-time: Remove Ads only</string>
+    <string name="plus_restore">Restore purchases</string>
+    <string name="ad_badge_label">Ad</string>
+    <string name="parent_gate_title">Parent Check</string>
+    <string name="parent_gate_prompt">To continue, solve: %1$d + %2$d = ?</string>
+    <string name="anchor_prompt_title">When could you spare 1 minute?</string>
+    <string name="anchor_morning_tea">After morning tea</string>
+    <string name="anchor_commute">On the commute</string>
+    <string name="anchor_lunch">Lunch break</string>
+    <string name="anchor_evening">Before sleep</string>
+    <string name="sync_code_title">Accountless Sync Code</string>
+    <string name="sync_code_sub">Back up and restore across Android &amp; iOS without creating an account or storing personal data.</string>
+    <string name="quick_lookup_save_learn">Save &amp; Learn</string>
+    <string name="quick_lookup_open_full">Open full entry</string>
+    <string name="ambient_notif_know">I know ✓</string>
+    <string name="ambient_notif_reveal">Show meaning</string>
+    <string name="filter_saved">Saved</string>
+    <string name="filter_learning">Learning</string>
+    <string name="filter_known">Known</string>
+    <string name="filter_looked_up">Looked up</string>
+    <string name="export_csv">Export CSV / Anki</string>
+    <string name="submit">Submit</string>
+    <string name="save">Save</string>
 </resources>

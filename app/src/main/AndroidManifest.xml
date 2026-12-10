@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".TajikDictionaryApp"
@@ -34,13 +35,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- "Translate with Tajik Dictionary" in the text-selection menu of any app. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".ui.quicklookup.QuickLookupActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.TajikDictionary.QuickLookup">
             <intent-filter android:label="@string/process_text_label">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-            <!-- Share plain text to the app to look it up. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -59,6 +68,25 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/word_of_the_day_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".widget.InteractiveFlashcardWidget"
+            android:exported="true"
+            android:label="@string/study_flashcards">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.shohlabs.langlearn.widget.ACTION_REVEAL" />
+                <action android:name="com.shohlabs.langlearn.widget.ACTION_KNOW" />
+                <action android:name="com.shohlabs.langlearn.widget.ACTION_NEXT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/interactive_flashcard_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ambient.NotificationLessonReceiver"
+            android:exported="false" />
 
         <!-- Serves rendered share-card PNGs to the share sheet. -->
         <provider

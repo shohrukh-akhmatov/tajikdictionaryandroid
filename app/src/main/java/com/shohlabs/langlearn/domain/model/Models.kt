@@ -43,6 +43,8 @@ data class Entry(
     val pos: PartOfSpeech?,
     val frequency: Int,
     val topic: String?,
+    val stressedHeadword: String? = null,
+    val cefrLevel: String? = null,
 )
 
 data class Translation(
@@ -54,7 +56,7 @@ data class Translation(
     val position: Int = 0,
 )
 
-data class Example(val tg: String, val ru: String?, val en: String?)
+data class Example(val tg: String, val ru: String?, val en: String?, val uz: String? = null)
 
 data class EntryDetail(
     val entry: Entry,

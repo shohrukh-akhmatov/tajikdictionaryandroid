@@ -78,6 +78,7 @@ import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.PosBadge
 import com.shohlabs.langlearn.ui.components.SectionHeader
+import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
@@ -136,6 +137,10 @@ fun SearchScreen(
                 val placeholder = when (mode) {
                     DictionaryMode.TJ_RU -> stringResource(R.string.search_hint_tj_ru)
                     DictionaryMode.TJ_EN -> stringResource(R.string.search_hint_tj_en)
+                    DictionaryMode.RU_EN -> "${stringResource(R.string.lang_russian)} ⇄ ${stringResource(R.string.lang_english)}"
+                    DictionaryMode.UZ_EN -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_english)}"
+                    DictionaryMode.UZ_RU -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_russian)}"
+                    DictionaryMode.TJ_UZ -> "${stringResource(R.string.lang_tajik)} ⇄ ${stringResource(R.string.lang_uzbek)}"
                 }
                 CompactSearchBar(
                     value = fieldValue,
@@ -147,11 +152,18 @@ fun SearchScreen(
                     onSearchAction = { keyboard?.hide() },
                 )
 
-                TajikLettersRow(onLetter = { ch ->
-                    // Insert at the caret (not just append) and keep the caret after the new letter.
-                    fieldValue = fieldValue.insertAtCaret(ch)
-                    viewModel.onQueryChange(fieldValue.text)
-                })
+                val keybarLanguage = when {
+                    Language.TAJIK in mode.languages -> Language.TAJIK
+                    Language.UZBEK in mode.languages -> Language.UZBEK
+                    else -> Language.RUSSIAN
+                }
+                SpecialCharKeyboardBar(
+                    targetLanguage = keybarLanguage,
+                    onInsert = { token ->
+                        fieldValue = fieldValue.insertAtCaret(token)
+                        viewModel.onQueryChange(fieldValue.text)
+                    },
+                )
             }
         }
         HorizontalDivider(

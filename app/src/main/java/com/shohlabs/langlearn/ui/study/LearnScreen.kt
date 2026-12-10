@@ -87,7 +87,9 @@ import com.shohlabs.langlearn.ui.components.localizedTopicName
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.BarChart
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -106,6 +108,8 @@ fun LearnScreen(
     onOpenFlashcards: (String?) -> Unit,
     onOpenPlacement: () -> Unit,
     onOpenProgress: () -> Unit,
+    onOpenListening: () -> Unit = {},
+    onOpenReader: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -200,7 +204,7 @@ fun LearnScreen(
                                     .size(42.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (summary.currentStreakDays > 0) Color(0xFFFF6D00).copy(alpha = 0.14f)
+                                        if (summary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
                                         else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -208,7 +212,7 @@ fun LearnScreen(
                                 Icon(
                                     Icons.Filled.LocalFireDepartment,
                                     contentDescription = null,
-                                    tint = if (summary.currentStreakDays > 0) Color(0xFFFF6D00) else MaterialTheme.colorScheme.outline,
+                                    tint = if (summary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(24.dp),
                                 )
                             }
@@ -317,7 +321,7 @@ fun LearnScreen(
                         }
                         if (summary.dueNowCount > 0) {
                             Surface(
-                                color = Color(0xFFE66A00),
+                                color = LocalExtendedColors.current.accentAmber,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
@@ -472,6 +476,20 @@ fun LearnScreen(
                     }
                 }
             }
+
+            LearnLinkRow(
+                icon = Icons.Filled.Headphones,
+                title = stringResource(R.string.listening_mode_title),
+                subtitle = stringResource(R.string.listening_mode_sub),
+                onClick = onOpenListening,
+            )
+
+            LearnLinkRow(
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                title = stringResource(R.string.reader_mode_title),
+                subtitle = stringResource(R.string.reader_mode_sub),
+                onClick = onOpenReader,
+            )
 
             // Multi-user Family & Learners Board (or 1-tap invite when only 1 profile exists)
             FamilyLearnersCard(

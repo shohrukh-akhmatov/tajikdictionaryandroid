@@ -158,7 +158,7 @@ fun PosBadge(label: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Integrated TJK ⇄ RUS | TJK ⇄ ENG pill switcher. */
+/** Integrated scrollable multi-language mode switcher. */
 @Composable
 fun ModeSwitcher(
     mode: DictionaryMode,
@@ -172,7 +172,9 @@ fun ModeSwitcher(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Row(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             DictionaryMode.entries.forEach { item ->
@@ -189,12 +191,11 @@ fun ModeSwitcher(
                 )
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(bg)
                         .clickable { onModeChange(item) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -246,6 +247,93 @@ fun TajikLettersRow(onLetter: (Char) -> Unit, modifier: Modifier = Modifier) {
 }
 
 val TAJIK_LETTERS = listOf('ғ', 'ӣ', 'қ', 'ӯ', 'ҳ', 'ҷ')
+val UZBEK_LETTERS = listOf("oʻ", "gʻ", "ʼ", "sh", "ch")
+val RUSSIAN_LETTERS = listOf('ё', 'ъ', 'ь')
+
+@Composable
+fun SpecialCharKeyboardBar(
+    targetLanguage: Language,
+    onInsert: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val keys = when (targetLanguage) {
+        Language.TAJIK -> TAJIK_LETTERS.map { it.toString() }
+        Language.UZBEK -> UZBEK_LETTERS
+        Language.RUSSIAN -> RUSSIAN_LETTERS.map { it.toString() }
+        Language.ENGLISH -> emptyList()
+    }
+    if (keys.isEmpty()) return
+    Row(
+        modifier = modifier
+            .keyboardDismissExempt()
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        keys.forEach { token ->
+            Surface(
+                onClick = { onInsert(token) },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = token,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ParentGateDialog(
+    onSuccess: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val a = remember { (3..9).random() }
+    val b = remember { (4..9).random() }
+    var answer by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(androidx.compose.ui.res.stringResource(com.shohlabs.langlearn.R.string.parent_gate_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(androidx.compose.ui.res.stringResource(com.shohlabs.langlearn.R.string.parent_gate_prompt, a, b))
+                androidx.compose.material3.OutlinedTextField(
+                    value = answer,
+                    onValueChange = { answer = it.filter { ch -> ch.isDigit() }; wrong = false },
+                    singleLine = true,
+                    isError = wrong,
+                    label = { Text("?") },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (answer.toIntOrNull() == a + b) onSuccess() else wrong = true
+                },
+            ) {
+                Text(androidx.compose.ui.res.stringResource(com.shohlabs.langlearn.R.string.continue_learning))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(androidx.compose.ui.res.stringResource(com.shohlabs.langlearn.R.string.cancel))
+            }
+        },
+    )
+}
 
 @Composable
 fun EmptyState(
@@ -303,12 +391,18 @@ class TtsSpeaker(private val context: Context) {
         private set
     var hasTajikVoice by mutableStateOf(false)
         private set
+    var hasUzbekVoice by mutableStateOf(false)
+        private set
 
     private val tts = TextToSpeech(context) { status ->
         isReady = status == TextToSpeech.SUCCESS
         if (isReady) {
             hasTajikVoice = runCatching {
                 ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("tg"))
+                    ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
+            }.getOrDefault(false)
+            hasUzbekVoice = runCatching {
+                ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("uz"))
                     ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
             }.getOrDefault(false)
         }
@@ -321,6 +415,7 @@ class TtsSpeaker(private val context: Context) {
         return when (language) {
             Language.RUSSIAN, Language.ENGLISH -> true
             Language.TAJIK -> hasTajikVoice
+            Language.UZBEK -> hasUzbekVoice
         }
     }
 
@@ -330,6 +425,7 @@ class TtsSpeaker(private val context: Context) {
             Language.RUSSIAN -> Locale.forLanguageTag("ru")
             Language.ENGLISH -> Locale.US
             Language.TAJIK -> Locale.forLanguageTag("tg")
+            Language.UZBEK -> Locale.forLanguageTag("uz")
         }
         tts.language = locale
         tts.setSpeechRate(speechRate)

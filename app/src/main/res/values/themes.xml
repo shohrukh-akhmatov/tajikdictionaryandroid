@@ -1,5 +1,13 @@
 <resources>
     <style name="Theme.TajikDictionary" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">#FAF8FC</item>
+        <item name="android:windowBackground">#FAF8F5</item>
+    </style>
+
+    <style name="Theme.TajikDictionary.QuickLookup" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

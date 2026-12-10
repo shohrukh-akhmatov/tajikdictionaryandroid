@@ -11,6 +11,6 @@ class LanguageDetectorTest {
         assertEquals(setOf(Language.TAJIK), LanguageDetector.candidates("ҳафта"))
         assertEquals(setOf(Language.RUSSIAN), LanguageDetector.candidates("цветок"))
         assertEquals(setOf(Language.TAJIK, Language.RUSSIAN), LanguageDetector.candidates("дар"))
-        assertEquals(setOf(Language.TAJIK, Language.RUSSIAN, Language.ENGLISH), LanguageDetector.candidates("123"))
+        assertEquals(Language.entries.toSet(), LanguageDetector.candidates("123"))
     }
 }

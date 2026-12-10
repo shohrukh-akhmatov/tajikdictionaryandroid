@@ -292,11 +292,7 @@
     <string name="grammar_pat_obj_ex">Дарро пӯшед.</string>
     <string name="grammar_pat_pres_title">Замони ҳозира: ме- + асос + бандак</string>
     <string name="grammar_pat_pres_ex">рафтан → меравам</string>
-
-    <!-- Phrase fallback -->
     <string name="match_words_hint">Ибора ёфт нашуд — калимаҳо алоҳида нишон дода шуданд</string>
-
-    <!-- Share cards -->
     <string name="share_chooser_title">Бо муваффақиятҳо мубодила кунед</string>
     <string name="share_failed">Корт сохта нашуд</string>
     <string name="share_action">Мубодилаи натиҷа</string>
@@ -319,8 +315,6 @@
     <string name="share_stat_best_streak">Беҳтарин пайдарпайӣ</string>
     <string name="share_cta">Забони тоҷикиро ройгон омӯзед, ҳатто бе интернет</string>
     <string name="study_language">Забони омӯзиш</string>
-
-    <!-- Onboarding and Learn/Progress split (iOS OnboardingView, LearnProgressView) -->
     <string name="onboarding_welcome_title">Хуш омадед ба Луғати тоҷикӣ</string>
     <string name="onboarding_feature_search">Ҷустуҷӯи зиёда аз 16 000 калима, ҳатто бе интернет</string>
     <string name="onboarding_feature_game">Калимаҳоро бо бозии кӯтоҳи ҳаррӯза омӯзед</string>
@@ -354,12 +348,8 @@
     <string name="progress_link_title">Пешрафт ва дастовардҳо</string>
     <string name="progress_link_words">калима</string>
     <string name="progress_title">Пешрафт</string>
-
-    <!-- Ads and GDPR consent (iOS StickyBannerView, Settings privacy row) -->
     <string name="ad_label">Таблиғ</string>
     <string name="settings_privacy">Танзимоти махфият</string>
-
-    <!-- Multi-user learner profiles, Family Board & Cloud Restore -->
     <string name="profile_default_name">Ман</string>
     <string name="profile_who_is_learning">Кӣ меомӯзад?</string>
     <string name="profile_who_is_learning_sub">Профилро интихоб кунед: ҳар кас пешрафт ва калимаҳои худро дорад.</string>
@@ -398,15 +388,11 @@
     <string name="backup_export_profiles_sub">Захираи ҳамаи профилҳо, пешрафт ва калимаҳо ба файл</string>
     <string name="backup_import_profiles_title">Барқарорсозии профилҳо аз нусха (JSON)</string>
     <string name="backup_import_profiles_sub">Барқарорсозӣ аз Google Drive, iCloud ё телефони дигар</string>
-
-    <!-- Phase B Lingvist trainer, stats & sentence placement -->
     <string name="game_learn_word">Омӯхтани калима</string>
     <string name="settings_stat_translations">Тарҷумаҳо</string>
     <string name="settings_stat_practice_sentences">Ҷумлаҳои машқӣ</string>
     <string name="placement_answer_reveal">Ҷавоб: %1$s</string>
     <string name="placement_type_prompt">Калимаи намерасидаро нависед, то сатҳатон санҷида шавад</string>
-
-    <!-- Share Cards v2 & Weekly Challenges -->
     <string name="weekly_theme_core">Луғати асосӣ</string>
     <string name="weekly_medal_none">Анҷом ёфт</string>
     <string name="weekly_medal_bronze">Бринҷӣ</string>
@@ -448,4 +434,83 @@
     <string name="support_dialog_title">Паём ба дастгирӣ</string>
     <string name="support_dialog_message">Барои зудтар муайян кардани мушкилӣ (аз ҷумла бо шабака ё VPN), маълумоти зерини дастгоҳ ва барнома ба мактуб илова карда мешавад:</string>
     <string name="support_dialog_send">Кушодани почта</string>
+    <string name="tab_today">Имрӯз</string>
+    <string name="tab_my_words">Калимаҳоям</string>
+    <string name="tab_you">Шумо</string>
+    <string name="app_language_uz">Oʻzbekcha</string>
+    <string name="lang_uzbek">Ӯзбекӣ</string>
+    <string name="search_hint_generic">Ҷустуҷӯи калима…</string>
+    <string name="continue_learning">Идома додан</string>
+    <string name="continue_subtitle_min">~%1$d дақ · %2$d корт</string>
+    <string name="session_30s">30 сон (1 корт)</string>
+    <string name="session_1m">1 дақ (5 корт)</string>
+    <string name="session_3m">3 дақ (10 корт)</string>
+    <string name="weekly_goal_title">Ҳадафи ҳафтаина</string>
+    <string name="weekly_goal_days">%1$d аз %2$d рӯзи омӯзиш дар ин ҳафта</string>
+    <string name="weekly_streak_weeks">Силсилаи ҳафтаҳо: %1$d ҳаф.</string>
+    <string name="weekly_streak_paused">Дар танаффус — ҳар вақт идома диҳед</string>
+    <string name="comeback_title">Хуш омадед! Пешрафт нигоҳ дошта шуд.</string>
+    <string name="comeback_sub">Шумо то ҳол ~%1$d%% калимаҳоро дар хотир доред. Бо 5 ғалабаи осон оғоз кунем.</string>
+    <string name="recommended_reason_lookups">Тавсия шуд, зеро шумо ба наздикӣ %1$d калима ҷустед</string>
+    <string name="recommended_reason_due">Тавсия шуд, зеро %1$d калима барои такрор омодаанд</string>
+    <string name="milestone_greetings">Салому алейк ва лавҳаҳо</string>
+    <string name="milestone_cafe">Қаҳвахона, меню ва харид</string>
+    <string name="milestone_travel">Сафар ва самтҳо дар шаҳр</string>
+    <string name="milestone_work">Кор ва вазифаҳои рӯзмарра</string>
+    <string name="milestone_media">Хабарҳо, мақолаҳо ва филмҳо</string>
+    <string name="real_world_milestones">Пешрафти воқеӣ</string>
+    <string name="detail_slow_audio">Оҳиста 0.65×</string>
+    <string name="detail_synthetic_tts">Овози синтетикӣ (TTS)</string>
+    <string name="detail_suggest_example">Пешниҳоди мисол</string>
+    <string name="detail_suggest_example_hint">Бо ин калима як ҷумлаи кӯтоҳ нависед</string>
+    <string name="detail_explain_ai">Шарҳ бо Ёвари ЗИ</string>
+    <string name="ai_assistant_title">Ёвари зеҳни сунъӣ</string>
+    <string name="ai_grounded_badge">Дар асоси луғати тасдиқшуда</string>
+    <string name="ai_action_explain">Сода шарҳ додан</string>
+    <string name="ai_action_compare">Муқоисаи калимаҳо</string>
+    <string name="ai_action_correct">Санҷиши ҷумла</string>
+    <string name="ai_memory_title">Хотираи ёвари ЗИ</string>
+    <string name="ai_memory_clear">Тоза кардани хотираи ЗИ</string>
+    <string name="practice_i_was_right">Ҷавобам дуруст буд</string>
+    <string name="practice_appeal_sent">Қабул шуд! Барои баррасӣ фиристода шуд.</string>
+    <string name="hint_tier_1">Ишораи ройгон (гурӯҳ)</string>
+    <string name="hint_tier_2">Ишораи матн (5 танга)</string>
+    <string name="hint_tier_3">Ҳарфи аввал (5 танга)</string>
+    <string name="summary_competence_title">Имрӯз чӣ беҳтар шуд</string>
+    <string name="listening_mode_title">Гӯшкунии бедаст</string>
+    <string name="listening_mode_sub">Такрори овозӣ дар роҳ ё сайр</string>
+    <string name="reader_mode_title">Хониш бо тарҷума</string>
+    <string name="reader_mode_sub">Матнро гузоред ва калимаҳоро захира кунед</string>
+    <string name="reader_known_pct">Шумо %1$d%% калимаҳои ин матнро медонед</string>
+    <string name="reader_practice_unknown">Машқи калимаҳои нав</string>
+    <string name="wallet_title">Ҳамёни тангаҳо</string>
+    <string name="wallet_balance">%1$d танга</string>
+    <string name="wallet_how_to_earn">Тангаҳоро барои ҳадафҳои ҳафтаина ва даъватҳо гиред. Омӯзиш ҳамеша ройгон аст.</string>
+    <string name="referral_title">Даъвати дӯст (30 + 30 танга)</string>
+    <string name="referral_rule">Шумо ва дӯстатон пас аз 5 машқи аввали ӯ 30 танга мегиред. Пахши оддии пайванд танга намедиҳад.</string>
+    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_subtitle">Бе реклама, ЗИ бештар, аудиои офлайн, имтиҳонҳо ва нақшаи оилавӣ.</string>
+    <string name="plus_remove_ads_only">Якдафъаина: танҳо бе реклама</string>
+    <string name="plus_restore">Барқарорсозии харидҳо</string>
+    <string name="ad_badge_label">Реклама</string>
+    <string name="parent_gate_title">Санҷиши волидайн</string>
+    <string name="parent_gate_prompt">Барои идома ҳал кунед: %1$d + %2$d = ?</string>
+    <string name="anchor_prompt_title">Кай метавонед 1 дақиқа ҷудо кунед?</string>
+    <string name="anchor_morning_tea">Баъди чойи саҳар</string>
+    <string name="anchor_commute">Дар роҳ</string>
+    <string name="anchor_lunch">Дар танаффуси нисфирӯзӣ</string>
+    <string name="anchor_evening">Пеш аз хоб</string>
+    <string name="sync_code_title">Рамзи ҳамоҳангсозӣ бе сабти ном</string>
+    <string name="sync_code_sub">Нусхаи эҳтиётӣ байни Android ва iOS бе ҳисоб ва маълумоти шахсӣ.</string>
+    <string name="quick_lookup_save_learn">Захира ва омӯзиш</string>
+    <string name="quick_lookup_open_full">Кушодани пурра</string>
+    <string name="ambient_notif_know">Медонам ✓</string>
+    <string name="ambient_notif_reveal">Нишон додани маъно</string>
+    <string name="filter_saved">Захирашуда</string>
+    <string name="filter_learning">Дар омӯзиш</string>
+    <string name="filter_known">Маълум</string>
+    <string name="filter_looked_up">Ҷустуҷӯшуда</string>
+    <string name="export_csv">Содироти CSV / Anki</string>
+    <string name="submit">Фиристодан</string>
+    <string name="save">Захира</string>
 </resources>

@@ -27,10 +27,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import com.shohlabs.langlearn.data.settings.AppLanguage
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,22 +60,23 @@ import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 
-private const val STEP_COUNT = 3
+private const val STEP_COUNT = 4
 
 /**
- * First-launch 3-page swipeable intro explaining what the app does:
- * offline dictionary → daily word training → progress & favorites.
+ * First-launch 4-page swipeable intro:
+ * offline dictionary (with Tajik/Uzbek/Russian/English pairs) → routine anchor → practice → progress.
  */
 @Composable
 fun OnboardingScreen(
-    @Suppress("UNUSED_PARAMETER") settings: SettingsRepository,
+    settings: SettingsRepository,
     onFinish: (startPlacement: Boolean) -> Unit,
 ) {
-    // Include a trailing sentinel page so swiping forward on the last slide completes onboarding.
     val pagerState = rememberPagerState(pageCount = { STEP_COUNT + 1 })
     val step = pagerState.currentPage.coerceAtMost(STEP_COUNT - 1)
     val scope = rememberCoroutineScope()
     var finished by remember { mutableStateOf(false) }
+    var selectedAnchor by remember { mutableStateOf(RoutineAnchor.EVENING) }
+    var selectedMode by remember { mutableStateOf(DictionaryMode.TJ_EN) }
 
     val finishOnboarding: () -> Unit = {
         if (!finished) {
@@ -135,15 +141,58 @@ fun OnboardingScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             when (current) {
-                                0 -> IntroSlide(
-                                    icon = Icons.AutoMirrored.Filled.MenuBook,
-                                    title = stringResource(R.string.onboarding_slide1_title),
-                                    subtitle = "Луғати тоҷикӣ",
-                                    description = stringResource(R.string.onboarding_slide1_desc),
-                                    actionLabel = stringResource(R.string.onboarding_next),
-                                    onAction = next,
-                                )
-                                1 -> IntroSlide(
+                                0 -> {
+                                    IntroSlide(
+                                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                                        title = stringResource(R.string.onboarding_slide1_title),
+                                        subtitle = "Тоҷикӣ · Oʻzbekcha · Русский · English",
+                                        description = stringResource(R.string.onboarding_slide1_desc),
+                                        actionLabel = stringResource(R.string.onboarding_next),
+                                        onAction = next,
+                                    )
+                                }
+                                1 -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Spacer(Modifier.weight(1f))
+                                        Box(
+                                            modifier = Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilterChip(selected = selectedMode == DictionaryMode.TJ_EN, onClick = { selectedMode = DictionaryMode.TJ_EN; scope.launch { settings.setMode(DictionaryMode.TJ_EN); settings.setStudyMode(DictionaryMode.TJ_EN) } }, label = { Text("TJ ⇄ EN") })
+                                            FilterChip(selected = selectedMode == DictionaryMode.UZ_EN, onClick = { selectedMode = DictionaryMode.UZ_EN; scope.launch { AppLanguage.apply(AppLanguage.UZBEK); settings.setAppLanguage(AppLanguage.UZBEK); settings.setMode(DictionaryMode.UZ_EN); settings.setStudyMode(DictionaryMode.UZ_EN) } }, label = { Text("UZ ⇄ EN") })
+                                            FilterChip(selected = selectedMode == DictionaryMode.RU_EN, onClick = { selectedMode = DictionaryMode.RU_EN; scope.launch { settings.setMode(DictionaryMode.RU_EN); settings.setStudyMode(DictionaryMode.RU_EN) } }, label = { Text("RU ⇄ EN") })
+                                        }
+                                        RoutineAnchor.entries.forEach { anchor ->
+                                            val label = when (anchor) {
+                                                RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
+                                                RoutineAnchor.COMMUTE -> stringResource(R.string.anchor_commute)
+                                                RoutineAnchor.LUNCH -> stringResource(R.string.anchor_lunch)
+                                                RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
+                                            }
+                                            FilterChip(
+                                                selected = selectedAnchor == anchor,
+                                                onClick = {
+                                                    selectedAnchor = anchor
+                                                    scope.launch { settings.setRoutineAnchor(anchor.code) }
+                                                },
+                                                label = { Text(label) },
+                                            )
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        Button(onClick = next, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
+                                            Text(stringResource(R.string.onboarding_next), fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                                2 -> IntroSlide(
                                     icon = Icons.Filled.SportsEsports,
                                     title = stringResource(R.string.onboarding_slide2_title),
                                     subtitle = null,

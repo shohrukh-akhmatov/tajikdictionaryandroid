@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="search_dictionary"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/tab_dictionary"
+        android:shortcutLongLabel="@string/search_hint_generic">
+        <intent
+            android:action="com.shohlabs.langlearn.ACTION_OPEN_SEARCH"
+            android:targetPackage="com.shohlabs.langlearn"
+            android:targetClass="com.shohlabs.langlearn.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_practice"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/session_1m"
+        android:shortcutLongLabel="@string/continue_learning">
+        <intent
+            android:action="com.shohlabs.langlearn.ACTION_OPEN_PRACTICE"
+            android:targetPackage="com.shohlabs.langlearn"
+            android:targetClass="com.shohlabs.langlearn.MainActivity" />
+    </shortcut>
+</shortcuts>

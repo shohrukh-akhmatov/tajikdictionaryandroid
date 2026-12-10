@@ -24,10 +24,13 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
 /** Inserts [ch] at the caret (replacing any selection) and places the caret right after it. */
-fun TextFieldValue.insertAtCaret(ch: Char): TextFieldValue {
+fun TextFieldValue.insertAtCaret(ch: Char): TextFieldValue = insertAtCaret(ch.toString())
+
+/** Inserts [token] at the caret (replacing any selection) and places the caret right after it. */
+fun TextFieldValue.insertAtCaret(token: String): TextFieldValue {
     val start = selection.min.coerceIn(0, text.length)
     val end = selection.max.coerceIn(0, text.length)
-    return TextFieldValue(text.replaceRange(start, end, ch.toString()), TextRange(start + 1))
+    return TextFieldValue(text.replaceRange(start, end, token), TextRange(start + token.length))
 }
 
 /**
