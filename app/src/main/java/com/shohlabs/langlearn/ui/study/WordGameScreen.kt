@@ -101,6 +101,7 @@ import com.shohlabs.langlearn.domain.model.AnswerCheckResult
 import com.shohlabs.langlearn.domain.model.ChallengeKind
 import com.shohlabs.langlearn.domain.model.ClozePrompt
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.FsrsRating
 import com.shohlabs.langlearn.domain.model.GameRoundItem
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
@@ -146,6 +147,7 @@ fun WordGameScreen(
     onBack: () -> Unit,
 ) {
     val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val speechRate by settings.speechRate.collectAsStateWithLifecycle(initialValue = 1.0f)
     val fontScale by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
     val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
@@ -201,6 +203,10 @@ fun WordGameScreen(
     var progressiveHintText by remember { mutableStateOf<String?>(null) }
     var progressiveHintTier by remember { mutableIntStateOf(0) }
     var appealSent by remember { mutableStateOf(false) }
+    var consecutiveMisses by remember { mutableIntStateOf(0) }
+    var mistakeExplanation by remember { mutableStateOf<String?>(null) }
+    var mistakeAiLoading by remember { mutableStateOf(false) }
+    var pendingMcGuessWindow by remember { mutableStateOf(false) }
 
     var comboCount by remember { mutableIntStateOf(0) }
     var sessionXp by remember { mutableIntStateOf(0) }
@@ -230,6 +236,9 @@ fun WordGameScreen(
         progressiveHintText = null
         progressiveHintTier = 0
         appealSent = false
+        mistakeExplanation = null
+        mistakeAiLoading = false
+        pendingMcGuessWindow = false
     }
 
     LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
@@ -238,6 +247,7 @@ fun WordGameScreen(
         roundFinished = false
         graduatedCount = 0
         comboCount = 0
+        consecutiveMisses = 0
         sessionXp = 0
         firstTryCorrectCount = 0
         totalAttempts = 0
@@ -415,6 +425,7 @@ fun WordGameScreen(
             totalAttempts += 1
             comboCount = 0
         }
+        consecutiveMisses += 1
         cardPhase = CardPhase.Revealed
         positiveFeedback = false
         speakSentence(item)
@@ -477,17 +488,34 @@ fun WordGameScreen(
         cardPresentedAtMs = System.currentTimeMillis()
     }
 
-    fun completeImmediate(isCorrect: Boolean, usedHintOrNearMiss: Boolean) {
+    fun completeImmediate(
+        isCorrect: Boolean,
+        usedHintOrNearMiss: Boolean,
+        ratingOverride: FsrsRating? = null,
+    ) {
         val current = queue.firstOrNull() ?: return
         val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
         totalAttempts += 1
         if (!current.hadMistakeInRound && isCorrect) firstTryCorrectCount += 1
-        if (isCorrect) comboCount += 1 else comboCount = 0
+        if (isCorrect) {
+            comboCount += 1
+            if (!usedHintOrNearMiss) consecutiveMisses = 0
+            itemLoopCount@ run { }
+        } else {
+            comboCount = 0
+        }
 
         val mutable = queue.toMutableList()
         var item = mutable.removeAt(0)
         if (isCorrect) {
-            item = item.copy(correctInRound = item.correctInRound + 1)
+            if (ratingOverride == FsrsRating.HARD) {
+                item = item.copy(
+                    hadMistakeInRound = true,
+                    requiredCorrectInRound = max(2, item.requiredCorrectInRound),
+                )
+            } else {
+                item = item.copy(correctInRound = item.correctInRound + 1)
+            }
         }
         if (item.correctInRound < item.requiredCorrectInRound) {
             val insertAt = WordGameEngine.reinsertIndex(mutable.size)
@@ -505,6 +533,7 @@ fun WordGameScreen(
                 responseMs = elapsed,
                 wasRetriedInRound = item.hadMistakeInRound,
                 skill = skillForItem(item),
+                explicitRatingOverride = ratingOverride,
             )
             sessionXp += xp
             if (newly) newlyLearnedInRound += 1
@@ -523,6 +552,9 @@ fun WordGameScreen(
                 totalAttempts += 1
                 if (!item.hadMistakeInRound && wrongAttemptCountOnCard == 0) {
                     firstTryCorrectCount += 1
+                }
+                if (!usedAssistance && !item.hadMistakeInRound) {
+                    consecutiveMisses = 0
                 }
                 comboCount += 1
                 lastAttempt = ""
@@ -958,6 +990,47 @@ fun WordGameScreen(
                         }
                     }
 
+                    // 3-Miss Cognitive Fatigue Safety Valve (§29.7)
+                    if (consecutiveMisses >= 3 && cardPhase == CardPhase.Answering) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "Tricky stretch — want a gentler step?",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) {
+                                        TextButton(
+                                            onClick = {
+                                                val mutable = queue.toMutableList()
+                                                if (mutable.isNotEmpty()) {
+                                                    mutable[0] = mutable[0].copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
+                                                    queue = mutable
+                                                }
+                                                consecutiveMisses = 0
+                                            },
+                                        ) { Text("Switch to Multiple Choice") }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            consecutiveMisses = 0
+                                            finishRoundIfQueueEmpty(emptyList())
+                                        },
+                                    ) { Text("End round & save") }
+                                }
+                            }
+                        }
+                    }
+
                     // Lingvist Sentence Card
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -1114,12 +1187,37 @@ fun WordGameScreen(
                     }
 
                     if (positiveFeedback) {
-                        Text(
-                            stringResource(R.string.game_correct),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF2E7D32),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.game_correct),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF2E7D32),
+                            )
+                            if (pendingMcGuessWindow && !activeProfile.isChild) {
+                                TextButton(
+                                    onClick = {
+                                        pendingMcGuessWindow = false
+                                        positiveFeedback = false
+                                        consecutiveMisses = 0
+                                        Toast.makeText(
+                                            context,
+                                            "Noted — we'll revisit this word once more.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        completeImmediate(
+                                            isCorrect = true,
+                                            usedHintOrNearMiss = true,
+                                            ratingOverride = FsrsRating.HARD,
+                                        )
+                                    },
+                                ) { Text("I guessed") }
+                            }
+                        }
                     }
 
                     if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
@@ -1146,11 +1244,17 @@ fun WordGameScreen(
                                                 speakSentence(item)
                                                 val gen = roundGeneration
                                                 val expectedId = item.card.entryId
+                                                val allowGuessWindow = !activeProfile.isChild
+                                                if (allowGuessWindow) pendingMcGuessWindow = true
                                                 scope.launch {
-                                                    delay(300)
-                                                    if (roundGeneration != gen || queue.firstOrNull()?.card?.entryId != expectedId) {
+                                                    delay(if (allowGuessWindow) 850L else 300L)
+                                                    if (roundGeneration != gen ||
+                                                        queue.firstOrNull()?.card?.entryId != expectedId ||
+                                                        (allowGuessWindow && !pendingMcGuessWindow)
+                                                    ) {
                                                         return@launch
                                                     }
+                                                    pendingMcGuessWindow = false
                                                     completeImmediate(isCorrect = true, usedHintOrNearMiss = false)
                                                 }
                                             } else {
@@ -1169,6 +1273,62 @@ fun WordGameScreen(
                         }
 
                         if (cardPhase == CardPhase.Revealed) {
+                            TextButton(
+                                onClick = {
+                                    mistakeExplanation = WordGameEngine.diagnoseMistake(
+                                        attempt = selectedChoice.orEmpty(),
+                                        target = item.buildTarget,
+                                        headword = item.card.headword,
+                                        preview = item.card.preview,
+                                        posLabel = item.card.pos?.label,
+                                        hintTag = item.clozePrompt?.hintTag,
+                                        example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
+                                    )
+                                },
+                            ) { Text("Why was this wrong?") }
+                            if (mistakeExplanation != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            mistakeExplanation!!,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                        TextButton(
+                                            enabled = !mistakeAiLoading,
+                                            onClick = {
+                                                mistakeAiLoading = true
+                                                scope.launch {
+                                                    val resp = SupabaseSyncClient.askAiAssistant(
+                                                        action = "explain_mistake",
+                                                        headword = item.card.headword,
+                                                        targetLang = mode.partner.code,
+                                                        baseLang = appLanguage,
+                                                        pos = item.card.pos?.label,
+                                                        translations = listOf(item.card.preview),
+                                                        example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
+                                                        learnerLevel = placementLevel?.code ?: "A2",
+                                                        learnerGoal = "everyday",
+                                                        userInput = selectedChoice.orEmpty(),
+                                                        compareWith = item.buildTarget,
+                                                    )
+                                                    mistakeExplanation = resp.text
+                                                    mistakeAiLoading = false
+                                                }
+                                            },
+                                        ) {
+                                            Text(if (mistakeAiLoading) "Checking..." else "Ask AI for deeper contrast")
+                                        }
+                                    }
+                                }
+                            }
                             Button(
                                 onClick = ::requeueAfterReveal,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1376,6 +1536,65 @@ fun WordGameScreen(
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     ) { Text(stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                }
+                            }
+
+                            if (cardPhase == CardPhase.Revealed) {
+                                TextButton(
+                                    onClick = {
+                                        mistakeExplanation = WordGameEngine.diagnoseMistake(
+                                            attempt = lastAttempt,
+                                            target = item.buildTarget,
+                                            headword = item.card.headword,
+                                            preview = item.card.preview,
+                                            posLabel = item.card.pos?.label,
+                                            hintTag = item.clozePrompt?.hintTag,
+                                            example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
+                                        )
+                                    },
+                                ) { Text("Why was this wrong?") }
+                                if (mistakeExplanation != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                mistakeExplanation!!,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            )
+                                            TextButton(
+                                                enabled = !mistakeAiLoading,
+                                                onClick = {
+                                                    mistakeAiLoading = true
+                                                    scope.launch {
+                                                        val resp = SupabaseSyncClient.askAiAssistant(
+                                                            action = "explain_mistake",
+                                                            headword = item.card.headword,
+                                                            targetLang = mode.partner.code,
+                                                            baseLang = appLanguage,
+                                                            pos = item.card.pos?.label,
+                                                            translations = listOf(item.card.preview),
+                                                            example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
+                                                            learnerLevel = placementLevel?.code ?: "A2",
+                                                            learnerGoal = "everyday",
+                                                            userInput = lastAttempt,
+                                                            compareWith = item.buildTarget,
+                                                        )
+                                                        mistakeExplanation = resp.text
+                                                        mistakeAiLoading = false
+                                                    }
+                                                },
+                                            ) {
+                                                Text(if (mistakeAiLoading) "Checking..." else "Ask AI for deeper contrast")
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

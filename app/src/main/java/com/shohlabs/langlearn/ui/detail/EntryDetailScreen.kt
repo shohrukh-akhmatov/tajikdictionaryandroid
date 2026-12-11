@@ -1,14 +1,10 @@
 package com.shohlabs.langlearn.ui.detail
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.speech.RecognizerIntent
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,7 +35,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
@@ -121,26 +116,6 @@ fun EntryDetailScreen(
     var showAiSheet by remember { mutableStateOf(false) }
     var showSuggestDialog by remember { mutableStateOf(false) }
     var suggestedSentence by remember { mutableStateOf("") }
-
-    val speechLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spokenList = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
-            val expectedKey = state.detail?.entry?.headword?.let { TextNormalizer.searchKey(it) }.orEmpty()
-            val matched = spokenList.any { spoken ->
-                val sk = TextNormalizer.searchKey(spoken)
-                sk == expectedKey || (expectedKey.isNotEmpty() && sk.contains(expectedKey))
-            }
-            viewModel.recordPronunciationPractice(matched)
-            val heard = spokenList.firstOrNull().orEmpty()
-            Toast.makeText(
-                context,
-                if (matched) "Great pronunciation! Heard: \"$heard\"" else "Heard \"$heard\" — try once more slowly.",
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
-    }
 
     val buildSpotlight: (EntryDetail) -> ShareCardContent = { d ->
         val preferred = state.mode.translationTarget(d.entry.language)
@@ -292,22 +267,6 @@ fun EntryDetailScreen(
                     cardProgress = state.cardProgress,
                     onCopy = { copyEntry(context, detail) },
                     onShare = { spotlightShare = buildSpotlight(detail) },
-                    onSpeakCheck = {
-                        val bcp = when (detail.entry.language) {
-                            Language.RUSSIAN -> "ru-RU"
-                            Language.UZBEK -> "uz-UZ"
-                            Language.ENGLISH -> "en-US"
-                            Language.TAJIK -> "tg-TJ"
-                        }
-                        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, bcp)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, detail.entry.headword)
-                        }
-                        runCatching { speechLauncher.launch(speechIntent) }.onFailure {
-                            Toast.makeText(context, "Speech recognition unavailable on this device.", Toast.LENGTH_SHORT).show()
-                        }
-                    },
                     onOpenAi = { showAiSheet = true },
                     onSuggestExample = { showSuggestDialog = true },
                     onQueueForPractice = {
@@ -396,7 +355,6 @@ private fun DetailContent(
     cardProgress: FlashcardEntity?,
     onCopy: () -> Unit,
     onShare: () -> Unit,
-    onSpeakCheck: () -> Unit,
     onOpenAi: () -> Unit,
     onSuggestExample: () -> Unit,
     onQueueForPractice: () -> Unit,
@@ -520,11 +478,6 @@ private fun DetailContent(
                                 },
                             )
                         }
-                        CompactActionPill(
-                            icon = Icons.Filled.Mic,
-                            label = "Speak",
-                            onClick = onSpeakCheck,
-                        )
                         CompactActionPill(
                             icon = Icons.Filled.AutoAwesome,
                             label = stringResource(R.string.detail_explain_ai),

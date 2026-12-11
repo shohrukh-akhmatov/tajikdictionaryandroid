@@ -91,7 +91,13 @@ object FavoritesBackup {
             sb.append("      \"stabilityDays\": ").append(c.stabilityDays).append(",\n")
             sb.append("      \"lapses\": ").append(c.lapses).append(",\n")
             sb.append("      \"lastReviewedAt\": ").append(c.lastReviewedAt ?: "null").append(",\n")
-            sb.append("      \"isKnownSkipped\": ").append(c.isKnownSkipped).append("\n")
+            sb.append("      \"isKnownSkipped\": ").append(c.isKnownSkipped).append(",\n")
+            sb.append("      \"difficulty\": ").append(c.difficulty).append(",\n")
+            sb.append("      \"vocabState\": \"").append(escapeJson(c.vocabState)).append("\",\n")
+            sb.append("      \"recognitionReps\": ").append(c.recognitionReps).append(",\n")
+            sb.append("      \"productionReps\": ").append(c.productionReps).append(",\n")
+            sb.append("      \"contextReps\": ").append(c.contextReps).append(",\n")
+            sb.append("      \"listeningReps\": ").append(c.listeningReps).append("\n")
             sb.append("    }")
             if (idx + 1 < flashcards.size) sb.append(',')
             sb.append('\n')
@@ -207,7 +213,13 @@ object FavoritesBackup {
                 sb.append("          \"stabilityDays\": ").append(c.stabilityDays).append(",\n")
                 sb.append("          \"lapses\": ").append(c.lapses).append(",\n")
                 sb.append("          \"lastReviewedAt\": ").append(c.lastReviewedAt ?: "null").append(",\n")
-                sb.append("          \"isKnownSkipped\": ").append(c.isKnownSkipped).append("\n")
+                sb.append("          \"isKnownSkipped\": ").append(c.isKnownSkipped).append(",\n")
+                sb.append("          \"difficulty\": ").append(c.difficulty).append(",\n")
+                sb.append("          \"vocabState\": \"").append(escapeJson(c.vocabState)).append("\",\n")
+                sb.append("          \"recognitionReps\": ").append(c.recognitionReps).append(",\n")
+                sb.append("          \"productionReps\": ").append(c.productionReps).append(",\n")
+                sb.append("          \"contextReps\": ").append(c.contextReps).append(",\n")
+                sb.append("          \"listeningReps\": ").append(c.listeningReps).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.flashcards.size) sb.append(',')
                 sb.append('\n')
@@ -492,6 +504,12 @@ object FavoritesBackup {
             lapses = (obj["lapses"] as? Number)?.toInt() ?: 0,
             lastReviewedAt = (obj["lastReviewedAt"] as? Number)?.toLong(),
             isKnownSkipped = (obj["isKnownSkipped"] as? Boolean) ?: false,
+            difficulty = (obj["difficulty"] as? Number)?.toDouble() ?: 5.0,
+            vocabState = (obj["vocabState"] as? String)?.takeIf { it.isNotBlank() } ?: "LEARNING",
+            recognitionReps = intOf(obj["recognitionReps"]) ?: 0,
+            productionReps = intOf(obj["productionReps"]) ?: 0,
+            contextReps = intOf(obj["contextReps"]) ?: 0,
+            listeningReps = intOf(obj["listeningReps"]) ?: 0,
         )
     }
 

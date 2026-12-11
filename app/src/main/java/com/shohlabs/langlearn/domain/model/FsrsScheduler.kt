@@ -75,6 +75,21 @@ object FsrsScheduler {
     fun initDifficulty(rating: FsrsRating): Double =
         clamp(WEIGHTS[4] - exp(WEIGHTS[5] * (rating.grade - 1)) + 1.0, 1.0, 10.0)
 
+    /**
+     * Maps an interactive game outcome to an [FsrsRating] without inflating fast answers to [FsrsRating.EASY]
+     * (PRODUCT_VISION_AND_FEATURE_SPEC.md §29.3: response time is never treated as mastery in isolation).
+     */
+    fun ratingForGameOutcome(
+        isCorrect: Boolean,
+        usedHintOrNearMiss: Boolean,
+        wasRetriedInRound: Boolean,
+        explicitOverride: FsrsRating? = null,
+    ): FsrsRating = explicitOverride ?: when {
+        !isCorrect -> FsrsRating.AGAIN
+        usedHintOrNearMiss || wasRetriedInRound -> FsrsRating.HARD
+        else -> FsrsRating.GOOD
+    }
+
     fun retrievability(stabilityDays: Double, elapsedDays: Double): Double {
         if (stabilityDays <= 0.0) return 0.0
         if (elapsedDays <= 0.0) return 1.0

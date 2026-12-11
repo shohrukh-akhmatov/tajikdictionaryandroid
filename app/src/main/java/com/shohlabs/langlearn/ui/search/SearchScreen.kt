@@ -162,6 +162,21 @@ fun SearchScreen(
                     DictionaryMode.UZ_RU -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_russian)}"
                     DictionaryMode.TJ_UZ -> "${stringResource(R.string.lang_tajik)} ⇄ ${stringResource(R.string.lang_uzbek)}"
                 }
+                val voiceBcp = remember(mode) {
+                    listOf(mode.partner, mode.base).firstNotNullOfOrNull { lang ->
+                        when (lang) {
+                            Language.ENGLISH -> "en-US"
+                            Language.RUSSIAN -> "ru-RU"
+                            Language.UZBEK -> "uz-UZ"
+                            Language.TAJIK -> null
+                        }
+                    }
+                }
+                val speechAvailable = remember(searchContext, voiceBcp) {
+                    voiceBcp != null && searchContext.packageManager
+                        .queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
+                        .isNotEmpty()
+                }
                 CompactSearchBar(
                     value = fieldValue,
                     placeholder = placeholder,
@@ -169,20 +184,18 @@ fun SearchScreen(
                         fieldValue = v
                         if (v.text != query) viewModel.onQueryChange(v.text)
                     },
-                    onVoiceSearch = {
-                        val bcp = when (mode.partner) {
-                            Language.ENGLISH -> "en-US"
-                            Language.UZBEK -> "uz-UZ"
-                            Language.RUSSIAN -> "ru-RU"
-                            Language.TAJIK -> "tg-TJ"
+                    onVoiceSearch = if (speechAvailable) {
+                        {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceBcp)
+                            }
+                            runCatching { voiceSearchLauncher.launch(intent) }.onFailure {
+                                Toast.makeText(searchContext, "Voice search unavailable on this device.", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, bcp)
-                        }
-                        runCatching { voiceSearchLauncher.launch(intent) }.onFailure {
-                            Toast.makeText(searchContext, "Voice search unavailable on this device.", Toast.LENGTH_SHORT).show()
-                        }
+                    } else {
+                        null
                     },
                     onSearchAction = { keyboard?.hide() },
                 )
@@ -462,7 +475,7 @@ private fun CompactSearchBar(
     value: TextFieldValue,
     placeholder: String,
     onValueChange: (TextFieldValue) -> Unit,
-    onVoiceSearch: () -> Unit,
+    onVoiceSearch: (() -> Unit)?,
     onSearchAction: () -> Unit,
 ) {
     val query = value.text
@@ -533,16 +546,18 @@ private fun CompactSearchBar(
                     )
                 }
             }
-            IconButton(
-                onClick = onVoiceSearch,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = "Voice search",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (onVoiceSearch != null) {
+                IconButton(
+                    onClick = onVoiceSearch,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = "Voice search",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

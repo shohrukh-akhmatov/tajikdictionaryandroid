@@ -898,6 +898,41 @@ object WordGameEngine {
         return edits + (l.length - j) + (s.length - i) <= 1
     }
 
+    /** Offline deterministic explanation for why a typed or selected answer missed the prompt (§29.8 #9). */
+    fun diagnoseMistake(
+        attempt: String,
+        target: String,
+        headword: String,
+        preview: String,
+        posLabel: String? = null,
+        hintTag: String? = null,
+        example: String? = null,
+    ): String {
+        val cleanAttempt = attempt.trim()
+        val cleanTarget = target.trim()
+        val posPart = posLabel?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val hintPart = hintTag?.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+        val exPart = example?.takeIf { it.isNotBlank() }?.let { "\nExample: $it" }.orEmpty()
+        if (cleanAttempt.isEmpty()) {
+            return "\"$headword\"$posPart maps to \"$cleanTarget\"$hintPart ($preview).$exPart"
+        }
+        if (!cleanAttempt.equals(cleanTarget, ignoreCase = true) &&
+            stripInfinitivePrefix(cleanAttempt).equals(stripInfinitivePrefix(cleanTarget), ignoreCase = true)
+        ) {
+            return "Form check: \"$cleanAttempt\" shares the root, but this prompt expects \"$cleanTarget\"$hintPart.$exPart"
+        }
+        val normAttempt = TextNormalizer.searchKey(cleanAttempt)
+        val normTarget = TextNormalizer.searchKey(cleanTarget)
+        if (normAttempt.isNotEmpty() && (normAttempt == normTarget || withinOneEdit(normAttempt, normTarget))) {
+            return "Close spelling: you wrote \"$cleanAttempt\", expected \"$cleanTarget\" for \"$headword\"$posPart.$exPart"
+        }
+        val otherSenses = acceptedTargetAnswers(preview)
+        if (otherSenses.any { it.equals(cleanAttempt, ignoreCase = true) }) {
+            return "Context match: \"$cleanAttempt\" is a related meaning of \"$headword\", while this sentence uses \"$cleanTarget\"$hintPart.$exPart"
+        }
+        return "You answered \"$cleanAttempt\". \"$headword\"$posPart means \"$preview\" — here the target is \"$cleanTarget\"$hintPart.$exPart"
+    }
+
     fun evaluateAnswer(
         existing: WordProgressSnapshot?,
         entryId: Long,

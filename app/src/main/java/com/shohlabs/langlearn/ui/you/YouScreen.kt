@@ -352,6 +352,7 @@ fun YouScreen(
                                 onClick = {
                                     syncBusy = true
                                     scope.launch {
+                                        val hadExistingCode = syncCode.isNotBlank()
                                         val code = syncCode.ifBlank {
                                             val chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
                                             val generated = buildString {
@@ -362,6 +363,12 @@ fun YouScreen(
                                             }
                                             settings.setSyncCode(generated)
                                             generated
+                                        }
+                                        if (hadExistingCode) {
+                                            val remoteRaw = SupabaseSyncClient.pullSyncSnapshot(code)
+                                            if (remoteRaw != null) {
+                                                runCatching { userData.importProfilesBackup(remoteRaw, settings) }
+                                            }
                                         }
                                         val json = userData.exportAllProfiles(settings)
                                         val ok = SupabaseSyncClient.pushSyncSnapshot(code, json)

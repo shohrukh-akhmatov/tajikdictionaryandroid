@@ -176,7 +176,7 @@ fun AiExplainSheet(
                         turnIndex = 0
                         runQuery("roleplay")
                     },
-                    label = { Text("Role-Play") },
+                    label = { Text("Written Role-Play") },
                 )
             }
 
@@ -207,6 +207,11 @@ fun AiExplainSheet(
                     shape = RoundedCornerShape(12.dp),
                 ) { Text(stringResource(R.string.ai_action_correct)) }
             } else if (selectedAction == "roleplay") {
+                Text(
+                    "Written contextual production practice",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
                         "cafe" to "Café",

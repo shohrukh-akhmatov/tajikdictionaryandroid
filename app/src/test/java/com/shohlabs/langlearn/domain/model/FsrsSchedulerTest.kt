@@ -1,5 +1,10 @@
 package com.shohlabs.langlearn.domain.model
 
+import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.LearnerProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -90,5 +95,126 @@ class FsrsSchedulerTest {
             skill = LearningSkill.PRODUCTION,
         )
         assertEquals(VocabState.KNOWN, produced.state.vocabState)
+    }
+
+    @Test
+    fun gameOutcomeRatingNeverAutoInflatesFastAnswersToEasy() {
+        assertEquals(
+            FsrsRating.GOOD,
+            FsrsScheduler.ratingForGameOutcome(isCorrect = true, usedHintOrNearMiss = false, wasRetriedInRound = false),
+        )
+        assertEquals(
+            FsrsRating.HARD,
+            FsrsScheduler.ratingForGameOutcome(isCorrect = true, usedHintOrNearMiss = true, wasRetriedInRound = false),
+        )
+        assertEquals(
+            FsrsRating.AGAIN,
+            FsrsScheduler.ratingForGameOutcome(isCorrect = false, usedHintOrNearMiss = false, wasRetriedInRound = false),
+        )
+        assertEquals(
+            FsrsRating.HARD,
+            FsrsScheduler.ratingForGameOutcome(
+                isCorrect = true,
+                usedHintOrNearMiss = false,
+                wasRetriedInRound = false,
+                explicitOverride = FsrsRating.HARD,
+            ),
+        )
+    }
+
+    @Test
+    fun mistakeDiagnosisCoversNearMissFormAndSenseContrast() {
+        val spelling = WordGameEngine.diagnoseMistake(
+            attempt = "hause",
+            target = "house",
+            headword = "хона",
+            preview = "house, home",
+        )
+        assertTrue(spelling.contains("Close spelling"))
+
+        val form = WordGameEngine.diagnoseMistake(
+            attempt = "go",
+            target = "to go",
+            headword = "рафтан",
+            preview = "to go",
+        )
+        assertTrue(form.contains("Form check"))
+
+        val contrast = WordGameEngine.diagnoseMistake(
+            attempt = "book",
+            target = "water",
+            headword = "об",
+            preview = "water",
+        )
+        assertTrue(contrast.contains("You answered \"book\""))
+    }
+
+    @Test
+    fun backupRoundTripAndTwoDeviceMergePreservesFsrsSkills() {
+        val deviceA = FlashcardEntity(
+            entryId = 10L,
+            lang = "tg",
+            headword = "китоб",
+            preview = "book",
+            repetitions = 3,
+            intervalDays = 10,
+            easeFactor = 2.5,
+            nextReviewAt = 1_700_864_000_000L,
+            masteryStage = 2,
+            stabilityDays = 10.0,
+            lapses = 0,
+            lastReviewedAt = 1_700_000_000_000L,
+            difficulty = 4.2,
+            vocabState = "REVIEW",
+            recognitionReps = 2,
+            productionReps = 2,
+            contextReps = 0,
+            listeningReps = 1,
+        )
+        val deviceB = FlashcardEntity(
+            entryId = 10L,
+            lang = "tg",
+            headword = "китоб",
+            preview = "book",
+            repetitions = 4,
+            intervalDays = 24,
+            easeFactor = 2.5,
+            nextReviewAt = 1_702_000_000_000L,
+            masteryStage = 3,
+            stabilityDays = 24.0,
+            lapses = 1,
+            lastReviewedAt = 1_700_500_000_000L,
+            difficulty = 3.9,
+            vocabState = "REVIEW",
+            recognitionReps = 1,
+            productionReps = 0,
+            contextReps = 1,
+            listeningReps = 0,
+        )
+
+        val merged = UserDataRepository.mergeFlashcards(deviceB, deviceA)
+        assertEquals(24.0, merged.stabilityDays, 1e-6)
+        assertEquals(2, merged.productionReps)
+        assertEquals(1, merged.contextReps)
+        assertEquals(1, merged.listeningReps)
+        assertEquals(VocabState.KNOWN.code, merged.vocabState)
+
+        val json = FavoritesBackup.encodeProfiles(
+            profiles = listOf(
+                FavoritesBackup.ProfileEntryBackup(
+                    profile = LearnerProfile.defaultProfile(),
+                    settings = FavoritesBackup.ProfileSettingsBackup(studyMode = DictionaryMode.TJ_EN.name),
+                    favorites = emptyList(),
+                    flashcards = listOf(merged),
+                    dailyLogs = emptyList(),
+                ),
+            ),
+            activeProfileId = LearnerProfile.DEFAULT_PROFILE_ID,
+        )
+        val decoded = FavoritesBackup.decodeProfiles(json).profiles.first().flashcards.first()
+        assertEquals(2, decoded.productionReps)
+        assertEquals(1, decoded.contextReps)
+        assertEquals(3.9, decoded.difficulty, 1e-6)
+        assertEquals(VocabState.KNOWN.code, decoded.vocabState)
     }
 }

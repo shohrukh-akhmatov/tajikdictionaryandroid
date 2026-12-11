@@ -209,6 +209,7 @@ class UserDataRepository(
         responseMs: Long,
         wasRetriedInRound: Boolean,
         skill: LearningSkill = LearningSkill.RECOGNITION,
+        explicitRatingOverride: FsrsRating? = null,
     ): Pair<Int, Boolean> = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(card.entryId)
@@ -224,12 +225,12 @@ class UserDataRepository(
         )
 
         val currentFsrs = existing?.toFsrsState() ?: FsrsState()
-        val rating = when {
-            !isCorrect -> FsrsRating.AGAIN
-            usedHintOrNearMiss || wasRetriedInRound -> FsrsRating.HARD
-            responseMs < 2_500L -> FsrsRating.EASY
-            else -> FsrsRating.GOOD
-        }
+        val rating = FsrsScheduler.ratingForGameOutcome(
+            isCorrect = isCorrect,
+            usedHintOrNearMiss = usedHintOrNearMiss,
+            wasRetriedInRound = wasRetriedInRound,
+            explicitOverride = explicitRatingOverride,
+        )
         val elapsedDays = existing?.lastReviewedAt?.let {
             max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
         } ?: 0.0
@@ -694,14 +695,13 @@ class UserDataRepository(
         dailyLogs: List<DailyStatsEntity>,
         weeklyRecords: List<WeeklyChallengeEntity> = emptyList(),
     ): Int {
-        favorites.forEach { targetDb.favorites().upsert(it) }
+        for (fav in favorites) {
+            val existing = targetDb.favorites().get(fav.entryId)
+            targetDb.favorites().upsert(mergeFavorites(fav, existing))
+        }
         for (card in flashcards) {
             val existing = targetDb.flashcards().get(card.entryId)
-            val incomingLast = card.lastReviewedAt ?: 0L
-            val existingLast = existing?.lastReviewedAt ?: 0L
-            if (existing == null || incomingLast > existingLast || card.masteryStage >= existing.masteryStage) {
-                targetDb.flashcards().upsert(UserDataRepository.mergeFlashcards(card, existing))
-            }
+            targetDb.flashcards().upsert(UserDataRepository.mergeFlashcards(card, existing))
         }
         for (log in dailyLogs) {
             val existing = targetDb.dailyStats().get(log.dateKey)
@@ -857,19 +857,39 @@ class UserDataRepository(
 
         internal fun mergeFlashcards(incoming: FlashcardEntity, existing: FlashcardEntity?): FlashcardEntity {
             if (existing == null) return incoming
+            val incomingLast = incoming.lastReviewedAt ?: 0L
+            val existingLast = existing.lastReviewedAt ?: 0L
             val winner = when {
+                incomingLast > existingLast -> incoming
+                existingLast > incomingLast -> existing
                 incoming.masteryStage > existing.masteryStage -> incoming
                 existing.masteryStage > incoming.masteryStage -> existing
-                incoming.repetitions >= existing.repetitions -> incoming
+                incoming.stabilityDays >= existing.stabilityDays -> incoming
                 else -> existing
+            }
+            val maxRec = max(incoming.recognitionReps, existing.recognitionReps)
+            val maxProd = max(incoming.productionReps, existing.productionReps)
+            val maxCtx = max(incoming.contextReps, existing.contextReps)
+            val maxLst = max(incoming.listeningReps, existing.listeningReps)
+            val mergedVocabState = if (
+                winner.vocabState != VocabState.SUSPENDED.code &&
+                winner.stabilityDays >= 21.0 &&
+                (maxProd >= 1 || maxCtx >= 1)
+            ) {
+                VocabState.KNOWN.code
+            } else {
+                winner.vocabState
             }
             return winner.copy(
                 repetitions = max(incoming.repetitions, existing.repetitions),
-                intervalDays = max(incoming.intervalDays, existing.intervalDays),
                 masteryStage = max(incoming.masteryStage, existing.masteryStage),
-                stabilityDays = max(incoming.stabilityDays, existing.stabilityDays),
                 lapses = max(incoming.lapses, existing.lapses),
                 isKnownSkipped = incoming.isKnownSkipped || existing.isKnownSkipped,
+                recognitionReps = maxRec,
+                productionReps = maxProd,
+                contextReps = maxCtx,
+                listeningReps = maxLst,
+                vocabState = mergedVocabState,
             )
         }
     }

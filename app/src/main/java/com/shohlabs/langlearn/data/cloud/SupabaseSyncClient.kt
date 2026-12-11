@@ -345,7 +345,19 @@ object SupabaseSyncClient {
                     "Hello! How can I help you today?"
                 }
                 val praise = if (!userInput.isNullOrBlank()) "✓ Good line: \"$userInput\".\n\n" else ""
-                "${praise}🎭 ${scenario.uppercase()}\nPartner: \"$promptLine\"\n💡 Try answering with 1 short sentence using \"$headword\"."
+                "${praise}✍️ WRITTEN ROLE-PLAY — ${scenario.uppercase()}\nPartner: \"$promptLine\"\n💡 Try answering with 1 short written sentence using \"$headword\"."
+            }
+            action == "explain_mistake" -> {
+                val expected = compareWith?.trim()?.takeIf { it.isNotEmpty() } ?: translations.firstOrNull() ?: headword
+                val attempt = userInput?.trim().orEmpty()
+                val exLine = if (!example.isNullOrBlank()) "\nVerified example: $example" else ""
+                if (attempt.isNotEmpty() && kotlin.math.abs(attempt.length - expected.length) <= 2 &&
+                    attempt.lowercase().take(2) == expected.lowercase().take(2)
+                ) {
+                    "You wrote \"$attempt\" — very close to \"$expected\" for \"$headword\". Check the exact spelling.$exLine"
+                } else {
+                    "For \"$headword\" (${pos ?: "word"}: $meanings), this prompt expects \"$expected\" rather than \"${attempt.ifEmpty { "—" }}\".$exLine"
+                }
             }
             action == "compare" && !compareWith.isNullOrBlank() ->
                 "\"$headword\" (${pos ?: "word"}: $meanings) vs \"$compareWith\" — focus on the verified primary meaning \"${translations.firstOrNull().orEmpty()}\" for your $learnerGoal goal."
@@ -364,7 +376,7 @@ object SupabaseSyncClient {
         }
         return AiAssistantResponse(
             source = "offline_grounded",
-            label = if (action == "roleplay") "AI Role-Play (Offline)" else "AI Assistant (Offline Verified)",
+            label = if (action == "roleplay") "Written Role-Play Coach" else "AI Assistant (Offline Verified)",
             text = text,
         )
     }
