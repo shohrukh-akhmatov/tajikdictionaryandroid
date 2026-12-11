@@ -6,7 +6,7 @@
 > Jetpack Compose, Material 3, Room and DataStore. It ships a read-only SQLite lexicon from the shared
 > `tajikdictionary-data` submodule, keeps all learner state on-device per profile, and adds optional zero-PII
 > Supabase sync/referrals, Google Play billing, ads and home-screen/ambient learning surfaces.
-> 59 commits; HEAD `523818d` (`2026-12-11`); only the `shared` submodule is dirty in the working tree.
+> 60 commits; HEAD `b3e8fbd` (`2026-12-12`); the data submodule is pinned to `c2d79f6`; only this doc is modified.
 
 ## At a glance
 
@@ -22,7 +22,7 @@
 | Tests | `app/src/test/java/com/shohlabs/langlearn` — 29 JUnit files (28 suites + one fake DataStore); `BundledDictionarySearchTest` runs real SQL against the bundled asset; no `androidTest` sources |
 | CI | none — no `.github/` |
 | Docs here | `README.md`, `docs/` (14 files incl. `spec/WEEKLY_CHALLENGES.md`), `play/`, `PROJECT_STRUCTURE.md` |
-| Size | 101 Kotlin files / ~31,103 LOC; 376 WebP word illustrations; submodule DB 17.9 MB at the pinned commit |
+| Size | 101 Kotlin files / ~31,103 LOC; 376 WebP word illustrations; submodule DB 20.3 MB (`c2d79f6`) |
 
 ## 1. What it does
 
@@ -102,7 +102,7 @@
 │   │   └── res/                             strings (en/ru/tg/uz, 515 each), layouts, widget/backup XML, icons
 │   ├── src/test/java/…                      JVM tests (engines, settings, backup, search over the real DB)
 │   └── schemas/                             Room schema export — GENERATED, gitignored
-├── shared/                                  git submodule → `tajikdictionary-data` (pinned `680f7b2`)
+├── shared/                                  git submodule → `tajikdictionary-data` (pinned `c2d79f6`)
 │   └── dist/dictionary.sqlite               the shipped read-only lexicon (schema v4)
 ├── Config/AdUnits.properties                committed ad-unit placeholders (all empty)
 ├── docs/                                    design/audit notes, weekly-challenge spec + landing page
@@ -232,10 +232,9 @@ Built by `shared/tools/build_dictionary.py`; never hand-edit. Tables: `metadata`
 | `phrase_tokens` | `entry_id`, `token` | multi-word lookup; indexed by token |
 | `cloze_cards` | `entry_id`, `en_cloze`, `ru_cloze`, `tg_sentence`, `hint_*`, `accepted_*`, `difficulty`, `uz_cloze`, … | 295 cards at the pinned commit |
 
-Pinned-commit asset: **66,375 entries** (18,649 tg / 24,229 ru / 21,290 en / 2,207 uz), 248,488 translation links,
-697 examples, 31,220 phrase tokens, 295 cloze cards, 21,588 ranked words; `data_version sha256:ccb9ef0f42b94079`.
-The submodule working tree currently carries a **newer uncommitted rebuild** (~20 MB, more Uzbek/examples) from the
-active content pipeline; the app reads whatever `shared/dist/dictionary.sqlite` contains at build time.
+Pinned-commit asset (`c2d79f6`): **72,159 entries** (18,649 tg / 24,229 ru / 21,290 en / 7,991 uz), 281,606
+translation links, 1,947 examples, 34,496 phrase tokens, 445 cloze cards, 21,588 ranked words;
+`data_version sha256:839c1902b79c8f59`. The app reads whatever `shared/dist/dictionary.sqlite` contains at build time.
 
 ### 5.2 User data — Room v6, one DB per profile
 
