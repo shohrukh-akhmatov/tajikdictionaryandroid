@@ -22,7 +22,7 @@
 | Tests | `app/src/test/java/com/shohlabs/langlearn` — 29 JUnit files (28 suites + one fake DataStore); `BundledDictionarySearchTest` runs real SQL against the bundled asset; no `androidTest` sources |
 | CI | none — no `.github/` |
 | Docs here | `README.md`, `docs/` (14 files incl. `spec/WEEKLY_CHALLENGES.md`), `play/`, `PROJECT_STRUCTURE.md` |
-| Size | 100 Kotlin files / ~31,013 LOC; 376 WebP word illustrations; submodule DB 17.9 MB at the pinned commit |
+| Size | 101 Kotlin files / ~31,103 LOC; 376 WebP word illustrations; submodule DB 17.9 MB at the pinned commit |
 
 ## 1. What it does
 
@@ -430,7 +430,7 @@ StudyScreen :109
 └─ LaunchedEffect(selectedDeck) :136
    ├─ selectedDeck == StudyDeck.Illustrated :102/:158
    ├─ dictionary.illustratedCandidates(mode, catalog, limit=200) :652
-   └─ map to StudyCard(imageKey) → WordIllustration in the card :474
+   └─ map to StudyCard(imageKey) → WordIllustration in the card :475
 ```
 
 ### 7.6 Cloud, billing, ads, widgets
