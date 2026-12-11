@@ -25,6 +25,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.AppLinks
+import com.shohlabs.langlearn.core.BrandConfig
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -81,7 +82,7 @@ data class ShareCardContent(
     val code: String? = null,
     val spotlight: WordSpotlight? = null,
     val podium: List<PodiumEntry>? = null,
-    val appTitle: String = "Tajik Dictionary",
+    val appTitle: String = BrandConfig.APP_DISPLAY_NAME,
     val defaultQrDownloadLabel: String = "SCAN TO GET FREE",
     val defaultQrChallengeLabel: String = "SCAN TO BEAT ME",
 ) {
@@ -190,7 +191,7 @@ object ShareCards {
         val uri = card?.let { bmp ->
             runCatching {
                 val dir = File(context.cacheDir, "share").apply { mkdirs() }
-                val file = File(dir, "tajik-dictionary.png")
+                val file = File(dir, "zabonomuz-share.png")
                 file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }.getOrNull()

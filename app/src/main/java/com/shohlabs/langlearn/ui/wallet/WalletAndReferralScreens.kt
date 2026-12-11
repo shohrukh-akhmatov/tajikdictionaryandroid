@@ -75,7 +75,7 @@ fun WalletScreen(
 ) {
     val balance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val transactions by userData.coinTransactions.collectAsStateWithLifecycle(initialValue = emptyList())
-    val adsRemoved by settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
+    val adsRemoved by settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -150,7 +150,7 @@ fun WalletScreen(
                         ) {
                             Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text(if (adsRemoved) "Ads Removed ✓" else "24h Ad-Free Pass (40 coins)")
+                            Text(if (adsRemoved) "Ad-Free Active ✓" else "24h Ad-Free Pass (40 coins)")
                         }
                     }
                 }
@@ -328,7 +328,7 @@ fun PlusPaywallSheet(
     onDismiss: () -> Unit,
 ) {
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
-    val adsRemoved by settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
+    val adsRemoved by settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val activity = LocalActivity.current

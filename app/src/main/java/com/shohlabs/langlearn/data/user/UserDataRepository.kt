@@ -37,6 +37,7 @@ import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.domain.model.WordProgressSnapshot
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import java.util.Calendar
 import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
@@ -178,16 +179,28 @@ class UserDataRepository(
     ) = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(entryId)
-        val currentState = existing?.let {
-            FlashcardState(it.repetitions, it.intervalDays, it.easeFactor)
-        } ?: FlashcardState()
-        val (nextState, nextDue) = FlashcardScheduler.next(currentState, rating, now)
+        val currentFsrs = existing?.toFsrsState() ?: FsrsState()
+        val fsrsRating = when (rating) {
+            ReviewRating.AGAIN -> FsrsRating.AGAIN
+            ReviewRating.GOOD -> FsrsRating.GOOD
+            ReviewRating.EASY -> FsrsRating.EASY
+        }
+        val elapsedDays = existing?.lastReviewedAt?.let {
+            max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
+        } ?: 0.0
+        val fsrsResult = FsrsScheduler.review(
+            current = currentFsrs,
+            rating = fsrsRating,
+            elapsedDays = elapsedDays,
+            nowMs = now,
+            skill = LearningSkill.RECOGNITION,
+        )
         val (eval, newlyLearned) = WordGameEngine.evaluateClassicFlashcard(
             existing = existing?.toSnapshot(),
             entryId = entryId,
             rating = rating,
-            intervalDays = nextState.intervalDays,
-            nextDueMs = nextDue,
+            intervalDays = max(1, fsrsResult.intervalDays),
+            nextDueMs = fsrsResult.nextReviewAtMs,
             nowMs = now,
         )
         db.flashcards().upsert(
@@ -196,15 +209,22 @@ class UserDataRepository(
                 lang = language.code,
                 headword = headword,
                 preview = preview,
-                repetitions = nextState.repetitions,
-                intervalDays = nextState.intervalDays,
-                easeFactor = nextState.easeFactor,
-                nextReviewAt = nextDue,
+                repetitions = fsrsResult.state.reps,
+                intervalDays = max(1, fsrsResult.intervalDays),
+                easeFactor = existing?.easeFactor ?: 2.5,
+                nextReviewAt = fsrsResult.nextReviewAtMs,
                 masteryStage = eval.updated.masteryStage,
-                stabilityDays = eval.updated.stabilityDays,
-                lapses = eval.updated.lapses,
+                stabilityDays = fsrsResult.state.stabilityDays,
+                lapses = fsrsResult.state.lapses,
                 lastReviewedAt = now,
                 isKnownSkipped = false,
+                difficulty = fsrsResult.state.difficulty,
+                vocabState = fsrsResult.state.vocabState.code,
+                recognitionReps = fsrsResult.state.recognitionReps,
+                productionReps = fsrsResult.state.productionReps,
+                contextReps = fsrsResult.state.contextReps,
+                listeningReps = fsrsResult.state.listeningReps,
+                isSuspended = existing?.isSuspended ?: 0,
             ),
         )
         recordDailyActivityLocked(
@@ -342,7 +362,12 @@ class UserDataRepository(
         writeMutex.withLock {
             if (amount <= 0) return@withLock false
             if (db.coinLedger().get(idempotencyKey) != null) return@withLock false
-            val dayStart = System.currentTimeMillis() - ZeroWillpowerEngine.QUIET_END_HOUR * 3_600_000L
+            val dayStart = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
             val earnedToday = db.coinLedger().earnedSince(dayStart)
             if (kind.startsWith("earn_learning") && earnedToday >= ZeroWillpowerEngine.DEFAULT_DAILY_COIN_CAP) {
                 return@withLock false
@@ -390,9 +415,9 @@ class UserDataRepository(
                     amount = -amount,
                     kind = kind,
                     reason = reason,
-                    status = "credited",
+                    status = "pending",
                     createdAtMs = System.currentTimeMillis(),
-                    synced = 1,
+                    synced = 0,
                 ),
             )
             true

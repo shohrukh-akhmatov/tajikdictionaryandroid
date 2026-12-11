@@ -289,6 +289,7 @@ object WordGameEngine {
         targetMaxFrequency: Int? = null,
         preferStarterCloze: Boolean = false,
         preferClozeCards: Boolean = false,
+        priorityHeadwords: Set<String> = emptySet(),
     ): List<WordCardCandidate> {
         val usable = candidates.filter { it.preview.isNotBlank() }
         if (usable.isEmpty() || roundSize <= 0) return emptyList()
@@ -311,7 +312,11 @@ object WordGameEngine {
             val prob = retrievalProbability(p.stabilityDays, elapsedDays)
             candidate to prob
         }.sortedWith { l, r ->
-            if (preferClozeCards && l.first.hasClozeCard != r.first.hasClozeCard) {
+            val lFocus = priorityHeadwords.contains(l.first.headword.lowercase())
+            val rFocus = priorityHeadwords.contains(r.first.headword.lowercase())
+            if (lFocus != rFocus) {
+                if (lFocus) -1 else 1
+            } else if (preferClozeCards && l.first.hasClozeCard != r.first.hasClozeCard) {
                 if (l.first.hasClozeCard) -1 else 1
             } else if (l.second != r.second) {
                 l.second.compareTo(r.second)
@@ -326,6 +331,9 @@ object WordGameEngine {
         }
 
         fun starterOrder(l: WordCardCandidate, r: WordCardCandidate): Int {
+            val lFocus = priorityHeadwords.contains(l.headword.lowercase())
+            val rFocus = priorityHeadwords.contains(r.headword.lowercase())
+            if (lFocus != rFocus) return if (lFocus) -1 else 1
             if (preferStarterCloze) {
                 val lTier = if (l.hasClozeCard && l.clozeDifficulty == 1) 0 else if (l.hasClozeCard) 1 else 2
                 val rTier = if (r.hasClozeCard && r.clozeDifficulty == 1) 0 else if (r.hasClozeCard) 1 else 2
@@ -640,11 +648,12 @@ object WordGameEngine {
         card: WordCardCandidate,
         studyMode: DictionaryMode,
     ): Pair<ClozePrompt, List<String>>? {
-        val activeTemplate = if (studyMode == DictionaryMode.TJ_EN) card.clozeEn else card.clozeRu
+        val isEnPartner = studyMode.partner == Language.ENGLISH
+        val activeTemplate = if (isEnPartner) card.clozeEn else card.clozeRu
         val parsed = activeTemplate?.let(::parseClozeTemplate) ?: return null
         val (prefix, target, suffix) = parsed
         val ruStripped = card.clozeRu?.let(::stripClozeMarkers)
-        val extraAccepted = if (studyMode == DictionaryMode.TJ_EN) card.clozeAcceptedEn else card.clozeAcceptedRu
+        val extraAccepted = if (isEnPartner) card.clozeAcceptedEn else card.clozeAcceptedRu
         val seenAcc = HashSet<String>()
         val accepted = buildList {
             for (cand in listOf(target) + extraAccepted) {
@@ -653,7 +662,7 @@ object WordGameEngine {
             }
         }
         val isColloc = ' ' in target || ' ' in card.headword
-        val hintTagRaw = if (studyMode == DictionaryMode.TJ_EN) card.clozeHintEn else card.clozeHintRu
+        val hintTagRaw = if (isEnPartner) card.clozeHintEn else card.clozeHintRu
         val hintTag = hintTagRaw?.trim()?.takeIf { it.isNotEmpty() }
         val tgSent = card.clozeTgSentence?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -664,8 +673,8 @@ object WordGameEngine {
             fullSentence = prefix + target + suffix,
             hintTag = hintTag,
             translationTg = tgSent,
-            translationRu = if (studyMode == DictionaryMode.TJ_EN) ruStripped?.first else null,
-            translationRuHighlight = if (studyMode == DictionaryMode.TJ_EN) ruStripped?.second else null,
+            translationRu = if (isEnPartner) ruStripped?.first else null,
+            translationRuHighlight = if (isEnPartner) ruStripped?.second else null,
             isCollocation = isColloc,
         )
         return prompt to accepted

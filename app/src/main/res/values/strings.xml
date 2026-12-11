@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">ЗАБОНОМУЗ</string>
-    <string name="process_text_label">ЗАБОНОМУЗ</string>
+    <string name="app_name">Zabonomuz</string>
+    <string name="process_text_label">Zabonomuz</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_saved">Saved</string>
     <string name="tab_history">History</string>
@@ -315,15 +315,15 @@
     <string name="share_stat_best_streak">Best streak</string>
     <string name="share_cta">Learn Tajik for free, even offline</string>
     <string name="study_language">Learning language</string>
-    <string name="onboarding_welcome_title">Welcome to Tajik Dictionary</string>
+    <string name="onboarding_welcome_title">Welcome to Zabonomuz</string>
     <string name="onboarding_feature_search">Search 16,000+ words, even offline</string>
     <string name="onboarding_feature_game">Learn words with a short daily game</string>
     <string name="onboarding_feature_save">Save words and track your progress</string>
     <string name="onboarding_get_started">Get started</string>
     <string name="onboarding_next">Next</string>
     <string name="onboarding_skip">Skip</string>
-    <string name="onboarding_slide1_title">Offline Tajik Dictionary</string>
-    <string name="onboarding_slide1_desc">Search 16,000+ words in Tajik, Russian, and English — even without internet, with Latin-to-Cyrillic support.</string>
+    <string name="onboarding_slide1_title">Offline Language Dictionary</string>
+    <string name="onboarding_slide1_desc">Search 20,000+ words across Tajik, Uzbek, Russian, and English — even without internet, with Latin and Cyrillic support.</string>
     <string name="onboarding_slide2_title">Daily Word Training</string>
     <string name="onboarding_slide2_desc">Learn new words with quick daily rounds, audio pronunciation, and smart flashcards.</string>
     <string name="onboarding_slide3_title">Save &amp; Track Progress</string>

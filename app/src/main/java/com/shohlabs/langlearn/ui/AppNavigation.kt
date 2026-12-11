@@ -82,6 +82,10 @@ import com.shohlabs.langlearn.AppContainer
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.domain.model.NotificationCadence
+import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.ui.components.KeyboardDismissRoot
 import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
 import com.shohlabs.langlearn.ui.detail.EntryDetailViewModel
@@ -117,6 +121,7 @@ data class LaunchRequest(
     val entryId: Long? = null,
     val openPractice: Boolean = false,
     val openSearch: Boolean = false,
+    val referralCode: String = "",
     val seq: Long = 0L,
 )
 
@@ -136,6 +141,12 @@ fun TajikDictionaryRoot(
         val entryId = launchRequest.entryId
         if (entryId != null && entryId > 0L) {
             navController.navigate("entry/$entryId") { launchSingleTop = true }
+        } else if (launchRequest.referralCode.isNotBlank()) {
+            val code = launchRequest.referralCode.uppercase()
+            val inst = container.settings.getOrCreateInstallId()
+            container.settings.setReferredByCode(code)
+            SupabaseSyncClient.trackReferralEvent(code, inst, "pending_install")
+            navController.navigate("referral") { launchSingleTop = true }
         } else if (launchRequest.openPractice) {
             navController.navigate("game?source=smart&roundSize=5") { launchSingleTop = true }
         } else if (launchRequest.openSearch || launchRequest.query.isNotBlank()) {
@@ -216,8 +227,21 @@ fun TajikDictionaryRoot(
     }
 
     val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
-    val adsRemoved by container.settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
+    val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
     val installTsMs by container.settings.installTimestampMs.collectAsStateWithLifecycle(initialValue = 0L)
+    val notificationsEnabled by container.settings.notificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val routineAnchorCode by container.settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
+    val notificationCadenceCode by container.settings.notificationCadence.collectAsStateWithLifecycle(initialValue = "daily")
+    LaunchedEffect(notificationsEnabled, routineAnchorCode, notificationCadenceCode) {
+        activity?.applicationContext?.let { appCtx ->
+            AmbientLessonScheduler.schedule(
+                context = appCtx,
+                enabled = notificationsEnabled,
+                anchor = RoutineAnchor.fromCode(routineAnchorCode),
+                cadence = NotificationCadence.fromCode(notificationCadenceCode),
+            )
+        }
+    }
     LaunchedEffect(plusActive, adsRemoved) {
         AdsManager.isAdsSuppressed = plusActive || adsRemoved
     }
@@ -356,6 +380,10 @@ fun TajikDictionaryRoot(
                     onContinuePractice = { size, isStarter ->
                         navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
                     },
+                    onStartComeback = { cardIds ->
+                        val idsArg = cardIds.joinToString(",")
+                        navController.navigate("game?source=smart&roundSize=${cardIds.size.coerceIn(3, 10)}&starter=false&cardIds=${Uri.encode(idsArg)}")
+                    },
                     onOpenSearch = {
                         navController.navigate(TopTab.SEARCH.route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -406,7 +434,7 @@ fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
-                    onPracticeUnknown = { navController.navigate("game?source=smart&roundSize=5") },
+                    onPracticeUnknown = { navController.navigate("game?source=saved&roundSize=10") },
                     onOpenEntry = openEntry,
                 )
             }
@@ -485,7 +513,7 @@ fun TajikDictionaryRoot(
                 )
             }
             composable(
-                route = "game?source={source}&topic={topic}&roundSize={roundSize}&starter={starter}",
+                route = "game?source={source}&topic={topic}&roundSize={roundSize}&starter={starter}&cardIds={cardIds}",
                 arguments = listOf(
                     navArgument("source") {
                         type = NavType.StringType
@@ -504,12 +532,21 @@ fun TajikDictionaryRoot(
                         type = NavType.BoolType
                         defaultValue = false
                     },
+                    navArgument("cardIds") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
                 ),
             ) { entry ->
                 val src = entry.arguments?.getString("source") ?: "smart"
                 val topic = entry.arguments?.getString("topic")
                 val roundSizeArg = entry.arguments?.getInt("roundSize")?.takeIf { it > 0 }
                 val starterArg = entry.arguments?.getBoolean("starter") ?: false
+                val cardIdsArg = entry.arguments?.getString("cardIds")
+                    ?.split(',')
+                    ?.mapNotNull { it.trim().toLongOrNull() }
+                    .orEmpty()
                 val deckSource = when {
                     src == "due" -> GameDeckSource.DueReviews
                     src == "weak" -> GameDeckSource.WeakWords
@@ -530,6 +567,7 @@ fun TajikDictionaryRoot(
                     source = deckSource,
                     roundSize = roundSizeArg,
                     isStarterRound = starterArg,
+                    priorityCardIds = cardIdsArg,
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,

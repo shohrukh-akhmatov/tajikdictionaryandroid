@@ -764,7 +764,7 @@ private fun DetailContent(
         }
 
         // Integrated Learning Card (Word Trainer)
-        if (detail.entry.language == Language.TAJIK) {
+        if (detail.entry.language in setOf(Language.TAJIK, Language.UZBEK, Language.RUSSIAN)) {
             item(key = "learning_progress") {
                 val isMastered = cardProgress != null && (cardProgress.isKnownSkipped || cardProgress.masteryStage >= 4)
                 val statusLabel = when {

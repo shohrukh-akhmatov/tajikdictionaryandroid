@@ -71,6 +71,7 @@ fun TodayScreen(
     userData: UserDataRepository,
     settings: SettingsRepository,
     onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
+    onStartComeback: (cardIds: List<Long>) -> Unit = { ids -> onContinuePractice(ids.size.coerceIn(3, 10), false) },
     onOpenSearch: () -> Unit,
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
@@ -236,7 +237,7 @@ fun TodayScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
-                                onClick = { onContinuePractice(5, false) },
+                                onClick = { onStartComeback(comebackPlan.cardIds) },
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Text(stringResource(R.string.continue_learning))

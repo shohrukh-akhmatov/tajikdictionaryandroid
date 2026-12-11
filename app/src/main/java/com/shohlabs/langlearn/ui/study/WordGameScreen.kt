@@ -141,6 +141,7 @@ fun WordGameScreen(
     source: GameDeckSource,
     roundSize: Int? = null,
     isStarterRound: Boolean = false,
+    priorityCardIds: List<Long> = emptyList(),
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
@@ -270,9 +271,18 @@ fun WordGameScreen(
 
         val progressEntities = userData.flashcards.first()
         val progressMap = progressEntities.associate { it.entryId to it.toSnapshot() }
+        val recurringMap = settings.recurringMistakes.first()
+        val focusHeadwords = if (aiMemoryEnabled) {
+            SettingsRepository.recurringFocusWords(recurringMap).map { it.lowercase() }.toSet()
+        } else {
+            emptySet()
+        }
         val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
-        val pool: List<WordCardCandidate> = when (source) {
-            GameDeckSource.SmartMix -> {
+        val pool: List<WordCardCandidate> = if (priorityCardIds.isNotEmpty()) {
+            dictionary.learningCandidates(forEntryIds = priorityCardIds, mode = mode)
+        } else {
+            when (source) {
+                GameDeckSource.SmartMix -> {
                 val studiedOrSkippedIds = progressEntities
                     .filter { it.isKnownSkipped || it.lastReviewedAt != null }
                     .map { it.entryId }
@@ -317,11 +327,12 @@ fun WordGameScreen(
                 dictionary.learningCandidates(forEntryIds = favIds, mode = mode, canonicalizeToTajik = true)
             }
 
-            GameDeckSource.DueReviews, GameDeckSource.WeakWords -> {
-                val studiedIds = progressEntities
-                    .filter { !it.isKnownSkipped }
-                    .map { it.entryId }
-                dictionary.learningCandidates(forEntryIds = studiedIds, mode = mode)
+                GameDeckSource.DueReviews, GameDeckSource.WeakWords -> {
+                    val studiedIds = progressEntities
+                        .filter { !it.isKnownSkipped }
+                        .map { it.entryId }
+                    dictionary.learningCandidates(forEntryIds = studiedIds, mode = mode)
+                }
             }
         }
         val distractorPool = if (pool.size >= 8) {
@@ -333,14 +344,18 @@ fun WordGameScreen(
         val fallback = distractorPool
             .mapNotNull { WordGameEngine.primaryTargetWord(it.preview).takeIf(String::isNotBlank) }
             .distinct()
-        val selected = when (source) {
-            GameDeckSource.DueReviews -> WordGameEngine.buildDueRoundQueue(
+        val selected = when {
+            priorityCardIds.isNotEmpty() -> {
+                val byId = pool.associateBy { it.entryId }
+                priorityCardIds.mapNotNull { byId[it] }.ifEmpty { pool.take(resolvedRoundSize) }
+            }
+            source == GameDeckSource.DueReviews -> WordGameEngine.buildDueRoundQueue(
                 candidates = pool,
                 progressById = progressMap,
                 roundSize = resolvedRoundSize,
             )
 
-            GameDeckSource.WeakWords -> WordGameEngine.buildWeakRoundQueue(
+            source == GameDeckSource.WeakWords -> WordGameEngine.buildWeakRoundQueue(
                 candidates = pool,
                 progressById = progressMap,
                 roundSize = resolvedRoundSize,
@@ -353,6 +368,7 @@ fun WordGameScreen(
                 targetMaxFrequency = null,
                 preferStarterCloze = preferStarter,
                 preferClozeCards = (source == GameDeckSource.SmartMix || source is GameDeckSource.Topic || source is GameDeckSource.ExamPack),
+                priorityHeadwords = focusHeadwords,
             )
         }
         val rawItems = WordGameEngine.makeRoundItems(
@@ -1143,13 +1159,19 @@ fun WordGameScreen(
                                     style = baseSize.copy(fontSize = baseSize.fontSize * fontScale.scale),
                                     fontWeight = FontWeight.Bold,
                                 )
+                                val sourceLangLabel = when (mode.base) {
+                                    Language.UZBEK -> stringResource(R.string.lang_uzbek)
+                                    Language.RUSSIAN -> stringResource(R.string.lang_russian)
+                                    Language.ENGLISH -> stringResource(R.string.lang_english)
+                                    Language.TAJIK -> stringResource(R.string.lang_tajik)
+                                }
                                 val partnerLangLabel = if (mode.partner == Language.ENGLISH) {
                                     stringResource(R.string.lang_english)
                                 } else {
                                     stringResource(R.string.lang_russian)
                                 }
                                 Text(
-                                    text = "${stringResource(R.string.lang_tajik)} → $partnerLangLabel",
+                                    text = "$sourceLangLabel → $partnerLangLabel",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,

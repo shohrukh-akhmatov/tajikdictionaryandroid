@@ -14,5 +14,5 @@ object AppLinks {
 
     fun challengeUrl(code: String): String = "${SHARE_URL}?c=$code"
 
-    fun challengeDeepLink(code: String): String = "tajikdictionary://c/$code"
+    fun challengeDeepLink(code: String): String = "${BrandConfig.DEEP_LINK_SCHEME}://c/$code"
 }

@@ -81,6 +81,7 @@ import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.ParentGateDialog
 import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
@@ -149,6 +150,14 @@ fun LearnScreen(
     var whoIsLearningChecked by rememberSaveable { mutableStateOf(false) }
     var showTrainingPlacementPrompt by remember { mutableStateOf(false) }
     var skippedPlacementOffer by rememberSaveable { mutableStateOf(false) }
+    var pendingAdultAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val guardAdultAction: (() -> Unit) -> Unit = { action ->
+        if (activeProfile.isChild) {
+            pendingAdultAction = action
+        } else {
+            action()
+        }
+    }
 
     LaunchedEffect(profiles.size, askWhoIsLearning, lastProfileSwitchMs) {
         if (!whoIsLearningChecked && profiles.size >= 2) {
@@ -173,7 +182,7 @@ fun LearnScreen(
                     ProfileHeaderChip(
                         activeProfile = activeProfile,
                         profileCount = profiles.size,
-                        onClick = { showProfileSwitcher = true },
+                        onClick = { guardAdultAction { showProfileSwitcher = true } },
                     )
                 },
             )
@@ -233,7 +242,9 @@ fun LearnScreen(
                         }
 
                         Spacer(Modifier.weight(1f))
-                        ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) })
+                        if (!activeProfile.isChild) {
+                            ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) })
+                        }
 
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
@@ -579,14 +590,16 @@ fun LearnScreen(
                 activeSummary = summary,
                 statsByProfile = profileStats,
                 onSelectProfile = { targetId ->
-                    scope.launch { settings.switchProfile(targetId) }
+                    guardAdultAction { scope.launch { settings.switchProfile(targetId) } }
                 },
-                onOpenSwitcher = { showProfileSwitcher = true },
+                onOpenSwitcher = { guardAdultAction { showProfileSwitcher = true } },
                 onAddProfile = {
-                    if (profiles.size < LearnerProfile.MAX_PROFILES) {
-                        showAddProfileDialog = true
-                    } else {
-                        showProfileSwitcher = true
+                    guardAdultAction {
+                        if (profiles.size < LearnerProfile.MAX_PROFILES) {
+                            showAddProfileDialog = true
+                        } else {
+                            showProfileSwitcher = true
+                        }
                     }
                 },
             )
@@ -714,6 +727,16 @@ fun LearnScreen(
                 }
             },
             onDismiss = { editingProfile = null },
+        )
+    }
+
+    pendingAdultAction?.let { action ->
+        ParentGateDialog(
+            onSuccess = {
+                pendingAdultAction = null
+                action()
+            },
+            onDismiss = { pendingAdultAction = null },
         )
     }
 }

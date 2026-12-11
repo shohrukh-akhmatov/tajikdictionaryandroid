@@ -76,10 +76,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
     private val plusActiveKey = booleanPreferencesKey("plus_active_v2")
     private val adsRemovedKey = booleanPreferencesKey("ads_removed_v2")
+    private val adFreeUntilEpochMsKey = longPreferencesKey("ad_free_until_epoch_ms_v2")
     private val referralCodeKey = stringPreferencesKey("referral_code_v2")
     private val referredByCodeKey = stringPreferencesKey("referred_by_code_v2")
     private val referralPromptCountKey = intPreferencesKey("referral_prompt_count_v2")
     private val syncCodeKey = stringPreferencesKey("sync_code_v2")
+    private val linkedBuddyCodeKey = stringPreferencesKey("linked_buddy_code_v2")
     private val sprinterExamTagKey = stringPreferencesKey("sprinter_exam_tag_v2")
     private val sprinterTargetEpochDayKey = longPreferencesKey("sprinter_target_epoch_day_v2")
     private val analyticsOptInKey = booleanPreferencesKey("analytics_opt_in_v2")
@@ -186,10 +188,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val learnerGoalTag: Flow<String> = store.data.map { prefs -> prefs[learnerGoalTagKey] ?: "" }
     val plusActive: Flow<Boolean> = store.data.map { prefs -> prefs[plusActiveKey] ?: false }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
+    val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
+    val adsRemovedEffective: Flow<Boolean> = store.data.map { prefs ->
+        (prefs[adsRemovedKey] ?: false) || System.currentTimeMillis() < (prefs[adFreeUntilEpochMsKey] ?: 0L)
+    }
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
     val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }
     val referralPromptCount: Flow<Int> = store.data.map { prefs -> prefs[referralPromptCountKey] ?: 0 }
     val syncCode: Flow<String> = store.data.map { prefs -> prefs[syncCodeKey].orEmpty() }
+    val linkedBuddyCode: Flow<String> = store.data.map { prefs -> prefs[linkedBuddyCodeKey].orEmpty() }
     val sprinterExamTag: Flow<String> = store.data.map { prefs -> prefs[sprinterExamTagKey].orEmpty() }
     val sprinterTargetEpochDay: Flow<Long> = store.data.map { prefs -> prefs[sprinterTargetEpochDayKey] ?: 0L }
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
@@ -218,6 +225,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             it[adsRemovedKey] = adsRemoved
         }
     }
+    suspend fun setAdFreeUntilEpochMs(untilEpochMs: Long) {
+        store.edit { it[adFreeUntilEpochMsKey] = untilEpochMs }
+    }
     suspend fun setReferralCode(code: String) { store.edit { it[referralCodeKey] = code } }
     suspend fun setReferredByCode(code: String) { store.edit { it[referredByCodeKey] = code } }
     suspend fun incrementReferralPromptCount(delta: Int = 1): Int {
@@ -229,6 +239,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         return next
     }
     suspend fun setSyncCode(code: String) { store.edit { it[syncCodeKey] = code } }
+    suspend fun setLinkedBuddyCode(code: String) { store.edit { it[linkedBuddyCodeKey] = code } }
     suspend fun setSprinterPlan(examTag: String, targetEpochDay: Long) {
         store.edit {
             it[sprinterExamTagKey] = examTag

@@ -1,9 +1,14 @@
 package com.shohlabs.langlearn.ui.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.shohlabs.langlearn.BuildConfig
+import com.shohlabs.langlearn.core.BrandConfig
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import java.text.NumberFormat
@@ -73,6 +78,7 @@ import com.shohlabs.langlearn.R
 import androidx.activity.compose.LocalActivity
 import androidx.compose.material.icons.filled.PrivacyTip
 import com.shohlabs.langlearn.ads.AdsManager
+import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
@@ -83,6 +89,8 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.NotificationCadence
+import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.study.ProfileAvatarCircle
@@ -113,6 +121,12 @@ fun SettingsScreen(
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
     val askWhoIsLearning by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = true)
+    val notificationsEnabled by settings.notificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val routineAnchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
+    val lockScreenPrivate by settings.lockScreenPrivate.collectAsStateWithLifecycle(initialValue = true)
+    val notificationCadenceCode by settings.notificationCadence.collectAsStateWithLifecycle(initialValue = "daily")
+    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val autoLearnAllLookups by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val info by produceState<DictionaryInfo?>(initialValue = null, dictionary) {
         value = dictionary.info()
     }
@@ -123,6 +137,20 @@ fun SettingsScreen(
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
     var showSupportDialog by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        scope.launch {
+            settings.setNotificationsEnabled(granted)
+            AmbientLessonScheduler.schedule(
+                context = context.applicationContext,
+                enabled = granted,
+                anchor = RoutineAnchor.fromCode(routineAnchorCode),
+                cadence = NotificationCadence.fromCode(notificationCadenceCode),
+            )
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -203,6 +231,7 @@ fun SettingsScreen(
                     val languages = listOf(
                         AppLanguage.RUSSIAN to stringResource(R.string.app_language_ru),
                         AppLanguage.TAJIK to stringResource(R.string.app_language_tg),
+                        AppLanguage.UZBEK to stringResource(R.string.app_language_uz),
                         AppLanguage.ENGLISH to stringResource(R.string.app_language_en),
                     )
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -356,6 +385,117 @@ fun SettingsScreen(
                             ) { Text("$goal") }
                         }
                     }
+                    Text(
+                        "Weekly goal (days/week)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    val weeklyOptions = listOf(2, 3, 5, 7)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        weeklyOptions.forEachIndexed { index, days ->
+                            SegmentedButton(
+                                selected = days == weeklyGoalDays,
+                                onClick = { scope.launch { settings.setWeeklyGoalDays(days) } },
+                                shape = SegmentedButtonDefaults.itemShape(index, weeklyOptions.size),
+                                colors = segmentedColors,
+                            ) { Text("$days") }
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                ListItem(
+                    colors = transparentRow,
+                    headlineContent = { Text("Auto-learn every lookup") },
+                    supportingContent = { Text("Off: captures words looked up 2+ times") },
+                    trailingContent = {
+                        Switch(
+                            checked = autoLearnAllLookups,
+                            onCheckedChange = { checked -> scope.launch { settings.setAutoLearnAllLookups(checked) } },
+                        )
+                    },
+                )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                ListItem(
+                    colors = transparentRow,
+                    headlineContent = { Text("Daily 1-card reminder") },
+                    supportingContent = { Text("Quiet hours 22:00–08:00 · pauses if ignored") },
+                    trailingContent = {
+                        Switch(
+                            checked = notificationsEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    scope.launch {
+                                        settings.setNotificationsEnabled(checked)
+                                        AmbientLessonScheduler.schedule(
+                                            context = context.applicationContext,
+                                            enabled = checked,
+                                            anchor = RoutineAnchor.fromCode(routineAnchorCode),
+                                            cadence = NotificationCadence.fromCode(notificationCadenceCode),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    },
+                )
+                if (notificationsEnabled) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.anchor_prompt_title),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val anchors = RoutineAnchor.entries
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            anchors.forEachIndexed { index, anchor ->
+                                val shortLabel = when (anchor) {
+                                    RoutineAnchor.MORNING_TEA -> "Tea"
+                                    RoutineAnchor.COMMUTE -> "Way"
+                                    RoutineAnchor.LUNCH -> "Lunch"
+                                    RoutineAnchor.EVENING -> "Night"
+                                }
+                                SegmentedButton(
+                                    selected = anchor.code == routineAnchorCode,
+                                    onClick = {
+                                        scope.launch {
+                                            settings.setRoutineAnchor(anchor.code)
+                                            AmbientLessonScheduler.schedule(
+                                                context = context.applicationContext,
+                                                enabled = true,
+                                                anchor = anchor,
+                                                cadence = NotificationCadence.fromCode(notificationCadenceCode),
+                                            )
+                                        }
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index, anchors.size),
+                                    colors = segmentedColors,
+                                ) { Text(shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                    ListItem(
+                        colors = transparentRow,
+                        headlineContent = { Text("Hide meaning on lock screen") },
+                        trailingContent = {
+                            Switch(
+                                checked = lockScreenPrivate,
+                                onCheckedChange = { checked -> scope.launch { settings.setLockScreenPrivate(checked) } },
+                            )
+                        },
+                    )
                 }
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -427,7 +567,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable { exportLauncher.launch("tajik-dictionary-profiles.json") },
+                    modifier = Modifier.clickable { exportLauncher.launch("zabonomuz-profiles.json") },
                     leadingContent = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.backup_export_profiles_title)) },
                     supportingContent = { Text(stringResource(R.string.backup_export_profiles_sub)) },
@@ -575,7 +715,7 @@ fun SettingsScreen(
             )
         }
         SupportFeedbackDialog(
-            subject = "Tajik Dictionary feedback",
+            subject = "${BrandConfig.APP_DISPLAY_NAME} feedback",
             diagnostics = diagnostics,
             onDismiss = { showSupportDialog = false },
         )

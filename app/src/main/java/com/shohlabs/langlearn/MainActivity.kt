@@ -91,22 +91,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractLaunchRequest(intent: Intent?, seq: Long): LaunchRequest {
-        val widgetEntryId = intent?.getLongExtra(WordOfTheDayWidget.EXTRA_ENTRY_ID, -1L)
+        val data = intent?.data
+        var widgetEntryId = intent?.getLongExtra(WordOfTheDayWidget.EXTRA_ENTRY_ID, -1L)
             ?.takeIf { it > 0L }
-        val openPractice = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_PRACTICE"
-        val openSearch = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_SEARCH"
-        val query = when (intent?.action) {
+        var openPractice = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_PRACTICE"
+        var openSearch = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_SEARCH"
+        var query = when (intent?.action) {
             Intent.ACTION_PROCESS_TEXT ->
                 intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
             Intent.ACTION_SEND ->
                 intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
             else -> ""
         }
+        var referralCode = ""
+        if (data != null && (data.scheme == "zabonomuz" || data.scheme == "tajikdictionary")) {
+            val host = data.host?.lowercase().orEmpty()
+            val segments = data.pathSegments.orEmpty()
+            when (host) {
+                "lookup", "search" -> {
+                    openSearch = true
+                    val q = data.getQueryParameter("q")?.trim().orEmpty()
+                    if (q.isNotEmpty()) query = q
+                }
+                "practice" -> openPractice = true
+                "entry" -> {
+                    val id = segments.firstOrNull()?.toLongOrNull()
+                    if (id != null && id > 0L) widgetEntryId = id
+                }
+                "c" -> {
+                    referralCode = segments.firstOrNull()?.trim().orEmpty()
+                }
+            }
+        }
         return LaunchRequest(
             query = query,
             entryId = widgetEntryId,
             openPractice = openPractice,
             openSearch = openSearch,
+            referralCode = referralCode,
             seq = seq,
         )
     }

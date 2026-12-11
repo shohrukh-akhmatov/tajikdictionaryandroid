@@ -186,7 +186,7 @@ object BillingManager {
     suspend fun activate24hAdFreeWithCoins(userData: UserDataRepository, settings: SettingsRepository): Boolean {
         val spent = userData.spendCoins(40, "spend_ad_free_24h", "24h Ad-Free Pass")
         if (spent) {
-            settings.setPlusEntitlement(plus = settings.plusActive.first(), adsRemoved = true)
+            settings.setAdFreeUntilEpochMs(System.currentTimeMillis() + 24L * 3_600_000L)
         }
         return spent
     }
@@ -208,6 +208,6 @@ object BillingManager {
                 handlePurchases(context.applicationContext, subs + inapp, settings)
             }
         }
-        return settings.plusActive.first() || settings.adsRemoved.first()
+        return settings.plusActive.first() || settings.adsRemovedEffective.first()
     }
 }

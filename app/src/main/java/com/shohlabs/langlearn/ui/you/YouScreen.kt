@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,7 +84,7 @@ import com.shohlabs.langlearn.ui.study.ProfileSwitcherSheet
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun YouScreen(
     userData: UserDataRepository,
@@ -108,6 +111,7 @@ fun YouScreen(
     val ifThenPlanSaved by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
     var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
     val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
+    val linkedBuddyCode by settings.linkedBuddyCode.collectAsStateWithLifecycle(initialValue = "")
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
 
@@ -122,7 +126,8 @@ fun YouScreen(
     var buddyStatus by remember { mutableStateOf<StudyBuddyStatus?>(null) }
     var buddyCodeInput by remember { mutableStateOf("") }
     var myBuddyCode by remember { mutableStateOf("") }
-    androidx.compose.runtime.LaunchedEffect(habit.completedDaysThisWeek, weeklyGoalDays, activeProfile.name) {
+    val lastActiveDay = remember(dailyStats) { dailyStats.maxByOrNull { it.dateKey }?.dateKey }
+    androidx.compose.runtime.LaunchedEffect(habit.completedDaysThisWeek, weeklyGoalDays, activeProfile.name, linkedBuddyCode, lastActiveDay) {
         val inst = settings.getOrCreateInstallId()
         val code = "BD-" + inst.replace("-", "").take(6).uppercase()
         myBuddyCode = code
@@ -132,8 +137,11 @@ fun YouScreen(
             displayAlias = activeProfile.name.ifBlank { "Learner" },
             weeklyActiveDays = habit.completedDaysThisWeek,
             weeklyGoalDays = habit.goalDays,
-            lastActiveDay = null,
+            lastActiveDay = lastActiveDay,
         )
+        if (linkedBuddyCode.isNotBlank() && buddyStatus == null) {
+            buddyStatus = SupabaseSyncClient.linkStudyBuddy(inst, linkedBuddyCode)
+        }
     }
     val recognitionCount = remember(flashcards) { flashcards.count { it.recognitionReps > 0 || it.repetitions > 0 } }
     val contextRecallCount = remember(flashcards) { flashcards.count { it.contextReps > 0 || it.masteryStage >= 2 } }
@@ -474,6 +482,22 @@ fun YouScreen(
                             )
                         },
                     )
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("everyday", "travel", "work", "exam", "study").forEach { tag ->
+                            FilterChip(
+                                selected = learnerGoalTag.equals(tag, ignoreCase = true),
+                                onClick = {
+                                    scope.launch {
+                                        settings.setLearnerGoalTag(if (learnerGoalTag.equals(tag, ignoreCase = true)) "" else tag)
+                                    }
+                                },
+                                label = { Text(tag.replaceFirstChar { it.uppercase() }) },
+                            )
+                        }
+                    }
                     if (learnerGoalTag.isNotBlank() || recurringFocus.isNotEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                         TextButton(
@@ -574,7 +598,11 @@ fun YouScreen(
                                     guardAdultAction {
                                         scope.launch {
                                             val inst = settings.getOrCreateInstallId()
-                                            val linked = SupabaseSyncClient.linkStudyBuddy(inst, buddyCodeInput.trim())
+                                            val codeClean = buddyCodeInput.trim()
+                                            val linked = SupabaseSyncClient.linkStudyBuddy(inst, codeClean)
+                                            if (linked != null) {
+                                                settings.setLinkedBuddyCode(linked.partnerCode.ifBlank { codeClean })
+                                            }
                                             buddyStatus = linked
                                             Toast.makeText(
                                                 context,
