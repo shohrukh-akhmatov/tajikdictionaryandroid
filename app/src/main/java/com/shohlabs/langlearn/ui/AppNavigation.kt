@@ -377,6 +377,9 @@ fun TajikDictionaryRoot(
                 TodayScreen(
                     userData = container.userData,
                     settings = container.settings,
+                    dictionary = container.dictionary,
+                    wordImages = container.wordImages,
+                    onOpenEntry = openEntry,
                     onContinuePractice = { size, isStarter ->
                         navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
                     },
@@ -571,6 +574,7 @@ fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
+                    wordImages = container.wordImages,
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -589,6 +593,7 @@ fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     initialTopic = entry.arguments?.getString("topic"),
+                    wordImages = container.wordImages,
                     onBack = { navController.popBackStack() },
                 )
             }

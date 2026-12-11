@@ -39,6 +39,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,22 +49,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.core.text.TajikTransliterator
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Entry
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
+import com.shohlabs.langlearn.ui.components.WordIllustration
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+
+private data class TodayWordOfTheDay(
+    val entry: Entry,
+    val preview: String,
+    val imageKey: String?,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +91,9 @@ fun TodayScreen(
     onOpenReader: () -> Unit,
     onOpenWallet: () -> Unit,
     modifier: Modifier = Modifier,
+    dictionary: DictionaryRepository? = null,
+    wordImages: WordImageCatalog = WordImageCatalog.Empty,
+    onOpenEntry: (Long) -> Unit = {},
 ) {
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
@@ -119,6 +136,14 @@ fun TodayScreen(
     }
     val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
+
+    val wordOfTheDay by produceState<TodayWordOfTheDay?>(initialValue = null, dictionary, wordImages, mode) {
+        val repo = dictionary ?: return@produceState
+        val entry = repo.illustratedWordOfTheDay(wordImages) ?: return@produceState
+        val preview = repo.preview(entry.id, mode)
+        val imageKey = wordImages.imageKeyFor(entry.language, entry.headword)
+        value = TodayWordOfTheDay(entry = entry, preview = preview, imageKey = imageKey)
+    }
 
     val approxMinutes = when (selectedCardsCount) {
         1 -> 1
@@ -214,6 +239,71 @@ fun TodayScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+            }
+
+            wordOfTheDay?.let { wotd ->
+                item(key = "word_of_the_day") {
+                    AppCard(
+                        onClick = { onOpenEntry(wotd.entry.id) },
+                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.word_of_the_day).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = wotd.entry.headword,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (wotd.entry.language == Language.TAJIK) {
+                                    val latin = TajikTransliterator.toLatin(wotd.entry.headword)
+                                    if (latin.isNotEmpty()) {
+                                        Text(
+                                            text = "/$latin/",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (wotd.preview.isNotBlank()) {
+                                    Text(
+                                        text = wotd.preview,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (wotd.imageKey != null) {
+                                WordIllustration(
+                                    imageKey = wotd.imageKey,
+                                    contentDescription = wotd.entry.headword,
+                                    size = 84.dp,
+                                    cornerRadius = 14.dp,
+                                )
+                            }
+                        }
                     }
                 }
             }

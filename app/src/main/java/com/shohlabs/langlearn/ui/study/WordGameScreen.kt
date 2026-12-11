@@ -86,6 +86,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.ads.AdsManager
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.ProgressiveHintTier
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
@@ -109,6 +110,7 @@ import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.EmptyState
+import com.shohlabs.langlearn.ui.components.WordIllustration
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.localizedTopicName
@@ -145,6 +147,7 @@ fun WordGameScreen(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
+    wordImages: WordImageCatalog = WordImageCatalog.Empty,
     onBack: () -> Unit,
 ) {
     val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
@@ -1187,38 +1190,61 @@ fun WordGameScreen(
 
                             HorizontalDivider()
 
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                // Tajik translation of the missing word/collocation only
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    LangCodeBadge("TJ", Color(0xFF087653))
-                                    Text(
-                                        item.card.headword,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
+                            val revealedImageKey = if (cardPhase == CardPhase.Revealed || cardPhase.isFinished) {
+                                wordImages.imageKeyFor(item.card.language, item.card.headword)
+                            } else {
+                                null
+                            }
 
-                                // Russian translation of the missing word ONLY in TJ_EN mode (never spoiling TJ_RU answers)
-                                if (mode == DictionaryMode.TJ_EN) {
-                                    val ruWord = prompt?.translationRuHighlight?.trim()?.takeIf { it.isNotEmpty() }
-                                        ?: item.previewRu?.trim()?.takeIf { it.isNotEmpty() }
-                                    if (ruWord != null) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            LangCodeBadge("RU", Color(0xFF2459C7))
-                                            Text(
-                                                ruWord,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    // Tajik translation of the missing word/collocation only
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        LangCodeBadge("TJ", Color(0xFF087653))
+                                        Text(
+                                            item.card.headword,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+
+                                    // Russian translation of the missing word ONLY in TJ_EN mode (never spoiling TJ_RU answers)
+                                    if (mode == DictionaryMode.TJ_EN) {
+                                        val ruWord = prompt?.translationRuHighlight?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: item.previewRu?.trim()?.takeIf { it.isNotEmpty() }
+                                        if (ruWord != null) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                LangCodeBadge("RU", Color(0xFF2459C7))
+                                                Text(
+                                                    ruWord,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
+                                }
+                                if (revealedImageKey != null) {
+                                    WordIllustration(
+                                        imageKey = revealedImageKey,
+                                        contentDescription = item.card.headword,
+                                        size = 72.dp,
+                                        cornerRadius = 12.dp,
+                                    )
                                 }
                             }
                         }

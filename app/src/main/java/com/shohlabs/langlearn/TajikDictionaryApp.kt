@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.data.dictionary.DictionaryDatabase
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.UserDatabase
@@ -25,6 +26,7 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val dictionary: DictionaryRepository by lazy { DictionaryRepository(DictionaryDatabase(appContext)) }
+    val wordImages: WordImageCatalog by lazy { WordImageCatalog.fromAssets(appContext) }
     val userData: UserDataRepository by lazy {
         UserDataRepository(
             initialDb = UserDatabase.create(appContext, LearnerProfile.DEFAULT_PROFILE_ID),

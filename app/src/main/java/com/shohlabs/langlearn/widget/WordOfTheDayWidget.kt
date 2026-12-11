@@ -28,7 +28,7 @@ class WordOfTheDayWidget : AppWidgetProvider() {
             try {
                 val app = context.applicationContext as TajikDictionaryApp
                 val mode = app.container.settings.mode.first()
-                val entry = app.container.dictionary.wordOfTheDay()
+                val entry = app.container.dictionary.illustratedWordOfTheDay(app.container.wordImages)
                 val preview = entry?.let { app.container.dictionary.preview(it.id, mode) }.orEmpty()
 
                 for (widgetId in appWidgetIds) {

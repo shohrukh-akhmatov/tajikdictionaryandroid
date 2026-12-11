@@ -617,6 +617,75 @@ class DictionaryRepository(
         ).use { c -> c.mapRows { toEntry() }.firstOrNull() }
     }
 
+    /**
+     * Deterministic Word of the Day drawn from the curated illustrated Tajik pool so Today's
+     * featured card always has a bespoke illustration. Falls back to [wordOfTheDay] if none matches.
+     */
+    suspend fun illustratedWordOfTheDay(
+        imageCatalog: WordImageCatalog,
+        date: LocalDate = LocalDate.now(),
+    ): Entry? = withContext(io) {
+        val pool = imageCatalog.dailyPool
+        if (pool.isNotEmpty()) {
+            val start = Math.floorMod(date.toEpochDay(), pool.size.toLong()).toInt()
+            for (step in 0 until minOf(pool.size, 8)) {
+                val headword = pool[(start + step) % pool.size]
+                val found = db.get().rawQuery(
+                    """
+                    SELECT id, lang, headword, pos, frequency, topic FROM entries
+                    WHERE lang = 'tg' AND lower(headword) = lower(?)
+                    ORDER BY (pos = 'n') DESC, frequency DESC, id ASC
+                    LIMIT 1
+                    """.trimIndent(),
+                    arrayOf(headword),
+                ).use { c -> c.mapRows { toEntry() }.firstOrNull() }
+                if (found != null) return@withContext found
+            }
+        }
+        wordOfTheDay(date)
+    }
+
+    /**
+     * Curated illustrated candidates in [mode]'s base language, ordered by curriculum rank.
+     * Powers the Illustrated flashcards deck.
+     */
+    suspend fun illustratedCandidates(
+        mode: DictionaryMode,
+        imageCatalog: WordImageCatalog,
+        limit: Int = 380,
+    ): List<WordCardCandidate> {
+        val headwords = withContext(io) {
+            imageCatalog.headwordsFor(mode.base).map { it.lowercase() }.distinct()
+        }
+        if (headwords.isEmpty()) return emptyList()
+
+        val bestIdByHeadword = LinkedHashMap<String, Long>(headwords.size)
+        withContext(io) {
+            for (chunkStart in headwords.indices step DETAIL_CHUNK_SIZE) {
+                val chunk = headwords.subList(chunkStart, minOf(chunkStart + DETAIL_CHUNK_SIZE, headwords.size))
+                val placeholders = List(chunk.size) { "?" }.joinToString(",")
+                db.get().rawQuery(
+                    """
+                    SELECT id, lower(headword) FROM entries
+                    WHERE lang = ? AND lower(headword) IN ($placeholders)
+                    ORDER BY (pos = 'n') DESC, frequency DESC, id ASC
+                    """.trimIndent(),
+                    arrayOf(mode.base.code) + chunk.toTypedArray(),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val hw = c.getString(1)
+                        if (hw !in bestIdByHeadword) {
+                            bestIdByHeadword[hw] = c.getLong(0)
+                        }
+                    }
+                }
+            }
+        }
+        val ids = bestIdByHeadword.values.toList()
+        if (ids.isEmpty()) return emptyList()
+        return learningCandidates(forEntryIds = ids, mode = mode).take(limit)
+    }
+
     /** Short translation preview for an entry (used by Word of the Day, history, favorites). */
     suspend fun preview(id: Long, mode: DictionaryMode): String = withContext(io) {
         db.get().rawQuery(

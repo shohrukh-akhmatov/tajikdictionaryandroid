@@ -78,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -86,16 +87,19 @@ import com.shohlabs.langlearn.domain.model.ReviewRating
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.ui.components.WordIllustration
 
 data class StudyCard(
     val entryId: Long,
     val language: Language,
     val headword: String,
     val preview: String,
+    val imageKey: String? = null,
 )
 
 private sealed interface StudyDeck {
     data object Frequency : StudyDeck
+    data object Illustrated : StudyDeck
     data object Saved : StudyDeck
     data class Topic(val topic: String) : StudyDeck
 }
@@ -107,6 +111,7 @@ fun StudyScreen(
     userData: UserDataRepository,
     settings: SettingsRepository,
     initialTopic: String? = null,
+    wordImages: WordImageCatalog = WordImageCatalog.Empty,
     onBack: () -> Unit,
 ) {
     val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
@@ -139,12 +144,39 @@ fun StudyScreen(
                     mode = mode,
                     startOffset = startOffset,
                     limit = 100,
-                ).map { StudyCard(it.entryId, it.language, it.headword, it.preview) }
+                ).map {
+                    StudyCard(
+                        it.entryId,
+                        it.language,
+                        it.headword,
+                        it.preview,
+                        wordImages.imageKeyFor(it.language, it.headword),
+                    )
+                }
+            }
+
+            StudyDeck.Illustrated -> {
+                dictionary.illustratedCandidates(
+                    mode = mode,
+                    imageCatalog = wordImages,
+                    limit = 200,
+                ).mapNotNull { cand ->
+                    val key = wordImages.imageKeyFor(cand.language, cand.headword) ?: return@mapNotNull null
+                    StudyCard(cand.entryId, cand.language, cand.headword, cand.preview, key)
+                }
             }
 
             is StudyDeck.Topic -> {
                 dictionary.learningCandidates(topic = deck.topic, mode = mode, limit = 200)
-                    .map { StudyCard(it.entryId, it.language, it.headword, it.preview) }
+                    .map {
+                        StudyCard(
+                            it.entryId,
+                            it.language,
+                            it.headword,
+                            it.preview,
+                            wordImages.imageKeyFor(it.language, it.headword),
+                        )
+                    }
             }
 
             StudyDeck.Saved -> {
@@ -160,14 +192,27 @@ fun StudyScreen(
                 val list = ArrayList<StudyCard>(resolved.size + favorites.size)
                 for (cand in resolved) {
                     if (seen.add(cand.entryId)) {
-                        list += StudyCard(cand.entryId, cand.language, cand.headword, cand.preview)
+                        list += StudyCard(
+                            cand.entryId,
+                            cand.language,
+                            cand.headword,
+                            cand.preview,
+                            wordImages.imageKeyFor(cand.language, cand.headword),
+                        )
                     }
                 }
                 for (fav in favorites) {
                     if (fav.entryId in seen || resolvedById[fav.entryId] != null) continue
                     val freshPreview = dictionary.preview(fav.entryId, mode).ifBlank { fav.preview }
                     if (freshPreview.isNotBlank() && seen.add(fav.entryId)) {
-                        list += StudyCard(fav.entryId, Language.fromCode(fav.lang), fav.headword, freshPreview)
+                        val lang = Language.fromCode(fav.lang)
+                        list += StudyCard(
+                            fav.entryId,
+                            lang,
+                            fav.headword,
+                            freshPreview,
+                            wordImages.imageKeyFor(lang, fav.headword),
+                        )
                     }
                 }
                 list
@@ -230,6 +275,19 @@ fun StudyScreen(
                             )
                         },
                     )
+                }
+                if (wordImages.totalMappedWords > 0) {
+                    item(key = "deck_illustrated") {
+                        AssistChip(
+                            onClick = { selectedDeck = StudyDeck.Illustrated },
+                            label = {
+                                Text(
+                                    if (selectedDeck == StudyDeck.Illustrated) "✓ ${stringResource(R.string.study_illustrated)}"
+                                    else stringResource(R.string.study_illustrated),
+                                )
+                            },
+                        )
+                    }
                 }
                 item(key = "deck_saved") {
                     AssistChip(
@@ -412,6 +470,15 @@ fun StudyScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                val imageKey = card.imageKey
+                                if (imageKey != null && (selectedDeck == StudyDeck.Illustrated || flipped)) {
+                                    WordIllustration(
+                                        imageKey = imageKey,
+                                        contentDescription = card.headword,
+                                        size = if (selectedDeck == StudyDeck.Illustrated) 148.dp else 120.dp,
+                                        cornerRadius = 18.dp,
+                                    )
+                                }
                                 LanguageTag(card.language)
                                 Text(
                                     text = card.headword,
