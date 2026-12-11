@@ -45,6 +45,8 @@ data class Entry(
     val topic: String?,
     val stressedHeadword: String? = null,
     val cefrLevel: String? = null,
+    val ipa: String? = null,
+    val examTag: String? = null,
 )
 
 data class Translation(

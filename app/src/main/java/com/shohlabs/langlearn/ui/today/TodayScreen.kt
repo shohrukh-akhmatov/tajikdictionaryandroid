@@ -78,6 +78,8 @@ fun TodayScreen(
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
     val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
+    val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
+    val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
 
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -306,6 +308,21 @@ fun TodayScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalExtendedColors.current.success,
                             )
+                        }
+                        if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
+                            val daysLeft = (sprinterTargetEpochDay - java.time.LocalDate.now().toEpochDay()).coerceAtLeast(1L)
+                            val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                            ) {
+                                Text(
+                                    "Sprinter (${sprinterExamTag.uppercase()}): ~$dailyPace cards/day · $daysLeft days left",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
                 }

@@ -78,6 +78,10 @@ class NotificationLessonReceiver : BroadcastReceiver() {
                         nm.cancel(AmbientLessonScheduler.NOTIFICATION_ID)
                     }
 
+                    AmbientLessonScheduler.ACTION_TRIAL_REMINDER -> {
+                        AmbientLessonScheduler.postTrialReminderNotification(context)
+                    }
+
                     AmbientLessonScheduler.ACTION_REVEAL -> {
                         val id = intent.getLongExtra(AmbientLessonScheduler.EXTRA_ENTRY_ID, -1L)
                         val langCode = intent.getStringExtra(AmbientLessonScheduler.EXTRA_LANG) ?: "tg"

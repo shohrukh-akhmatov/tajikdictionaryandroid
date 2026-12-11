@@ -455,8 +455,8 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
     val cta = stringResource(R.string.share_cta)
 
     LaunchedEffect(effectiveContent) {
-        val symbol = symbolPainter.rasterize(120, ComposeColor(0xFFFFCC00))
-        val brand = brandPainter.rasterize(45, ComposeColor(0xFF04392A))
+        val symbol = symbolPainter.rasterize(120, ComposeColor(0xFFE8A33D))
+        val brand = brandPainter.rasterize(45, ComposeColor(0xFF0A3D52))
         card = withContext(Dispatchers.Default) {
             runCatching { ShareCards.render(effectiveContent, cta, symbol, brand) }.getOrNull()
         }
@@ -533,8 +533,8 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                 ) {
                     ThemeChip(
                         label = stringResource(R.string.share_theme_emerald),
-                        swatchA = ComposeColor(0xFF0A8A61),
-                        swatchB = ComposeColor(0xFF032B1F),
+                        swatchA = ComposeColor(0xFF11698E),
+                        swatchB = ComposeColor(0xFF0A3D52),
                         selected = selectedTheme == ShareTheme.EMERALD_PRIDE,
                         onClick = { selectedTheme = ShareTheme.EMERALD_PRIDE },
                     )

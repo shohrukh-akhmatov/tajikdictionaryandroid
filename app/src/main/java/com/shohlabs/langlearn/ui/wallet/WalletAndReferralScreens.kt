@@ -2,6 +2,7 @@ package com.shohlabs.langlearn.ui.wallet
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -330,6 +331,7 @@ fun PlusPaywallSheet(
     val adsRemoved by settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val activity = LocalActivity.current
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -365,8 +367,16 @@ fun PlusPaywallSheet(
                     enabled = !(if (product.grantsPlus) plusActive else adsRemoved),
                     onClick = {
                         scope.launch {
-                            BillingManager.unlockProduct(product, settings)
-                            Toast.makeText(context, "Activated ${product.title}", Toast.LENGTH_SHORT).show()
+                            val ok = if (activity != null) {
+                                BillingManager.launchPurchase(activity, product, settings)
+                            } else {
+                                false
+                            }
+                            Toast.makeText(
+                                context,
+                                if (ok) "Activated ${product.title}" else "Play Store billing unavailable on this device",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -379,7 +389,7 @@ fun PlusPaywallSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = {
                     scope.launch {
-                        val restored = BillingManager.restorePurchases(settings)
+                        val restored = BillingManager.restorePurchases(settings, context)
                         Toast.makeText(
                             context,
                             if (restored) "Entitlement active" else "No purchases found",

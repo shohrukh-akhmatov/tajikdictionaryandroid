@@ -123,6 +123,7 @@ sealed interface GameDeckSource {
     data object WeakWords : GameDeckSource
     data object Saved : GameDeckSource
     data class Topic(val topic: String) : GameDeckSource
+    data class ExamPack(val examTag: String, val label: String) : GameDeckSource
 }
 
 private sealed interface CardPhase {
@@ -293,6 +294,12 @@ fun WordGameScreen(
                 limit = 250,
             )
 
+            is GameDeckSource.ExamPack -> dictionary.examPackCandidates(
+                examTag = source.examTag,
+                mode = mode,
+                limit = 150,
+            )
+
             GameDeckSource.Saved -> {
                 val favIds = userData.favorites.first().map { it.entryId }
                 dictionary.learningCandidates(forEntryIds = favIds, mode = mode, canonicalizeToTajik = true)
@@ -333,7 +340,7 @@ fun WordGameScreen(
                 roundSize = resolvedRoundSize,
                 targetMaxFrequency = null,
                 preferStarterCloze = preferStarter,
-                preferClozeCards = (source == GameDeckSource.SmartMix || source is GameDeckSource.Topic),
+                preferClozeCards = (source == GameDeckSource.SmartMix || source is GameDeckSource.Topic || source is GameDeckSource.ExamPack),
             )
         }
         val rawItems = WordGameEngine.makeRoundItems(
@@ -620,6 +627,7 @@ fun WordGameScreen(
         GameDeckSource.WeakWords -> stringResource(R.string.game_weak_words)
         GameDeckSource.Saved -> stringResource(R.string.tab_saved)
         is GameDeckSource.Topic -> localizedTopicName(source.topic)
+        is GameDeckSource.ExamPack -> source.label
     }
 
     Scaffold(

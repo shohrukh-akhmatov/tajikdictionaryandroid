@@ -138,6 +138,7 @@ dependencies {
     implementation(libs.yandex.mobileads)
     implementation(libs.google.mobile.ads)
     implementation(libs.google.ump)
+    implementation(libs.play.billing.ktx)
 
     testImplementation(libs.junit)
     // Runs the real search SQL against the bundled dictionary in plain JVM tests.

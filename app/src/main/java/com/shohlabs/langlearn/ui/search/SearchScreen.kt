@@ -2,6 +2,12 @@ package com.shohlabs.langlearn.ui.search
 
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Translate
@@ -108,8 +115,21 @@ fun SearchScreen(
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
     val speaker = rememberTtsSpeaker()
+    val searchContext = LocalContext.current
     var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var pendingMissingWord by remember { mutableStateOf<String?>(null) }
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) {
+                fieldValue = TextFieldValue(spoken, TextRange(spoken.length))
+                viewModel.onQueryChange(spoken)
+            }
+        }
+    }
     if (fieldValue.text != query) {
         // Query changed from outside (share / "process text" intent): put the caret at the end.
         fieldValue = TextFieldValue(query, TextRange(query.length))
@@ -148,6 +168,21 @@ fun SearchScreen(
                     onValueChange = { v ->
                         fieldValue = v
                         if (v.text != query) viewModel.onQueryChange(v.text)
+                    },
+                    onVoiceSearch = {
+                        val bcp = when (mode.partner) {
+                            Language.ENGLISH -> "en-US"
+                            Language.UZBEK -> "uz-UZ"
+                            Language.RUSSIAN -> "ru-RU"
+                            Language.TAJIK -> "tg-TJ"
+                        }
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, bcp)
+                        }
+                        runCatching { voiceSearchLauncher.launch(intent) }.onFailure {
+                            Toast.makeText(searchContext, "Voice search unavailable on this device.", Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onSearchAction = { keyboard?.hide() },
                 )
@@ -427,6 +462,7 @@ private fun CompactSearchBar(
     value: TextFieldValue,
     placeholder: String,
     onValueChange: (TextFieldValue) -> Unit,
+    onVoiceSearch: () -> Unit,
     onSearchAction: () -> Unit,
 ) {
     val query = value.text
@@ -496,6 +532,17 @@ private fun CompactSearchBar(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+            IconButton(
+                onClick = onVoiceSearch,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = "Voice search",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

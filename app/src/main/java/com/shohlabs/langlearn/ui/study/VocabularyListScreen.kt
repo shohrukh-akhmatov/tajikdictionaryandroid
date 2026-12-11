@@ -63,6 +63,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.ui.components.EmptyState
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
 import kotlin.math.roundToInt
 
@@ -231,9 +232,9 @@ fun VocabularyListScreen(
                         val displayHeadword = resolved?.headword ?: card.headword
                         val displayPreview = resolved?.preview?.takeIf { it.isNotBlank() } ?: card.preview
                         val (badgeText, badgeColor) = when {
-                            isMastered(card) -> stringResource(R.string.game_mastered) to Color(0xFF2E7D32)
-                            isWeak(card) -> stringResource(R.string.vocab_filter_weak) to Color(0xFFD84315)
-                            isDue(card) -> stringResource(R.string.vocab_due_now) to Color(0xFFEF6C00)
+                            isMastered(card) -> stringResource(R.string.game_mastered) to LocalExtendedColors.current.success
+                            isWeak(card) -> stringResource(R.string.vocab_filter_weak) to MaterialTheme.colorScheme.error
+                            isDue(card) -> stringResource(R.string.vocab_due_now) to LocalExtendedColors.current.warning
                             else -> stringResource(R.string.vocab_stage, card.masteryStage) to MaterialTheme.colorScheme.primary
                         }
                         ListItem(

@@ -56,6 +56,17 @@ class DictionaryRepository(
         }.getOrDefault(false)
     }
 
+    private val hasIpaExamCols: Boolean by lazy {
+        runCatching {
+            db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1) == "ipa") return@use true
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun search(rawQuery: String, mode: DictionaryMode, limit: Int = 50): SearchOutcome =
         withContext(io) {
             val key = TextNormalizer.searchKey(rawQuery)
@@ -384,27 +395,33 @@ class DictionaryRepository(
             .map { it.result }
     }
 
-    suspend fun topics(): List<TopicCount> = withContext(io) {
-        db.get().rawQuery(
+    suspend fun topics(mode: DictionaryMode = DictionaryMode.TJ_EN): List<TopicCount> = withContext(io) {
+        val list = db.get().rawQuery(
             """
             SELECT topic, COUNT(*) AS cnt FROM entries
-            WHERE lang = 'tg' AND topic IS NOT NULL AND topic != ''
+            WHERE lang = ? AND topic IS NOT NULL AND topic != ''
             GROUP BY topic ORDER BY cnt DESC, topic ASC
             """.trimIndent(),
-            null,
+            arrayOf(mode.base.code),
         ).use { c -> c.mapRows { TopicCount(getString(0), getInt(1)) } }
+        if (list.isNotEmpty() || mode.base == Language.TAJIK) list else {
+            db.get().rawQuery(
+                "SELECT topic, COUNT(*) AS cnt FROM entries WHERE lang = 'tg' AND topic IS NOT NULL AND topic != '' GROUP BY topic ORDER BY cnt DESC, topic ASC",
+                null,
+            ).use { c -> c.mapRows { TopicCount(getString(0), getInt(1)) } }
+        }
     }
 
     suspend fun entriesByTopic(topic: String, mode: DictionaryMode): List<SearchResult> = withContext(io) {
         db.get().rawQuery(
             """
             SELECT e.id, e.lang, e.headword, e.pos,
-                   ${previewColumn("e", 4, fixedPartner = true)} AS preview
+                   ${previewColumn("e", 4, fixedPartner = true, baseCode = mode.base.code)} AS preview
             FROM entries e
-            WHERE e.lang = 'tg' AND e.topic = ?
+            WHERE e.lang = ? AND e.topic = ?
             ORDER BY e.frequency DESC, e.headword ASC
             """.trimIndent(),
-            arrayOf(mode.partner.code, topic),
+            arrayOf(mode.partner.code, mode.base.code, topic),
         ).use { c ->
             c.mapRows {
                 SearchResult(
@@ -419,10 +436,10 @@ class DictionaryRepository(
     }
 
     suspend fun entry(id: Long): Entry? = withContext(io) {
-        val sql = if (hasV4Schema) {
-            "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level FROM entries WHERE id = ?"
-        } else {
-            "SELECT id, lang, headword, pos, frequency, topic FROM entries WHERE id = ?"
+        val sql = when {
+            hasIpaExamCols -> "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level, ipa, exam_tag FROM entries WHERE id = ?"
+            hasV4Schema -> "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level FROM entries WHERE id = ?"
+            else -> "SELECT id, lang, headword, pos, frequency, topic FROM entries WHERE id = ?"
         }
         db.get().rawQuery(sql, arrayOf(id.toString())).use { c -> c.mapRows { toEntry() }.firstOrNull() }
     }
@@ -889,18 +906,41 @@ class DictionaryRepository(
     }
 
     /**
-     * Eligible weekly-challenge pool (WEEKLY_CHALLENGES.md §2.1): Tajik entries with a build-time
+     * Curated exam pack deck (`ielts`, `toefl`, `torfl_patent`) resolved into [mode] cards.
+     */
+    suspend fun examPackCandidates(
+        examTag: String,
+        mode: DictionaryMode,
+        limit: Int = 150,
+    ): List<WordCardCandidate> = withContext(io) {
+        if (!hasIpaExamCols) return@withContext emptyList()
+        val taggedIds = db.get().rawQuery(
+            """
+            SELECT id FROM entries
+            WHERE exam_tag = ?
+            ORDER BY (rank IS NULL) ASC, rank ASC, frequency DESC, id ASC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(examTag, (limit * 2).toString()),
+        ).use { c -> c.mapRows { getLong(0) } }
+        if (taggedIds.isEmpty()) return@withContext emptyList()
+        learningCandidates(forEntryIds = taggedIds, mode = mode).take(limit)
+    }
+
+    /**
+     * Eligible weekly-challenge pool (WEEKLY_CHALLENGES.md §2.1): base-language entries with a build-time
      * curriculum rank for the learner's partner language, ordered strictly by `id ASC`.
      */
     suspend fun weeklyChallengePool(theme: String?, mode: DictionaryMode): List<WeeklyDeckCandidate> = withContext(io) {
         val rankCol = learnRankColumn(mode)
+        val baseLang = mode.base.code
         val sql: String
         val args: Array<String>
         if (!theme.isNullOrBlank()) {
             sql = """
                 SELECT id, $rankCol AS rank
                 FROM entries
-                WHERE lang = 'tg' AND topic = ? AND $rankCol IS NOT NULL
+                WHERE lang = '$baseLang' AND topic = ? AND $rankCol IS NOT NULL
                 ORDER BY id ASC
             """.trimIndent()
             args = arrayOf(theme)
@@ -908,7 +948,7 @@ class DictionaryRepository(
             sql = """
                 SELECT id, $rankCol AS rank
                 FROM entries
-                WHERE lang = 'tg' AND topic IS NULL AND $rankCol IS NOT NULL AND $rankCol <= 6000
+                WHERE lang = '$baseLang' AND topic IS NULL AND $rankCol IS NOT NULL AND $rankCol <= 6000
                 ORDER BY id ASC
             """.trimIndent()
             args = emptyArray()
@@ -1178,14 +1218,20 @@ class DictionaryRepository(
             preferCloze: Boolean = false,
         ): String {
             val rankCol = learnRankColumn(mode)
+            val baseLang = mode.base.code
             val topicClause = if (topic == null) "" else "AND e.topic = ?"
             val freqClause = if (maxFrequency < 100) "AND e.frequency <= ?" else ""
             val clozeOrder = if (preferCloze) "has_cloze DESC, " else ""
+            val bridgeExpr = if (baseLang == "tg") {
+                "e.id"
+            } else {
+                "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
+            }
             return """
                 SELECT e.id, e.$rankCol,
-                       (EXISTS (SELECT 1 FROM cloze_cards cc WHERE cc.entry_id = e.id)) AS has_cloze
+                       (EXISTS (SELECT 1 FROM cloze_cards cc WHERE cc.entry_id = $bridgeExpr)) AS has_cloze
                 FROM entries e
-                WHERE e.lang = 'tg'
+                WHERE e.lang = '$baseLang'
                   AND e.$rankCol IS NOT NULL
                   $topicClause
                   $freqClause
@@ -1235,20 +1281,34 @@ class DictionaryRepository(
          * 9: preview_ru; 10-17: en_cloze, ru_cloze, tg_sentence, hint_en, hint_ru, accepted_en, accepted_ru, difficulty.
          */
         internal fun learningCandidatesDetailsSql(idCount: Int, mode: DictionaryMode): String {
-            val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
+            val baseCol = when (mode.base) {
+                Language.RUSSIAN -> "ex.ru"
+                Language.UZBEK -> "ex.uz"
+                else -> "ex.tg"
+            }
+            val partnerCol = when (mode.partner) {
+                Language.RUSSIAN -> "ex.ru"
+                Language.UZBEK -> "ex.uz"
+                else -> "ex.en"
+            }
+            val bridgeExpr = if (mode.base == Language.TAJIK) {
+                "e.id"
+            } else {
+                "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
+            }
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
-                       (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
+                       (SELECT $baseCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_tg,
+                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_partner,
                        ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
                        cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
                        cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries e
                 LEFT JOIN cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = e.id
+                    WHERE cc2.entry_id = $bridgeExpr
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )
@@ -1270,6 +1330,12 @@ class DictionaryRepository(
          */
         internal fun placementPoolSql(mode: DictionaryMode, requireCloze: Boolean = true): String {
             val rankCol = learnRankColumn(mode)
+            val baseLang = mode.base.code
+            val bridgeExpr = if (baseLang == "tg") {
+                "e.id"
+            } else {
+                "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
+            }
             val joinKeyword = if (requireCloze) "JOIN" else "LEFT JOIN"
             return """
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
@@ -1281,11 +1347,11 @@ class DictionaryRepository(
                 FROM entries e
                 $joinKeyword cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = e.id
+                    WHERE cc2.entry_id = $bridgeExpr
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )
-                WHERE e.lang = 'tg'
+                WHERE e.lang = '$baseLang'
                   AND e.$rankCol BETWEEN ? AND ?
                 ORDER BY RANDOM()
                 LIMIT 25
@@ -1293,19 +1359,34 @@ class DictionaryRepository(
         }
 
         /**
-         * Fetches candidates for explicit entry ids, resolving non-Tajik entries to their primary
-         * Tajik translation. Columns 0-8 as in [learningCandidatesDetailsSql], 9 = learn_rank,
-         * 10 = canonical Tajik entry id, 11 = preview_ru, 12-19 = cloze_cards. Bindings: partner, "ru", ids.
+         * Fetches candidates for explicit entry ids, resolving entries to their primary [mode.base] entry.
+         * Columns 0-8 as in [learningCandidatesDetailsSql], 9 = learn_rank,
+         * 10 = canonical base entry id, 11 = preview_ru, 12-19 = cloze_cards. Bindings: partner, "ru", ids.
          */
         internal fun learningCandidatesForEntryIdsSql(idCount: Int, mode: DictionaryMode): String {
-            val partnerCol = if (mode.partner == Language.RUSSIAN) "ex.ru" else "ex.en"
+            val baseLang = mode.base.code
+            val baseCol = when (mode.base) {
+                Language.RUSSIAN -> "ex.ru"
+                Language.UZBEK -> "ex.uz"
+                else -> "ex.tg"
+            }
+            val partnerCol = when (mode.partner) {
+                Language.RUSSIAN -> "ex.ru"
+                Language.UZBEK -> "ex.uz"
+                else -> "ex.en"
+            }
+            val bridgeExpr = if (baseLang == "tg") {
+                "e.id"
+            } else {
+                "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
+            }
             val rankCol = learnRankColumn(mode)
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
                 SELECT req.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
-                       (SELECT ex.tg FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_tg,
-                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = e.id LIMIT 1) AS ex_partner,
+                       (SELECT $baseCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_tg,
+                       (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_partner,
                        e.$rankCol AS learn_rank,
                        e.id AS canonical_tg_id,
                        ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
@@ -1313,17 +1394,17 @@ class DictionaryRepository(
                        cc.accepted_en, cc.accepted_ru, cc.difficulty
                 FROM entries req
                 JOIN entries e ON e.id = CASE
-                    WHEN req.lang = 'tg' THEN req.id
+                    WHEN req.lang = '$baseLang' THEN req.id
                     ELSE (
                         SELECT t.to_id FROM translations t
                         JOIN entries pe ON pe.id = t.to_id
-                        WHERE t.from_id = req.id AND pe.lang = 'tg'
+                        WHERE t.from_id = req.id AND pe.lang = '$baseLang'
                         ORDER BY t.position ASC LIMIT 1
                     )
                 END
                 LEFT JOIN cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = e.id
+                    WHERE cc2.entry_id = $bridgeExpr
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )
@@ -1367,6 +1448,8 @@ class DictionaryRepository(
         topic = stringOrNull(5),
         stressedHeadword = if (columnCount > 6) stringOrNull(6) else null,
         cefrLevel = if (columnCount > 7) stringOrNull(7) else null,
+        ipa = if (columnCount > 8) stringOrNull(8) else null,
+        examTag = if (columnCount > 9) stringOrNull(9) else null,
     )
 
     private fun splitAcceptedList(raw: String?): List<String> =

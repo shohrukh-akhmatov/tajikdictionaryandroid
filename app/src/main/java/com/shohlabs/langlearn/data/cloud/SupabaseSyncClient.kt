@@ -36,6 +36,20 @@ data class AiAssistantResponse(
     val text: String,
 )
 
+data class StudyBuddyStatus(
+    val buddyCode: String,
+    val displayAlias: String,
+    val weeklyActiveDays: Int,
+    val weeklyGoalDays: Int,
+    val partnerInstallId: String = "",
+    val partnerCode: String = "",
+    val partnerAlias: String = "",
+    val partnerActiveDays: Int = 0,
+    val partnerGoalDays: Int = 3,
+    val lastNudgeNote: String = "",
+    val canNudgeToday: Boolean = true,
+)
+
 /**
  * Zero-PII HTTP client for ZABONOMUZ's Supabase project (`ieefeasxkdnvbjdhqbzz`).
  * Uses public anon key only; never stores or transmits PII. All remote failures degrade gracefully offline.
@@ -195,6 +209,8 @@ object SupabaseSyncClient {
         learnerGoal: String,
         userInput: String? = null,
         compareWith: String? = null,
+        scenario: String? = null,
+        turnIndex: Int = 0,
     ): AiAssistantResponse = withContext(Dispatchers.IO) {
         val online = runCatching {
             val body = JSONObject()
@@ -209,6 +225,8 @@ object SupabaseSyncClient {
                 .put("learnerGoal", learnerGoal)
                 .put("userInput", userInput.orEmpty())
                 .put("compareWith", compareWith.orEmpty())
+                .put("scenario", scenario ?: "cafe")
+                .put("turnIndex", turnIndex)
             val raw = post("/functions/v1/ai-assistant", body.toString()) ?: return@runCatching null
             val obj = JSONObject(raw)
             val txt = obj.optString("text")
@@ -218,7 +236,90 @@ object SupabaseSyncClient {
                 text = txt,
             )
         }.getOrNull()
-        online ?: offlineGroundedFallback(action, headword, pos, translations, example, baseLang, learnerLevel, learnerGoal, userInput, compareWith)
+        online ?: offlineGroundedFallback(
+            action, headword, pos, translations, example, baseLang, targetLang, learnerLevel, learnerGoal, userInput, compareWith, scenario ?: "cafe",
+        )
+    }
+
+    suspend fun upsertStudyBuddyProfile(
+        installId: String,
+        buddyCode: String,
+        displayAlias: String,
+        weeklyActiveDays: Int,
+        weeklyGoalDays: Int,
+        lastActiveDay: String?,
+    ): StudyBuddyStatus? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("p_install_id", installId)
+                .put("p_buddy_code", buddyCode)
+                .put("p_display_alias", displayAlias)
+                .put("p_weekly_active_days", weeklyActiveDays)
+                .put("p_weekly_goal_days", weeklyGoalDays)
+                .put("p_last_active_day", lastActiveDay ?: JSONObject.NULL)
+            val raw = post("/rest/v1/rpc/upsert_study_buddy_profile", body.toString()) ?: return@runCatching null
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return@runCatching null
+            val o = arr.getJSONObject(0)
+            StudyBuddyStatus(
+                buddyCode = o.optString("buddy_code", buddyCode),
+                displayAlias = o.optString("display_alias", displayAlias),
+                weeklyActiveDays = o.optInt("weekly_active_days", weeklyActiveDays),
+                weeklyGoalDays = o.optInt("weekly_goal_days", weeklyGoalDays),
+            )
+        }.getOrNull()
+    }
+
+    suspend fun linkStudyBuddy(myInstallId: String, partnerBuddyCode: String): StudyBuddyStatus? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("p_my_install_id", myInstallId)
+                    .put("p_partner_buddy_code", partnerBuddyCode)
+                val raw = post("/rest/v1/rpc/link_study_buddy", body.toString()) ?: return@runCatching null
+                val arr = JSONArray(raw)
+                if (arr.length() == 0) return@runCatching null
+                val o = arr.getJSONObject(0)
+                StudyBuddyStatus(
+                    buddyCode = partnerBuddyCode,
+                    displayAlias = "",
+                    weeklyActiveDays = 0,
+                    weeklyGoalDays = 3,
+                    partnerInstallId = o.optString("partner_install_id"),
+                    partnerCode = o.optString("partner_code"),
+                    partnerAlias = o.optString("partner_alias", "Buddy"),
+                    partnerActiveDays = o.optInt("partner_active_days"),
+                    partnerGoalDays = o.optInt("partner_goal_days", 3),
+                    lastNudgeNote = o.optString("last_nudge_note"),
+                    canNudgeToday = o.optBoolean("can_nudge_today", true),
+                )
+            }.getOrNull()
+        }
+
+    suspend fun sendBuddyNudge(fromInstallId: String, toInstallId: String, note: String = "Keep going — 1 card today!"): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("p_from_install_id", fromInstallId)
+                    .put("p_to_install_id", toInstallId)
+                    .put("p_note", note)
+                val raw = post("/rest/v1/rpc/send_buddy_nudge", body.toString()) ?: return@runCatching false
+                JSONObject(raw).optBoolean("sent", false)
+            }.getOrDefault(false)
+        }
+
+    suspend fun logAnonymousFunnelEvent(
+        installId: String,
+        eventName: String,
+        props: JSONObject = JSONObject(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("install_hash", sha256Hex(installId).take(24))
+                .put("event_name", eventName)
+                .put("props", props)
+            post("/rest/v1/anonymous_funnel_events", body.toString()) != null
+        }.getOrDefault(false)
     }
 
     fun offlineGroundedFallback(
@@ -228,13 +329,24 @@ object SupabaseSyncClient {
         translations: List<String>,
         example: String?,
         baseLang: String,
+        targetLang: String,
         learnerLevel: String,
         learnerGoal: String,
         userInput: String?,
         compareWith: String?,
+        scenario: String = "cafe",
     ): AiAssistantResponse {
         val meanings = if (translations.isEmpty()) "—" else translations.joinToString(", ")
         val text = when {
+            action == "roleplay" -> {
+                val promptLine = if (targetLang == "ru") {
+                    "Здравствуйте! Как я могу вам помочь?"
+                } else {
+                    "Hello! How can I help you today?"
+                }
+                val praise = if (!userInput.isNullOrBlank()) "✓ Good line: \"$userInput\".\n\n" else ""
+                "${praise}🎭 ${scenario.uppercase()}\nPartner: \"$promptLine\"\n💡 Try answering with 1 short sentence using \"$headword\"."
+            }
             action == "compare" && !compareWith.isNullOrBlank() ->
                 "\"$headword\" (${pos ?: "word"}: $meanings) vs \"$compareWith\" — focus on the verified primary meaning \"${translations.firstOrNull().orEmpty()}\" for your $learnerGoal goal."
             action == "correct" && !userInput.isNullOrBlank() ->
@@ -252,7 +364,7 @@ object SupabaseSyncClient {
         }
         return AiAssistantResponse(
             source = "offline_grounded",
-            label = "AI Assistant (Offline Verified)",
+            label = if (action == "roleplay") "AI Role-Play (Offline)" else "AI Assistant (Offline Verified)",
             text = text,
         )
     }

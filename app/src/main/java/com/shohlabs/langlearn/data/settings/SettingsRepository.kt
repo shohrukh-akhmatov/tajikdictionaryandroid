@@ -80,6 +80,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val referredByCodeKey = stringPreferencesKey("referred_by_code_v2")
     private val referralPromptCountKey = intPreferencesKey("referral_prompt_count_v2")
     private val syncCodeKey = stringPreferencesKey("sync_code_v2")
+    private val sprinterExamTagKey = stringPreferencesKey("sprinter_exam_tag_v2")
+    private val sprinterTargetEpochDayKey = longPreferencesKey("sprinter_target_epoch_day_v2")
+    private val analyticsOptInKey = booleanPreferencesKey("analytics_opt_in_v2")
 
     /** Keys only an existing install can have written; used to skip onboarding for upgraders. */
     private val legacyUsageMarkers: List<Preferences.Key<*>> = listOf(
@@ -181,6 +184,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }
     val referralPromptCount: Flow<Int> = store.data.map { prefs -> prefs[referralPromptCountKey] ?: 0 }
     val syncCode: Flow<String> = store.data.map { prefs -> prefs[syncCodeKey].orEmpty() }
+    val sprinterExamTag: Flow<String> = store.data.map { prefs -> prefs[sprinterExamTagKey].orEmpty() }
+    val sprinterTargetEpochDay: Flow<Long> = store.data.map { prefs -> prefs[sprinterTargetEpochDayKey] ?: 0L }
+    val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
 
     suspend fun setWeeklyGoalDays(days: Int) { store.edit { it[weeklyGoalDaysKey] = days.coerceIn(1, 7) } }
     suspend fun setRoutineAnchor(anchor: String) { store.edit { it[routineAnchorKey] = anchor } }
@@ -212,6 +218,19 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         return next
     }
     suspend fun setSyncCode(code: String) { store.edit { it[syncCodeKey] = code } }
+    suspend fun setSprinterPlan(examTag: String, targetEpochDay: Long) {
+        store.edit {
+            it[sprinterExamTagKey] = examTag
+            it[sprinterTargetEpochDayKey] = targetEpochDay
+        }
+    }
+    suspend fun clearSprinterPlan() {
+        store.edit {
+            it.remove(sprinterExamTagKey)
+            it.remove(sprinterTargetEpochDayKey)
+        }
+    }
+    suspend fun setAnalyticsOptIn(optIn: Boolean) { store.edit { it[analyticsOptInKey] = optIn } }
 
     val mode: Flow<DictionaryMode> = store.data.map { prefs ->
         prefs[modeKey]?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() } ?: DictionaryMode.TJ_RU

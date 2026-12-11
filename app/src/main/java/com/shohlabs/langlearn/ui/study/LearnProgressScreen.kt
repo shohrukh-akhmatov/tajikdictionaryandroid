@@ -83,6 +83,7 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -255,7 +256,7 @@ fun LearnProgressScreen(
                             value = localizedStudyDuration(summary.totalStudySeconds),
                             label = stringResource(R.string.analytics_time_studied),
                             icon = Icons.Filled.Schedule,
-                            color = Color(0xFF7B1FA2),
+                            color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -264,7 +265,7 @@ fun LearnProgressScreen(
                             value = "${summary.activeDaysCount}",
                             label = stringResource(R.string.analytics_active_days),
                             icon = Icons.Filled.CalendarMonth,
-                            color = Color(0xFFE65100),
+                            color = LocalExtendedColors.current.accentAmber,
                             modifier = Modifier.weight(1f),
                         )
                         AnalyticsTile(
@@ -359,8 +360,8 @@ fun LearnProgressScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        VocabCountTile(summary.encounteredCount, stringResource(R.string.game_seen), Color(0xFF2459C7), Modifier.weight(1f))
-                        VocabCountTile(summary.learningCount, stringResource(R.string.game_learning), Color(0xFFE65100), Modifier.weight(1f))
+                        VocabCountTile(summary.encounteredCount, stringResource(R.string.game_seen), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+                        VocabCountTile(summary.learningCount, stringResource(R.string.game_learning), LocalExtendedColors.current.accentAmber, Modifier.weight(1f))
                         VocabCountTile(summary.masteredCount, stringResource(R.string.game_mastered), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                     }
 

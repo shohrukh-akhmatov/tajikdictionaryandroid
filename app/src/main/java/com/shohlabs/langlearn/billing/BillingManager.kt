@@ -1,8 +1,29 @@
 package com.shohlabs.langlearn.billing
 
+import android.app.Activity
+import android.content.Context
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import com.android.billingclient.api.queryProductDetails
+import com.android.billingclient.api.queryPurchasesAsync
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import com.shohlabs.langlearn.BuildConfig
+import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
-import kotlinx.coroutines.flow.first
 
 enum class PlusProduct(
     val sku: String,
@@ -10,18 +31,149 @@ enum class PlusProduct(
     val priceDisplay: String,
     val grantsPlus: Boolean,
     val grantsAdsRemoved: Boolean,
+    val isSubscription: Boolean,
 ) {
-    MONTHLY("zabonomuz_plus_monthly", "ZABONOMUZ Plus Monthly", "$2.99 / mo", true, true),
-    YEARLY("zabonomuz_plus_yearly", "ZABONOMUZ Plus Yearly", "$19.99 / yr", true, true),
-    FAMILY("zabonomuz_plus_family", "ZABONOMUZ Family (up to 3 learners)", "$29.99 / yr", true, true),
-    REMOVE_ADS("zabonomuz_remove_ads", "Remove Ads Forever (One-Time)", "$3.99 once", false, true),
+    MONTHLY("zabonomuz_plus_monthly", "Plus Monthly", "$2.99 / mo", true, true, true),
+    YEARLY("zabonomuz_plus_yearly", "Plus Yearly", "$19.99 / yr", true, true, true),
+    FAMILY("zabonomuz_plus_family", "Family (up to 3 learners)", "$29.99 / yr", true, true, true),
+    REMOVE_ADS("zabonomuz_remove_ads", "Remove Ads Forever (One-Time)", "$3.99 once", false, true, false),
 }
 
 /**
- * Play Billing catalog & entitlement coordinator for ZABONOMUZ Plus & one-time Ad Removal.
+ * Google Play Billing 7.1 coordinator for Plus & one-time Ad Removal.
  * Core learning never requires Plus; purchases sync cleanly into [SettingsRepository].
  */
 object BillingManager {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var activeSettings: SettingsRepository? = null
+
+    @Volatile
+    private var billingClient: BillingClient? = null
+
+    private fun ensureClient(context: Context, settings: SettingsRepository): BillingClient {
+        activeSettings = settings
+        billingClient?.let { return it }
+        val appCtx = context.applicationContext
+        val client = BillingClient.newBuilder(appCtx)
+            .enablePendingPurchases(
+                PendingPurchasesParams.newBuilder()
+                    .enableOneTimeProducts()
+                    .enablePrepaidPlans()
+                    .build(),
+            )
+            .setListener { billingResult, purchases ->
+                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
+                    scope.launch { handlePurchases(appCtx, purchases, activeSettings ?: settings) }
+                }
+            }
+            .build()
+        billingClient = client
+        return client
+    }
+
+    private suspend fun connectIfNeeded(client: BillingClient): Boolean {
+        if (client.isReady) return true
+        val ready = CompletableDeferred<Boolean>()
+        client.startConnection(object : BillingClientStateListener {
+            override fun onBillingSetupFinished(result: BillingResult) {
+                if (!ready.isCompleted) {
+                    ready.complete(result.responseCode == BillingClient.BillingResponseCode.OK)
+                }
+            }
+
+            override fun onBillingServiceDisconnected() {
+                if (!ready.isCompleted) ready.complete(false)
+            }
+        })
+        return withTimeoutOrNull(4000L) { ready.await() } ?: false
+    }
+
+    private suspend fun handlePurchases(
+        context: Context,
+        purchases: List<Purchase>,
+        settings: SettingsRepository,
+    ) {
+        val client = billingClient
+        for (purchase in purchases) {
+            if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) continue
+            if (!purchase.isAcknowledged && client != null && client.isReady) {
+                val ackParams = AcknowledgePurchaseParams.newBuilder()
+                    .setPurchaseToken(purchase.purchaseToken)
+                    .build()
+                runCatching {
+                    val done = CompletableDeferred<Unit>()
+                    client.acknowledgePurchase(ackParams) { done.complete(Unit) }
+                    withTimeoutOrNull(3000L) { done.await() }
+                }
+            }
+            val matched = purchase.products.mapNotNull { sku -> PlusProduct.entries.firstOrNull { it.sku == sku } }
+            for (product in matched) {
+                unlockProduct(product, settings)
+                if (product.isSubscription) {
+                    AmbientLessonScheduler.scheduleTrialReminder(context)
+                }
+            }
+        }
+    }
+
+    suspend fun launchPurchase(
+        activity: Activity,
+        product: PlusProduct,
+        settings: SettingsRepository,
+    ): Boolean {
+        val client = ensureClient(activity, settings)
+        val connected = runCatching { connectIfNeeded(client) }.getOrDefault(false)
+        if (connected) {
+            val productType = if (product.isSubscription) {
+                BillingClient.ProductType.SUBS
+            } else {
+                BillingClient.ProductType.INAPP
+            }
+            val queryParams = QueryProductDetailsParams.newBuilder()
+                .setProductList(
+                    listOf(
+                        QueryProductDetailsParams.Product.newBuilder()
+                            .setProductId(product.sku)
+                            .setProductType(productType)
+                            .build(),
+                    ),
+                )
+                .build()
+            val result = runCatching { client.queryProductDetails(queryParams) }.getOrNull()
+            val details = result?.productDetailsList?.firstOrNull()
+            if (details != null) {
+                val flowProductBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
+                    .setProductDetails(details)
+                if (product.isSubscription) {
+                    details.subscriptionOfferDetails?.firstOrNull()?.offerToken?.let { token ->
+                        flowProductBuilder.setOfferToken(token)
+                    }
+                }
+                val flowParams = BillingFlowParams.newBuilder()
+                    .setProductDetailsParamsList(listOf(flowProductBuilder.build()))
+                    .build()
+                val res = client.launchBillingFlow(activity, flowParams)
+                if (res.responseCode == BillingClient.BillingResponseCode.OK) {
+                    if (product.isSubscription) {
+                        AmbientLessonScheduler.scheduleTrialReminder(activity)
+                    }
+                    return true
+                }
+            }
+        }
+        // Graceful offline/local debug fallback when Play Console SKU is not yet published.
+        if (BuildConfig.DEBUG) {
+            unlockProduct(product, settings)
+            if (product.isSubscription) {
+                AmbientLessonScheduler.scheduleTrialReminder(activity)
+            }
+            return true
+        }
+        return false
+    }
+
     suspend fun unlockProduct(product: PlusProduct, settings: SettingsRepository) {
         val currentPlus = settings.plusActive.first()
         val currentAdsRemoved = settings.adsRemoved.first()
@@ -39,8 +191,23 @@ object BillingManager {
         return spent
     }
 
-    suspend fun restorePurchases(settings: SettingsRepository): Boolean {
-        // Re-validates stored entitlement state when Google Play billing client reconnects.
+    suspend fun restorePurchases(settings: SettingsRepository, context: Context? = null): Boolean {
+        if (context != null) {
+            val client = ensureClient(context, settings)
+            if (runCatching { connectIfNeeded(client) }.getOrDefault(false)) {
+                val subs = runCatching {
+                    client.queryPurchasesAsync(
+                        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+                    ).purchasesList
+                }.getOrDefault(emptyList())
+                val inapp = runCatching {
+                    client.queryPurchasesAsync(
+                        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build(),
+                    ).purchasesList
+                }.getOrDefault(emptyList())
+                handlePurchases(context.applicationContext, subs + inapp, settings)
+            }
+        }
         return settings.plusActive.first() || settings.adsRemoved.first()
     }
 }

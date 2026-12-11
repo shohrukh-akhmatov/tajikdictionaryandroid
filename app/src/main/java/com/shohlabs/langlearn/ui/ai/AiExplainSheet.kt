@@ -65,6 +65,8 @@ fun AiExplainSheet(
     var selectedAction by remember { mutableStateOf("explain") }
     var userInput by remember { mutableStateOf("") }
     var compareWith by remember { mutableStateOf("") }
+    var scenario by remember { mutableStateOf("cafe") }
+    var turnIndex by remember { mutableStateOf(0) }
     var response by remember { mutableStateOf<AiAssistantResponse?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var reported by remember { mutableStateOf(false) }
@@ -94,8 +96,10 @@ fun AiExplainSheet(
                 example = example,
                 learnerLevel = learnerLevel.ifBlank { "A1" },
                 learnerGoal = if (aiMemoryEnabled) learnerGoal.ifBlank { "everyday" } else "general",
-                userInput = userInput.takeIf { action == "correct" },
+                userInput = userInput.takeIf { action == "correct" || action == "roleplay" },
                 compareWith = compareWith.takeIf { action == "compare" },
+                scenario = scenario.takeIf { action == "roleplay" },
+                turnIndex = if (action == "roleplay") turnIndex else 0,
             )
             isLoading = false
         }
@@ -165,6 +169,15 @@ fun AiExplainSheet(
                     onClick = { selectedAction = "correct" },
                     label = { Text(stringResource(R.string.ai_action_correct)) },
                 )
+                FilterChip(
+                    selected = selectedAction == "roleplay",
+                    onClick = {
+                        selectedAction = "roleplay"
+                        turnIndex = 0
+                        runQuery("roleplay")
+                    },
+                    label = { Text("Role-Play") },
+                )
             }
 
             if (selectedAction == "compare") {
@@ -193,6 +206,43 @@ fun AiExplainSheet(
                     enabled = userInput.isNotBlank() && !isLoading,
                     shape = RoundedCornerShape(12.dp),
                 ) { Text(stringResource(R.string.ai_action_correct)) }
+            } else if (selectedAction == "roleplay") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "cafe" to "Café",
+                        "airport" to "Airport",
+                        "job_interview" to "Job",
+                        "doctor" to "Doctor",
+                        "housing" to "Housing",
+                    ).forEach { (key, title) ->
+                        FilterChip(
+                            selected = scenario == key,
+                            onClick = {
+                                scenario = key
+                                turnIndex = 0
+                                userInput = ""
+                                runQuery("roleplay")
+                            },
+                            label = { Text(title) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = userInput,
+                    onValueChange = { userInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Reply using \"${detail.entry.headword}\"...") },
+                    trailingIcon = {
+                        Button(
+                            enabled = userInput.isNotBlank() && !isLoading,
+                            onClick = {
+                                turnIndex += 1
+                                runQuery("roleplay")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Send") }
+                    },
+                )
             }
 
             Surface(

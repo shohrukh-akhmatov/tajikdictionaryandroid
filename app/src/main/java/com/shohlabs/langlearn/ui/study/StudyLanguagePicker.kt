@@ -48,46 +48,75 @@ import com.shohlabs.langlearn.domain.model.Language
 @Composable
 private fun partnerName(mode: DictionaryMode): String = when (mode.partner) {
     Language.ENGLISH -> stringResource(R.string.lang_english)
+    Language.UZBEK -> stringResource(R.string.lang_uzbek)
     else -> stringResource(R.string.lang_russian)
 }
 
+@Composable
+private fun baseName(lang: Language): String = when (lang) {
+    Language.TAJIK -> stringResource(R.string.lang_tajik)
+    Language.RUSSIAN -> stringResource(R.string.lang_russian)
+    Language.UZBEK -> stringResource(R.string.lang_uzbek)
+    Language.ENGLISH -> stringResource(R.string.lang_english)
+}
+
 /**
- * Segmented "Tajik ⇄ [Russian | English]" switch for the Learn screen's word trainer card (same as iOS
- * `StudyLanguagePicker`). Drives [SettingsRepository.studyMode] (game, flashcards, placement test), never the
- * dictionary mode used by Search.
+ * Multi-language study pair switcher for the Learn screen's word trainer card.
+ * Supports all 6 [DictionaryMode] pairs (`TJ ⇄ EN/RU/UZ`, `RU ⇄ EN`, `UZ ⇄ EN/RU`).
  */
 @Composable
 fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modifier) {
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val scope = rememberCoroutineScope()
     val label = stringResource(R.string.study_language)
+    val baseOptions = listOf(Language.TAJIK, Language.RUSSIAN, Language.UZBEK)
+    val targetModes = remember(studyMode.base) {
+        DictionaryMode.entries.filter { it.base == studyMode.base }
+    }
     Column(
         modifier = modifier.fillMaxWidth().semantics { contentDescription = label },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            "${stringResource(R.string.lang_tajik)} ⇄",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            baseOptions.forEach { baseLang ->
+                val isBaseSelected = studyMode.base == baseLang
+                Surface(
+                    onClick = {
+                        if (!isBaseSelected) {
+                            val firstMode = DictionaryMode.entries.first { it.base == baseLang }
+                            scope.launch { settings.setStudyMode(firstMode) }
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isBaseSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Text(
+                        "${baseName(baseLang)} ⇄",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isBaseSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // English first so it is the leading/default choice.
-            listOf(DictionaryMode.TJ_EN, DictionaryMode.TJ_RU).forEach { item ->
+            targetModes.forEach { item ->
                 val selected = item == studyMode
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 50.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainer,
                         )
                         .clickable(role = Role.Tab) { scope.launch { settings.setStudyMode(item) } }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -95,6 +124,8 @@ fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modif
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -124,7 +155,7 @@ fun StudyLanguageTitle(title: String, settings: SettingsRepository) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "TJ ⇄ ${studyMode.partner.tag}",
+                    "${studyMode.base.tag} ⇄ ${studyMode.partner.tag}",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
@@ -146,7 +177,7 @@ fun StudyLanguageTitle(title: String, settings: SettingsRepository) {
             )
             DictionaryMode.entries.forEach { item ->
                 DropdownMenuItem(
-                    text = { Text(partnerName(item)) },
+                    text = { Text("${item.base.tag} ⇄ ${partnerName(item)}") },
                     trailingIcon = {
                         if (item == studyMode) Icon(Icons.Filled.Check, contentDescription = null)
                     },

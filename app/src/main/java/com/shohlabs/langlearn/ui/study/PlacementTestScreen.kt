@@ -85,6 +85,7 @@ import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.localizedTopicName
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import java.util.Locale
 
 @Composable
@@ -229,7 +230,7 @@ fun PlacementTestScreen(
                     Icon(
                         Icons.Filled.CheckCircle,
                         contentDescription = null,
-                        tint = Color(0xFF2E7D32),
+                        tint = LocalExtendedColors.current.success,
                         modifier = Modifier.size(64.dp),
                     )
                     Spacer(Modifier.height(12.dp))
@@ -382,8 +383,8 @@ fun PlacementTestScreen(
                                     if (prompt.isCollocation) {
                                         PlacementTagPill(
                                             stringResource(R.string.game_tag_collocation),
-                                            Color(0xFF7B1FA2),
-                                            Color(0xFF7B1FA2).copy(alpha = 0.12f),
+                                            MaterialTheme.colorScheme.secondary,
+                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
                                         )
                                     } else {
                                         q.candidate.pos?.let { pos ->
@@ -411,6 +412,8 @@ fun PlacementTestScreen(
                                 }
 
                                 val primaryColor = MaterialTheme.colorScheme.primary
+                                val successColor = LocalExtendedColors.current.success
+                                val warningColor = LocalExtendedColors.current.warning
                                 val sentenceText = buildAnnotatedString {
                                     append(prompt.prefix)
                                     if (outcome != null) {
@@ -419,7 +422,7 @@ fun PlacementTestScreen(
                                         withStyle(
                                             SpanStyle(
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                                color = if (isOk) successColor else warningColor,
                                             ),
                                         ) {
                                             append(shown)
@@ -450,7 +453,7 @@ fun PlacementTestScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        PlacementLangBadge("TJ", Color(0xFF087653))
+                                        PlacementLangBadge(q.candidate.language.tag, MaterialTheme.colorScheme.primary)
                                         Text(
                                             q.candidate.headword,
                                             style = MaterialTheme.typography.titleMedium,
@@ -465,7 +468,7 @@ fun PlacementTestScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                PlacementLangBadge("RU", Color(0xFF2459C7))
+                                                PlacementLangBadge("RU", MaterialTheme.colorScheme.secondary)
                                                 Text(
                                                     ruWord,
                                                     style = MaterialTheme.typography.bodyMedium,
@@ -482,7 +485,7 @@ fun PlacementTestScreen(
                         if (outcome != null) {
                             val isOk = outcome.first
                             Surface(
-                                color = (if (isOk) Color(0xFF2E7D32) else Color(0xFFFF6D00)).copy(alpha = 0.12f),
+                                color = (if (isOk) LocalExtendedColors.current.success else LocalExtendedColors.current.warning).copy(alpha = 0.12f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -494,7 +497,7 @@ fun PlacementTestScreen(
                                     Icon(
                                         if (isOk) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
                                         contentDescription = null,
-                                        tint = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                        tint = if (isOk) LocalExtendedColors.current.success else LocalExtendedColors.current.warning,
                                     )
                                     Text(
                                         text = if (isOk) {
@@ -504,7 +507,7 @@ fun PlacementTestScreen(
                                         },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isOk) Color(0xFF2E7D32) else Color(0xFFE65100),
+                                        color = if (isOk) LocalExtendedColors.current.success else LocalExtendedColors.current.warning,
                                     )
                                 }
                             }
@@ -600,7 +603,7 @@ fun PlacementTestScreen(
                             q.choices.forEach { choice ->
                                 val containerColor = when {
                                     selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant
-                                    choice == q.candidate.preview -> Color(0xFF2E7D32).copy(alpha = 0.2f)
+                                    choice == q.candidate.preview -> LocalExtendedColors.current.success.copy(alpha = 0.2f)
                                     choice == selectedChoice -> MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
                                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                 }

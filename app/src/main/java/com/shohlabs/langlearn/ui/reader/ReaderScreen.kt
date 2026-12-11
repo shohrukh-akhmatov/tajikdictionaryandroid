@@ -207,14 +207,52 @@ fun ReaderScreen(
             }
 
             item(key = "practice_btn") {
-                Button(
-                    onClick = onPracticeUnknown,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.reader_practice_unknown))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val studyMode = settings.studyMode.first()
+                                var added = 0
+                                val unknownTokens = tokens
+                                    .map { it.trim(',', '.', '!', '?', ';', ':', '"', '«', '»') }
+                                    .filter { TextNormalizer.searchKey(it).length >= 3 && TextNormalizer.searchKey(it) !in knownKeys }
+                                    .distinctBy { TextNormalizer.searchKey(it) }
+                                    .take(20)
+                                for (tok in unknownTokens) {
+                                    val hit = dictionary.search(tok, mode, limit = 1).results.firstOrNull() ?: continue
+                                    val d = dictionary.detail(hit.id, studyMode) ?: continue
+                                    val preview = d.translations[studyMode.translationTarget(d.entry.language)]
+                                        ?.take(3)?.joinToString(", ") { it.headword }
+                                        ?.ifBlank { hit.preview } ?: hit.preview
+                                    if (preview.isNotBlank()) {
+                                        userData.queueWordForPractice(d.entry.id, d.entry.language, d.entry.headword, preview)
+                                        added += 1
+                                    }
+                                }
+                                Toast.makeText(
+                                    context,
+                                    if (added > 0) "Added $added words to your study deck!" else "No new dictionary matches found.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                if (added > 0) onPracticeUnknown()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.BookmarkAdd, contentDescription = null)
+                        Spacer(Modifier.size(6.dp))
+                        Text("Build Study Deck from Unknown Words")
+                    }
+                    Button(
+                        onClick = onPracticeUnknown,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.reader_practice_unknown))
+                    }
                 }
             }
         }

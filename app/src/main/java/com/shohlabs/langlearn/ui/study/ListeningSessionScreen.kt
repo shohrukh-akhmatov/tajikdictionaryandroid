@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.study
 
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,6 +76,7 @@ fun ListeningSessionScreen(
 ) {
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     val deck by produceState<List<WordCardCandidate>?>(initialValue = null) {
         val studyMode = settings.studyMode.first()
@@ -85,6 +91,47 @@ fun ListeningSessionScreen(
 
     val cards = deck.orEmpty()
     val card = cards.getOrNull(currentIndex)
+
+    val mediaSession = remember(context) {
+        MediaSession(context, "ZabonomuzListeningSession").apply {
+            isActive = true
+        }
+    }
+    DisposableEffect(mediaSession, cards.size) {
+        mediaSession.setCallback(object : MediaSession.Callback() {
+            override fun onPlay() { isPlaying = true }
+            override fun onPause() { isPlaying = false }
+            override fun onSkipToNext() { if (currentIndex < cards.lastIndex) currentIndex += 1 }
+            override fun onSkipToPrevious() { if (currentIndex > 0) currentIndex -= 1 }
+        })
+        onDispose {
+            mediaSession.isActive = false
+            mediaSession.release()
+        }
+    }
+    LaunchedEffect(card, isPlaying) {
+        val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        mediaSession.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or
+                        PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_PLAY_PAUSE or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                )
+                .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (isPlaying) 1f else 0f)
+                .build(),
+        )
+        if (card != null) {
+            mediaSession.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, card.headword)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, card.preview)
+                    .build(),
+            )
+        }
+    }
 
     LaunchedEffect(card, isPlaying, slowMode, speaker.isReady) {
         if (!isPlaying || card == null || !speaker.isReady) return@LaunchedEffect

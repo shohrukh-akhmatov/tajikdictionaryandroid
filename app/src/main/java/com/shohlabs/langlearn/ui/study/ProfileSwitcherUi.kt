@@ -73,11 +73,12 @@ import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
 /** Parses a `#RRGGBB` hex string into a Compose [Color], with a safe fallback. */
 internal fun parseProfileColor(hex: String): Color {
     val clean = hex.trim().removePrefix("#")
-    val rgb = clean.toLongOrNull(16) ?: return Color(0xFF087653)
+    val rgb = clean.toLongOrNull(16) ?: return Color(0xFF11698E)
     return Color(0xFF000000 or (rgb and 0xFFFFFF))
 }
 
@@ -402,7 +403,7 @@ fun FamilyLearnersCard(
                             Icon(
                                 Icons.Filled.Star,
                                 contentDescription = stringResource(R.string.family_practiced_today),
-                                tint = Color(0xFFFFB300),
+                                tint = LocalExtendedColors.current.accentAmber,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -413,14 +414,14 @@ fun FamilyLearnersCard(
                             Icon(
                                 Icons.Filled.LocalFireDepartment,
                                 contentDescription = null,
-                                tint = if (stat.currentStreakDays > 0) Color(0xFFFF6D00) else MaterialTheme.colorScheme.outline,
+                                tint = if (stat.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 stringResource(R.string.days_short, stat.currentStreakDays),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (stat.currentStreakDays > 0) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (stat.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

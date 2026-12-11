@@ -435,6 +435,7 @@ fun TajikDictionaryRoot(
                             GameDeckSource.WeakWords -> "game?source=weak"
                             GameDeckSource.Saved -> "game?source=saved"
                             is GameDeckSource.Topic -> "game?source=topic&topic=${Uri.encode(source.topic)}"
+                            is GameDeckSource.ExamPack -> "game?source=exam&topic=${Uri.encode(source.examTag)}"
                         }
                         navController.navigate("$base&roundSize=$roundSize&starter=$isStarter")
                     },
@@ -514,6 +515,15 @@ fun TajikDictionaryRoot(
                     src == "weak" -> GameDeckSource.WeakWords
                     src == "saved" -> GameDeckSource.Saved
                     src == "topic" && !topic.isNullOrBlank() -> GameDeckSource.Topic(topic)
+                    src == "exam" && !topic.isNullOrBlank() -> {
+                        val label = when (topic) {
+                            "ielts" -> "IELTS Academic"
+                            "toefl" -> "TOEFL Core"
+                            "torfl_patent" -> "TORFL / Work-Patent RU"
+                            else -> topic.uppercase()
+                        }
+                        GameDeckSource.ExamPack(topic, label)
+                    }
                     else -> GameDeckSource.SmartMix
                 }
                 WordGameScreen(

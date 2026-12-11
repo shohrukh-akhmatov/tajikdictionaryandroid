@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.cloud.StudyBuddyStatus
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -104,9 +105,26 @@ fun YouScreen(
     val learnerGoalTag by settings.learnerGoalTag.collectAsStateWithLifecycle(initialValue = "")
     val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
 
     val habit = remember(dailyStats, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
+    }
+    var buddyStatus by remember { mutableStateOf<StudyBuddyStatus?>(null) }
+    var buddyCodeInput by remember { mutableStateOf("") }
+    var myBuddyCode by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(habit.completedDaysThisWeek, weeklyGoalDays, activeProfile.name) {
+        val inst = settings.getOrCreateInstallId()
+        val code = "BD-" + inst.replace("-", "").take(6).uppercase()
+        myBuddyCode = code
+        SupabaseSyncClient.upsertStudyBuddyProfile(
+            installId = inst,
+            buddyCode = code,
+            displayAlias = activeProfile.name.ifBlank { "Learner" },
+            weeklyActiveDays = habit.completedDaysThisWeek,
+            weeklyGoalDays = habit.goalDays,
+            lastActiveDay = null,
+        )
     }
     val recognitionCount = remember(flashcards) { flashcards.count { it.recognitionReps > 0 || it.repetitions > 0 } }
     val contextRecallCount = remember(flashcards) { flashcards.count { it.contextReps > 0 || it.masteryStage >= 2 } }
@@ -414,8 +432,122 @@ fun YouScreen(
                 }
             }
 
+            item(key = "study_buddy") {
+                SectionHeader(title = "1-on-1 Study Buddy")
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "Share your weekly goal days with 1 trusted friend and send 1 encouraging nudge per day.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = myBuddyCode.ifBlank { "BD-......" },
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            IconButton(onClick = {
+                                if (myBuddyCode.isNotBlank()) {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Buddy Code", myBuddyCode))
+                                    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
+                                }
+                            }) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
+                            }
+                        }
+                        if (buddyStatus != null && buddyStatus!!.partnerInstallId.isNotBlank()) {
+                            val b = buddyStatus!!
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column {
+                                    Text("${b.partnerAlias} (${b.partnerCode})", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${b.partnerActiveDays} / ${b.partnerGoalDays} days this week",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LocalExtendedColors.current.success,
+                                    )
+                                }
+                                Button(
+                                    enabled = b.canNudgeToday,
+                                    onClick = {
+                                        guardAdultAction {
+                                            scope.launch {
+                                                val inst = settings.getOrCreateInstallId()
+                                                val ok = SupabaseSyncClient.sendBuddyNudge(inst, b.partnerInstallId)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) "Encouraging nudge sent!" else "Already nudged today.",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) { Text("Nudge 1/day") }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = buddyCodeInput,
+                                onValueChange = { buddyCodeInput = it.uppercase() },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("Friend's BD-XXXXXX code") },
+                            )
+                            OutlinedButton(
+                                enabled = buddyCodeInput.trim().length >= 5,
+                                onClick = {
+                                    guardAdultAction {
+                                        scope.launch {
+                                            val inst = settings.getOrCreateInstallId()
+                                            val linked = SupabaseSyncClient.linkStudyBuddy(inst, buddyCodeInput.trim())
+                                            buddyStatus = linked
+                                            Toast.makeText(
+                                                context,
+                                                if (linked != null) "Linked with ${linked.partnerAlias}!" else "Buddy code not found yet.",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Link Study Buddy") }
+                        }
+                    }
+                }
+            }
+
             item(key = "history_settings") {
                 AppCard {
+                    ListItem(
+                        colors = transparentRow,
+                        leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                        headlineContent = { Text("Anonymous Progress Metrics") },
+                        supportingContent = { Text("Optional zero-PII study funnel telemetry") },
+                        trailingContent = {
+                            Switch(
+                                checked = analyticsOptIn,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { settings.setAnalyticsOptIn(enabled) }
+                                },
+                            )
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                     ListItem(
                         colors = transparentRow,
                         modifier = Modifier.clickable(onClick = onOpenHistory),

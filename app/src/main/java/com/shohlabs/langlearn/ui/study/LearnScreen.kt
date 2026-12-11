@@ -131,8 +131,11 @@ fun LearnScreen(
     val askWhoIsLearning by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = true)
     val lastProfileSwitchMs by settings.lastProfileSwitchMs.collectAsStateWithLifecycle(initialValue = System.currentTimeMillis())
 
-    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary) {
-        value = dictionary.topics()
+    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = com.shohlabs.langlearn.domain.model.DictionaryMode.TJ_EN)
+    val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
+    val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
+    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode) {
+        value = dictionary.topics(studyMode)
     }
     val summary = rememberGamificationSummary(dictionary, userData, settings)
     val levelTitle = levelTitle(summary.level)
@@ -490,6 +493,84 @@ fun LearnScreen(
                 subtitle = stringResource(R.string.reader_mode_sub),
                 onClick = onOpenReader,
             )
+
+            // Exam Packs & Deadline Sprinter Plan
+            AppCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Exam Packs & Sprinter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Curated high-frequency decks for IELTS, TOEFL & Russian TORFL / Work-Patent.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
+                            TextButton(onClick = { scope.launch { settings.clearSprinterPlan() } }) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val packs = listOf(
+                            Triple("ielts", "IELTS Academic", "14d Sprint"),
+                            Triple("toefl", "TOEFL Core", "21d Sprint"),
+                            Triple("torfl_patent", "TORFL / Work RU", "14d Sprint"),
+                        )
+                        items(packs, key = { it.first }) { (tag, label, sprint) ->
+                            OutlinedButton(
+                                onClick = {
+                                    onStartGame(GameDeckSource.ExamPack(tag, label), activeRoundSize, false)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("$label · $sprint")
+                            }
+                        }
+                    }
+                    val todayEpoch = java.time.LocalDate.now().toEpochDay()
+                    val daysLeft = (sprinterTargetEpochDay - todayEpoch).coerceAtLeast(1L)
+                    if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
+                        val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Sprinter active ($sprinterExamTag): ~$dailyPace cards/day · $daysLeft days to exam",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(14L to "14-day Sprint", 30L to "30-day Sprint").forEach { (days, title) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val activeTag = if (studyMode.partner == com.shohlabs.langlearn.domain.model.Language.RUSSIAN) {
+                                            "torfl_patent"
+                                        } else {
+                                            "ielts"
+                                        }
+                                        scope.launch {
+                                            settings.setSprinterPlan(activeTag, java.time.LocalDate.now().toEpochDay() + days)
+                                        }
+                                    },
+                                    label = { Text(title) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Multi-user Family & Learners Board (or 1-tap invite when only 1 profile exists)
             FamilyLearnersCard(

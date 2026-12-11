@@ -123,6 +123,22 @@ class EntryDetailViewModel(
         }
     }
 
+    fun recordPronunciationPractice(knewIt: Boolean) {
+        val state = uiState.value
+        val detail = state.detail ?: return
+        viewModelScope.launch {
+            val studyMode = settings.studyMode.first()
+            userData.recordAmbientReview(
+                entryId = detail.entry.id,
+                language = detail.entry.language,
+                headword = detail.entry.headword,
+                preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, state.mode) },
+                knewIt = knewIt,
+                skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
+            )
+        }
+    }
+
     private fun previewFor(detail: EntryDetail, mode: DictionaryMode): String {
         val targetLang = mode.translationTarget(detail.entry.language)
         return detail.translations[targetLang].orEmpty()
