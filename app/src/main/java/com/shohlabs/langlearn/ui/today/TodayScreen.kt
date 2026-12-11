@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,15 +50,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
@@ -74,6 +78,8 @@ fun TodayScreen(
     modifier: Modifier = Modifier,
 ) {
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
+    val scope = rememberCoroutineScope()
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
@@ -136,28 +142,37 @@ fun TodayScreen(
                     }
                 },
                 actions = {
-                    Surface(
-                        onClick = onOpenWallet,
-                        shape = RoundedCornerShape(999.dp),
-                        color = LocalExtendedColors.current.accentContainer,
+                    Row(
                         modifier = Modifier.padding(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ModeSwitcher(
+                            mode = mode,
+                            onModeChange = { chosen -> scope.launch { settings.setMode(chosen) } },
+                        )
+                        Surface(
+                            onClick = onOpenWallet,
+                            shape = RoundedCornerShape(999.dp),
+                            color = LocalExtendedColors.current.accentContainer,
                         ) {
-                            Icon(
-                                Icons.Filled.MonetizationOn,
-                                contentDescription = stringResource(R.string.wallet_title),
-                                tint = LocalExtendedColors.current.accentAmber,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                "$coinBalance",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.MonetizationOn,
+                                    contentDescription = stringResource(R.string.wallet_title),
+                                    tint = LocalExtendedColors.current.accentAmber,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    "$coinBalance",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 },
@@ -190,6 +205,13 @@ fun TodayScreen(
                             stringResource(R.string.search_hint_generic),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            mode.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }

@@ -35,6 +35,17 @@ class StudyModeSettingsTest {
     fun resolveStudyModeFallbacks() {
         assertEquals(DictionaryMode.TJ_EN, SettingsRepository.resolveStudyMode(null, "TJ_RU"))
         assertEquals(DictionaryMode.TJ_RU, SettingsRepository.resolveStudyMode("TJ_RU", "TJ_EN"))
+        assertEquals(DictionaryMode.TJ_EN, SettingsRepository.resolveStudyMode("TJ_UZ", "TJ_UZ"))
         assertEquals(DictionaryMode.TJ_EN, SettingsRepository.resolveStudyMode("bogus", null))
+        assertEquals(
+            setOf(
+                DictionaryMode.TJ_RU,
+                DictionaryMode.TJ_EN,
+                DictionaryMode.UZ_RU,
+                DictionaryMode.UZ_EN,
+                DictionaryMode.RU_EN,
+            ),
+            DictionaryMode.entries.toSet(),
+        )
     }
 }

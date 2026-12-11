@@ -62,14 +62,14 @@ private fun baseName(lang: Language): String = when (lang) {
 
 /**
  * Multi-language study pair switcher for the Learn screen's word trainer card.
- * Supports all 6 [DictionaryMode] pairs (`TJ ⇄ EN/RU/UZ`, `RU ⇄ EN`, `UZ ⇄ EN/RU`).
+ * Supports all 5 active [DictionaryMode] pairs (`TJ ⇄ RU/EN`, `UZ ⇄ RU/EN`, `RU ⇄ EN`).
  */
 @Composable
 fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modifier) {
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val scope = rememberCoroutineScope()
     val label = stringResource(R.string.study_language)
-    val baseOptions = listOf(Language.TAJIK, Language.RUSSIAN, Language.UZBEK)
+    val baseOptions = listOf(Language.TAJIK, Language.UZBEK, Language.RUSSIAN)
     val targetModes = remember(studyMode.base) {
         DictionaryMode.entries.filter { it.base == studyMode.base }
     }

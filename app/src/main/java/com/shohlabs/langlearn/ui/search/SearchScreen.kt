@@ -157,7 +157,19 @@ fun SearchScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ModeSwitcher(mode = mode, onModeChange = viewModel::onModeChange)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tab_dictionary),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    ModeSwitcher(mode = mode, onModeChange = viewModel::onModeChange)
+                }
 
                 val placeholder = when (mode) {
                     DictionaryMode.TJ_RU -> stringResource(R.string.search_hint_tj_ru)
@@ -165,7 +177,6 @@ fun SearchScreen(
                     DictionaryMode.RU_EN -> "${stringResource(R.string.lang_russian)} ⇄ ${stringResource(R.string.lang_english)}"
                     DictionaryMode.UZ_EN -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_english)}"
                     DictionaryMode.UZ_RU -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_russian)}"
-                    DictionaryMode.TJ_UZ -> "${stringResource(R.string.lang_tajik)} ⇄ ${stringResource(R.string.lang_uzbek)}"
                 }
                 val voiceBcp = remember(mode) {
                     listOf(mode.partner, mode.base).firstNotNullOfOrNull { lang ->

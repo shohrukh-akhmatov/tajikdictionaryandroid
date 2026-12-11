@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +68,7 @@ private const val STEP_COUNT = 4
  * First-launch 4-page swipeable intro:
  * offline dictionary (with Tajik/Uzbek/Russian/English pairs) → routine anchor → practice → progress.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     settings: SettingsRepository,
@@ -165,10 +168,27 @@ fun OnboardingScreen(
                                             Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
                                         }
                                         Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            FilterChip(selected = selectedMode == DictionaryMode.TJ_EN, onClick = { selectedMode = DictionaryMode.TJ_EN; scope.launch { settings.setMode(DictionaryMode.TJ_EN); settings.setStudyMode(DictionaryMode.TJ_EN) } }, label = { Text("TJ ⇄ EN") })
-                                            FilterChip(selected = selectedMode == DictionaryMode.UZ_EN, onClick = { selectedMode = DictionaryMode.UZ_EN; scope.launch { AppLanguage.apply(AppLanguage.UZBEK); settings.setAppLanguage(AppLanguage.UZBEK); settings.setMode(DictionaryMode.UZ_EN); settings.setStudyMode(DictionaryMode.UZ_EN) } }, label = { Text("UZ ⇄ EN") })
-                                            FilterChip(selected = selectedMode == DictionaryMode.RU_EN, onClick = { selectedMode = DictionaryMode.RU_EN; scope.launch { settings.setMode(DictionaryMode.RU_EN); settings.setStudyMode(DictionaryMode.RU_EN) } }, label = { Text("RU ⇄ EN") })
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            DictionaryMode.entries.forEach { option ->
+                                                FilterChip(
+                                                    selected = selectedMode == option,
+                                                    onClick = {
+                                                        selectedMode = option
+                                                        scope.launch {
+                                                            if (option.base == com.shohlabs.langlearn.domain.model.Language.UZBEK) {
+                                                                AppLanguage.apply(AppLanguage.UZBEK)
+                                                                settings.setAppLanguage(AppLanguage.UZBEK)
+                                                            }
+                                                            settings.setMode(option)
+                                                            settings.setStudyMode(option)
+                                                        }
+                                                    },
+                                                    label = { Text(option.title) },
+                                                )
+                                            }
                                         }
                                         RoutineAnchor.entries.forEach { anchor ->
                                             val label = when (anchor) {

@@ -15,15 +15,14 @@ enum class Language(val code: String, val tag: String) {
 
 /**
  * Bidirectional dictionary & learning modes.
- * Keeps `TJ_RU` and `TJ_EN` backward-compatible while supporting `RU_EN`, `UZ_EN`, `UZ_RU`, and `TJ_UZ`.
+ * Supports `TJ ⇄ RU/EN`, `UZ ⇄ RU/EN`, and `RU ⇄ EN` (TJ ⇄ UZ is intentionally omitted).
  */
 enum class DictionaryMode(val partner: Language, val title: String, val base: Language = Language.TAJIK) {
-    TJ_RU(Language.RUSSIAN, "TJK ⇄ RUS", Language.TAJIK),
-    TJ_EN(Language.ENGLISH, "TJK ⇄ ENG", Language.TAJIK),
-    RU_EN(Language.ENGLISH, "RUS ⇄ ENG", Language.RUSSIAN),
-    UZ_EN(Language.ENGLISH, "UZB ⇄ ENG", Language.UZBEK),
-    UZ_RU(Language.RUSSIAN, "UZB ⇄ RUS", Language.UZBEK),
-    TJ_UZ(Language.UZBEK, "TJK ⇄ UZB", Language.TAJIK);
+    TJ_RU(Language.RUSSIAN, "TJ ⇄ RU", Language.TAJIK),
+    TJ_EN(Language.ENGLISH, "TJ ⇄ EN", Language.TAJIK),
+    UZ_RU(Language.RUSSIAN, "UZ ⇄ RU", Language.UZBEK),
+    UZ_EN(Language.ENGLISH, "UZ ⇄ EN", Language.UZBEK),
+    RU_EN(Language.ENGLISH, "RU ⇄ EN", Language.RUSSIAN);
 
     val languages: Set<Language> get() = setOf(base, partner)
 

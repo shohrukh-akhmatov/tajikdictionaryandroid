@@ -261,6 +261,7 @@ fun EntryDetailScreen(
                 DetailContent(
                     detail = detail,
                     preferredLanguage = state.mode.translationTarget(detail.entry.language),
+                    leadWithUzbek = detail.entry.language == Language.UZBEK || state.mode.base == Language.UZBEK,
                     speaker = speaker,
                     speechRate = state.speechRate,
                     fontScale = state.fontScale.scale,
@@ -349,6 +350,7 @@ private data class SenseGroup(
 private fun DetailContent(
     detail: EntryDetail,
     preferredLanguage: Language,
+    leadWithUzbek: Boolean,
     speaker: TtsSpeaker,
     speechRate: Float,
     fontScale: Float,
@@ -364,7 +366,13 @@ private fun DetailContent(
     modifier: Modifier = Modifier,
 ) {
     val senseGroups = remember(detail, preferredLanguage) {
+        val excludedLanguage = when (detail.entry.language) {
+            Language.TAJIK -> Language.UZBEK
+            Language.UZBEK -> Language.TAJIK
+            else -> null
+        }
         val allTranslations = detail.translations.values.flatten()
+            .filter { excludedLanguage == null || it.language != excludedLanguage }
         val byPosition = allTranslations.groupBy { it.position }.entries.sortedBy { it.key }
         byPosition.mapIndexed { idx, (_, list) ->
             val ordered = list.sortedWith(
@@ -606,6 +614,9 @@ private fun DetailContent(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val useUzbekLead = leadWithUzbek && !ex.uz.isNullOrBlank()
+                        val leadText = if (useUzbekLead) ex.uz else ex.tg
+                        val leadLang = if (useUzbekLead) Language.UZBEK else Language.TAJIK
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -616,24 +627,26 @@ private fun DetailContent(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = ex.tg,
+                                    text = leadText,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                val exLatin = TajikTransliterator.toLatin(ex.tg)
-                                if (exLatin.isNotEmpty()) {
-                                    Text(
-                                        text = "/$exLatin/",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontStyle = FontStyle.Italic,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                if (leadLang == Language.TAJIK) {
+                                    val exLatin = TajikTransliterator.toLatin(leadText)
+                                    if (exLatin.isNotEmpty()) {
+                                        Text(
+                                            text = "/$exLatin/",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontStyle = FontStyle.Italic,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                             }
-                            if (speaker.canSpeak(Language.TAJIK)) {
+                            if (speaker.canSpeak(leadLang)) {
                                 IconButton(
-                                    onClick = { speaker.speak(ex.tg, Language.TAJIK, speechRate, "ex_tg") },
+                                    onClick = { speaker.speak(leadText, leadLang, speechRate, "ex_lead") },
                                     modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(
@@ -662,13 +675,15 @@ private fun DetailContent(
                                 onSpeak = { speaker.speak(enText, Language.ENGLISH, speechRate, "ex_en") },
                             )
                         }
-                        ex.uz?.let { uzText ->
-                            ExampleTranslationLine(
-                                language = Language.UZBEK,
-                                text = uzText,
-                                canSpeak = speaker.canSpeak(Language.UZBEK),
-                                onSpeak = { speaker.speak(uzText, Language.UZBEK, speechRate, "ex_uz") },
-                            )
+                        if (!useUzbekLead && detail.entry.language != Language.TAJIK && leadWithUzbek) {
+                            ex.uz?.let { uzText ->
+                                ExampleTranslationLine(
+                                    language = Language.UZBEK,
+                                    text = uzText,
+                                    canSpeak = speaker.canSpeak(Language.UZBEK),
+                                    onSpeak = { speaker.speak(uzText, Language.UZBEK, speechRate, "ex_uz") },
+                                )
+                            }
                         }
                     }
                 }
