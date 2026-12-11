@@ -83,6 +83,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val sprinterExamTagKey = stringPreferencesKey("sprinter_exam_tag_v2")
     private val sprinterTargetEpochDayKey = longPreferencesKey("sprinter_target_epoch_day_v2")
     private val analyticsOptInKey = booleanPreferencesKey("analytics_opt_in_v2")
+    private val trialStartEpochMsKey = longPreferencesKey("trial_start_epoch_ms_v2")
+    private val ifThenPlanKey = stringPreferencesKey("if_then_plan_v2")
+    private val recurringMistakesJsonKey = stringPreferencesKey("recurring_mistakes_v2")
+
+    private fun deletedFavoriteIdsKeyFor(profileId: String) =
+        stringPreferencesKey("deleted_fav_ids_$profileId")
 
     /** Keys only an existing install can have written; used to skip onboarding for upgraders. */
     private val legacyUsageMarkers: List<Preferences.Key<*>> = listOf(
@@ -187,6 +193,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val sprinterExamTag: Flow<String> = store.data.map { prefs -> prefs[sprinterExamTagKey].orEmpty() }
     val sprinterTargetEpochDay: Flow<Long> = store.data.map { prefs -> prefs[sprinterTargetEpochDayKey] ?: 0L }
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
+    val trialStartEpochMs: Flow<Long> = store.data.map { prefs -> prefs[trialStartEpochMsKey] ?: 0L }
+    val ifThenPlan: Flow<String> = store.data.map { prefs -> prefs[ifThenPlanKey].orEmpty() }
+    val recurringMistakes: Flow<Map<String, Int>> = store.data.map { prefs ->
+        decodeMistakeCounts(prefs[recurringMistakesJsonKey])
+    }
 
     suspend fun setWeeklyGoalDays(days: Int) { store.edit { it[weeklyGoalDaysKey] = days.coerceIn(1, 7) } }
     suspend fun setRoutineAnchor(anchor: String) { store.edit { it[routineAnchorKey] = anchor } }
@@ -231,6 +242,83 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
     suspend fun setAnalyticsOptIn(optIn: Boolean) { store.edit { it[analyticsOptInKey] = optIn } }
+
+    suspend fun recordTrialStartIfUnset(nowMs: Long = System.currentTimeMillis()): Boolean {
+        var recorded = false
+        store.edit { prefs ->
+            if ((prefs[trialStartEpochMsKey] ?: 0L) == 0L) {
+                prefs[trialStartEpochMsKey] = nowMs
+                recorded = true
+            }
+        }
+        return recorded
+    }
+
+    suspend fun setIfThenPlan(plan: String) {
+        val clean = plan.trim().take(120)
+        store.edit {
+            if (clean.isEmpty()) it.remove(ifThenPlanKey) else it[ifThenPlanKey] = clean
+        }
+    }
+
+    suspend fun recordMistakeWord(headword: String) {
+        val word = headword.trim().take(80)
+        if (word.isEmpty()) return
+        store.edit { prefs ->
+            val current = decodeMistakeCounts(prefs[recurringMistakesJsonKey]).toMutableMap()
+            current[word] = (current[word] ?: 0) + 1
+            val trimmed = current.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                .take(40)
+                .associate { it.key to it.value }
+            prefs[recurringMistakesJsonKey] = encodeMistakeCounts(trimmed)
+        }
+    }
+
+    suspend fun clearRecurringMistakes() {
+        store.edit { it.remove(recurringMistakesJsonKey) }
+    }
+
+    suspend fun getDeletedFavoriteIds(profileId: String): Set<Long> {
+        val raw = store.data.first()[deletedFavoriteIdsKeyFor(profileId)] ?: return emptySet()
+        return raw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+    }
+
+    suspend fun recordDeletedFavoriteId(profileId: String, entryId: Long) {
+        store.edit { prefs ->
+            val key = deletedFavoriteIdsKeyFor(profileId)
+            val list = prefs[key]?.split(',')?.mapNotNull { it.trim().toLongOrNull() }?.toMutableList()
+                ?: mutableListOf()
+            list.remove(entryId)
+            list.add(entryId)
+            val capped = if (list.size > 500) list.takeLast(500) else list
+            prefs[key] = capped.joinToString(",")
+        }
+    }
+
+    suspend fun clearDeletedFavoriteId(profileId: String, entryId: Long) {
+        store.edit { prefs ->
+            val key = deletedFavoriteIdsKeyFor(profileId)
+            val current = prefs[key] ?: return@edit
+            val filtered = current.split(',').mapNotNull { it.trim().toLongOrNull() }.filter { it != entryId }
+            if (filtered.isEmpty()) prefs.remove(key) else prefs[key] = filtered.joinToString(",")
+        }
+    }
+
+    suspend fun mergeDeletedFavoriteIds(profileId: String, ids: Collection<Long>): Set<Long> {
+        var mergedSet: Set<Long> = emptySet()
+        store.edit { prefs ->
+            val key = deletedFavoriteIdsKeyFor(profileId)
+            val existing = prefs[key]?.split(',')?.mapNotNull { it.trim().toLongOrNull() }.orEmpty()
+            val combined = LinkedHashSet<Long>(existing.size + ids.size)
+            combined.addAll(existing)
+            combined.addAll(ids)
+            val capped = combined.toList().let { if (it.size > 500) it.takeLast(500) else it }
+            if (capped.isEmpty()) prefs.remove(key) else prefs[key] = capped.joinToString(",")
+            mergedSet = capped.toSet()
+        }
+        return mergedSet
+    }
 
     val mode: Flow<DictionaryMode> = store.data.map { prefs ->
         prefs[modeKey]?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() } ?: DictionaryMode.TJ_RU
@@ -719,6 +807,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(senderTagKeyFor(profileId))
         prefs.remove(showNameOnShareCardsKeyFor(profileId))
         prefs.remove(streakShieldsKeyFor(profileId))
+        prefs.remove(deletedFavoriteIdsKeyFor(profileId))
     }
 
     internal companion object {
@@ -740,5 +829,36 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         /** Saved study mode, else TJ_EN. */
         fun resolveStudyMode(studyRaw: String?, dictionaryRaw: String?): DictionaryMode =
             parseMode(studyRaw) ?: DictionaryMode.TJ_EN
+
+        fun recurringFocusWords(
+            counts: Map<String, Int>,
+            minCount: Int = 2,
+            limit: Int = 8,
+        ): List<String> = counts.entries
+            .filter { it.value >= minCount && it.key.isNotBlank() }
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+
+        internal fun decodeMistakeCounts(raw: String?): Map<String, Int> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = org.json.JSONObject(raw)
+                buildMap {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optInt(k, 0)
+                        if (k.isNotBlank() && v > 0) put(k, v)
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
+
+        internal fun encodeMistakeCounts(counts: Map<String, Int>): String {
+            val obj = org.json.JSONObject()
+            counts.forEach { (k, v) -> obj.put(k, v) }
+            return obj.toString()
+        }
     }
 }

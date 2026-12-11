@@ -15,6 +15,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +81,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.PartOfSpeech
 import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
@@ -118,6 +122,7 @@ fun SearchScreen(
     val searchContext = LocalContext.current
     var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var pendingMissingWord by remember { mutableStateOf<String?>(null) }
+    var selectedPosFilter by remember(query, mode) { mutableStateOf<PartOfSpeech?>(null) }
 
     val voiceSearchLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -355,11 +360,47 @@ fun SearchScreen(
 
                 SearchViewState.RESULTS -> {
                     val context = LocalContext.current
+                    val allowedPos = listOf(
+                        PartOfSpeech.NOUN,
+                        PartOfSpeech.VERB,
+                        PartOfSpeech.ADJECTIVE,
+                        PartOfSpeech.ADVERB,
+                        PartOfSpeech.PHRASE,
+                    )
+                    val presentPos = allowedPos.filter { p -> outcome.results.any { it.pos == p } }
+                    val filteredResults = if (selectedPosFilter != null && selectedPosFilter in presentPos) {
+                        outcome.results.filter { it.pos == selectedPosFilter }
+                    } else {
+                        outcome.results
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (presentPos.size > 1) {
+                            item(key = "pos_filters") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = selectedPosFilter == null || selectedPosFilter !in presentPos,
+                                        onClick = { selectedPosFilter = null },
+                                        label = { Text(stringResource(R.string.vocab_filter_all)) },
+                                    )
+                                    presentPos.forEach { pos ->
+                                        FilterChip(
+                                            selected = selectedPosFilter == pos,
+                                            onClick = { selectedPosFilter = if (selectedPosFilter == pos) null else pos },
+                                            label = { Text(pos.localizedLabel()) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val translit = outcome.transliteratedQuery
                         if (outcome.matchType != SearchMatchType.DIRECT || translit != null) {
                             item(key = "fallback_banner") {
@@ -402,7 +443,7 @@ fun SearchScreen(
 
                         item(key = "results_card") {
                             AppCard {
-                                outcome.results.forEachIndexed { index, row ->
+                                filteredResults.forEachIndexed { index, row ->
                                     WordRow(
                                         language = row.language,
                                         headword = row.headword,
@@ -410,7 +451,7 @@ fun SearchScreen(
                                         pos = row.pos,
                                         onClick = { onEntryClick(row.id) },
                                     )
-                                    if (index < outcome.results.lastIndex) {
+                                    if (index < filteredResults.lastIndex) {
                                         HorizontalDivider(
                                             thickness = 0.5.dp,
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),

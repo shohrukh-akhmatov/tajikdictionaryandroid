@@ -80,6 +80,7 @@ fun TodayScreen(
     val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
+    val ifThenPlan by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
 
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -243,6 +244,19 @@ fun TodayScreen(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        if (ifThenPlan.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = "Plan: $ifThenPlan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth(),

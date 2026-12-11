@@ -155,6 +155,8 @@ fun WordGameScreen(
     val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
     val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val lexiconStats by produceState(initialValue = LexiconStats.FALLBACK, dictionary) {
@@ -405,13 +407,24 @@ fun WordGameScreen(
                 )
                 if (granted) coinsEarnedInRound += 5
                 val totalPrompts = settings.incrementReferralPromptCount(initialCount.coerceAtLeast(1))
+                val inst = settings.getOrCreateInstallId()
                 val refBy = settings.referredByCode.first()
                 if (totalPrompts >= 5 && refBy.isNotBlank()) {
-                    val inst = settings.getOrCreateInstallId()
                     if (SupabaseSyncClient.activateQualifiedReferral(inst, refBy, totalPrompts)) {
                         userData.grantLearningCoins(30, "earn_referral", "Referral welcome bonus", "ref_welcome_$refBy")
                         coinsEarnedInRound += 30
                     }
+                }
+                userData.syncPendingCoinTransactions(inst)
+                if (analyticsOptIn) {
+                    SupabaseSyncClient.logAnonymousFunnelEvent(
+                        installId = inst,
+                        eventName = "round_completed",
+                        props = JSONObject()
+                            .put("platform", "android")
+                            .put("cards", initialCount)
+                            .put("first_try_correct", firstTryCorrectCount),
+                    )
                 }
             }
         } else {
@@ -431,6 +444,9 @@ fun WordGameScreen(
         speakSentence(item)
         val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
         scope.launch {
+            if (aiMemoryEnabled) {
+                settings.recordMistakeWord(item.card.headword)
+            }
             userData.recordGameReview(
                 card = item.card,
                 isCorrect = false,

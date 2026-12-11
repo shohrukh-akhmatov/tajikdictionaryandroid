@@ -111,7 +111,7 @@ object BillingManager {
             val matched = purchase.products.mapNotNull { sku -> PlusProduct.entries.firstOrNull { it.sku == sku } }
             for (product in matched) {
                 unlockProduct(product, settings)
-                if (product.isSubscription) {
+                if (product.isSubscription && settings.recordTrialStartIfUnset()) {
                     AmbientLessonScheduler.scheduleTrialReminder(context)
                 }
             }
@@ -156,7 +156,7 @@ object BillingManager {
                     .build()
                 val res = client.launchBillingFlow(activity, flowParams)
                 if (res.responseCode == BillingClient.BillingResponseCode.OK) {
-                    if (product.isSubscription) {
+                    if (product.isSubscription && settings.recordTrialStartIfUnset()) {
                         AmbientLessonScheduler.scheduleTrialReminder(activity)
                     }
                     return true
@@ -166,7 +166,7 @@ object BillingManager {
         // Graceful offline/local debug fallback when Play Console SKU is not yet published.
         if (BuildConfig.DEBUG) {
             unlockProduct(product, settings)
-            if (product.isSubscription) {
+            if (product.isSubscription && settings.recordTrialStartIfUnset()) {
                 AmbientLessonScheduler.scheduleTrialReminder(activity)
             }
             return true

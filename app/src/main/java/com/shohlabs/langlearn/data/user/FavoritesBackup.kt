@@ -43,6 +43,8 @@ object FavoritesBackup {
         val dailyLogs: List<DailyStatsEntity>,
         /** Weekly Challenges v1 state (spec §7); optional in the JSON for backward compatibility. */
         val weeklyChallenges: List<WeeklyChallengeEntity> = emptyList(),
+        /** Deletion tombstones for removed favorites so two-device merges do not resurrect deletions. */
+        val deletedFavoriteIds: List<Long> = emptyList(),
     )
 
     data class MultiProfileBackupData(
@@ -260,7 +262,13 @@ object FavoritesBackup {
                 if (idx + 1 < entry.weeklyChallenges.size) sb.append(',')
                 sb.append('\n')
             }
-            sb.append(if (entry.weeklyChallenges.isNotEmpty()) "      ]\n" else "]\n")
+            sb.append(if (entry.weeklyChallenges.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"deletedFavoriteIds\": [")
+            entry.deletedFavoriteIds.forEachIndexed { idx, id ->
+                if (idx > 0) sb.append(", ")
+                sb.append(id)
+            }
+            sb.append("]\n")
             sb.append("    }")
             if (pIdx + 1 < profiles.size) sb.append(',')
             sb.append('\n')
@@ -297,6 +305,10 @@ object FavoritesBackup {
                 val logList = (obj["dailyLogs"] as? List<Any?>).orEmpty()
                 @Suppress("UNCHECKED_CAST")
                 val weeklyList = (obj["weeklyChallenges"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val deletedFavs = (obj["deletedFavoriteIds"] as? List<Any?>).orEmpty()
+                    .mapNotNull { longOf(it) }
+                    .distinct()
                 ProfileEntryBackup(
                     profile = profile,
                     settings = settings,
@@ -304,6 +316,7 @@ object FavoritesBackup {
                     flashcards = parseFlashcards(cardList),
                     dailyLogs = parseDailyLogs(logList),
                     weeklyChallenges = parseWeeklyChallenges(weeklyList),
+                    deletedFavoriteIds = deletedFavs,
                 )
             }
             val resolvedActive = activeId?.takeIf { id -> entries.any { it.profile.id == id } }

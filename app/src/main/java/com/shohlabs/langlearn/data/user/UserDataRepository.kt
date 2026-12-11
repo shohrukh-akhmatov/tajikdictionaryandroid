@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.CefrLevel
@@ -56,6 +57,14 @@ class UserDataRepository(
     private val dbsByProfile = linkedMapOf(LearnerProfile.DEFAULT_PROFILE_ID to initialDb)
     private val activeDbFlow = MutableStateFlow(initialDb)
     private val db: UserDatabase get() = activeDbFlow.value
+    @Volatile
+    private var activeProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
+    @Volatile
+    private var settingsRef: SettingsRepository? = null
+
+    fun attachSettings(settings: SettingsRepository) {
+        settingsRef = settings
+    }
 
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
@@ -90,6 +99,7 @@ class UserDataRepository(
     }
 
     fun switchProfile(profileId: String) {
+        activeProfileId = profileId
         val target = databaseForProfile(profileId)
         if (activeDbFlow.value !== target) {
             activeDbFlow.value = target
@@ -119,12 +129,17 @@ class UserDataRepository(
     suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) {
         if (favorite) {
             db.favorites().upsert(FavoriteEntity(entryId, language.code, headword, preview, System.currentTimeMillis()))
+            settingsRef?.clearDeletedFavoriteId(activeProfileId, entryId)
         } else {
             db.favorites().delete(entryId)
+            settingsRef?.recordDeletedFavoriteId(activeProfileId, entryId)
         }
     }
 
-    suspend fun removeFavorite(entryId: Long) = db.favorites().delete(entryId)
+    suspend fun removeFavorite(entryId: Long) {
+        db.favorites().delete(entryId)
+        settingsRef?.recordDeletedFavoriteId(activeProfileId, entryId)
+    }
 
     /** Upserts imported favorites; returns number of records written. */
     suspend fun importFavorites(items: List<FavoriteEntity>): Int {
@@ -338,12 +353,31 @@ class UserDataRepository(
                     amount = amount,
                     kind = kind,
                     reason = reason,
-                    status = "credited",
+                    status = "pending",
                     createdAtMs = System.currentTimeMillis(),
+                    synced = 0,
                 ),
             )
             true
         }
+
+    suspend fun syncPendingCoinTransactions(installId: String): Int = writeMutex.withLock {
+        val pending = db.coinLedger().getUnsynced()
+        var settled = 0
+        for (tx in pending) {
+            val res = SupabaseSyncClient.recordCoinTransactionDetailed(
+                installId = installId,
+                amount = tx.amount,
+                kind = tx.kind,
+                reason = tx.reason,
+                idempotencyKey = tx.id,
+            )
+            if (!res.reachable) break
+            db.coinLedger().markSyncResult(tx.id, if (res.ok) "credited" else "rejected")
+            settled += 1
+        }
+        settled
+    }
 
     suspend fun spendCoins(amount: Int, kind: String, reason: String): Boolean =
         writeMutex.withLock {
@@ -358,6 +392,7 @@ class UserDataRepository(
                     reason = reason,
                     status = "credited",
                     createdAtMs = System.currentTimeMillis(),
+                    synced = 1,
                 ),
             )
             true
@@ -592,6 +627,7 @@ class UserDataRepository(
                 flashcards = targetDb.flashcards().getAll(),
                 dailyLogs = targetDb.dailyStats().getAll(),
                 weeklyChallenges = targetDb.weeklyChallenges().getAll(),
+                deletedFavoriteIds = settings.getDeletedFavoriteIds(profile.id).sorted(),
             )
         }
         FavoritesBackup.encodeProfiles(entries, activeProfileId = activeId)
@@ -627,9 +663,14 @@ class UserDataRepository(
                 makeActive = shouldMakeActive,
             ) ?: continue
             val targetDb = databaseForProfile(targetProfile.id)
+            val tombstones = settings.mergeDeletedFavoriteIds(targetProfile.id, entry.deletedFavoriteIds)
+            for (deletedId in tombstones) {
+                targetDb.favorites().delete(deletedId)
+            }
+            val liveFavorites = entry.favorites.filterNot { it.entryId in tombstones }
             totalImported += importIntoDbLocked(
                 targetDb,
-                entry.favorites,
+                liveFavorites,
                 entry.flashcards,
                 entry.dailyLogs,
                 entry.weeklyChallenges,

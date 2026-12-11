@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.domain.model
 
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.FavoriteEntity
 import com.shohlabs.langlearn.data.user.FavoritesBackup
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -216,5 +218,32 @@ class FsrsSchedulerTest {
         assertEquals(1, decoded.contextReps)
         assertEquals(3.9, decoded.difficulty, 1e-6)
         assertEquals(VocabState.KNOWN.code, decoded.vocabState)
+    }
+
+    @Test
+    fun backupRoundTripPreservesDeletionTombstonesAndFocusWords() {
+        val json = FavoritesBackup.encodeProfiles(
+            profiles = listOf(
+                FavoritesBackup.ProfileEntryBackup(
+                    profile = LearnerProfile.defaultProfile(),
+                    settings = FavoritesBackup.ProfileSettingsBackup(studyMode = DictionaryMode.TJ_EN.name),
+                    favorites = listOf(FavoriteEntity(11L, "tg", "китоб", "book", 1_700_000_000_000L)),
+                    flashcards = emptyList(),
+                    dailyLogs = emptyList(),
+                    deletedFavoriteIds = listOf(42L, 99L),
+                ),
+            ),
+            activeProfileId = LearnerProfile.DEFAULT_PROFILE_ID,
+        )
+        val decodedEntry = FavoritesBackup.decodeProfiles(json).profiles.first()
+        assertEquals(listOf(42L, 99L), decodedEntry.deletedFavoriteIds)
+        val tombstones = decodedEntry.deletedFavoriteIds.toSet()
+        val surviving = listOf(11L, 42L).filterNot { it in tombstones }
+        assertEquals(listOf(11L), surviving)
+
+        val focus = SettingsRepository.recurringFocusWords(
+            mapOf("китоб" to 3, "об" to 1, "мактаб" to 4),
+        )
+        assertEquals(listOf("мактаб", "китоб"), focus)
     }
 }

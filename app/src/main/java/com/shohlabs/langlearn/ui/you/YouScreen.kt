@@ -103,9 +103,18 @@ fun YouScreen(
     val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
     val learnerGoalTag by settings.learnerGoalTag.collectAsStateWithLifecycle(initialValue = "")
+    val recurringMistakes by settings.recurringMistakes.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val recurringFocus = remember(recurringMistakes) { SettingsRepository.recurringFocusWords(recurringMistakes) }
+    val ifThenPlanSaved by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
+    var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
     val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val inst = settings.getOrCreateInstallId()
+        userData.syncPendingCoinTransactions(inst)
+    }
 
     val habit = remember(dailyStats, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
@@ -402,6 +411,51 @@ fun YouScreen(
                 }
             }
 
+            item(key = "if_then_plan") {
+                SectionHeader(title = "If–Then Learning Plan")
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "Optional implementation intention (e.g. \"After dinner, review 5 English words\").",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = ifThenDraft,
+                            onValueChange = { ifThenDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("My If–Then plan") },
+                            placeholder = { Text("After dinner, I will review 5 words") },
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch { settings.setIfThenPlan(ifThenDraft) }
+                                    Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("Save") }
+                            if (ifThenPlanSaved.isNotBlank() || ifThenDraft.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        ifThenDraft = ""
+                                        scope.launch { settings.setIfThenPlan("") }
+                                    },
+                                ) { Text("Clear") }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "ai_memory") {
                 AppCard {
                     ListItem(
@@ -409,10 +463,9 @@ fun YouScreen(
                         leadingContent = { Icon(Icons.Filled.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
                         headlineContent = { Text(stringResource(R.string.ai_memory_title)) },
                         supportingContent = {
-                            Text(
-                                if (learnerGoalTag.isBlank()) "Goal: General · Level personalization on device"
-                                else "Goal: $learnerGoalTag",
-                            )
+                            val goalPart = if (learnerGoalTag.isBlank()) "Goal: General · Level personalization on device" else "Goal: $learnerGoalTag"
+                            val focusPart = if (recurringFocus.isEmpty()) "" else "\nFocus words: ${recurringFocus.joinToString(", ")}"
+                            Text(goalPart + focusPart)
                         },
                         trailingContent = {
                             Switch(
@@ -421,12 +474,13 @@ fun YouScreen(
                             )
                         },
                     )
-                    if (learnerGoalTag.isNotBlank()) {
+                    if (learnerGoalTag.isNotBlank() || recurringFocus.isNotEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                         TextButton(
                             onClick = {
                                 scope.launch {
                                     settings.setLearnerGoalTag("")
+                                    settings.clearRecurringMistakes()
                                     settings.setAiMemoryEnabled(true)
                                 }
                                 Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show()
@@ -549,7 +603,17 @@ fun YouScreen(
                             Switch(
                                 checked = analyticsOptIn,
                                 onCheckedChange = { enabled ->
-                                    scope.launch { settings.setAnalyticsOptIn(enabled) }
+                                    scope.launch {
+                                        settings.setAnalyticsOptIn(enabled)
+                                        if (enabled) {
+                                            val inst = settings.getOrCreateInstallId()
+                                            SupabaseSyncClient.logAnonymousFunnelEvent(
+                                                installId = inst,
+                                                eventName = "analytics_opt_in_enabled",
+                                                props = org.json.JSONObject().put("platform", "android"),
+                                            )
+                                        }
+                                    }
                                 },
                             )
                         },

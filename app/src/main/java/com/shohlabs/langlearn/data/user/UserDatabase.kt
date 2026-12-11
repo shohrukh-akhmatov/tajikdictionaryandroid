@@ -313,6 +313,12 @@ interface CoinLedgerDao {
     @Query("SELECT * FROM coin_ledger WHERE id = :id")
     suspend fun get(id: String): CoinLedgerEntity?
 
+    @Query("SELECT * FROM coin_ledger WHERE synced = 0 ORDER BY createdAtMs ASC")
+    suspend fun getUnsynced(): List<CoinLedgerEntity>
+
+    @Query("UPDATE coin_ledger SET status = :status, synced = 1 WHERE id = :id")
+    suspend fun markSyncResult(id: String, status: String)
+
     @Upsert
     suspend fun upsert(item: CoinLedgerEntity)
 

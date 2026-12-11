@@ -34,6 +34,7 @@ class AppContainer(context: Context) {
     val settings: SettingsRepository by lazy { SettingsRepository(appContext) }
 
     init {
+        userData.attachSettings(settings)
         appScope.launch {
             settings.activeProfileId.collectLatest { profileId ->
                 userData.switchProfile(profileId)

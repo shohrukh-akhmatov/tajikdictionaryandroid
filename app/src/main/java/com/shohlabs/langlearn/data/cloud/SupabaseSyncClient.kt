@@ -142,13 +142,19 @@ object SupabaseSyncClient {
             }.getOrDefault(false)
         }
 
-    suspend fun recordCoinTransaction(
+    data class CoinRpcResult(
+        val reachable: Boolean,
+        val ok: Boolean,
+        val reason: String? = null,
+    )
+
+    suspend fun recordCoinTransactionDetailed(
         installId: String,
         amount: Int,
         kind: String,
         reason: String,
         idempotencyKey: String,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): CoinRpcResult = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject()
                 .put("p_install_id", installId)
@@ -156,10 +162,24 @@ object SupabaseSyncClient {
                 .put("p_kind", kind)
                 .put("p_reason", reason)
                 .put("p_idempotency_key", idempotencyKey)
-            val raw = post("/rest/v1/rpc/record_coin_transaction", body.toString()) ?: return@runCatching false
-            JSONObject(raw).optBoolean("ok", false)
-        }.getOrDefault(false)
+            val raw = post("/rest/v1/rpc/record_coin_transaction", body.toString())
+                ?: return@runCatching CoinRpcResult(reachable = false, ok = false)
+            val obj = JSONObject(raw)
+            CoinRpcResult(
+                reachable = true,
+                ok = obj.optBoolean("ok", false),
+                reason = obj.optString("reason").takeIf { it.isNotBlank() },
+            )
+        }.getOrElse { CoinRpcResult(reachable = false, ok = false) }
     }
+
+    suspend fun recordCoinTransaction(
+        installId: String,
+        amount: Int,
+        kind: String,
+        reason: String,
+        idempotencyKey: String,
+    ): Boolean = recordCoinTransactionDetailed(installId, amount, kind, reason, idempotencyKey).ok
 
     suspend fun submitContentFeedback(
         installId: String?,
