@@ -6,7 +6,7 @@
 > Jetpack Compose, Material 3, Room and DataStore. It ships a read-only SQLite lexicon from the shared
 > `tajikdictionary-data` submodule, keeps all learner state on-device per profile, and adds optional zero-PII
 > Supabase sync/referrals, Google Play billing, ads and home-screen/ambient learning surfaces.
-> 60 commits; HEAD `b3e8fbd` (`2026-12-12`); the data submodule is pinned to `c2d79f6`; only this doc is modified.
+> 60 commits; the data submodule is pinned to `8885e41`; see `git log` for the current HEAD.
 
 ## At a glance
 
@@ -22,7 +22,7 @@
 | Tests | `app/src/test/java/com/shohlabs/langlearn` — 29 JUnit files (28 suites + one fake DataStore); `BundledDictionarySearchTest` runs real SQL against the bundled asset; no `androidTest` sources |
 | CI | none — no `.github/` |
 | Docs here | `README.md`, `docs/` (14 files incl. `spec/WEEKLY_CHALLENGES.md`), `play/`, `PROJECT_STRUCTURE.md` |
-| Size | 101 Kotlin files / ~31,103 LOC; 376 WebP word illustrations; submodule DB 20.3 MB (`c2d79f6`) |
+| Size | 101 Kotlin files / ~31,103 LOC; 376 WebP word illustrations; submodule DB 20.4 MB (`8885e41`) |
 
 ## 1. What it does
 
@@ -102,7 +102,7 @@
 │   │   └── res/                             strings (en/ru/tg/uz, 515 each), layouts, widget/backup XML, icons
 │   ├── src/test/java/…                      JVM tests (engines, settings, backup, search over the real DB)
 │   └── schemas/                             Room schema export — GENERATED, gitignored
-├── shared/                                  git submodule → `tajikdictionary-data` (pinned `c2d79f6`)
+├── shared/                                  git submodule → `tajikdictionary-data` (pinned `8885e41`)
 │   └── dist/dictionary.sqlite               the shipped read-only lexicon (schema v4)
 ├── Config/AdUnits.properties                committed ad-unit placeholders (all empty)
 ├── docs/                                    design/audit notes, weekly-challenge spec + landing page
@@ -230,10 +230,10 @@ Built by `shared/tools/build_dictionary.py`; never hand-edit. Tables: `metadata`
 | `translations` | `from_id`, `to_id`, `position`, `note` | both directions stored; position 0 = primary sense |
 | `examples` | `entry_id`, `tg`, `ru`, `en`, `uz` | quadrilingual |
 | `phrase_tokens` | `entry_id`, `token` | multi-word lookup; indexed by token |
-| `cloze_cards` | `entry_id`, `en_cloze`, `ru_cloze`, `tg_sentence`, `hint_*`, `accepted_*`, `difficulty`, `uz_cloze`, … | 295 cards at the pinned commit |
+| `cloze_cards` | `entry_id`, `en_cloze`, `ru_cloze`, `tg_sentence`, `hint_*`, `accepted_*`, `difficulty`, `uz_cloze`, … | 445 cards at the pinned commit |
 
-Pinned-commit asset (`c2d79f6`): **72,159 entries** (18,649 tg / 24,229 ru / 21,290 en / 7,991 uz), 281,606
-translation links, 1,947 examples, 34,496 phrase tokens, 445 cloze cards, 21,588 ranked words;
+Pinned-commit asset (`8885e41`): **72,159 entries** (18,649 tg / 24,229 ru / 21,290 en / 7,991 uz), 281,606
+translation links, 2,322 examples, 34,496 phrase tokens, 445 cloze cards, 21,588 ranked words;
 `data_version sha256:839c1902b79c8f59`. The app reads whatever `shared/dist/dictionary.sqlite` contains at build time.
 
 ### 5.2 User data — Room v6, one DB per profile
@@ -553,8 +553,8 @@ StudyScreen :109
 ## 10. Known issues / TODO / roadmap
 
 **Current working-tree/next-release items**
-- The data submodule working tree carries a newer rebuild (more Uzbek/stress/cloze content) than the pinned commit;
-  commit `dist` + CSVs in `tajikdictionary-data`, then bump `shared` here.
+- The data pointer is now `8885e41` (Uzbek/examples/cloze expansion). Keep app parity tests green when the next data
+  bump lands; the lexicon is replaced wholesale at build time.
 - Version/name/branding cleanup: `versionName 0.1.0`, `settings_app_subtitle v0.3.0`, README, Play listing, screenshots
   and feature graphic still use “Tajik Dictionary”, two modes and SM-2.
 - No release signing, no CI, no Play graphics; `play_publish.py --images` cannot work yet.
@@ -566,7 +566,7 @@ StudyScreen :109
 - Weekly Challenges has no standalone UI (engine/table/share-code only).
 - Parent PIN / parent overview / child time limits are not implemented (`EncryptedSharedPreferences` is not a dependency).
 - Only 376 illustrated words; Picture Cards is a small curated deck.
-- 697 examples for 18,649 Tajik entries at the pinned commit; cloze content is 295 cards.
+- 2,322 examples for 18,649 Tajik entries at the pinned commit; cloze content is 445 cards.
 - Tajik TTS depends on an installed voice; no bundled audio pack.
 - AI assistant needs a deployed Edge Function + provider key; offline mode is a deterministic grounded fallback.
 - No server receipt validation for billing; entitlements are local and restore-only.
