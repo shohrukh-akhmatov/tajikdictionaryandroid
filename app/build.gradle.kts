@@ -69,8 +69,10 @@ android {
             }
         }
         release {
-            // The manifest needs a well-formed app ID even when ads are off, or the SDK crashes at startup.
-            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { googleTestAppId }
+            if (productionAdsConfigured && admobAppId.isBlank()) {
+                throw GradleException("Release build has ads enabled but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
+            }
+            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { "ca-app-pub-0000000000000000~0000000000" }
             buildConfigField("boolean", "ADS_ENABLED", productionAdsConfigured.toString())
             buildConfigField("String", "ADMOB_APP_ID", quoted(admobAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(""))

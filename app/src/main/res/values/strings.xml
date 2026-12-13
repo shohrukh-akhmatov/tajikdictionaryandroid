@@ -159,6 +159,7 @@
     <string name="game_tag_collocation">Collocation</string>
     <string name="game_tag_new">New</string>
     <string name="game_show_answer">Show answer</string>
+    <string name="game_show_sentence_translation">Sentence translation</string>
     <string name="game_skip_practice_later">Skip &amp; practice later</string>
     <string name="game_continue">Continue →</string>
     <string name="game_spelling_practiced">Spelling practiced — we\'ll ask again soon.</string>

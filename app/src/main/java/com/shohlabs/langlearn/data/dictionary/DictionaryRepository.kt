@@ -358,15 +358,13 @@ class DictionaryRepository(
                    ${previewColumn("e", 4)} AS preview
             FROM entries e
             WHERE e.lang IN ($placeholders)
-              AND length(e.search_key) BETWEEN ? AND ?
+              AND length(e.search_key) BETWEEN $minLen AND $maxLen
             ORDER BY e.frequency DESC
             LIMIT 1500
         """.trimIndent()
         val args = buildList {
             add(mode.partner.code)
             languages.forEach { add(it.code) }
-            add(minLen.toString())
-            add(maxLen.toString())
         }.toTypedArray()
 
         data class Scored(val dist: Int, val freq: Int, val result: SearchResult)
@@ -420,6 +418,7 @@ class DictionaryRepository(
             FROM entries e
             WHERE e.lang = ? AND e.topic = ?
             ORDER BY e.frequency DESC, e.headword ASC
+            LIMIT 500
             """.trimIndent(),
             arrayOf(mode.partner.code, mode.base.code, topic),
         ).use { c ->
@@ -912,6 +911,9 @@ class DictionaryRepository(
                             clozeAcceptedEn = splitAcceptedList(stringOrNull(14)),
                             clozeAcceptedRu = splitAcceptedList(stringOrNull(15)),
                             clozeDifficulty = if (isNull(16)) null else getInt(16),
+                            clozeUz = stringOrNull(17),
+                            clozeHintUz = stringOrNull(18),
+                            clozeAcceptedUz = splitAcceptedList(stringOrNull(19)),
                         )
                     }.let { combined.addAll(it) }
                 }
@@ -1011,6 +1013,7 @@ class DictionaryRepository(
                 FROM entries
                 WHERE lang = '$baseLang' AND topic = ? AND $rankCol IS NOT NULL
                 ORDER BY id ASC
+                LIMIT 5000
             """.trimIndent()
             args = arrayOf(theme)
         } else {
@@ -1019,6 +1022,7 @@ class DictionaryRepository(
                 FROM entries
                 WHERE lang = '$baseLang' AND topic IS NULL AND $rankCol IS NOT NULL AND $rankCol <= 6000
                 ORDER BY id ASC
+                LIMIT 6000
             """.trimIndent()
             args = emptyArray()
         }
@@ -1347,7 +1351,7 @@ class DictionaryRepository(
 
         /**
          * Columns 0-8: id, lang, headword, pos, frequency, topic, preview, ex_tg, ex_partner;
-         * 9: preview_ru; 10-17: en_cloze, ru_cloze, tg_sentence, hint_en, hint_ru, accepted_en, accepted_ru, difficulty.
+         * 9: preview_ru; 10-20: en_cloze, ru_cloze, tg_sentence, hint_en, hint_ru, accepted_en, accepted_ru, difficulty, uz_cloze, hint_uz, accepted_uz.
          */
         internal fun learningCandidatesDetailsSql(idCount: Int, mode: DictionaryMode): String {
             val baseCol = when (mode.base) {
@@ -1373,7 +1377,8 @@ class DictionaryRepository(
                        (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_partner,
                        ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
                        cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
-                       cc.accepted_en, cc.accepted_ru, cc.difficulty
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty,
+                       cc.uz_cloze, cc.hint_uz, cc.accepted_uz
                 FROM entries e
                 LEFT JOIN cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
@@ -1412,7 +1417,8 @@ class DictionaryRepository(
                        e.$rankCol AS learn_rank,
                        ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
                        cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
-                       cc.accepted_en, cc.accepted_ru, cc.difficulty
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty,
+                       cc.uz_cloze, cc.hint_uz, cc.accepted_uz
                 FROM entries e
                 $joinKeyword cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
@@ -1430,7 +1436,7 @@ class DictionaryRepository(
         /**
          * Fetches candidates for explicit entry ids, resolving entries to their primary [mode.base] entry.
          * Columns 0-8 as in [learningCandidatesDetailsSql], 9 = learn_rank,
-         * 10 = canonical base entry id, 11 = preview_ru, 12-19 = cloze_cards. Bindings: partner, "ru", ids.
+         * 10 = canonical base entry id, 11 = preview_ru, 12-22 = cloze_cards. Bindings: partner, "ru", ids.
          */
         internal fun learningCandidatesForEntryIdsSql(idCount: Int, mode: DictionaryMode): String {
             val baseLang = mode.base.code
@@ -1452,7 +1458,7 @@ class DictionaryRepository(
             val rankCol = learnRankColumn(mode)
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
-                SELECT req.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
+                SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
                        (SELECT $baseCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_tg,
                        (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_partner,
@@ -1460,7 +1466,8 @@ class DictionaryRepository(
                        e.id AS canonical_tg_id,
                        ${previewColumn("e", 3, fixedPartner = true)} AS preview_ru,
                        cc.en_cloze, cc.ru_cloze, cc.tg_sentence, cc.hint_en, cc.hint_ru,
-                       cc.accepted_en, cc.accepted_ru, cc.difficulty
+                       cc.accepted_en, cc.accepted_ru, cc.difficulty,
+                       cc.uz_cloze, cc.hint_uz, cc.accepted_uz
                 FROM entries req
                 JOIN entries e ON e.id = CASE
                     WHEN req.lang = '$baseLang' THEN req.id
@@ -1556,6 +1563,9 @@ class DictionaryRepository(
         clozeAcceptedEn = splitAcceptedList(stringOrNull(clozeColOffset + 6)),
         clozeAcceptedRu = splitAcceptedList(stringOrNull(clozeColOffset + 7)),
         clozeDifficulty = if (isNull(clozeColOffset + 8)) null else getInt(clozeColOffset + 8),
+        clozeUz = stringOrNull(clozeColOffset + 9),
+        clozeHintUz = stringOrNull(clozeColOffset + 10),
+        clozeAcceptedUz = splitAcceptedList(stringOrNull(clozeColOffset + 11)),
     )
 }
 

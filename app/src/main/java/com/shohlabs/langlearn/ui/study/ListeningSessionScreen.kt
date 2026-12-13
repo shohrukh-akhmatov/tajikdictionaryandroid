@@ -97,7 +97,7 @@ fun ListeningSessionScreen(
             isActive = true
         }
     }
-    DisposableEffect(mediaSession, cards.size) {
+    DisposableEffect(mediaSession) {
         mediaSession.setCallback(object : MediaSession.Callback() {
             override fun onPlay() { isPlaying = true }
             override fun onPause() { isPlaying = false }
@@ -149,14 +149,6 @@ fun ListeningSessionScreen(
         }
         delay(2800L)
         if (!isPlaying) return@LaunchedEffect
-        userData.recordAmbientReview(
-            entryId = card.entryId,
-            language = card.language,
-            headword = card.headword,
-            preview = card.preview,
-            knewIt = true,
-            skill = LearningSkill.LISTENING,
-        )
         if (currentIndex < cards.lastIndex) {
             currentIndex += 1
         } else {

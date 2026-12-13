@@ -159,6 +159,7 @@
     <string name="game_tag_collocation">Soʻz birikmasi</string>
     <string name="game_tag_new">Yangi</string>
     <string name="game_show_answer">Javobni koʻrsatish</string>
+    <string name="game_show_sentence_translation">Gap tarjimasi</string>
     <string name="game_skip_practice_later">Oʻtkazib yuborish va keyin mashq qilish</string>
     <string name="game_continue">Davom etish →</string>
     <string name="game_spelling_practiced">Imlo mashq qilindi — tez orada yana soʻraymiz.</string>

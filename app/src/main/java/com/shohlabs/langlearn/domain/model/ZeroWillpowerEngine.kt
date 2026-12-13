@@ -95,7 +95,7 @@ object ZeroWillpowerEngine {
     fun isoWeekKey(date: LocalDate): String {
         val week = date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
         val year = date.get(IsoFields.WEEK_BASED_YEAR)
-        return "%04d-W%02d".format(year, week)
+        return String.format(java.util.Locale.US, "%04d-W%02d", year, week)
     }
 
     /**
@@ -168,13 +168,13 @@ object ZeroWillpowerEngine {
         val daysAway = (today.toEpochDay() - latestDate.toEpochDay()).toInt()
         if (daysAway < COMEBACK_THRESHOLD_DAYS) return null
 
-        val activeCards = cards.filter { !it.isKnownSkipped }
+        val activeCards = cards.filter { !it.isKnownSkipped && it.lastReviewedAtMs != null }
         if (activeCards.isEmpty()) {
             return ComebackPlan(daysAway = daysAway, retainedPercentEstimate = 85, cardIds = emptyList())
         }
 
         val retentions = activeCards.map { snap ->
-            val lastMs = snap.lastReviewedAtMs ?: nowMs
+            val lastMs = snap.lastReviewedAtMs!!
             val elapsed = max(0.0, (nowMs - lastMs).toDouble() / FsrsScheduler.DAY_MS)
             val r = FsrsScheduler.retrievability(max(1.0, snap.stabilityDays), elapsed)
             snap to r
@@ -202,9 +202,9 @@ object ZeroWillpowerEngine {
     ): List<WordProgressSnapshot> {
         val safeCap = max(1, cap)
         return cards
-            .filter { !it.isKnownSkipped && it.nextReviewAtMs <= nowMs }
+            .filter { !it.isKnownSkipped && it.lastReviewedAtMs != null && it.nextReviewAtMs <= nowMs }
             .sortedBy { snap ->
-                val lastMs = snap.lastReviewedAtMs ?: (nowMs - FsrsScheduler.DAY_MS)
+                val lastMs = snap.lastReviewedAtMs!!
                 val elapsed = max(0.0, (nowMs - lastMs).toDouble() / FsrsScheduler.DAY_MS)
                 FsrsScheduler.retrievability(max(0.5, snap.stabilityDays), elapsed)
             }

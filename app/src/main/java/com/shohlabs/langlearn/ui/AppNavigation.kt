@@ -207,7 +207,7 @@ fun TajikDictionaryRoot(
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
         defaultTabApplied = true
-        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch) {
+        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank()) {
             return@LaunchedEffect
         }
         val goal = container.settings.learnerGoalTag.first()

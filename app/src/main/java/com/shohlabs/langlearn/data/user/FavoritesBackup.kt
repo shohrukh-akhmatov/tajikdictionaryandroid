@@ -99,7 +99,8 @@ object FavoritesBackup {
             sb.append("      \"recognitionReps\": ").append(c.recognitionReps).append(",\n")
             sb.append("      \"productionReps\": ").append(c.productionReps).append(",\n")
             sb.append("      \"contextReps\": ").append(c.contextReps).append(",\n")
-            sb.append("      \"listeningReps\": ").append(c.listeningReps).append("\n")
+            sb.append("      \"listeningReps\": ").append(c.listeningReps).append(",\n")
+            sb.append("      \"isSuspended\": ").append(c.isSuspended).append("\n")
             sb.append("    }")
             if (idx + 1 < flashcards.size) sb.append(',')
             sb.append('\n')
@@ -287,8 +288,8 @@ object FavoritesBackup {
             val activeId = parsed["activeProfileId"] as? String
             val entries = rawProfiles.mapNotNull { raw ->
                 val obj = raw as? Map<*, *> ?: return@mapNotNull null
-                val profMap = obj["profile"] as? Map<*, *>
-                val profile = parseLearnerProfile(profMap) ?: LearnerProfile.defaultProfile()
+                val profMap = obj["profile"] as? Map<*, *> ?: return@mapNotNull null
+                val profile = parseLearnerProfile(profMap) ?: return@mapNotNull null
                 val settingsMap = obj["settings"] as? Map<*, *>
                 val settings = ProfileSettingsBackup(
                     studyMode = (settingsMap?.get("studyMode") as? String) ?: DictionaryMode.TJ_EN.name,
@@ -523,6 +524,7 @@ object FavoritesBackup {
             productionReps = intOf(obj["productionReps"]) ?: 0,
             contextReps = intOf(obj["contextReps"]) ?: 0,
             listeningReps = intOf(obj["listeningReps"]) ?: 0,
+            isSuspended = intOf(obj["isSuspended"]) ?: 0,
         )
     }
 

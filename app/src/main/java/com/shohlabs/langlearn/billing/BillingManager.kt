@@ -96,26 +96,41 @@ object BillingManager {
         settings: SettingsRepository,
     ) {
         val client = billingClient
+        var anyPlus = false
+        var anyAdsRemoved = false
+        
         for (purchase in purchases) {
             if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) continue
-            if (!purchase.isAcknowledged && client != null && client.isReady) {
+            var isAcked = purchase.isAcknowledged
+            if (!isAcked && client != null && client.isReady) {
                 val ackParams = AcknowledgePurchaseParams.newBuilder()
                     .setPurchaseToken(purchase.purchaseToken)
                     .build()
                 runCatching {
-                    val done = CompletableDeferred<Unit>()
-                    client.acknowledgePurchase(ackParams) { done.complete(Unit) }
-                    withTimeoutOrNull(3000L) { done.await() }
+                    val done = CompletableDeferred<BillingResult>()
+                    client.acknowledgePurchase(ackParams) { res -> done.complete(res) }
+                    val res = withTimeoutOrNull(3000L) { done.await() }
+                    if (res?.responseCode == BillingClient.BillingResponseCode.OK) {
+                        isAcked = true
+                    }
                 }
             }
+            if (!isAcked) continue
+            
             val matched = purchase.products.mapNotNull { sku -> PlusProduct.entries.firstOrNull { it.sku == sku } }
             for (product in matched) {
-                unlockProduct(product, settings)
+                if (product.grantsPlus) anyPlus = true
+                if (product.grantsAdsRemoved) anyAdsRemoved = true
                 if (product.isSubscription && settings.recordTrialStartIfUnset()) {
                     AmbientLessonScheduler.scheduleTrialReminder(context)
                 }
             }
         }
+        
+        settings.setPlusEntitlement(
+            plus = anyPlus,
+            adsRemoved = anyAdsRemoved || anyPlus,
+        )
     }
 
     suspend fun launchPurchase(
@@ -156,9 +171,6 @@ object BillingManager {
                     .build()
                 val res = client.launchBillingFlow(activity, flowParams)
                 if (res.responseCode == BillingClient.BillingResponseCode.OK) {
-                    if (product.isSubscription && settings.recordTrialStartIfUnset()) {
-                        AmbientLessonScheduler.scheduleTrialReminder(activity)
-                    }
                     return true
                 }
             }

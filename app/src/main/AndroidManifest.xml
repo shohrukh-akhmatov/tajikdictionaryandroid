@@ -30,6 +30,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -82,9 +83,6 @@
             android:label="@string/study_flashcards">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.shohlabs.langlearn.widget.ACTION_REVEAL" />
-                <action android:name="com.shohlabs.langlearn.widget.ACTION_KNOW" />
-                <action android:name="com.shohlabs.langlearn.widget.ACTION_NEXT" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -93,7 +91,13 @@
 
         <receiver
             android:name=".ambient.NotificationLessonReceiver"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Serves rendered share-card PNGs to the share sheet. -->
         <provider

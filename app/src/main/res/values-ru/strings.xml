@@ -159,6 +159,7 @@
     <string name="game_tag_collocation">Словосочетание</string>
     <string name="game_tag_new">Новое</string>
     <string name="game_show_answer">Показать ответ</string>
+    <string name="game_show_sentence_translation">Перевод предложения</string>
     <string name="game_skip_practice_later">Пропустить и повторить позже</string>
     <string name="game_continue">Продолжить →</string>
     <string name="game_spelling_practiced">Правописание отработано — спросим снова чуть позже.</string>

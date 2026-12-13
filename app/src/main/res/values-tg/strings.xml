@@ -159,6 +159,7 @@
     <string name="game_tag_collocation">Ибора</string>
     <string name="game_tag_new">Нав</string>
     <string name="game_show_answer">Нишон додани ҷавоб</string>
+    <string name="game_show_sentence_translation">Тарҷумаи ҷумла</string>
     <string name="game_skip_practice_later">Гузаштан ва баъдтар машқ кардан</string>
     <string name="game_continue">Давом додан →</string>
     <string name="game_spelling_practiced">Имло машқ шуд — ба зудӣ боз мепурсем.</string>

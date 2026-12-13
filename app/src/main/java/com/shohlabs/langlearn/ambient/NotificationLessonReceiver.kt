@@ -34,6 +34,19 @@ class NotificationLessonReceiver : BroadcastReceiver() {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
                 when (intent.action) {
+                    Intent.ACTION_BOOT_COMPLETED,
+                    Intent.ACTION_MY_PACKAGE_REPLACED,
+                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                        val enabled = settings.notificationsEnabled.first()
+                        val anchor = com.shohlabs.langlearn.domain.model.RoutineAnchor.fromCode(settings.routineAnchor.first())
+                        val cadence = NotificationCadence.fromCode(settings.notificationCadence.first())
+                        AmbientLessonScheduler.schedule(context, enabled, anchor, cadence)
+                        val trialStart = settings.trialStartEpochMs.first()
+                        if (trialStart > 0L) {
+                            AmbientLessonScheduler.scheduleTrialReminder(context, trialStart)
+                        }
+                    }
+
                     AmbientLessonScheduler.ACTION_SHOW_LESSON -> {
                         val enabled = settings.notificationsEnabled.first()
                         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -43,6 +56,14 @@ class NotificationLessonReceiver : BroadcastReceiver() {
                         val currentCadence = NotificationCadence.fromCode(settings.notificationCadence.first())
                         val nextCadence = ZeroWillpowerEngine.nextNotificationCadence(currentCadence, ignored, hadPositiveEngagement = false)
                         settings.setNotificationCadence(nextCadence.code, ignored)
+                        if (currentCadence != nextCadence) {
+                            AmbientLessonScheduler.schedule(
+                                context = context, 
+                                enabled = true,
+                                anchor = com.shohlabs.langlearn.domain.model.RoutineAnchor.fromCode(settings.routineAnchor.first()), 
+                                cadence = nextCadence
+                            )
+                        }
 
                         val mode = settings.studyMode.first()
                         val cand = container.dictionary.learningCandidates(mode = mode, limit = 10).firstOrNull()

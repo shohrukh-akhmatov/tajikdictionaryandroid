@@ -213,6 +213,7 @@ fun WordGameScreen(
     var mistakeExplanation by remember { mutableStateOf<String?>(null) }
     var mistakeAiLoading by remember { mutableStateOf(false) }
     var pendingMcGuessWindow by remember { mutableStateOf(false) }
+    var showSentenceTranslation by remember { mutableStateOf(false) }
 
     var comboCount by remember { mutableIntStateOf(0) }
     var sessionXp by remember { mutableIntStateOf(0) }
@@ -245,6 +246,7 @@ fun WordGameScreen(
         mistakeExplanation = null
         mistakeAiLoading = false
         pendingMcGuessWindow = false
+        showSentenceTranslation = false
     }
 
     LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
@@ -1058,7 +1060,7 @@ fun WordGameScreen(
                                     TextButton(
                                         onClick = {
                                             consecutiveMisses = 0
-                                            finishRoundIfQueueEmpty(emptyList())
+                                            roundFinished = true
                                         },
                                     ) { Text("End round & save") }
                                 }
@@ -1205,12 +1207,18 @@ fun WordGameScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    // Tajik translation of the missing word/collocation only
+                                    // Base-language translation of the missing word/collocation only
+                                    val baseBadgeColor = when (mode.base) {
+                                        Language.UZBEK -> Color(0xFFB45309)
+                                        Language.RUSSIAN -> Color(0xFF2459C7)
+                                        Language.ENGLISH -> Color(0xFF1D4ED8)
+                                        Language.TAJIK -> Color(0xFF087653)
+                                    }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        LangCodeBadge("TJ", Color(0xFF087653))
+                                        LangCodeBadge(mode.base.tag, baseBadgeColor)
                                         Text(
                                             item.card.headword,
                                             style = MaterialTheme.typography.titleMedium,
@@ -1218,8 +1226,8 @@ fun WordGameScreen(
                                         )
                                     }
 
-                                    // Russian translation of the missing word ONLY in TJ_EN mode (never spoiling TJ_RU answers)
-                                    if (mode == DictionaryMode.TJ_EN) {
+                                    // Russian translation of the missing word in TJ_EN / UZ_EN (never spoiling *_RU answers)
+                                    if (mode.partner == Language.ENGLISH && mode.base != Language.RUSSIAN) {
                                         val ruWord = prompt?.translationRuHighlight?.trim()?.takeIf { it.isNotEmpty() }
                                             ?: item.previewRu?.trim()?.takeIf { it.isNotEmpty() }
                                         if (ruWord != null) {
@@ -1234,6 +1242,52 @@ fun WordGameScreen(
                                                     fontWeight = FontWeight.Medium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
+                                            }
+                                        }
+                                    }
+
+                                    // Optional / post-reveal full sentence translation to clarify the other words in reused sentences
+                                    val fullBaseSentence = when (mode.base) {
+                                        Language.UZBEK -> prompt?.translationUz
+                                        Language.RUSSIAN -> prompt?.translationRu
+                                        else -> prompt?.translationTg
+                                    }?.trim()?.takeIf { it.isNotEmpty() }
+                                    val fullRuSentence = if (mode.partner == Language.ENGLISH && mode.base != Language.RUSSIAN) {
+                                        prompt?.translationRu?.trim()?.takeIf { it.isNotEmpty() }
+                                    } else {
+                                        null
+                                    }
+                                    if (fullBaseSentence != null || fullRuSentence != null) {
+                                        val revealedOrToggled = showSentenceTranslation ||
+                                            cardPhase == CardPhase.Revealed ||
+                                            cardPhase.isFinished
+                                        if (!revealedOrToggled && cardPhase == CardPhase.Answering) {
+                                            TextButton(
+                                                onClick = { showSentenceTranslation = true },
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                                            ) {
+                                                Text(
+                                                    stringResource(R.string.game_show_sentence_translation),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                        if (revealedOrToggled) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                fullBaseSentence?.let { sent ->
+                                                    Text(
+                                                        text = sent,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                fullRuSentence?.let { ruSent ->
+                                                    Text(
+                                                        text = ruSent,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1547,7 +1601,10 @@ fun WordGameScreen(
                             if (cardPhase == CardPhase.Answering) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
+                                        enabled = progressiveHintTier < 1,
                                         onClick = {
+                                            usedHint = true
+                                            if (progressiveHintTier < 1) hintsUsedOnCard++
                                             progressiveHintTier = 1
                                             progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
                                                 tier = ProgressiveHintTier.CATEGORY,
@@ -1559,14 +1616,16 @@ fun WordGameScreen(
                                         },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(if (progressiveHintTier >= 1) "Unlocked" else stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = coinBalance >= 5,
+                                        enabled = progressiveHintTier >= 2 || coinBalance >= 5,
                                         onClick = {
                                             scope.launch {
-                                                if (userData.spendCoins(5, "spend_hint_2", "Context hint")) {
-                                                    progressiveHintTier = 2
+                                                if (progressiveHintTier >= 2 || userData.spendCoins(5, "spend_hint_2", "Context hint")) {
+                                                    usedHint = true
+                                                    if (progressiveHintTier < 2) hintsUsedOnCard++
+                                                    progressiveHintTier = maxOf(progressiveHintTier, 2)
                                                     progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
                                                         tier = ProgressiveHintTier.COLLOCATION,
                                                         posLabel = item.card.pos?.label,
@@ -1579,14 +1638,16 @@ fun WordGameScreen(
                                         },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(if (progressiveHintTier >= 2) "Unlocked" else stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = coinBalance >= 5,
+                                        enabled = progressiveHintTier >= 3 || coinBalance >= 5,
                                         onClick = {
                                             scope.launch {
-                                                if (userData.spendCoins(5, "spend_hint_3", "Letter hint")) {
-                                                    progressiveHintTier = 3
+                                                if (progressiveHintTier >= 3 || userData.spendCoins(5, "spend_hint_3", "Letter hint")) {
+                                                    usedHint = true
+                                                    if (progressiveHintTier < 3) hintsUsedOnCard++
+                                                    progressiveHintTier = maxOf(progressiveHintTier, 3)
                                                     progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
                                                         tier = ProgressiveHintTier.FORM,
                                                         posLabel = item.card.pos?.label,
@@ -1599,7 +1660,7 @@ fun WordGameScreen(
                                         },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(if (progressiveHintTier >= 3) "Unlocked" else stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                                 }
                             }
 

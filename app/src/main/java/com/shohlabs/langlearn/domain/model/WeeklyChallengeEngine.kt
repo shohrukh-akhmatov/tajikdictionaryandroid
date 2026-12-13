@@ -609,13 +609,13 @@ object WeeklyChallengeEngine {
 
         val bits = StringBuilder(92 + nameBytes.size * 8 + 8)
         putBits(bits, CODE_VERSION.toLong(), 4)
-        putBits(bits, (data.weekIndex and 0xFFF).toLong(), 12)
+        putBits(bits, (data.weekIndex.coerceAtLeast(0) and 0xFFF).toLong(), 12)
         putBits(bits, data.mode.ordinal.toLong(), 2)
         putBits(bits, data.platform.ordinal.toLong(), 2)
-        putBits(bits, (data.score and 0x3FF).toLong(), 10)
-        putBits(bits, (data.accuracy and 0x7F).toLong(), 7)
+        putBits(bits, (data.score.coerceIn(0, 1000) and 0x3FF).toLong(), 10)
+        putBits(bits, (data.accuracy.coerceIn(0, 100) and 0x7F).toLong(), 7)
         putBits(bits, (data.streakDays and 0x1FF).toLong(), 9)
-        putBits(bits, (data.avatarIndex and 0x1F).toLong(), 5)
+        putBits(bits, (data.avatarIndex.coerceIn(0, 11) and 0x1F).toLong(), 5)
         putBits(bits, (data.weeklyXp and 0x1FFF).toLong(), 13)
         putBits(bits, (data.senderTag and 0xFFFFFF).toLong(), 24)
         putBits(bits, nameBytes.size.toLong(), 4)
@@ -704,7 +704,7 @@ object WeeklyChallengeEngine {
         if (score > 1000) return ChallengeCodeResult.Failure("score")
         if (accuracy > 100) return ChallengeCodeResult.Failure("accuracy")
         if (platformValue > 1) return ChallengeCodeResult.Failure("platform")
-        if ((modeValue > 3) || (avatarIndex > 31)) return ChallengeCodeResult.Failure("range")
+        if ((modeValue > 3) || (avatarIndex > 11)) return ChallengeCodeResult.Failure("range")
         if (reader.remainingBits < nameLen * 8) return ChallengeCodeResult.Failure("name")
 
         val nameBytes = ByteArray(nameLen) { (reader.read(8) ?: 0).toByte() }

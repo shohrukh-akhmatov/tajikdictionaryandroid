@@ -99,7 +99,7 @@ class UserDataRepository(
         dbsByProfile.getOrPut(profileId) { dbFactory(profileId) }
     }
 
-    fun switchProfile(profileId: String) {
+    suspend fun switchProfile(profileId: String) = writeMutex.withLock {
         activeProfileId = profileId
         val target = databaseForProfile(profileId)
         if (activeDbFlow.value !== target) {
@@ -119,8 +119,12 @@ class UserDataRepository(
             defaultDb.coinLedger().clearAll()
             defaultDb.weeklyHabit().clearAll()
         } else {
+            if (activeProfileId == profileId) {
+                // Must not close the active DB while it's active. Switch first (to default profile).
+                switchProfile(LearnerProfile.DEFAULT_PROFILE_ID)
+            }
             val removed = synchronized(dbsByProfile) { dbsByProfile.remove(profileId) }
-            runCatching { removed?.close() }
+            removed?.close()
             if (context != null) {
                 UserDatabase.deleteForProfile(context, profileId)
             }
@@ -454,23 +458,31 @@ class UserDataRepository(
     ) = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(entryId)
-        db.flashcards().upsert(
-            FlashcardEntity(
-                entryId = entryId,
-                lang = language.code,
-                headword = headword,
-                preview = preview,
-                repetitions = existing?.repetitions ?: 0,
-                intervalDays = 0,
-                easeFactor = existing?.easeFactor ?: 2.5,
-                nextReviewAt = now,
-                masteryStage = 0,
-                stabilityDays = 0.25,
-                lapses = existing?.lapses ?: 0,
-                lastReviewedAt = existing?.lastReviewedAt ?: now,
-                isKnownSkipped = false,
-            ),
+        val newCard = existing?.copy(
+            lang = language.code,
+            headword = headword,
+            preview = preview,
+            intervalDays = 0,
+            nextReviewAt = now,
+            masteryStage = 0,
+            stabilityDays = 0.25,
+            isKnownSkipped = false,
+        ) ?: FlashcardEntity(
+            entryId = entryId,
+            lang = language.code,
+            headword = headword,
+            preview = preview,
+            repetitions = 0,
+            intervalDays = 0,
+            easeFactor = 2.5,
+            nextReviewAt = now,
+            masteryStage = 0,
+            stabilityDays = 0.25,
+            lapses = 0,
+            lastReviewedAt = now,
+            isKnownSkipped = false,
         )
+        db.flashcards().upsert(newCard)
     }
 
     suspend fun recordRoundCompleted(bonusXp: Int = 20) = writeMutex.withLock {
@@ -611,23 +623,32 @@ class UserDataRepository(
         }
         for (card in focusCards) {
             val existing = db.flashcards().get(card.entryId)
-            db.flashcards().upsert(
-                FlashcardEntity(
-                    entryId = card.entryId,
-                    lang = card.language.code,
-                    headword = card.headword,
-                    preview = card.preview,
-                    repetitions = existing?.repetitions ?: 0,
-                    intervalDays = 0,
-                    easeFactor = existing?.easeFactor ?: 2.3,
-                    nextReviewAt = now,
-                    masteryStage = 0,
-                    stabilityDays = 0.25,
-                    lapses = (existing?.lapses ?: 0) + 1,
-                    lastReviewedAt = existing?.lastReviewedAt ?: now,
-                    isKnownSkipped = false,
-                ),
+            val newCard = existing?.copy(
+                lang = card.language.code,
+                headword = card.headword,
+                preview = card.preview,
+                intervalDays = 0,
+                nextReviewAt = now,
+                masteryStage = 0,
+                stabilityDays = 0.25,
+                lapses = existing.lapses + 1,
+                isKnownSkipped = false,
+            ) ?: FlashcardEntity(
+                entryId = card.entryId,
+                lang = card.language.code,
+                headword = card.headword,
+                preview = card.preview,
+                repetitions = 0,
+                intervalDays = 0,
+                easeFactor = 2.3,
+                nextReviewAt = now,
+                masteryStage = 0,
+                stabilityDays = 0.25,
+                lapses = 1,
+                lastReviewedAt = now,
+                isKnownSkipped = false,
             )
+            db.flashcards().upsert(newCard)
         }
     }
 
@@ -689,10 +710,8 @@ class UserDataRepository(
             ) ?: continue
             val targetDb = databaseForProfile(targetProfile.id)
             val tombstones = settings.mergeDeletedFavoriteIds(targetProfile.id, entry.deletedFavoriteIds)
-            for (deletedId in tombstones) {
-                targetDb.favorites().delete(deletedId)
-            }
             val liveFavorites = entry.favorites.filterNot { it.entryId in tombstones }
+            for (deletedId in tombstones) targetDb.favorites().delete(deletedId)
             totalImported += importIntoDbLocked(
                 targetDb,
                 liveFavorites,
@@ -969,23 +988,33 @@ class UserDataRepository(
         val now = System.currentTimeMillis()
         val future = now + 180L * WordGameEngine.DAY_MS
         val existing = db.flashcards().get(entryId)
-        db.flashcards().upsert(
-            FlashcardEntity(
-                entryId = entryId,
-                lang = language.code,
-                headword = headword,
-                preview = preview,
-                repetitions = max(1, existing?.repetitions ?: 1),
-                intervalDays = 180,
-                easeFactor = existing?.easeFactor ?: 2.5,
-                nextReviewAt = future,
-                masteryStage = 4,
-                stabilityDays = 180.0,
-                lapses = existing?.lapses ?: 0,
-                lastReviewedAt = now,
-                isKnownSkipped = true,
-            ),
+        val newCard = existing?.copy(
+            lang = language.code,
+            headword = headword,
+            preview = preview,
+            repetitions = maxOf(1, existing.repetitions),
+            intervalDays = 180,
+            nextReviewAt = future,
+            masteryStage = 4,
+            stabilityDays = 180.0,
+            lastReviewedAt = now,
+            isKnownSkipped = true,
+        ) ?: FlashcardEntity(
+            entryId = entryId,
+            lang = language.code,
+            headword = headword,
+            preview = preview,
+            repetitions = 1,
+            intervalDays = 180,
+            easeFactor = 2.5,
+            nextReviewAt = future,
+            masteryStage = 4,
+            stabilityDays = 180.0,
+            lapses = 0,
+            lastReviewedAt = now,
+            isKnownSkipped = true,
         )
+        db.flashcards().upsert(newCard)
     }
 
     private suspend fun recordDailyActivityLocked(

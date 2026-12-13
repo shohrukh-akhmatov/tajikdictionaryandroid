@@ -386,4 +386,92 @@ class WordGameEngineTest {
         )
         assertEquals(listOf(9001L, 9002L), mixedQueue.map { it.entryId })
     }
+
+    @Test
+    fun reusedSentenceDeduplicationAndUzbekClozePrompts() {
+        val sharedA = WordCardCandidate(
+            entryId = 101L,
+            language = Language.UZBEK,
+            headword = "qoʻshni",
+            preview = "neighbor",
+            pos = PartOfSpeech.NOUN,
+            frequency = 85,
+            topic = "home",
+            exampleTg = null,
+            examplePartner = null,
+            previewRu = "сосед",
+            clozeEn = "Our {{neighbor}} fixed the broken window before the winter rain.",
+            clozeRu = "Наш {{сосед}} починил сломанное окно до зимнего дождя.",
+            clozeTgSentence = "Ҳамсояи мо пеш аз борони зимистон тирезаи шикастаро таъмир кард.",
+            clozeUz = "Bizning {{qoʻshnimiz}} qishki yomgʻirdan oldin singan derazani tuzatdi.",
+            clozeDifficulty = 1,
+        )
+        val sharedB = WordCardCandidate(
+            entryId = 102L,
+            language = Language.UZBEK,
+            headword = "deraza",
+            preview = "window",
+            pos = PartOfSpeech.NOUN,
+            frequency = 85,
+            topic = "home",
+            exampleTg = null,
+            examplePartner = null,
+            previewRu = "окно",
+            clozeEn = "Our neighbor fixed the broken {{window}} before the winter rain.",
+            clozeRu = "Наш сосед починил сломанное {{окно}} до зимнего дождя.",
+            clozeTgSentence = "Ҳамсояи мо пеш аз борони зимистон тирезаи шикастаро таъмир кард.",
+            clozeUz = "Bizning qoʻshnimiz qishki yomgʻirdan oldin singan {{derazani}} tuzatdi.",
+            clozeDifficulty = 1,
+        )
+        val distinctC = WordCardCandidate(
+            entryId = 103L,
+            language = Language.UZBEK,
+            headword = "yomgʻir",
+            preview = "rain",
+            pos = PartOfSpeech.NOUN,
+            frequency = 80,
+            topic = "weather",
+            exampleTg = null,
+            examplePartner = null,
+            previewRu = "дождь",
+            clozeEn = "Sudden cold {{rain}} flooded the narrow mountain road.",
+            clozeRu = "Внезапный холодный {{дождь}} затопил узкую горную дорогу.",
+            clozeTgSentence = "Борони сарди ногаҳонӣ роҳи танги кӯҳиро пур аз об кард.",
+            clozeUz = "Kutilmagan sovuq {{yomgʻir}} tor togʻ yoʻlini suvga toʻldirdi.",
+            clozeDifficulty = 1,
+        )
+
+        val picked = WordGameEngine.buildRoundQueue(
+            candidates = listOf(sharedA, sharedB, distinctC),
+            progressById = emptyMap(),
+            roundSize = 2,
+            preferClozeCards = true,
+        )
+        // Must pick sharedA + distinctC rather than showing the exact same sentence twice in one round
+        assertEquals(listOf(101L, 103L), picked.map { it.entryId })
+
+        val uzEnItem = WordGameEngine.makeRoundItems(
+            selected = listOf(sharedA),
+            allPool = listOf(sharedA, distinctC),
+            fallbackDistractors = emptyList(),
+            progressById = emptyMap(),
+            studyMode = DictionaryMode.UZ_EN,
+        ).first()
+        assertEquals("neighbor", uzEnItem.targetAnswer)
+        assertEquals("Bizning qoʻshnimiz qishki yomgʻirdan oldin singan derazani tuzatdi.", uzEnItem.clozePrompt?.translationUz)
+        assertEquals("Наш сосед починил сломанное окно до зимнего дождя.", uzEnItem.clozePrompt?.translationRu)
+        assertEquals("сосед", uzEnItem.clozePrompt?.translationRuHighlight)
+
+        val uzRuItem = WordGameEngine.makeRoundItems(
+            selected = listOf(sharedA),
+            allPool = listOf(sharedA, distinctC),
+            fallbackDistractors = emptyList(),
+            progressById = emptyMap(),
+            studyMode = DictionaryMode.UZ_RU,
+        ).first()
+        assertEquals("сосед", uzRuItem.targetAnswer)
+        assertEquals("Bizning qoʻshnimiz qishki yomgʻirdan oldin singan derazani tuzatdi.", uzRuItem.clozePrompt?.translationUz)
+        assertEquals(null, uzRuItem.clozePrompt?.translationRu)
+        assertEquals(null, uzRuItem.previewRu)
+    }
 }

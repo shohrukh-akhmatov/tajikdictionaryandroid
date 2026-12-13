@@ -112,6 +112,9 @@ data class WordCardCandidate(
     val clozeAcceptedEn: List<String> = emptyList(),
     val clozeAcceptedRu: List<String> = emptyList(),
     val clozeDifficulty: Int? = null,
+    val clozeUz: String? = null,
+    val clozeHintUz: String? = null,
+    val clozeAcceptedUz: List<String> = emptyList(),
 ) {
     val hasClozeCard: Boolean get() = clozeEn != null && clozeRu != null
 }
@@ -147,6 +150,7 @@ data class ClozePrompt(
     val translationRu: String?,
     val translationRuHighlight: String?,
     val isCollocation: Boolean,
+    val translationUz: String? = null,
 )
 
 data class CharDiffCell(
@@ -358,9 +362,32 @@ object WordGameEngine {
 
         val picked = ArrayList<WordCardCandidate>(roundSize)
         val pickedIds = HashSet<Long>()
+        val seenSentences = HashSet<String>()
+        val deferredSameSentence = ArrayList<WordCardCandidate>()
+
+        fun tryAddCandidate(item: WordCardCandidate, deferDuplicateSentence: Boolean = true): Boolean {
+            if (picked.size >= roundSize || item.entryId in pickedIds) return false
+            val sentKey = clozeSentenceKey(item)
+            if (deferDuplicateSentence && sentKey != null && sentKey in seenSentences) {
+                deferredSameSentence += item
+                return false
+            }
+            pickedIds += item.entryId
+            if (sentKey != null) seenSentences += sentKey
+            picked += item
+            return true
+        }
 
         if (dueSorted.size >= BACKLOG_THRESHOLD) {
-            return dueSorted.take(roundSize)
+            for (item in dueSorted) {
+                if (picked.size >= roundSize) break
+                tryAddCandidate(item, deferDuplicateSentence = true)
+            }
+            for (item in deferredSameSentence) {
+                if (picked.size >= roundSize) break
+                tryAddCandidate(item, deferDuplicateSentence = false)
+            }
+            return picked
         }
 
         val newQuota = if (dueSorted.isEmpty()) {
@@ -370,9 +397,9 @@ object WordGameEngine {
         }
 
         val dueTarget = max(0, roundSize - newQuota)
-        for (item in dueSorted.take(dueTarget)) {
-            picked += item
-            pickedIds += item.entryId
+        for (item in dueSorted) {
+            if (picked.size >= dueTarget) break
+            tryAddCandidate(item, deferDuplicateSentence = true)
         }
 
         // Runtime collocation gating: defer phrases while any component single word in the pool is still unstudied.
@@ -391,22 +418,21 @@ object WordGameEngine {
                 deferredPhrases += item
                 continue
             }
-            if (pickedIds.add(item.entryId)) {
-                picked += item
-            }
+            tryAddCandidate(item, deferDuplicateSentence = true)
         }
         for (item in deferredPhrases) {
             if (picked.size >= roundSize) break
-            if (pickedIds.add(item.entryId)) {
-                picked += item
-            }
+            tryAddCandidate(item, deferDuplicateSentence = true)
         }
 
         for (item in dueSorted) {
             if (picked.size >= roundSize) break
-            if (pickedIds.add(item.entryId)) {
-                picked += item
-            }
+            tryAddCandidate(item, deferDuplicateSentence = true)
+        }
+
+        for (item in deferredSameSentence) {
+            if (picked.size >= roundSize) break
+            tryAddCandidate(item, deferDuplicateSentence = false)
         }
 
         if (picked.isEmpty()) {
@@ -416,6 +442,41 @@ object WordGameEngine {
             ).take(roundSize)
         }
 
+        return picked
+    }
+
+    fun clozeSentenceKey(card: WordCardCandidate): String? {
+        val raw = card.clozeEn ?: card.clozeRu ?: return null
+        val plain = stripClozeMarkers(raw).first
+            .trim()
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+        return plain.takeIf { it.isNotEmpty() }
+    }
+
+    /** Picks up to [limit] items from [ordered], preferring candidates with distinct cloze sentences. */
+    private fun selectDistinctSentences(ordered: List<WordCardCandidate>, limit: Int): List<WordCardCandidate> {
+        val picked = ArrayList<WordCardCandidate>(limit)
+        val pickedIds = HashSet<Long>()
+        val seenSentences = HashSet<String>()
+        val deferred = ArrayList<WordCardCandidate>()
+        for (item in ordered) {
+            if (picked.size >= limit) break
+            if (item.entryId in pickedIds) continue
+            val key = clozeSentenceKey(item)
+            if (key != null && !seenSentences.add(key)) {
+                deferred += item
+                continue
+            }
+            pickedIds += item.entryId
+            picked += item
+        }
+        for (item in deferred) {
+            if (picked.size >= limit) break
+            if (pickedIds.add(item.entryId)) {
+                picked += item
+            }
+        }
         return picked
     }
 
@@ -442,22 +503,14 @@ object WordGameEngine {
             if (l.second != r.second) l.second.compareTo(r.second) else trainerOrder(l.first, r.first)
         }.map { it.first }
 
-        if (dueSorted.size >= roundSize) return dueSorted.take(roundSize)
+        if (dueSorted.size >= roundSize) return selectDistinctSentences(dueSorted, roundSize)
 
-        val picked = dueSorted.toMutableList()
-        val seen = picked.map { it.entryId }.toMutableSet()
         val soonest = activeStudied
-            .filter { it.entryId !in seen }
             .sortedWith(
                 compareBy<WordCardCandidate> { progressById[it.entryId]?.nextReviewAtMs ?: Long.MAX_VALUE }
                     .thenByDescending { it.frequency },
             )
-        for (item in soonest) {
-            if (picked.size >= roundSize) break
-            picked += item
-            seen += item.entryId
-        }
-        return picked
+        return selectDistinctSentences(dueSorted + soonest, roundSize)
     }
 
     fun buildWeakRoundQueue(
@@ -468,14 +521,15 @@ object WordGameEngine {
         val usable = candidates.filter { it.preview.isNotBlank() }
         if (usable.isEmpty() || roundSize <= 0) return emptyList()
 
-        return usable.filter { candidate ->
+        val weakOrdered = usable.filter { candidate ->
             val p = progressById[candidate.entryId] ?: return@filter false
             !p.isKnownSkipped && (p.lapses > 0 || (p.lastReviewedAtMs != null && p.masteryStage <= 1) || p.stabilityDays < 2.0)
         }.sortedWith(
             compareByDescending<WordCardCandidate> { progressById[it.entryId]?.lapses ?: 0 }
                 .thenBy { progressById[it.entryId]?.stabilityDays ?: 0.0 }
                 .thenByDescending { it.frequency },
-        ).take(roundSize)
+        )
+        return selectDistinctSentences(weakOrdered, roundSize)
     }
 
     private val PAREN_NOTE_RE = Regex("\\([^)]*\\)")
@@ -649,10 +703,12 @@ object WordGameEngine {
         studyMode: DictionaryMode,
     ): Pair<ClozePrompt, List<String>>? {
         val isEnPartner = studyMode.partner == Language.ENGLISH
+        val showRuSupport = isEnPartner && studyMode.base != Language.RUSSIAN
         val activeTemplate = if (isEnPartner) card.clozeEn else card.clozeRu
         val parsed = activeTemplate?.let(::parseClozeTemplate) ?: return null
         val (prefix, target, suffix) = parsed
         val ruStripped = card.clozeRu?.let(::stripClozeMarkers)
+        val uzStripped = card.clozeUz?.let(::stripClozeMarkers)?.first?.trim()?.takeIf { it.isNotEmpty() }
         val extraAccepted = if (isEnPartner) card.clozeAcceptedEn else card.clozeAcceptedRu
         val seenAcc = HashSet<String>()
         val accepted = buildList {
@@ -674,8 +730,9 @@ object WordGameEngine {
             hintTag = hintTag,
             translationTg = tgSent,
             translationRu = if (isEnPartner) ruStripped?.first else null,
-            translationRuHighlight = if (isEnPartner) ruStripped?.second else null,
+            translationRuHighlight = if (showRuSupport) ruStripped?.second else null,
             isCollocation = isColloc,
+            translationUz = uzStripped,
         )
         return prompt to accepted
     }
@@ -710,7 +767,7 @@ object WordGameEngine {
                 acceptedAnswers = accepted,
                 clozeTranslation = prompt.translationTg,
                 clozePrompt = prompt,
-                previewRu = if (studyMode == DictionaryMode.TJ_EN) card.previewRu else null,
+                previewRu = if (studyMode.partner == Language.ENGLISH && studyMode.base != Language.RUSSIAN) card.previewRu else null,
                 isCollocation = prompt.isCollocation,
             )
         } else {
@@ -736,7 +793,7 @@ object WordGameEngine {
                 acceptedAnswers = fallbackAccepted,
                 clozeTranslation = clozeTranslation,
                 clozePrompt = null,
-                previewRu = if (studyMode == DictionaryMode.TJ_EN) card.previewRu else null,
+                previewRu = if (studyMode.partner == Language.ENGLISH && studyMode.base != Language.RUSSIAN) card.previewRu else null,
                 isCollocation = isColloc,
             )
         }

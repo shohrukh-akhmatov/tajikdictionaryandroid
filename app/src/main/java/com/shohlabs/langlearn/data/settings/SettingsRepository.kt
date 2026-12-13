@@ -189,8 +189,17 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val plusActive: Flow<Boolean> = store.data.map { prefs -> prefs[plusActiveKey] ?: false }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
     val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
-    val adsRemovedEffective: Flow<Boolean> = store.data.map { prefs ->
-        (prefs[adsRemovedKey] ?: false) || System.currentTimeMillis() < (prefs[adFreeUntilEpochMsKey] ?: 0L)
+    val adsRemovedEffective: Flow<Boolean> = kotlinx.coroutines.flow.combine(
+        store.data.map { it[adsRemovedKey] ?: false },
+        adFreeUntilEpochMs,
+        kotlinx.coroutines.flow.flow {
+            while (true) {
+                emit(System.currentTimeMillis())
+                kotlinx.coroutines.delay(10_000L)
+            }
+        }
+    ) { permanent, expiry, now ->
+        permanent || now < expiry
     }
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
     val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }
@@ -226,7 +235,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
     suspend fun setAdFreeUntilEpochMs(untilEpochMs: Long) {
-        store.edit { it[adFreeUntilEpochMsKey] = untilEpochMs }
+        store.edit { 
+            val current = it[adFreeUntilEpochMsKey] ?: 0L
+            it[adFreeUntilEpochMsKey] = maxOf(current, System.currentTimeMillis(), untilEpochMs)
+        }
     }
     suspend fun setReferralCode(code: String) { store.edit { it[referralCodeKey] = code } }
     suspend fun setReferredByCode(code: String) { store.edit { it[referredByCodeKey] = code } }

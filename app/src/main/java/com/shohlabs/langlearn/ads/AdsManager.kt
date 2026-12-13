@@ -273,11 +273,25 @@ object AdsManager {
     @MainThread
     private fun publishAdsAvailable() {
         if (!sdkInitComplete) return
-        _canShowAds.value = !privacyFormShowing && consentInfo.canRequestAds()
-        if (_canShowAds.value) loadInterstitial()
+        val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
+        val signals = TcfConsentSignals(
+            gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
+            purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
+            additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
+        )
+        _canShowAds.value = !privacyFormShowing && consentInfo.canRequestAds() && signals.allowsStorage(consentNotRequired)
+        if (_canShowAds.value) {
+            loadInterstitial()
+        } else {
+            interstitial = null
+        }
     }
 
     private suspend fun initializeGoogle() = suspendCancellableCoroutine { cont ->
+        if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000")) {
+            if (cont.isActive) cont.resume(Unit)
+            return@suspendCancellableCoroutine
+        }
         val builder = InitializationConfig.Builder(BuildConfig.ADMOB_APP_ID)
         googleRequestConfig?.let { builder.setRequestConfiguration(it) }
         MobileAds.initialize(appContext, builder.build()) { if (cont.isActive) cont.resume(Unit) }
