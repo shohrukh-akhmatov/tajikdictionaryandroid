@@ -15,9 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -32,6 +33,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -59,11 +62,17 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+
+enum class ListeningModeTab {
+    HANDS_FREE,
+    FILL_IN_BLANK_QUIZ,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,9 +87,13 @@ fun ListeningSessionScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var selectedTab by remember { mutableStateOf(ListeningModeTab.HANDS_FREE) }
+    var studyMode by remember { mutableStateOf(DictionaryMode.TJ_EN) }
+
     val deck by produceState<List<WordCardCandidate>?>(initialValue = null) {
-        val studyMode = settings.studyMode.first()
-        val cards = dictionary.learningCandidates(topic = null, mode = studyMode, limit = 25)
+        val mode = settings.studyMode.first()
+        studyMode = mode
+        val cards = dictionary.learningCandidates(topic = null, mode = mode, limit = 25)
         value = cards
     }
 
@@ -109,7 +122,8 @@ fun ListeningSessionScreen(
             mediaSession.release()
         }
     }
-    LaunchedEffect(card, isPlaying) {
+    LaunchedEffect(card, isPlaying, selectedTab) {
+        if (selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
         val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         mediaSession.setPlaybackState(
             PlaybackState.Builder()
@@ -133,22 +147,23 @@ fun ListeningSessionScreen(
         }
     }
 
-    LaunchedEffect(card, isPlaying, slowMode, speaker.isReady) {
-        if (!isPlaying || card == null || !speaker.isReady) return@LaunchedEffect
+    // Hands-Free playback loop
+    LaunchedEffect(card, isPlaying, slowMode, speaker.isReady, selectedTab) {
+        if (selectedTab != ListeningModeTab.HANDS_FREE || !isPlaying || card == null) return@LaunchedEffect
         showMeaning = false
         val rate = if (slowMode) 0.65f else 1.0f
-        if (speaker.canSpeak(card.language)) {
+        if (speaker.canSpeak(card.language, card.headword)) {
             speaker.speak(card.headword, card.language, rate, "listen_w_${card.entryId}")
         }
         delay(2800L)
-        if (!isPlaying) return@LaunchedEffect
+        if (!isPlaying || selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
         showMeaning = true
-        val partnerLang = settings.studyMode.first().translationTarget(card.language)
-        if (speaker.canSpeak(partnerLang)) {
+        val partnerLang = studyMode.translationTarget(card.language)
+        if (speaker.canSpeak(partnerLang, card.preview)) {
             speaker.speak(card.preview, partnerLang, rate, "listen_m_${card.entryId}")
         }
         delay(2800L)
-        if (!isPlaying) return@LaunchedEffect
+        if (!isPlaying || selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
         if (currentIndex < cards.lastIndex) {
             currentIndex += 1
         } else {
@@ -160,15 +175,31 @@ fun ListeningSessionScreen(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.listening_mode_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = { isPlaying = false; onBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
-                    }
-                },
-            )
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    title = { Text(stringResource(R.string.listening_mode_title), fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = { isPlaying = false; onBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        }
+                    },
+                )
+                SecondaryTabRow(selectedTabIndex = selectedTab.ordinal) {
+                    Tab(
+                        selected = selectedTab == ListeningModeTab.HANDS_FREE,
+                        onClick = { selectedTab = ListeningModeTab.HANDS_FREE },
+                        text = { Text("Hands-Free") },
+                        icon = { Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                    Tab(
+                        selected = selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ,
+                        onClick = { selectedTab = ListeningModeTab.FILL_IN_BLANK_QUIZ; isPlaying = false },
+                        text = { Text("Fill in Blank") },
+                        icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+            }
         },
     ) { padding ->
         if (deck == null) {
@@ -178,6 +209,33 @@ fun ListeningSessionScreen(
         } else if (card == null) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.study_done_title), style = MaterialTheme.typography.titleLarge)
+            }
+        } else if (selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ) {
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                ListeningQuizCard(
+                    card = card,
+                    speaker = speaker,
+                    studyMode = studyMode,
+                    onAnswerEvaluated = { isCorrect ->
+                        scope.launch {
+                            userData.recordGameReview(
+                                card = card,
+                                isCorrect = isCorrect,
+                                usedHintOrNearMiss = false,
+                                responseMs = 2000L,
+                                wasRetriedInRound = false,
+                                skill = LearningSkill.LISTENING,
+                            )
+                        }
+                    },
+                    onNext = {
+                        if (currentIndex < cards.lastIndex) {
+                            currentIndex += 1
+                        } else {
+                            onBack()
+                        }
+                    },
+                )
             }
         } else {
             Column(

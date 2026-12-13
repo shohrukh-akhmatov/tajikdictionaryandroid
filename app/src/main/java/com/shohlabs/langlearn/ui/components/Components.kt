@@ -2,6 +2,8 @@ package com.shohlabs.langlearn.ui.components
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import com.shohlabs.langlearn.TajikDictionaryApp
+import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -445,7 +447,10 @@ fun EmptyState(
 }
 
 @Stable
-class TtsSpeaker(private val context: Context) {
+class TtsSpeaker(
+    private val context: Context,
+    private val audioPlayer: SentenceAudioPlayer? = null,
+) {
     var isReady by mutableStateOf(false)
         private set
     var hasTajikVoice by mutableStateOf(false)
@@ -469,7 +474,8 @@ class TtsSpeaker(private val context: Context) {
 
     private val ttsInstance: TextToSpeech? get() = tts
 
-    fun canSpeak(language: Language): Boolean {
+    fun canSpeak(language: Language, text: String = ""): Boolean {
+        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) return true
         if (!isReady) return false
         return when (language) {
             Language.RUSSIAN, Language.ENGLISH -> true
@@ -479,7 +485,10 @@ class TtsSpeaker(private val context: Context) {
     }
 
     fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
-        if (!canSpeak(language)) return
+        if (text.isNotBlank() && audioPlayer?.playSentence(language, text, speechRate) == true) {
+            return
+        }
+        if (!canSpeak(language, text)) return
         val locale = when (language) {
             Language.RUSSIAN -> Locale.forLanguageTag("ru")
             Language.ENGLISH -> Locale.US
@@ -494,13 +503,16 @@ class TtsSpeaker(private val context: Context) {
     fun shutdown() {
         tts.stop()
         tts.shutdown()
+        audioPlayer?.stop()
     }
 }
 
 @Composable
 fun rememberTtsSpeaker(): TtsSpeaker {
     val context = LocalContext.current
-    val speaker = remember(context) { TtsSpeaker(context) }
+    val appContainer = (context.applicationContext as? TajikDictionaryApp)?.container
+    val audioPlayer = appContainer?.sentenceAudioPlayer
+    val speaker = remember(context, audioPlayer) { TtsSpeaker(context, audioPlayer) }
     DisposableEffect(speaker) {
         onDispose { speaker.shutdown() }
     }

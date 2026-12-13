@@ -8,8 +8,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
 import com.shohlabs.langlearn.data.dictionary.DictionaryDatabase
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -27,6 +29,8 @@ class AppContainer(context: Context) {
 
     val dictionary: DictionaryRepository by lazy { DictionaryRepository(DictionaryDatabase(appContext)) }
     val wordImages: WordImageCatalog by lazy { WordImageCatalog.fromAssets(appContext) }
+    val sentenceAudio: PrebundledAudioCatalog by lazy { PrebundledAudioCatalog.fromAssets(appContext) }
+    val sentenceAudioPlayer: SentenceAudioPlayer by lazy { SentenceAudioPlayer(appContext, sentenceAudio) }
     val userData: UserDataRepository by lazy {
         UserDataRepository(
             initialDb = UserDatabase.create(appContext, LearnerProfile.DEFAULT_PROFILE_ID),
