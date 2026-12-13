@@ -651,7 +651,7 @@ class DictionaryRepository(
     suspend fun illustratedCandidates(
         mode: DictionaryMode,
         imageCatalog: WordImageCatalog,
-        limit: Int = 380,
+        limit: Int = 450,
     ): List<WordCardCandidate> {
         val headwords = withContext(io) {
             imageCatalog.headwordsFor(mode.base).map { it.lowercase() }.distinct()

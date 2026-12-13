@@ -159,7 +159,7 @@ fun StudyScreen(
                 dictionary.illustratedCandidates(
                     mode = mode,
                     imageCatalog = wordImages,
-                    limit = 200,
+                    limit = 450,
                 ).mapNotNull { cand ->
                     val key = wordImages.imageKeyFor(cand.language, cand.headword) ?: return@mapNotNull null
                     StudyCard(cand.entryId, cand.language, cand.headword, cand.preview, key)
