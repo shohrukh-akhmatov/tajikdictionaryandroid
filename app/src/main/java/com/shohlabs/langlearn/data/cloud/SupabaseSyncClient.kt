@@ -309,6 +309,10 @@ object SupabaseSyncClient {
         compareWith: String? = null,
         scenario: String? = null,
         turnIndex: Int = 0,
+        grammarTopicId: String? = null,
+        grammarRule: String? = null,
+        rubric: List<String> = emptyList(),
+        modelAnswer: String? = null,
     ): AiAssistantResponse = withContext(Dispatchers.IO) {
         val online = runCatching {
             val body = JSONObject()
@@ -325,6 +329,10 @@ object SupabaseSyncClient {
                 .put("compareWith", compareWith.orEmpty())
                 .put("scenario", scenario ?: "cafe")
                 .put("turnIndex", turnIndex)
+                .put("grammarTopicId", grammarTopicId.orEmpty())
+                .put("grammarRule", grammarRule.orEmpty())
+                .put("rubric", JSONArray(rubric))
+                .put("modelAnswer", modelAnswer.orEmpty())
             val raw = post("/functions/v1/ai-assistant", body.toString()) ?: return@runCatching null
             val obj = JSONObject(raw)
             val txt = obj.optString("text")
@@ -336,6 +344,9 @@ object SupabaseSyncClient {
         }.getOrNull()
         online ?: offlineGroundedFallback(
             action, headword, pos, translations, example, baseLang, targetLang, learnerLevel, learnerGoal, userInput, compareWith, scenario ?: "cafe",
+            rubric = rubric,
+            modelAnswer = modelAnswer,
+            grammarRule = grammarRule,
         )
     }
 
@@ -433,9 +444,21 @@ object SupabaseSyncClient {
         userInput: String?,
         compareWith: String?,
         scenario: String = "cafe",
+        rubric: List<String> = emptyList(),
+        modelAnswer: String? = null,
+        grammarRule: String? = null,
     ): AiAssistantResponse {
         val meanings = if (translations.isEmpty()) "—" else translations.joinToString(", ")
         val text = when {
+            action == "grammar_write_coach" -> {
+                val words = userInput?.trim()?.split(Regex("\\s+"))?.count { it.isNotEmpty() } ?: 0
+                val checklist = if (rubric.isNotEmpty()) {
+                    "\nChecklist:\n" + rubric.joinToString("\n") { "• $it" }
+                } else ""
+                val ruleLine = grammarRule?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nRule reminder: ${it.take(180)}" }.orEmpty()
+                val modelLine = modelAnswer?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nModel pattern: $it" }.orEmpty()
+                "Draft ($words words) received for $headword ($learnerLevel).$checklist$ruleLine$modelLine"
+            }
             action == "roleplay" -> {
                 val promptLine = if (targetLang == "ru") {
                     "Здравствуйте! Как я могу вам помочь?"
@@ -474,7 +497,11 @@ object SupabaseSyncClient {
         }
         return AiAssistantResponse(
             source = "offline_grounded",
-            label = if (action == "roleplay") "Written Role-Play Coach" else "AI Assistant (Offline Verified)",
+            label = when (action) {
+                "roleplay" -> "Written Role-Play Coach"
+                "grammar_write_coach" -> "AI Writing Coach (Offline)"
+                else -> "AI Assistant (Offline Verified)"
+            },
             text = text,
         )
     }

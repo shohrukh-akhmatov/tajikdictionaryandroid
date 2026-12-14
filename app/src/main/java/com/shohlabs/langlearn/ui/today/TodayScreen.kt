@@ -92,6 +92,9 @@ fun TodayScreen(
     onOpenReader: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenYou: () -> Unit = {},
+    onOpenGrammarFsrsReview: () -> Unit = {},
+    onOpenGrammarUnit: (String) -> Unit = {},
+    onOpenGrammarRoadmap: () -> Unit = {},
     modifier: Modifier = Modifier,
     dictionary: DictionaryRepository? = null,
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
@@ -112,6 +115,8 @@ fun TodayScreen(
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
+    val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
 
     var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
     val nowMs = remember { System.currentTimeMillis() }
@@ -127,6 +132,14 @@ fun TodayScreen(
     }
     val cappedDue = remember(cardSnapshots, nowMs) {
         ZeroWillpowerEngine.capVisibleDueQueue(cardSnapshots, nowMs)
+    }
+    val dueGrammarTopics = remember(grammarProgress, nowMs) {
+        grammarProgress
+            .filter { (it.passed || it.nextReviewAtMs > 0L) && it.nextReviewAtMs in 1..nowMs }
+            .sortedBy { it.nextReviewAtMs }
+    }
+    val weakGrammarUnits = remember(diagnosticReport) {
+        diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
     }
     val autoCaptureIds = remember(history, flashcards, autoLearnAll) {
         val counts = history.associate { it.entryId to it.lookupCount }
@@ -465,6 +478,60 @@ fun TodayScreen(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dueGrammarTopics.isNotEmpty() || weakGrammarUnits.isNotEmpty()) {
+                item(key = "grammar_focus") {
+                    AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (dueGrammarTopics.isNotEmpty()) {
+                                    Text(
+                                        text = if (dueGrammarTopics.size == 1) {
+                                            stringResource(R.string.grammar_due_topic_one, 1)
+                                        } else {
+                                            stringResource(R.string.grammar_due_topic_many, dueGrammarTopics.size)
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.grammar_fsrs_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.grammar_today_weak_title_fmt,
+                                            weakGrammarUnits.take(3).joinToString(" · "),
+                                        ),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.grammar_today_weak_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (dueGrammarTopics.isNotEmpty()) {
+                                Button(onClick = onOpenGrammarFsrsReview) {
+                                    Text(stringResource(R.string.grammar_review_btn))
+                                }
+                            } else {
+                                OutlinedButton(onClick = { onOpenGrammarUnit(weakGrammarUnits.first()) }) {
+                                    Text(stringResource(R.string.grammar_today_practice_btn))
+                                }
                             }
                         }
                     }

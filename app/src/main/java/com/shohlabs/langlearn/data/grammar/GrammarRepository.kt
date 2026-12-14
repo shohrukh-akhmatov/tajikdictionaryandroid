@@ -216,7 +216,7 @@ class GrammarRepository(
                     "level" -> level = scanner.parseString()
                     "title" -> title = scanner.parseString()
                     "can_do" -> canDo = MiniJson.asStr(scanner.parseValue()).orEmpty()
-                    "objectives" -> objectives = MiniJson.asStrList(scanner.parseValue())
+                    "objectives" -> objectives = parseObjectives(scanner.parseValue())
                     "prerequisites" -> prerequisites = MiniJson.asStrList(scanner.parseValue())
                     "recycles" -> recycles = MiniJson.asStrList(scanner.parseValue())
                     "estimated_minutes" -> estimatedMinutes = MiniJson.asInt(scanner.parseValue())
@@ -338,6 +338,23 @@ class GrammarRepository(
             return GrammarRepository(openCourseStream = { appCtx.assets.open("grammar_course.json") })
         }
 
+        private fun parseObjectives(raw: Any?): List<String> {
+            val map = raw as? Map<*, *> ?: return MiniJson.asStrList(raw)
+            val orderedKeys = listOf("meaning" to "Meaning", "form" to "Form", "use" to "Use")
+            val result = ArrayList<String>(map.size)
+            for ((k, label) in orderedKeys) {
+                val text = MiniJson.asStr(map[k])?.trim().orEmpty()
+                if (text.isNotEmpty()) result.add("$label: $text")
+            }
+            for ((k, v) in map) {
+                val key = k as? String ?: continue
+                if (key == "meaning" || key == "form" || key == "use") continue
+                val text = MiniJson.asStr(v)?.trim().orEmpty()
+                if (text.isNotEmpty()) result.add("${key.replaceFirstChar { it.uppercase() }}: $text")
+            }
+            return result
+        }
+
         private fun parseLevelSummary(obj: Map<String, Any?>): GrammarLevelSummary {
             val gse = MiniJson.asArr(obj["gse_range"]).map { MiniJson.asInt(it) }
             val range = (gse.getOrNull(0) ?: 10) to (gse.getOrNull(1) ?: 90)
@@ -383,7 +400,7 @@ class GrammarRepository(
                 level = MiniJson.asStr(obj["level"]).orEmpty(),
                 title = MiniJson.asStr(obj["title"]).orEmpty(),
                 canDo = MiniJson.asStr(obj["can_do"]).orEmpty(),
-                objectives = MiniJson.asStrList(obj["objectives"]),
+                objectives = parseObjectives(obj["objectives"]),
                 prerequisites = MiniJson.asStrList(obj["prerequisites"]),
                 recycles = MiniJson.asStrList(obj["recycles"]),
                 estimatedMinutes = MiniJson.asInt(obj["estimated_minutes"]),

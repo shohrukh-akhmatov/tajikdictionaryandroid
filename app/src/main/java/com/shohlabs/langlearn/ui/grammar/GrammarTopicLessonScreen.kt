@@ -16,8 +16,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,9 +41,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -49,13 +53,6 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.GrammarTopicDetail
 import com.shohlabs.langlearn.ui.components.AppCard
-
-private val LESSON_STEPS = listOf(
-    "1. Discover",
-    "2. Meaning & Use",
-    "3. Form & Sound",
-    "4. Notes & Practice",
-)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -68,11 +65,20 @@ fun GrammarTopicLessonScreen(
     settings: SettingsRepository,
     onBack: () -> Unit,
     onOpenExercise: (scope: String, targetId: String) -> Unit,
+    onOpenTopic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val lessonSteps = listOf(
+        stringResource(R.string.grammar_step_discover),
+        stringResource(R.string.grammar_step_meaning),
+        stringResource(R.string.grammar_step_form),
+        stringResource(R.string.grammar_step_notes),
+    )
     val topic by produceState<GrammarTopicDetail?>(initialValue = null, topicId, grammar) {
         value = grammar.loadTopic(topicId)
     }
+    val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val topicProgress = remember(progressList, topicId) { progressList.firstOrNull { it.topicId == topicId } }
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
 
@@ -120,7 +126,7 @@ fun GrammarTopicLessonScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Loading lesson…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.grammar_loading_lesson), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             return@Scaffold
         }
@@ -132,7 +138,7 @@ fun GrammarTopicLessonScreen(
         ) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(LESSON_STEPS) { idx, label ->
+                    itemsIndexed(lessonSteps) { idx, label ->
                         FilterChip(
                             selected = idx == stepIndex,
                             onClick = { stepIndex = idx },
@@ -142,12 +148,53 @@ fun GrammarTopicLessonScreen(
                 }
             }
 
-            item {
-                if (detail.index.canDo.isNotBlank()) {
+            if (detail.index.canDo.isNotBlank() || detail.index.objectives.isNotEmpty()) {
+                item {
                     AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Can-Do Goal", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            Text(detail.index.canDo, style = MaterialTheme.typography.bodyMedium)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (detail.index.canDo.isNotBlank()) {
+                                Text(stringResource(R.string.grammar_can_do_goal), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text(detail.index.canDo, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (detail.index.objectives.isNotEmpty()) {
+                                Text(stringResource(R.string.grammar_objectives_title), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                detail.index.objectives.forEach { obj ->
+                                    Text("• $obj", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (detail.index.prerequisites.isNotEmpty() || detail.index.recycles.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (detail.index.prerequisites.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    stringResource(R.string.grammar_prerequisites_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                                detail.index.prerequisites.forEach { preId ->
+                                    AssistChip(onClick = { onOpenTopic(preId) }, label = { Text(preId) })
+                                }
+                            }
+                        }
+                        if (detail.index.recycles.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    stringResource(R.string.grammar_recycles_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                                detail.index.recycles.forEach { recId ->
+                                    AssistChip(onClick = { onOpenTopic(recId) }, label = { Text(recId) })
+                                }
+                            }
                         }
                     }
                 }
@@ -158,9 +205,9 @@ fun GrammarTopicLessonScreen(
                     item {
                         AppCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Guided Discovery", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.grammar_guided_discovery), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "Tip: Tap any word below for an instant dictionary lookup & save.",
+                                    stringResource(R.string.grammar_tap_word_tip),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -177,7 +224,7 @@ fun GrammarTopicLessonScreen(
                     item {
                         AppCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Meaning & Use", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.grammar_meaning_use), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 GrammarMarkdownSection(
                                     markdown = detail.sections["Meaning and Use"].orEmpty(),
                                     onWordTap = { lookupWord = it },
@@ -191,7 +238,7 @@ fun GrammarTopicLessonScreen(
                     item {
                         AppCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Form", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.grammar_form_heading), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 GrammarMarkdownSection(
                                     markdown = detail.sections["Form"].orEmpty(),
                                     onWordTap = { lookupWord = it },
@@ -203,7 +250,7 @@ fun GrammarTopicLessonScreen(
                         item {
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Spelling & Sound", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.grammar_spelling_sound), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     IpaChipRow(soundMd)
                                     GrammarMarkdownSection(markdown = soundMd)
                                 }
@@ -217,7 +264,7 @@ fun GrammarTopicLessonScreen(
                         item {
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Learner Notes (L1 Contrastive)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.grammar_learner_notes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     GrammarMarkdownSection(
                                         markdown = notesMd,
                                         appLanguage = appLanguage,
@@ -231,7 +278,7 @@ fun GrammarTopicLessonScreen(
                         item {
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Common Mistakes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.grammar_common_mistakes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     GrammarMarkdownSection(markdown = mistakesMd)
                                 }
                             }
@@ -241,7 +288,7 @@ fun GrammarTopicLessonScreen(
                         item {
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Examples", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.grammar_examples_heading), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     GrammarMarkdownSection(markdown = exMd, onWordTap = { lookupWord = it })
                                 }
                             }
@@ -251,8 +298,18 @@ fun GrammarTopicLessonScreen(
                         item {
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Key Points", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.grammar_key_points), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     GrammarMarkdownSection(markdown = kpMd)
+                                }
+                            }
+                        }
+                    }
+                    detail.sections["Remediation and Review"]?.takeIf { it.isNotBlank() }?.let { remMd ->
+                        item {
+                            AppCard {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(stringResource(R.string.grammar_remediation_guide), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    GrammarMarkdownSection(markdown = remMd)
                                 }
                             }
                         }
@@ -263,21 +320,25 @@ fun GrammarTopicLessonScreen(
             item {
                 AppCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Practice & Mastery Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.grammar_practice_mastery), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             detail.practice.forEachIndexed { idx, ex ->
                                 val stageLabel = when (idx) {
-                                    0 -> "P1 Recognition"
-                                    1 -> "P2 Controlled"
-                                    2 -> "P3 Semi-Controlled"
-                                    3 -> "P4 Free Write"
+                                    0 -> stringResource(R.string.grammar_stage_p1)
+                                    1 -> stringResource(R.string.grammar_stage_p2)
+                                    2 -> stringResource(R.string.grammar_stage_p3)
+                                    3 -> stringResource(R.string.grammar_stage_p4)
                                     else -> "Practice ${idx + 1}"
                                 }
+                                val done = ((topicProgress?.lessonStageMask ?: 0) and (1 shl (4 + idx))) != 0
                                 OutlinedButton(onClick = { onOpenExercise("practice", ex.id) }) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                    Icon(
+                                        imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                    )
                                     Text(" $stageLabel (${ex.items.size})")
                                 }
                             }
@@ -288,7 +349,7 @@ fun GrammarTopicLessonScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Filled.Quiz, contentDescription = null)
-                                Text(" Topic Mastery Test (${(detail.test.passMark * 100).toInt()}% pass)")
+                                Text(" " + stringResource(R.string.grammar_topic_mastery_test_fmt, (detail.test.passMark * 100).toInt()))
                             }
                         }
                     }
@@ -301,15 +362,15 @@ fun GrammarTopicLessonScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     if (stepIndex > 0) {
-                        OutlinedButton(onClick = { stepIndex-- }) { Text("Previous Step") }
+                        OutlinedButton(onClick = { stepIndex-- }) { Text(stringResource(R.string.grammar_prev_step)) }
                     } else {
                         Spacer(Modifier)
                     }
-                    if (stepIndex < LESSON_STEPS.lastIndex) {
-                        Button(onClick = { stepIndex++ }) { Text("Next Step") }
+                    if (stepIndex < lessonSteps.lastIndex) {
+                        Button(onClick = { stepIndex++ }) { Text(stringResource(R.string.grammar_next_step)) }
                     } else if (detail.practice.isNotEmpty()) {
                         Button(onClick = { onOpenExercise("practice", detail.practice.first().id) }) {
-                            Text("Start P1 Practice")
+                            Text(stringResource(R.string.grammar_start_p1))
                         }
                     }
                 }

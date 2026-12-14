@@ -1183,15 +1183,116 @@ class UserDataRepository(
                     ),
                 )
             }
-            if (passed) {
-                recordDailyActivityLocked(
-                    nowMs = nowMs,
-                    xpDelta = if (scope == "level") 60 else if (scope == "unit") 35 else 20,
-                    roundsCompletedDelta = 1,
-                )
-            }
+            recordDailyActivityLocked(
+                nowMs = nowMs,
+                xpDelta = if (passed) {
+                    if (scope == "level") 60 else if (scope == "unit") 35 else 20
+                } else {
+                    8
+                },
+                roundsCompletedDelta = 1,
+            )
         }
         attempt
+    }
+
+    suspend fun recordGrammarPracticeCompletion(
+        topicId: String,
+        unitId: String,
+        levelId: String,
+        stageIndex: Int,
+        correctCount: Int,
+        totalCount: Int,
+        receptiveRatio: Double,
+        productiveRatio: Double,
+        isFreeWrite: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        db.withTransaction {
+            val cur = db.grammarTopicProgress().get(topicId) ?: GrammarTopicProgressEntity(
+                topicId = topicId,
+                unitId = unitId,
+                levelId = levelId,
+            )
+            val practiceBit = 1 shl (4 + stageIndex.coerceIn(0, 3))
+            val capReceptive = if (!isFreeWrite && totalCount > 0) {
+                maxOf(cur.receptiveMastery, (receptiveRatio * 0.75).coerceIn(0.0, 0.75))
+            } else {
+                cur.receptiveMastery
+            }
+            val capProductive = if (!isFreeWrite && totalCount > 0) {
+                maxOf(cur.productiveMastery, (productiveRatio * 0.75).coerceIn(0.0, 0.75))
+            } else {
+                cur.productiveMastery
+            }
+            // Practice builds stage completion and bounded receptive/productive evidence; only topic tests pass a topic.
+            db.grammarTopicProgress().upsert(
+                cur.copy(
+                    lessonStageMask = cur.lessonStageMask or practiceBit,
+                    receptiveMastery = capReceptive,
+                    productiveMastery = capProductive,
+                    updatedAtMs = nowMs,
+                ),
+            )
+            recordDailyActivityLocked(
+                nowMs = nowMs,
+                xpDelta = if (isFreeWrite) 10 else 12,
+                roundsCompletedDelta = 1,
+            )
+        }
+    }
+
+    suspend fun recordGrammarUnitReviewCompletion(
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        recordDailyActivityLocked(
+            nowMs = nowMs,
+            xpDelta = 15,
+            roundsCompletedDelta = 1,
+        )
+    }
+
+    suspend fun scheduleGrammarTopicForFsrsSupport(
+        topicId: String,
+        unitId: String,
+        levelId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        val cur = db.grammarTopicProgress().get(topicId) ?: GrammarTopicProgressEntity(
+            topicId = topicId,
+            unitId = unitId,
+            levelId = levelId,
+        )
+        val nextDue = if (cur.nextReviewAtMs in 1..nowMs) cur.nextReviewAtMs else nowMs + 86_400_000L
+        db.grammarTopicProgress().upsert(
+            cur.copy(
+                nextReviewAtMs = nextDue,
+                updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    suspend fun recordGrammarErrorEvent(
+        category: String,
+        source: String,
+        itemId: String,
+        sessionId: String,
+        expectedText: String,
+        actualText: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        db.errorEvents().upsert(
+            ErrorEventEntity(
+                id = java.util.UUID.randomUUID().toString(),
+                category = category,
+                source = source,
+                itemId = itemId,
+                sessionId = sessionId,
+                expectedText = expectedText,
+                actualText = actualText,
+                createdAtMs = nowMs,
+            ),
+        )
     }
 
     suspend fun recordGrammarFsrsReview(
@@ -1224,19 +1325,26 @@ class UserDataRepository(
             nowMs = nowMs,
             skill = LearningSkill.PRODUCTION,
         )
-        db.grammarTopicProgress().upsert(
-            cur.copy(
-                receptiveMastery = (cur.receptiveMastery * 0.5 + receptiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
-                productiveMastery = (cur.productiveMastery * 0.5 + productiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
-                stabilityDays = scheduled.state.stabilityDays,
-                difficulty = scheduled.state.difficulty,
-                repetitions = scheduled.state.reps,
-                lapses = scheduled.state.lapses,
-                lastReviewedAtMs = nowMs,
-                nextReviewAtMs = scheduled.nextReviewAtMs,
-                updatedAtMs = nowMs,
-            ),
-        )
+        db.withTransaction {
+            db.grammarTopicProgress().upsert(
+                cur.copy(
+                    receptiveMastery = (cur.receptiveMastery * 0.5 + receptiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
+                    productiveMastery = (cur.productiveMastery * 0.5 + productiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
+                    stabilityDays = scheduled.state.stabilityDays,
+                    difficulty = scheduled.state.difficulty,
+                    repetitions = scheduled.state.reps,
+                    lapses = scheduled.state.lapses,
+                    lastReviewedAtMs = nowMs,
+                    nextReviewAtMs = scheduled.nextReviewAtMs,
+                    updatedAtMs = nowMs,
+                ),
+            )
+            recordDailyActivityLocked(
+                nowMs = nowMs,
+                xpDelta = 15,
+                roundsCompletedDelta = 1,
+            )
+        }
     }
 
     suspend fun markGrammarTopicsTestedOut(

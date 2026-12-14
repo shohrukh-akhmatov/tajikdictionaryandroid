@@ -2,6 +2,8 @@ package com.shohlabs.langlearn.ui.grammar
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -36,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,17 +48,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.GrammarTopicProgressEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.GrammarCourseIndex
+import com.shohlabs.langlearn.domain.model.GrammarUnitDetail
 import com.shohlabs.langlearn.ui.components.AppCard
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GrammarRoadmapScreen(
     grammar: GrammarRepository,
@@ -64,6 +71,7 @@ fun GrammarRoadmapScreen(
     onOpenTopic: (String) -> Unit,
     onOpenExercise: (scope: String, targetId: String) -> Unit,
     onOpenPlacement: () -> Unit,
+    initialUnitId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val index by produceState<GrammarCourseIndex?>(initialValue = null, grammar) {
@@ -72,6 +80,7 @@ fun GrammarRoadmapScreen(
     val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val attempts by userData.grammarTestAttempts.collectAsStateWithLifecycle(initialValue = emptyList())
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
+    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
 
     val progressMap = remember(progressList) { progressList.associateBy { it.topicId } }
     val passedLevelTests = remember(attempts) {
@@ -79,24 +88,37 @@ fun GrammarRoadmapScreen(
     }
     val nowMs = remember { System.currentTimeMillis() }
     val dueTopics = remember(progressList, nowMs) {
-        progressList.filter { it.passed && it.nextReviewAtMs in 1..nowMs }
+        progressList
+            .filter { (it.passed || it.nextReviewAtMs > 0L) && it.nextReviewAtMs in 1..nowMs }
+            .sortedBy { it.nextReviewAtMs }
     }
+    val weakUnitIds = remember(diagnosticReport) {
+        diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
+    }
+    val weakUnitSet = remember(weakUnitIds) { weakUnitIds.toSet() }
 
     var selectedLevel by rememberSaveable(placementLevel) {
         mutableStateOf(
             placementLevel?.code?.takeIf { it in setOf("A0", "A1", "A2", "B1", "B2", "C1", "C2") } ?: "A0",
         )
     }
-    var expandedUnitId by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedUnitId by rememberSaveable { mutableStateOf<String?>(initialUnitId) }
+
+    LaunchedEffect(index, initialUnitId) {
+        val targetUnitId = initialUnitId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val unit = index?.unitById?.get(targetUnitId) ?: return@LaunchedEffect
+        selectedLevel = unit.level
+        expandedUnitId = unit.id
+    }
 
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text("Grammar A0–C2", fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(R.string.grammar_roadmap_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
             )
@@ -109,7 +131,7 @@ fun GrammarRoadmapScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Loading A0–C2 grammar curriculum…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.grammar_loading_curriculum), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             return@Scaffold
         }
@@ -136,18 +158,62 @@ fun GrammarRoadmapScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        "${dueTopics.size} grammar topic${if (dueTopics.size == 1) "" else "s"} due",
+                                        text = if (dueTopics.size == 1) {
+                                            stringResource(R.string.grammar_due_topic_one, 1)
+                                        } else {
+                                            stringResource(R.string.grammar_due_topic_many, dueTopics.size)
+                                        },
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
                                 Text(
-                                    "Spaced FSRS review keeps rules active.",
+                                    stringResource(R.string.grammar_fsrs_subtitle),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Button(onClick = { onOpenExercise("fsrs_review", dueTopics.first().topicId) }) {
-                                Text("Review")
+                            Button(
+                                onClick = {
+                                    val target = if (dueTopics.size > 1) "interleaved" else dueTopics.first().topicId
+                                    onOpenExercise("fsrs_review", target)
+                                },
+                            ) {
+                                Text(stringResource(R.string.grammar_review_btn))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (weakUnitIds.isNotEmpty()) {
+                item {
+                    AppCard(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                stringResource(R.string.grammar_focus_units_title),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                            Text(
+                                stringResource(R.string.grammar_focus_units_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                weakUnitIds.forEach { uId ->
+                                    val unitMeta = course.unitById[uId]
+                                    AssistChip(
+                                        onClick = {
+                                            if (unitMeta != null) {
+                                                selectedLevel = unitMeta.level
+                                            }
+                                            expandedUnitId = uId
+                                        },
+                                        label = {
+                                            Text(unitMeta?.let { "${it.id} · ${it.title}" } ?: uId)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -162,17 +228,17 @@ fun GrammarRoadmapScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Find or change your starting level", fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.grammar_placement_title), fontWeight = FontWeight.SemiBold)
                             Text(
-                                placementLevel?.let { "Current placement: ${it.code} · Jump to any level below" }
-                                    ?: "Start at A0 or take the placement check anytime.",
+                                placementLevel?.let { stringResource(R.string.grammar_placement_current_fmt, it.code) }
+                                    ?: stringResource(R.string.grammar_placement_default),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = onOpenPlacement) {
-                            Text("Placement")
+                            Text(stringResource(R.string.grammar_placement_btn))
                         }
                     }
                 }
@@ -229,7 +295,7 @@ fun GrammarRoadmapScreen(
                                 ) {
                                     Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                                     Text(
-                                        "Course Level Completed",
+                                        stringResource(R.string.grammar_level_completed_badge),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -244,6 +310,13 @@ fun GrammarRoadmapScreen(
                 val passedCount = unit.topics.count { progressMap[it.id]?.passed == true }
                 val progress = if (unit.topics.isNotEmpty()) passedCount.toFloat() / unit.topics.size else 0f
                 val isExpanded = expandedUnitId == unit.id || (expandedUnitId == null && unit == levelUnits.firstOrNull())
+                val isFocusUnit = unit.id in weakUnitSet
+                val unitDetail by produceState<GrammarUnitDetail?>(initialValue = null, unit.id, isExpanded) {
+                    if (isExpanded) {
+                        value = grammar.loadUnit(unit.id)
+                    }
+                }
+                var showChecklist by rememberSaveable(unit.id) { mutableStateOf(false) }
 
                 AppCard {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
@@ -253,9 +326,30 @@ fun GrammarRoadmapScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("${unit.id} · ${unit.title}", fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("${unit.id} · ${unit.title}", fontWeight = FontWeight.Bold)
+                                    if (isFocusUnit) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.grammar_focus_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    "${unit.topics.size} topics · ~${unit.estimatedMinutes} min · $passedCount/${unit.topics.size} passed",
+                                    stringResource(
+                                        R.string.grammar_unit_stats_fmt,
+                                        unit.topics.size,
+                                        unit.estimatedMinutes,
+                                        passedCount,
+                                        unit.topics.size,
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -265,7 +359,7 @@ fun GrammarRoadmapScreen(
                             }) {
                                 Icon(
                                     imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = "Toggle unit",
+                                    contentDescription = null,
                                 )
                             }
                         }
@@ -288,19 +382,37 @@ fun GrammarRoadmapScreen(
                                     onClick = { onOpenTopic(topic.id) },
                                 )
                             }
+                            unitDetail?.checklistMd?.takeIf { it.isNotBlank() }?.let { checklistMd ->
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { showChecklist = !showChecklist },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(R.string.grammar_unit_checklist))
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = if (showChecklist) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                    )
+                                }
+                                if (showChecklist) {
+                                    Spacer(Modifier.height(6.dp))
+                                    GrammarMarkdownSection(markdown = checklistMd)
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(
                                     onClick = { onOpenExercise("unit_review", unit.id) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Unit Review")
+                                    Text(stringResource(R.string.grammar_unit_review_btn))
                                 }
                                 Button(
                                     onClick = { onOpenExercise("unit_test", unit.id) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Unit Test (75%)")
+                                    Text(stringResource(R.string.grammar_unit_test_btn))
                                 }
                             }
                         }
@@ -316,15 +428,15 @@ fun GrammarRoadmapScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${currentLevelSummary.id} Level Exit Test", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.grammar_level_exit_title_fmt, currentLevelSummary.id), fontWeight = FontWeight.Bold)
                             Text(
-                                "Score >= 75% to mark this course level completed.",
+                                stringResource(R.string.grammar_level_exit_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Button(onClick = { onOpenExercise("level_test", currentLevelSummary.id) }) {
-                            Text("Start Test")
+                            Text(stringResource(R.string.grammar_start_test_btn))
                         }
                     }
                 }
@@ -343,10 +455,11 @@ private fun TopicRow(
     onClick: () -> Unit,
 ) {
     val badgeText = when {
-        progress?.testedOut == true -> "Tested Out"
-        progress?.passed == true && progress.nextReviewAtMs in 1..nowMs -> "Due"
+        progress?.testedOut == true -> stringResource(R.string.grammar_badge_tested_out)
+        progress != null && (progress.passed || progress.nextReviewAtMs > 0L) && progress.nextReviewAtMs in 1..nowMs ->
+            stringResource(R.string.grammar_badge_due)
         progress?.passed == true -> "${progress.bestScorePct}%"
-        (progress?.lessonStageMask ?: 0) > 0 -> "In Progress"
+        (progress?.lessonStageMask ?: 0) > 0 -> stringResource(R.string.grammar_badge_in_progress)
         else -> "~${minutes}m"
     }
     Surface(onClick = onClick, color = MaterialTheme.colorScheme.surface) {

@@ -435,6 +435,9 @@ fun TajikDictionaryRoot(
                     onOpenReader = { navController.navigate("reader") },
                     onOpenWallet = { navController.navigate("wallet") },
                     onOpenYou = { navController.navigate("you") },
+                    onOpenGrammarFsrsReview = { navController.navigate("grammar_test/fsrs_review/interleaved") },
+                    onOpenGrammarUnit = { unitId -> navController.navigate("grammar?unitId=${Uri.encode(unitId)}") },
+                    onOpenGrammarRoadmap = { navController.navigate("grammar") },
                 )
             }
             composable("my_words") {
@@ -684,7 +687,17 @@ fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable("grammar") {
+            composable(
+                route = "grammar?unitId={unitId}",
+                arguments = listOf(
+                    navArgument("unitId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val initialUnitId = entry.arguments?.getString("unitId")
                 GrammarRoadmapScreen(
                     grammar = container.grammar,
                     userData = container.userData,
@@ -695,6 +708,7 @@ fun TajikDictionaryRoot(
                         navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
                     },
                     onOpenPlacement = { navController.navigate("placement") },
+                    initialUnitId = initialUnitId,
                 )
             }
             composable("grammar_guide") {
@@ -722,6 +736,9 @@ fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                     onOpenExercise = { scopeType, targetId ->
                         navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
+                    },
+                    onOpenTopic = { linkedTopicId ->
+                        navController.navigate("grammar_topic/${Uri.encode(linkedTopicId)}?step=0")
                     },
                 )
             }

@@ -143,6 +143,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun senderTagKeyFor(profileId: String) = intPreferencesKey("sender_tag_$profileId")
     private fun showNameOnShareCardsKeyFor(profileId: String) = booleanPreferencesKey("show_name_on_share_cards_$profileId")
     private fun streakShieldsKeyFor(profileId: String) = intPreferencesKey("streak_shields_$profileId")
+    private fun recentGrammarFsrsItemsKeyFor(profileId: String) =
+        stringPreferencesKey("recent_grammar_fsrs_items_$profileId")
 
     private val senderTagMutex = Mutex()
 
@@ -510,6 +512,26 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             testedOutGrammarUnitIds = prefs[diagTestedOutKeyFor(profile.id, activeStudyMode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
             vocabFloorRank = prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] ?: 0,
         )
+    }
+
+    val recentGrammarFsrsItemIds: Flow<List<String>> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        prefs[recentGrammarFsrsItemsKeyFor(profile.id)]
+            ?.split(",")
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+    }
+
+    suspend fun recordGrammarFsrsSeenItems(itemIds: List<String>) {
+        val cleaned = itemIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val key = recentGrammarFsrsItemsKeyFor(profile.id)
+            val existing = prefs[key]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
+            val merged = (existing.filter { it !in cleaned } + cleaned).takeLast(60)
+            prefs[key] = merged.joinToString(",")
+        }
     }
 
     /**
@@ -946,6 +968,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(showNameOnShareCardsKeyFor(profileId))
         prefs.remove(streakShieldsKeyFor(profileId))
         prefs.remove(deletedFavoriteIdsKeyFor(profileId))
+        prefs.remove(recentGrammarFsrsItemsKeyFor(profileId))
     }
 
     internal companion object {

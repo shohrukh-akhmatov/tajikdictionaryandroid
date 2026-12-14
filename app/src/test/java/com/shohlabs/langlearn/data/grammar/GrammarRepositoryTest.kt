@@ -39,6 +39,10 @@ class GrammarRepositoryTest {
 
         // Check inferred item types from exercise set parent type (e.g. gap_fill, free_write)
         val t01 = unit0.topic("A0-U01-T01")!!
+        assertEquals(3, t01.index.objectives.size)
+        assertTrue(t01.index.objectives.any { it.startsWith("Meaning:") })
+        assertTrue(t01.index.objectives.any { it.startsWith("Form:") })
+        assertTrue(t01.index.objectives.any { it.startsWith("Use:") })
         val p2 = t01.practice.first { it.id == "A0-U01-T01-P2" }
         assertTrue(p2.items.all { it.type == GrammarItemType.GAP_FILL })
         val p4 = t01.practice.first { it.id == "A0-U01-T01-P4" }

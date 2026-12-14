@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -49,15 +51,37 @@ import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.ui.components.AppCard
 import kotlinx.coroutines.launch
 
-private sealed interface MdBlock {
+internal sealed interface MdBlock {
     data class Heading(val text: String) : MdBlock
     data class Quote(val lines: List<String>) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
     data class Bullet(val raw: String, val isCcq: Boolean = false) : MdBlock
+    data class NoticingQuestion(val number: Int, val question: String, val answer: String) : MdBlock
+    data class NumberedItem(val number: Int, val raw: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
 }
 
-private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
+private val NUMBERED_ITEM_RE = Regex("^(\\d+)\\.\\s+(.+)$")
+
+private fun splitArrowPair(text: String): Pair<String, String>? {
+    val arrow = when {
+        text.contains("→") -> "→"
+        text.contains("->") -> "->"
+        else -> return null
+    }
+    val parts = text.split(arrow, limit = 2)
+    val left = parts.getOrNull(0)?.trim().orEmpty()
+    val right = parts.getOrNull(1)?.trim().orEmpty()
+    return if (right.isNotEmpty()) left to right else null
+}
+
+private fun stripLeadingArrow(line: String): String? = when {
+    line.startsWith("→") -> line.removePrefix("→").trim()
+    line.startsWith("->") -> line.removePrefix("->").trim()
+    else -> null
+}
+
+internal fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
     val lines = markdown.replace("\r\n", "\n").lines()
     val blocks = ArrayList<MdBlock>()
     var i = 0
@@ -98,12 +122,37 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             i++
             continue
         }
+        val numberedMatch = NUMBERED_ITEM_RE.matchEntire(line)
+        if (numberedMatch != null) {
+            val num = numberedMatch.groupValues[1].toIntOrNull() ?: 1
+            val body = numberedMatch.groupValues[2].trim()
+            val inlinePair = splitArrowPair(body)
+            if (inlinePair != null) {
+                blocks.add(MdBlock.NoticingQuestion(num, inlinePair.first, inlinePair.second))
+                i++
+                continue
+            }
+            var j = i + 1
+            while (j < lines.size && lines[j].trim().isEmpty()) {
+                j++
+            }
+            val nextArrow = if (j < lines.size) stripLeadingArrow(lines[j].trim()) else null
+            if (!nextArrow.isNullOrEmpty()) {
+                blocks.add(MdBlock.NoticingQuestion(num, body, nextArrow))
+                i = j + 1
+                continue
+            }
+            blocks.add(MdBlock.NumberedItem(num, body))
+            i++
+            continue
+        }
         val para = StringBuilder(line)
         i++
         while (i < lines.size) {
             val next = lines[i].trim()
             if (next.isEmpty() || next.startsWith("#") || next.startsWith(">") ||
-                next.startsWith("|") || next.startsWith("- ") || next.startsWith("* ")
+                next.startsWith("|") || next.startsWith("- ") || next.startsWith("* ") ||
+                NUMBERED_ITEM_RE.matches(next) || stripLeadingArrow(next) != null
             ) {
                 break
             }
@@ -273,7 +322,69 @@ fun GrammarMarkdownSection(
                     }
                 }
 
+                is MdBlock.NoticingQuestion -> NoticingQuestionCard(
+                    number = block.number,
+                    question = block.question,
+                    answer = block.answer,
+                    onWordTap = onWordTap,
+                )
+
+                is MdBlock.NumberedItem -> Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("${block.number}.", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        TappableProseText(markdownText = block.raw, onWordTap = onWordTap)
+                    }
+                }
+
                 is MdBlock.Paragraph -> TappableProseText(markdownText = block.text, onWordTap = onWordTap)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticingQuestionCard(
+    number: Int,
+    question: String,
+    answer: String,
+    onWordTap: ((String) -> Unit)? = null,
+) {
+    var revealed by remember(number, question, answer) { mutableStateOf(false) }
+
+    AppCard(
+        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+        onClick = { revealed = !revealed },
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.grammar_noticing_title, number),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            TappableProseText(markdownText = question, onWordTap = onWordTap)
+            Text(
+                text = stringResource(
+                    if (revealed) R.string.grammar_noticing_tap_to_hide else R.string.grammar_noticing_tap_to_check,
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (revealed && answer.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    text = styledInlineMarkdown(answer),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
         }
     }
@@ -292,7 +403,9 @@ private fun CcqCard(raw: String) {
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Concept Check (tap to ${if (revealed) "hide" else "check"})",
+                text = stringResource(
+                    if (revealed) R.string.grammar_ccq_tap_to_hide else R.string.grammar_ccq_tap_to_check,
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.tertiary,
