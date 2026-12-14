@@ -498,8 +498,6 @@ fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
-                    onPracticeUnknown = { navController.navigate("game?source=saved&roundSize=10") },
-                    onOpenEntry = openEntry,
                 )
             }
             composable("wallet") {

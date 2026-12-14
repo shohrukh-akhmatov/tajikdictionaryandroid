@@ -266,6 +266,53 @@ fun YouScreen(
                 }
             }
 
+            item(key = "mastery_6d") {
+                val formRepsSum = remember(flashcards) { flashcards.sumOf { it.formReps } }
+                val meaningRepsSum = remember(flashcards) { flashcards.sumOf { it.recognitionReps } }
+                val contextRepsSum = remember(flashcards) { flashcards.sumOf { it.contextReps } }
+                val collocationRepsSum = remember(flashcards) { flashcards.sumOf { it.collocationReps } }
+                val receptiveRepsSum = remember(flashcards) { flashcards.sumOf { it.recognitionReps + it.listeningReps } }
+                val productiveRepsSum = remember(flashcards) { flashcards.sumOf { it.productionReps } }
+
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "6-Dimension Language Mastery",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+
+                        val dimensions = listOf(
+                            "Form & Spelling" to formRepsSum,
+                            "Meaning Recognition" to meaningRepsSum,
+                            "Context & Cloze" to contextRepsSum,
+                            "Collocation & Grammar" to collocationRepsSum,
+                            "Receptive (Reading/Audio)" to receptiveRepsSum,
+                            "Productive (Typing/Spoken)" to productiveRepsSum,
+                        )
+
+                        dimensions.forEach { (name, count) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("$count reps", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (count.toFloat() / 50f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "milestones") {
                 SectionHeader(title = stringResource(R.string.real_world_milestones))
                 Spacer(Modifier.height(6.dp))

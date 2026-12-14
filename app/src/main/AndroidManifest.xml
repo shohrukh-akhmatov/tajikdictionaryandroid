@@ -43,6 +43,13 @@
                 <data android:scheme="zabonomuz" />
                 <data android:scheme="tajikdictionary" />
             </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/grammar" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/watch" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />

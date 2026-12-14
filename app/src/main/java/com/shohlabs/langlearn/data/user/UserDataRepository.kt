@@ -70,6 +70,9 @@ class UserDataRepository(
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
+    val strugglingWords: Flow<List<FlashcardEntity>> = flashcards.map { list ->
+        list.filter { it.lapses > 4 || it.overconfidentErrors >= 2 }
+    }
     val dailyStats: Flow<List<DailyStatsEntity>> = activeDbFlow.flatMapLatest { it.dailyStats().observeAll() }
 
     val coinBalance: Flow<Int> = activeDbFlow.flatMapLatest { it.coinLedger().observeBalance() }
@@ -242,6 +245,8 @@ class UserDataRepository(
                 contextReps = fsrsResult.state.contextReps,
                 listeningReps = fsrsResult.state.listeningReps,
                 isSuspended = existing?.isSuspended ?: 0,
+                calibratedGuesses = existing?.calibratedGuesses ?: 0,
+                overconfidentErrors = existing?.overconfidentErrors ?: 0,
             ),
         )
         recordDailyActivityLocked(
@@ -254,6 +259,8 @@ class UserDataRepository(
         )
     }
 
+    enum class Confidence { CERTAIN, UNSURE, GUESSED }
+
     suspend fun recordGameReview(
         card: WordCardCandidate,
         isCorrect: Boolean,
@@ -262,6 +269,7 @@ class UserDataRepository(
         wasRetriedInRound: Boolean,
         skill: LearningSkill = LearningSkill.RECOGNITION,
         explicitRatingOverride: FsrsRating? = null,
+        assessment: Confidence? = null,
     ): Pair<Int, Boolean> = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(card.entryId)
@@ -288,6 +296,13 @@ class UserDataRepository(
         } ?: 0.0
         val fsrsResult = FsrsScheduler.review(currentFsrs, rating, elapsedDays, now, skill)
 
+        val isOverconfidentError = !isCorrect && assessment == Confidence.CERTAIN
+        val previousGuesses = existing?.calibratedGuesses ?: 0
+        val nextGuesses = previousGuesses + if (assessment == Confidence.GUESSED) 1 else 0
+        val previousErrors = existing?.overconfidentErrors ?: 0
+        val nextErrors = previousErrors + if (isOverconfidentError) 1 else 0
+
+
         db.flashcards().upsert(
             FlashcardEntity(
                 entryId = card.entryId,
@@ -310,6 +325,10 @@ class UserDataRepository(
                 contextReps = fsrsResult.state.contextReps,
                 listeningReps = fsrsResult.state.listeningReps,
                 isSuspended = existing?.isSuspended ?: 0,
+                formReps = existing?.formReps ?: 0,
+                collocationReps = existing?.collocationReps ?: 0,
+                calibratedGuesses = nextGuesses,
+                overconfidentErrors = nextErrors,
             ),
         )
 
