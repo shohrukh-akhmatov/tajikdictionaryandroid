@@ -1280,6 +1280,9 @@ class DictionaryRepository(
             else -> "learn_rank_en"
         }
 
+        internal fun clozeColumnFor(mode: DictionaryMode): String =
+            if (mode.partner == Language.ENGLISH) "en_cloze" else "ru_cloze"
+
         /**
          * Reads the build-time Zipf curriculum (`entries.learn_rank_en` / `learn_rank_ru`).
          * Columns: id, learn_rank.
@@ -1292,6 +1295,7 @@ class DictionaryRepository(
         ): String {
             val rankCol = learnRankColumn(mode)
             val baseLang = mode.base.code
+            val clozeCol = clozeColumnFor(mode)
             val topicClause = if (topic == null) "" else "AND e.topic = ?"
             val freqClause = if (maxFrequency < 100) "AND e.frequency <= ?" else ""
             val clozeOrder = if (preferCloze) "has_cloze DESC, " else ""
@@ -1302,7 +1306,7 @@ class DictionaryRepository(
             }
             return """
                 SELECT e.id, e.$rankCol,
-                       (EXISTS (SELECT 1 FROM cloze_cards cc WHERE cc.entry_id = $bridgeExpr)) AS has_cloze
+                       (EXISTS (SELECT 1 FROM cloze_cards cc WHERE cc.entry_id = $bridgeExpr AND cc.$clozeCol IS NOT NULL)) AS has_cloze
                 FROM entries e
                 WHERE e.lang = '$baseLang'
                   AND e.$rankCol IS NOT NULL
@@ -1369,6 +1373,7 @@ class DictionaryRepository(
             } else {
                 "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
             }
+            val clozeCol = clozeColumnFor(mode)
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
                 SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
@@ -1382,7 +1387,7 @@ class DictionaryRepository(
                 FROM entries e
                 LEFT JOIN cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = $bridgeExpr
+                    WHERE cc2.entry_id = $bridgeExpr AND cc2.$clozeCol IS NOT NULL
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )
@@ -1405,6 +1410,7 @@ class DictionaryRepository(
         internal fun placementPoolSql(mode: DictionaryMode, requireCloze: Boolean = true): String {
             val rankCol = learnRankColumn(mode)
             val baseLang = mode.base.code
+            val clozeCol = clozeColumnFor(mode)
             val bridgeExpr = if (baseLang == "tg") {
                 "e.id"
             } else {
@@ -1422,7 +1428,7 @@ class DictionaryRepository(
                 FROM entries e
                 $joinKeyword cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = $bridgeExpr
+                    WHERE cc2.entry_id = $bridgeExpr AND cc2.$clozeCol IS NOT NULL
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )
@@ -1456,9 +1462,10 @@ class DictionaryRepository(
                 "COALESCE((SELECT t.to_id FROM translations t JOIN entries pe ON pe.id = t.to_id WHERE t.from_id = e.id AND pe.lang = 'tg' ORDER BY t.position ASC LIMIT 1), e.id)"
             }
             val rankCol = learnRankColumn(mode)
+            val clozeCol = clozeColumnFor(mode)
             val placeholders = List(idCount) { "?" }.joinToString(",")
             return """
-                SELECT e.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
+                SELECT req.id, e.lang, e.headword, e.pos, e.frequency, e.topic,
                        ${previewColumn("e", 4, fixedPartner = true)} AS preview,
                        (SELECT $baseCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_tg,
                        (SELECT $partnerCol FROM examples ex WHERE ex.entry_id = $bridgeExpr LIMIT 1) AS ex_partner,
@@ -1480,7 +1487,7 @@ class DictionaryRepository(
                 END
                 LEFT JOIN cloze_cards cc ON cc.id = (
                     SELECT cc2.id FROM cloze_cards cc2
-                    WHERE cc2.entry_id = $bridgeExpr
+                    WHERE cc2.entry_id = $bridgeExpr AND cc2.$clozeCol IS NOT NULL
                     ORDER BY cc2.difficulty ASC, cc2.id ASC
                     LIMIT 1
                 )

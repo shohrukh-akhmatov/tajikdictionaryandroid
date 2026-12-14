@@ -116,7 +116,13 @@ data class WordCardCandidate(
     val clozeHintUz: String? = null,
     val clozeAcceptedUz: List<String> = emptyList(),
 ) {
-    val hasClozeCard: Boolean get() = clozeEn != null && clozeRu != null
+    val hasClozeCard: Boolean get() = clozeEn != null || clozeRu != null || clozeUz != null
+
+    fun hasClozeFor(studyMode: DictionaryMode): Boolean = when (studyMode.partner) {
+        Language.RUSSIAN -> clozeRu != null
+        Language.UZBEK -> clozeUz != null || clozeEn != null
+        else -> clozeEn != null
+    }
 }
 
 data class WordProgressSnapshot(

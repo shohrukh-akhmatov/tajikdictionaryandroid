@@ -642,18 +642,21 @@ class BundledDictionarySearchTest {
             assertTrue(rotatedPool.take(15).all { it.hasClozeCard })
         }
 
-        // Every bundled cloze card has 1..2 words in both EN and RU blanks
+        // Every bundled cloze card has 1..2 words in each non-null EN/RU/UZ blank
         val blankRe = Regex("\\{\\{([^{}]+)\\}\\}")
-        conn.prepareStatement("SELECT en_cloze, ru_cloze FROM cloze_cards").use { st ->
+        conn.prepareStatement("SELECT en_cloze, ru_cloze, uz_cloze FROM cloze_cards").use { st ->
             st.executeQuery().use { rs ->
                 while (rs.next()) {
-                    for (col in 1..2) {
-                        val tmpl = rs.getString(col)
+                    var hasAny = false
+                    for (col in 1..3) {
+                        val tmpl = rs.getString(col) ?: continue
+                        hasAny = true
                         val match = blankRe.find(tmpl)
                         assertTrue("Expected single blank in $tmpl", match != null)
                         val words = match!!.groupValues[1].trim().split(Regex("\\s+"))
                         assertTrue("Expected <=2 words in blank '$tmpl'", words.size in 1..2)
                     }
+                    assertTrue("Expected at least one non-null cloze template", hasAny)
                 }
             }
         }
