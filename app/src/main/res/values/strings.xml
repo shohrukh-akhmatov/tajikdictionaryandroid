@@ -175,6 +175,8 @@
     <string name="cefr_a2">Pre-Intermediate</string>
     <string name="cefr_b1">Intermediate</string>
     <string name="cefr_b2">Upper-Intermediate</string>
+    <string name="cefr_c1">Advanced</string>
+    <string name="cefr_c2">Mastery</string>
     <string name="placement_title">Level Test</string>
     <string name="placement_current_level">Current level: %1$s · Retake</string>
     <string name="placement_settings_sub">Quick 1-minute check to tailor Smart Mix</string>

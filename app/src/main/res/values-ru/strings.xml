@@ -175,6 +175,8 @@
     <string name="cefr_a2">Ниже среднего</string>
     <string name="cefr_b1">Средний</string>
     <string name="cefr_b2">Выше среднего</string>
+    <string name="cefr_c1">Продвинутый</string>
+    <string name="cefr_c2">Владение в совершенстве</string>
     <string name="placement_title">Тест уровня</string>
     <string name="placement_current_level">Текущий уровень: %1$s · Пересдать</string>
     <string name="placement_settings_sub">Быстрый 1-минутный тест для настройки Smart Mix</string>

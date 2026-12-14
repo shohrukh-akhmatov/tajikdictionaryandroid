@@ -31,6 +31,8 @@ enum class CefrLevel(
     A2("A2", "cefr_a2", 82, 500),
     B1("B1", "cefr_b1", 72, 1500),
     B2("B2", "cefr_b2", 62, 3200),
+    C1("C1", "cefr_c1", 50, 5200),
+    C2("C2", "cefr_c2", 40, 8000),
 }
 
 data class LexiconStats(
@@ -1298,6 +1300,8 @@ object WordGameEngine {
         val coveragePct = textRecognitionPercent(effectiveKnown)
 
         val vocabCefr = when {
+            estimatedKnownWords >= 7500 -> CefrLevel.C2
+            estimatedKnownWords >= 5000 -> CefrLevel.C1
             estimatedKnownWords >= 3000 -> CefrLevel.B2
             estimatedKnownWords >= 1400 -> CefrLevel.B1
             estimatedKnownWords >= 450 -> CefrLevel.A2

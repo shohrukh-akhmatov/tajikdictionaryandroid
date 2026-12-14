@@ -175,6 +175,8 @@
     <string name="cefr_a2">Поёнтар аз миёна</string>
     <string name="cefr_b1">Миёна</string>
     <string name="cefr_b2">Болотар аз миёна</string>
+    <string name="cefr_c1">Пешрафта</string>
+    <string name="cefr_c2">Устодӣ</string>
     <string name="placement_title">Санҷиши сатҳ</string>
     <string name="placement_current_level">Сатҳи кунунӣ: %1$s · Аз нав санҷидан</string>
     <string name="placement_settings_sub">Санҷиши кӯтоҳи 1-дақиқагӣ барои мутобиқ кардани Smart Mix</string>

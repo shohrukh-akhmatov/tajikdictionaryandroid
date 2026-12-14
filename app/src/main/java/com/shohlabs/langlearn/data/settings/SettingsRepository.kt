@@ -113,6 +113,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun hasCompletedPlacementKeyFor(profileId: String, mode: DictionaryMode) =
         booleanPreferencesKey("has_completed_placement_${profileId}_${mode.name}")
 
+    private fun diagGrammarLevelKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_grammar_${profileId}_${mode.name}")
+    private fun diagVocabLevelKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_vocab_${profileId}_${mode.name}")
+    private fun diagListeningLevelKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_listen_${profileId}_${mode.name}")
+    private fun diagIeltsHighKeyFor(profileId: String, mode: DictionaryMode) = booleanPreferencesKey("diag_ielts_${profileId}_${mode.name}")
+    private fun diagTestedOutKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_tested_out_${profileId}_${mode.name}")
+    private fun diagWeakGrammarKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_weak_${profileId}_${mode.name}")
+    private fun diagVocabFloorKeyFor(profileId: String, mode: DictionaryMode) = intPreferencesKey("diag_floor_${profileId}_${mode.name}")
+
     private fun resolveStudyMode(prefs: Preferences, profile: LearnerProfile): DictionaryMode {
         val scoped = prefs[studyModeKeyFor(profile.id)]
         val raw = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
@@ -443,6 +451,27 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
+    val diagnosticReport: Flow<com.shohlabs.langlearn.domain.model.DiagnosticReport?> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val activeStudyMode = resolveStudyMode(prefs, profile)
+        val grammarLvl = prefs[diagGrammarLevelKeyFor(profile.id, activeStudyMode)] ?: return@map null
+        val vocabLvl = prefs[diagVocabLevelKeyFor(profile.id, activeStudyMode)] ?: return@map null
+        
+        com.shohlabs.langlearn.domain.model.DiagnosticReport(
+            grammarLevel = CefrLevel.valueOf(grammarLvl),
+            vocabLevel = CefrLevel.valueOf(vocabLvl),
+            listeningLevel = prefs[diagListeningLevelKeyFor(profile.id, activeStudyMode)]?.let { CefrLevel.valueOf(it) },
+            listeningSkipped = false,
+            ieltsHigh = prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] ?: false,
+            highCeilingReached = prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] ?: false,
+            fieldAssessments = emptyList(),
+            weakFields = emptyList(),
+            weakGrammarUnitIds = prefs[diagWeakGrammarKeyFor(profile.id, activeStudyMode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+            testedOutGrammarUnitIds = prefs[diagTestedOutKeyFor(profile.id, activeStudyMode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+            vocabFloorRank = prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] ?: 0,
+        )
+    }
+
     /**
      * Stable per-profile 24-bit nonzero id embedded in Challenge Codes (spec §6.1/§7). Generated on
      * first read with [SecureRandom] and persisted, so it survives restarts and switches back.
@@ -569,6 +598,32 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 ceilingFreq = result.cefrLevel.recommendedCeilingFrequency,
                 baselineWords = result.cefrLevel.baselineKnownWords,
                 studyMode = activeStudyMode,
+            )
+        }
+    }
+
+    suspend fun applyDiagnosticPlacement(report: com.shohlabs.langlearn.domain.model.DiagnosticReport) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val activeStudyMode = resolveStudyMode(prefs, profile)
+            prefs[diagGrammarLevelKeyFor(profile.id, activeStudyMode)] = report.grammarLevel.name
+            prefs[diagVocabLevelKeyFor(profile.id, activeStudyMode)] = report.vocabLevel.name
+            report.listeningLevel?.let {
+                prefs[diagListeningLevelKeyFor(profile.id, activeStudyMode)] = it.name
+            } ?: prefs.remove(diagListeningLevelKeyFor(profile.id, activeStudyMode))
+            prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] = report.ieltsHigh
+            prefs[diagTestedOutKeyFor(profile.id, activeStudyMode)] = report.testedOutGrammarUnitIds.joinToString(",")
+            prefs[diagWeakGrammarKeyFor(profile.id, activeStudyMode)] = report.weakGrammarUnitIds.joinToString(",")
+            prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] = report.vocabFloorRank
+            
+            // Also write legacy fallback for now
+            writePlacementForProfile(
+                prefs = prefs,
+                profileId = profile.id,
+                level = report.grammarLevel,
+                ceilingFreq = report.vocabFloorRank.coerceAtLeast(100),
+                baselineWords = 0,
+                studyMode = activeStudyMode
             )
         }
     }
@@ -717,12 +772,22 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val baseline = prefs[placementBaselineWordsKeyFor(profileId)]
             ?: (if (isDef) prefs[placementBaselineWordsKey] else null)
             ?: 0
+        
+        val diagGrammarLvl = prefs[diagGrammarLevelKeyFor(profileId, mode)]
+
         return FavoritesBackup.ProfileSettingsBackup(
             studyMode = mode.name,
             dailyGoal = if (goal > 0) goal else profile.kind.defaultDailyGoal,
             placementLevel = levelRaw,
             placementCeilingFreq = ceiling,
             placementBaselineWords = baseline,
+            diagnosticGrammarLevel = diagGrammarLvl,
+            diagnosticVocabLevel = prefs[diagVocabLevelKeyFor(profileId, mode)],
+            diagnosticListeningLevel = prefs[diagListeningLevelKeyFor(profileId, mode)],
+            diagnosticIeltsHigh = prefs[diagIeltsHighKeyFor(profileId, mode)] ?: false,
+            diagnosticTestedOutGrammarUnitIds = prefs[diagTestedOutKeyFor(profileId, mode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+            diagnosticWeakGrammarUnitIds = prefs[diagWeakGrammarKeyFor(profileId, mode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+            diagnosticVocabFloorRank = prefs[diagVocabFloorKeyFor(profileId, mode)] ?: 0,
         )
     }
 
@@ -781,6 +846,16 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                         baselineWords = settingsBackup.placementBaselineWords,
                     )
                 }
+            }
+            settingsBackup.diagnosticGrammarLevel?.let { grammarLvl ->
+                val m = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
+                prefs[diagGrammarLevelKeyFor(target.id, m)] = grammarLvl
+                settingsBackup.diagnosticVocabLevel?.let { prefs[diagVocabLevelKeyFor(target.id, m)] = it }
+                settingsBackup.diagnosticListeningLevel?.let { prefs[diagListeningLevelKeyFor(target.id, m)] = it }
+                prefs[diagIeltsHighKeyFor(target.id, m)] = settingsBackup.diagnosticIeltsHigh
+                prefs[diagTestedOutKeyFor(target.id, m)] = settingsBackup.diagnosticTestedOutGrammarUnitIds.joinToString(",")
+                prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
+                prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank
             }
             if (makeActive) {
                 prefs[activeProfileIdKey] = target.id

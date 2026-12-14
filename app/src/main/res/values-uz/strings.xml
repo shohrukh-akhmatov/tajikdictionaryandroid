@@ -175,6 +175,8 @@
     <string name="cefr_a2">Oʻrta oldi</string>
     <string name="cefr_b1">Oʻrta</string>
     <string name="cefr_b2">Oʻrtadan yuqori</string>
+    <string name="cefr_c1">Ilgʻor</string>
+    <string name="cefr_c2">Mukammal</string>
     <string name="placement_title">Daraja testi</string>
     <string name="placement_current_level">Hozirgi daraja: %1$s · Qayta topshirish</string>
     <string name="placement_settings_sub">Aqlli aralashmani moslashtirish uchun 1 daqiqalik tez tekshiruv</string>

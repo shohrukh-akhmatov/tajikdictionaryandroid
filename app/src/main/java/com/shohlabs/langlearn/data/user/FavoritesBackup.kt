@@ -20,11 +20,22 @@ object FavoritesBackup {
         val baselineWords: Int,
     )
 
+    data class DiagnosticBackup(
+        val grammarLevel: String?,
+        val vocabLevel: String?,
+        val listeningLevel: String?,
+        val ieltsHigh: Boolean,
+        val testedOutGrammarUnitIds: List<String>,
+        val weakGrammarUnitIds: List<String>,
+        val vocabFloorRank: Int
+    )
+
     data class FullBackupData(
         val favorites: List<FavoriteEntity>,
         val flashcards: List<FlashcardEntity>,
         val dailyLogs: List<DailyStatsEntity>,
         val placement: PlacementBackup?,
+        val diagnosticPlacement: DiagnosticBackup? = null,
     )
 
     data class ProfileSettingsBackup(
@@ -33,6 +44,13 @@ object FavoritesBackup {
         val placementLevel: String? = null,
         val placementCeilingFreq: Int = 100,
         val placementBaselineWords: Int = 0,
+        val diagnosticGrammarLevel: String? = null,
+        val diagnosticVocabLevel: String? = null,
+        val diagnosticListeningLevel: String? = null,
+        val diagnosticIeltsHigh: Boolean = false,
+        val diagnosticTestedOutGrammarUnitIds: List<String> = emptyList(),
+        val diagnosticWeakGrammarUnitIds: List<String> = emptyList(),
+        val diagnosticVocabFloorRank: Int = 0,
     )
 
     data class ProfileEntryBackup(
@@ -73,6 +91,7 @@ object FavoritesBackup {
         flashcards: List<FlashcardEntity>,
         dailyLogs: List<DailyStatsEntity>,
         placement: PlacementBackup?,
+        diagnosticPlacement: DiagnosticBackup? = null,
         exportedAtMs: Long = System.currentTimeMillis(),
     ): String {
         val sb = StringBuilder()
@@ -132,6 +151,17 @@ object FavoritesBackup {
             sb.append("    \"baselineWords\": ").append(placement.baselineWords).append("\n")
             sb.append("  }")
         }
+        if (diagnosticPlacement != null) {
+            sb.append(",\n  \"diagnosticPlacement\": {\n")
+            sb.append("    \"grammarLevel\": ").append(diagnosticPlacement.grammarLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("    \"vocabLevel\": ").append(diagnosticPlacement.vocabLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("    \"listeningLevel\": ").append(diagnosticPlacement.listeningLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("    \"ieltsHigh\": ").append(diagnosticPlacement.ieltsHigh).append(",\n")
+            sb.append("    \"testedOutGrammarUnitIds\": [").append(diagnosticPlacement.testedOutGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
+            sb.append("    \"weakGrammarUnitIds\": [").append(diagnosticPlacement.weakGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
+            sb.append("    \"vocabFloorRank\": ").append(diagnosticPlacement.vocabFloorRank).append("\n")
+            sb.append("  }")
+        }
         sb.append("\n}\n")
         return sb.toString()
     }
@@ -187,7 +217,14 @@ object FavoritesBackup {
             sb.append("        \"dailyGoal\": ").append(s.dailyGoal).append(",\n")
             sb.append("        \"placementLevel\": ").append(s.placementLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
             sb.append("        \"placementCeilingFreq\": ").append(s.placementCeilingFreq).append(",\n")
-            sb.append("        \"placementBaselineWords\": ").append(s.placementBaselineWords).append("\n")
+            sb.append("        \"placementBaselineWords\": ").append(s.placementBaselineWords).append(",\n")
+            sb.append("        \"diagnosticGrammarLevel\": ").append(s.diagnosticGrammarLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("        \"diagnosticVocabLevel\": ").append(s.diagnosticVocabLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("        \"diagnosticListeningLevel\": ").append(s.diagnosticListeningLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("        \"diagnosticIeltsHigh\": ").append(s.diagnosticIeltsHigh).append(",\n")
+            sb.append("        \"diagnosticTestedOutGrammarUnitIds\": [").append(s.diagnosticTestedOutGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
+            sb.append("        \"diagnosticWeakGrammarUnitIds\": [").append(s.diagnosticWeakGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
+            sb.append("        \"diagnosticVocabFloorRank\": ").append(s.diagnosticVocabFloorRank).append("\n")
             sb.append("      },\n")
             sb.append("      \"favorites\": [")
             if (entry.favorites.isNotEmpty()) sb.append('\n')
@@ -344,6 +381,13 @@ object FavoritesBackup {
                     placementLevel = settingsMap?.get("placementLevel") as? String,
                     placementCeilingFreq = (settingsMap?.get("placementCeilingFreq") as? Number)?.toInt() ?: 100,
                     placementBaselineWords = (settingsMap?.get("placementBaselineWords") as? Number)?.toInt() ?: 0,
+                    diagnosticGrammarLevel = settingsMap?.get("diagnosticGrammarLevel") as? String,
+                    diagnosticVocabLevel = settingsMap?.get("diagnosticVocabLevel") as? String,
+                    diagnosticListeningLevel = settingsMap?.get("diagnosticListeningLevel") as? String,
+                    diagnosticIeltsHigh = (settingsMap?.get("diagnosticIeltsHigh") as? Boolean) ?: false,
+                    diagnosticTestedOutGrammarUnitIds = (settingsMap?.get("diagnosticTestedOutGrammarUnitIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    diagnosticWeakGrammarUnitIds = (settingsMap?.get("diagnosticWeakGrammarUnitIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    diagnosticVocabFloorRank = (settingsMap?.get("diagnosticVocabFloorRank") as? Number)?.toInt() ?: 0,
                 )
                 @Suppress("UNCHECKED_CAST")
                 val favList = (obj["favorites"] as? List<Any?>).orEmpty()
@@ -516,7 +560,18 @@ object FavoritesBackup {
             val placement = entry.settings.placementLevel?.let { lvl ->
                 PlacementBackup(lvl, entry.settings.placementCeilingFreq, entry.settings.placementBaselineWords)
             }
-            return FullBackupData(entry.favorites, entry.flashcards, entry.dailyLogs, placement)
+            val diagnostic = entry.settings.diagnosticGrammarLevel?.let { grammarLvl ->
+                DiagnosticBackup(
+                    grammarLevel = grammarLvl,
+                    vocabLevel = entry.settings.diagnosticVocabLevel,
+                    listeningLevel = entry.settings.diagnosticListeningLevel,
+                    ieltsHigh = entry.settings.diagnosticIeltsHigh,
+                    testedOutGrammarUnitIds = entry.settings.diagnosticTestedOutGrammarUnitIds,
+                    weakGrammarUnitIds = entry.settings.diagnosticWeakGrammarUnitIds,
+                    vocabFloorRank = entry.settings.diagnosticVocabFloorRank,
+                )
+            }
+            return FullBackupData(entry.favorites, entry.flashcards, entry.dailyLogs, placement, diagnostic)
         }
         @Suppress("UNCHECKED_CAST")
         val favList = (obj["favorites"] as? List<Any?>)
@@ -532,11 +587,24 @@ object FavoritesBackup {
             val baseline = (p["baselineWords"] as? Number)?.toInt() ?: 0
             PlacementBackup(level, ceiling, baseline)
         }
+        val diagMap = obj["diagnosticPlacement"] as? Map<*, *>
+        val diagnosticPlacement = diagMap?.let { p ->
+            DiagnosticBackup(
+                grammarLevel = p["grammarLevel"] as? String,
+                vocabLevel = p["vocabLevel"] as? String,
+                listeningLevel = p["listeningLevel"] as? String,
+                ieltsHigh = (p["ieltsHigh"] as? Boolean) ?: false,
+                testedOutGrammarUnitIds = (p["testedOutGrammarUnitIds"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                weakGrammarUnitIds = (p["weakGrammarUnitIds"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                vocabFloorRank = (p["vocabFloorRank"] as? Number)?.toInt() ?: 0
+            )
+        }
         return FullBackupData(
             favorites = parseFavorites(favList),
             flashcards = parseFlashcards(cardList),
             dailyLogs = parseDailyLogs(logList),
             placement = placement,
+            diagnosticPlacement = diagnosticPlacement,
         )
     }
 
