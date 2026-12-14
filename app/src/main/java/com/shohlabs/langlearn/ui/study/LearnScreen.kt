@@ -222,6 +222,12 @@ fun LearnScreen(
             }
 
             if (learnSegment == "grammar") {
+                val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+                val passedTopics = remember(grammarProgress) { grammarProgress.count { it.passed } }
+                val dueGrammar = remember(grammarProgress) {
+                    val now = System.currentTimeMillis()
+                    grammarProgress.count { it.passed && it.nextReviewAtMs in 1..now }
+                }
                 AppCard {
                     Column(
                         modifier = Modifier.padding(18.dp),
@@ -237,9 +243,15 @@ fun LearnScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text(
+                            "$passedTopics / 233 topics mastered · $dueGrammar due for FSRS review",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = onOpenGrammarRoadmap) {
-                                Text(stringResource(R.string.learn_segment_grammar))
+                                Text("Open Curriculum")
                             }
                             OutlinedButton(onClick = onOpenPlacement) {
                                 Text(stringResource(R.string.placement_cta_check))

@@ -45,6 +45,9 @@ object FavoritesBackup {
         val weeklyChallenges: List<WeeklyChallengeEntity> = emptyList(),
         /** Deletion tombstones for removed favorites so two-device merges do not resurrect deletions. */
         val deletedFavoriteIds: List<Long> = emptyList(),
+        /** Track 2A A0-C2 grammar progress & test attempts (additive v3 fields). */
+        val grammarTopicProgress: List<GrammarTopicProgressEntity> = emptyList(),
+        val grammarTestAttempts: List<GrammarTestAttemptEntity> = emptyList(),
     )
 
     data class MultiProfileBackupData(
@@ -269,7 +272,51 @@ object FavoritesBackup {
                 if (idx > 0) sb.append(", ")
                 sb.append(id)
             }
-            sb.append("]\n")
+            sb.append("],\n")
+            sb.append("      \"grammarTopicProgress\": [")
+            if (entry.grammarTopicProgress.isNotEmpty()) sb.append('\n')
+            entry.grammarTopicProgress.forEachIndexed { idx, g ->
+                sb.append("        {\n")
+                sb.append("          \"topicId\": \"").append(escapeJson(g.topicId)).append("\",\n")
+                sb.append("          \"unitId\": \"").append(escapeJson(g.unitId)).append("\",\n")
+                sb.append("          \"levelId\": \"").append(escapeJson(g.levelId)).append("\",\n")
+                sb.append("          \"lessonStageMask\": ").append(g.lessonStageMask).append(",\n")
+                sb.append("          \"bestScorePct\": ").append(g.bestScorePct).append(",\n")
+                sb.append("          \"passed\": ").append(g.passed).append(",\n")
+                sb.append("          \"testedOut\": ").append(g.testedOut).append(",\n")
+                sb.append("          \"receptiveMastery\": ").append(g.receptiveMastery).append(",\n")
+                sb.append("          \"productiveMastery\": ").append(g.productiveMastery).append(",\n")
+                sb.append("          \"stabilityDays\": ").append(g.stabilityDays).append(",\n")
+                sb.append("          \"difficulty\": ").append(g.difficulty).append(",\n")
+                sb.append("          \"repetitions\": ").append(g.repetitions).append(",\n")
+                sb.append("          \"lapses\": ").append(g.lapses).append(",\n")
+                sb.append("          \"lastReviewedAtMs\": ").append(g.lastReviewedAtMs ?: "null").append(",\n")
+                sb.append("          \"nextReviewAtMs\": ").append(g.nextReviewAtMs).append(",\n")
+                sb.append("          \"weakTargetsJson\": \"").append(escapeJson(g.weakTargetsJson)).append("\",\n")
+                sb.append("          \"updatedAtMs\": ").append(g.updatedAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.grammarTopicProgress.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.grammarTopicProgress.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"grammarTestAttempts\": [")
+            if (entry.grammarTestAttempts.isNotEmpty()) sb.append('\n')
+            entry.grammarTestAttempts.forEachIndexed { idx, a ->
+                sb.append("        {\n")
+                sb.append("          \"id\": \"").append(escapeJson(a.id)).append("\",\n")
+                sb.append("          \"scope\": \"").append(escapeJson(a.scope)).append("\",\n")
+                sb.append("          \"targetId\": \"").append(escapeJson(a.targetId)).append("\",\n")
+                sb.append("          \"scorePct\": ").append(a.scorePct).append(",\n")
+                sb.append("          \"correctCount\": ").append(a.correctCount).append(",\n")
+                sb.append("          \"totalCount\": ").append(a.totalCount).append(",\n")
+                sb.append("          \"passed\": ").append(a.passed).append(",\n")
+                sb.append("          \"missedTargetsJson\": \"").append(escapeJson(a.missedTargetsJson)).append("\",\n")
+                sb.append("          \"createdAtMs\": ").append(a.createdAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.grammarTestAttempts.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.grammarTestAttempts.isNotEmpty()) "      ]\n" else "]\n")
             sb.append("    }")
             if (pIdx + 1 < profiles.size) sb.append(',')
             sb.append('\n')
@@ -310,6 +357,10 @@ object FavoritesBackup {
                 val deletedFavs = (obj["deletedFavoriteIds"] as? List<Any?>).orEmpty()
                     .mapNotNull { longOf(it) }
                     .distinct()
+                @Suppress("UNCHECKED_CAST")
+                val grammarProgList = (obj["grammarTopicProgress"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val grammarAttemptList = (obj["grammarTestAttempts"] as? List<Any?>).orEmpty()
                 ProfileEntryBackup(
                     profile = profile,
                     settings = settings,
@@ -318,6 +369,8 @@ object FavoritesBackup {
                     dailyLogs = parseDailyLogs(logList),
                     weeklyChallenges = parseWeeklyChallenges(weeklyList),
                     deletedFavoriteIds = deletedFavs,
+                    grammarTopicProgress = parseGrammarTopicProgress(grammarProgList),
+                    grammarTestAttempts = parseGrammarTestAttempts(grammarAttemptList),
                 )
             }
             val resolvedActive = activeId?.takeIf { id -> entries.any { it.profile.id == id } }
@@ -565,6 +618,46 @@ object FavoritesBackup {
             shieldGranted = flagOf(obj["shieldGranted"]) ?: false,
         )
     }.distinctBy { it.weekKey }
+
+    private fun parseGrammarTopicProgress(array: List<Any?>): List<GrammarTopicProgressEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val topicId = (obj["topicId"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        GrammarTopicProgressEntity(
+            topicId = topicId,
+            unitId = (obj["unitId"] as? String) ?: "",
+            levelId = (obj["levelId"] as? String) ?: "",
+            lessonStageMask = intOf(obj["lessonStageMask"]) ?: 0,
+            bestScorePct = intOf(obj["bestScorePct"]) ?: 0,
+            passed = flagOf(obj["passed"]) ?: false,
+            testedOut = flagOf(obj["testedOut"]) ?: false,
+            receptiveMastery = (obj["receptiveMastery"] as? Number)?.toDouble() ?: 0.0,
+            productiveMastery = (obj["productiveMastery"] as? Number)?.toDouble() ?: 0.0,
+            stabilityDays = (obj["stabilityDays"] as? Number)?.toDouble() ?: 0.0,
+            difficulty = (obj["difficulty"] as? Number)?.toDouble() ?: 5.0,
+            repetitions = intOf(obj["repetitions"]) ?: 0,
+            lapses = intOf(obj["lapses"]) ?: 0,
+            lastReviewedAtMs = longOf(obj["lastReviewedAtMs"]),
+            nextReviewAtMs = longOf(obj["nextReviewAtMs"]) ?: 0L,
+            weakTargetsJson = (obj["weakTargetsJson"] as? String) ?: "[]",
+            updatedAtMs = longOf(obj["updatedAtMs"]) ?: 0L,
+        )
+    }.distinctBy { it.topicId }
+
+    private fun parseGrammarTestAttempts(array: List<Any?>): List<GrammarTestAttemptEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        GrammarTestAttemptEntity(
+            id = id,
+            scope = (obj["scope"] as? String) ?: "topic",
+            targetId = (obj["targetId"] as? String) ?: "",
+            scorePct = intOf(obj["scorePct"]) ?: 0,
+            correctCount = intOf(obj["correctCount"]) ?: 0,
+            totalCount = intOf(obj["totalCount"]) ?: 0,
+            passed = flagOf(obj["passed"]) ?: false,
+            missedTargetsJson = (obj["missedTargetsJson"] as? String) ?: "[]",
+            createdAtMs = longOf(obj["createdAtMs"]) ?: 0L,
+        )
+    }.distinctBy { it.id }
 
     /** Lenient number: accepts JSON numbers and numeric strings. */
     private fun longOf(raw: Any?): Long? = when (raw) {

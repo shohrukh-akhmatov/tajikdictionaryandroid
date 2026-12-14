@@ -96,6 +96,9 @@ import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
 import com.shohlabs.langlearn.ui.detail.EntryDetailViewModel
 import com.shohlabs.langlearn.ui.duels.DuelsHubScreen
 import com.shohlabs.langlearn.ui.favorites.FavoritesScreen
+import com.shohlabs.langlearn.ui.grammar.GrammarExercisePlayerScreen
+import com.shohlabs.langlearn.ui.grammar.GrammarRoadmapScreen
+import com.shohlabs.langlearn.ui.grammar.GrammarTopicLessonScreen
 import com.shohlabs.langlearn.ui.history.HistoryScreen
 import com.shohlabs.langlearn.ui.search.DictionarySegment
 import com.shohlabs.langlearn.ui.search.SearchScreen
@@ -580,7 +583,7 @@ fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onOpenGrammarGuide = { navController.navigate("grammar") },
+                    onOpenGrammarGuide = { navController.navigate("grammar_guide") },
                     onOpenStudy = { navController.navigate("study") },
                     onOpenPlacement = { navController.navigate("placement") },
                 )
@@ -668,7 +671,66 @@ fun TajikDictionaryRoot(
                 )
             }
             composable("grammar") {
+                GrammarRoadmapScreen(
+                    grammar = container.grammar,
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                    onOpenTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onOpenExercise = { scopeType, targetId ->
+                        navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
+                    },
+                    onOpenPlacement = { navController.navigate("placement") },
+                )
+            }
+            composable("grammar_guide") {
                 GrammarGuideScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = "grammar_topic/{topicId}?step={step}",
+                arguments = listOf(
+                    navArgument("topicId") { type = NavType.StringType },
+                    navArgument("step") {
+                        type = NavType.IntType
+                        defaultValue = 0
+                    },
+                ),
+            ) { entry ->
+                val topicId = entry.arguments?.getString("topicId") ?: return@composable
+                val step = entry.arguments?.getInt("step") ?: 0
+                GrammarTopicLessonScreen(
+                    topicId = topicId,
+                    initialStep = step,
+                    grammar = container.grammar,
+                    dictionary = container.dictionary,
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                    onOpenExercise = { scopeType, targetId ->
+                        navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
+                    },
+                )
+            }
+            composable(
+                route = "grammar_test/{scopeType}/{targetId}",
+                arguments = listOf(
+                    navArgument("scopeType") { type = NavType.StringType },
+                    navArgument("targetId") { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val scopeType = entry.arguments?.getString("scopeType") ?: return@composable
+                val targetId = entry.arguments?.getString("targetId") ?: return@composable
+                GrammarExercisePlayerScreen(
+                    scopeType = scopeType,
+                    targetId = targetId,
+                    grammar = container.grammar,
+                    userData = container.userData,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                    onOpenRemediationTopic = { topicId, step ->
+                        navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=$step")
+                    },
+                )
             }
             composable("placement") {
                 PlacementTestScreen(

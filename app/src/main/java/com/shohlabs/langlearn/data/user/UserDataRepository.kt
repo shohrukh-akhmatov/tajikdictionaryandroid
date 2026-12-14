@@ -83,6 +83,14 @@ class UserDataRepository(
     val leaderboardPeers: Flow<List<LeaderboardPeerEntity>> =
         activeDbFlow.flatMapLatest { it.leaderboardPeers().observeAll() }
 
+    /** All A0-C2 grammar topic progress rows for the active profile. */
+    val grammarProgress: Flow<List<GrammarTopicProgressEntity>> =
+        activeDbFlow.flatMapLatest { it.grammarTopicProgress().observeAll() }
+
+    /** All grammar test attempts for the active profile, newest first. */
+    val grammarTestAttempts: Flow<List<GrammarTestAttemptEntity>> =
+        activeDbFlow.flatMapLatest { it.grammarTestAttempts().observeAll() }
+
     fun observeWeeklyRecord(weekKey: String): Flow<WeeklyChallengeEntity?> =
         activeDbFlow
             .flatMapLatest { it.weeklyChallenges().observeAll() }
@@ -118,6 +126,11 @@ class UserDataRepository(
             defaultDb.leaderboardPeers().clearAll()
             defaultDb.coinLedger().clearAll()
             defaultDb.weeklyHabit().clearAll()
+            defaultDb.grammarTopicProgress().clearAll()
+            defaultDb.grammarTestAttempts().clearAll()
+            defaultDb.errorEvents().clearAll()
+            defaultDb.readerDocuments().clearAll()
+            defaultDb.mediaLessonProgress().clearAll()
         } else {
             if (activeProfileId == profileId) {
                 // Must not close the active DB while it's active. Switch first (to default profile).
@@ -1015,6 +1028,186 @@ class UserDataRepository(
             isKnownSkipped = true,
         )
         db.flashcards().upsert(newCard)
+    }
+
+    suspend fun recordGrammarLessonStage(
+        topicId: String,
+        unitId: String,
+        levelId: String,
+        stageBit: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        val existing = db.grammarTopicProgress().get(topicId)
+        val updated = (existing ?: GrammarTopicProgressEntity(
+            topicId = topicId,
+            unitId = unitId,
+            levelId = levelId,
+        )).let { cur ->
+            cur.copy(
+                lessonStageMask = cur.lessonStageMask or stageBit,
+                updatedAtMs = nowMs,
+            )
+        }
+        db.grammarTopicProgress().upsert(updated)
+    }
+
+    suspend fun recordGrammarTestAttempt(
+        scope: String,
+        targetId: String,
+        unitId: String,
+        levelId: String,
+        correctCount: Int,
+        totalCount: Int,
+        passMark: Double,
+        missedTargets: List<String>,
+        receptiveRatio: Double = 0.5,
+        productiveRatio: Double = 0.5,
+        nowMs: Long = System.currentTimeMillis(),
+    ): GrammarTestAttemptEntity = writeMutex.withLock {
+        val scorePct = if (totalCount > 0) ((correctCount.toDouble() / totalCount) * 100.0).roundToInt() else 0
+        val passed = totalCount > 0 && (correctCount.toDouble() / totalCount) >= passMark
+        val missedJson = "[" + missedTargets.distinct().joinToString(",") { "\"${it.replace("\"", "\\\"")}\"" } + "]"
+        val attempt = GrammarTestAttemptEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            scope = scope,
+            targetId = targetId,
+            scorePct = scorePct,
+            correctCount = correctCount,
+            totalCount = totalCount,
+            passed = passed,
+            missedTargetsJson = missedJson,
+            createdAtMs = nowMs,
+        )
+        db.withTransaction {
+            db.grammarTestAttempts().upsert(attempt)
+            if (scope == "topic") {
+                val cur = db.grammarTopicProgress().get(targetId) ?: GrammarTopicProgressEntity(
+                    topicId = targetId,
+                    unitId = unitId,
+                    levelId = levelId,
+                )
+                val fsrsBefore = if (cur.stabilityDays > 0.0 || cur.repetitions > 0) {
+                    FsrsState(
+                        stabilityDays = cur.stabilityDays,
+                        difficulty = cur.difficulty,
+                        reps = cur.repetitions,
+                        lapses = cur.lapses,
+                        vocabState = if (cur.passed) VocabState.REVIEW else VocabState.LEARNING,
+                    )
+                } else {
+                    FsrsState()
+                }
+                val rating = when {
+                    !passed -> FsrsRating.AGAIN
+                    scorePct >= 95 -> FsrsRating.EASY
+                    else -> FsrsRating.GOOD
+                }
+                val elapsedDays = cur.lastReviewedAtMs?.let { max(0.0, (nowMs - it) / 86_400_000.0) } ?: 0.0
+                val scheduled = FsrsScheduler.review(
+                    current = fsrsBefore,
+                    rating = rating,
+                    elapsedDays = elapsedDays,
+                    nowMs = nowMs,
+                    skill = LearningSkill.PRODUCTION,
+                )
+                val nextReviewMs = if (passed || cur.passed) {
+                    max(nowMs + 86_400_000L, scheduled.nextReviewAtMs)
+                } else {
+                    cur.nextReviewAtMs
+                }
+                db.grammarTopicProgress().upsert(
+                    cur.copy(
+                        bestScorePct = maxOf(cur.bestScorePct, scorePct),
+                        passed = cur.passed || passed,
+                        receptiveMastery = maxOf(cur.receptiveMastery, receptiveRatio),
+                        productiveMastery = maxOf(cur.productiveMastery, productiveRatio),
+                        stabilityDays = scheduled.state.stabilityDays,
+                        difficulty = scheduled.state.difficulty,
+                        repetitions = scheduled.state.reps,
+                        lapses = scheduled.state.lapses,
+                        lastReviewedAtMs = nowMs,
+                        nextReviewAtMs = nextReviewMs,
+                        weakTargetsJson = missedJson,
+                        updatedAtMs = nowMs,
+                    ),
+                )
+            }
+            if (passed) {
+                recordDailyActivityLocked(
+                    nowMs = nowMs,
+                    xpDelta = if (scope == "level") 60 else if (scope == "unit") 35 else 20,
+                    roundsCompletedDelta = 1,
+                )
+            }
+        }
+        attempt
+    }
+
+    suspend fun recordGrammarFsrsReview(
+        topicId: String,
+        unitId: String,
+        levelId: String,
+        rating: FsrsRating,
+        receptiveCorrectRatio: Double,
+        productiveCorrectRatio: Double,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        val cur = db.grammarTopicProgress().get(topicId) ?: GrammarTopicProgressEntity(
+            topicId = topicId,
+            unitId = unitId,
+            levelId = levelId,
+            passed = true,
+        )
+        val state = FsrsState(
+            stabilityDays = cur.stabilityDays,
+            difficulty = cur.difficulty,
+            reps = cur.repetitions,
+            lapses = cur.lapses,
+            vocabState = VocabState.REVIEW,
+        )
+        val elapsedDays = cur.lastReviewedAtMs?.let { max(0.0, (nowMs - it) / 86_400_000.0) } ?: 0.0
+        val scheduled = FsrsScheduler.review(
+            current = state,
+            rating = rating,
+            elapsedDays = elapsedDays,
+            nowMs = nowMs,
+            skill = LearningSkill.PRODUCTION,
+        )
+        db.grammarTopicProgress().upsert(
+            cur.copy(
+                receptiveMastery = (cur.receptiveMastery * 0.5 + receptiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
+                productiveMastery = (cur.productiveMastery * 0.5 + productiveCorrectRatio * 0.5).coerceIn(0.0, 1.0),
+                stabilityDays = scheduled.state.stabilityDays,
+                difficulty = scheduled.state.difficulty,
+                repetitions = scheduled.state.reps,
+                lapses = scheduled.state.lapses,
+                lastReviewedAtMs = nowMs,
+                nextReviewAtMs = scheduled.nextReviewAtMs,
+                updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    suspend fun markGrammarTopicsTestedOut(
+        topics: List<Triple<String, String, String>>,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        db.withTransaction {
+            for ((topicId, unitId, levelId) in topics) {
+                val cur = db.grammarTopicProgress().get(topicId)
+                if (cur?.passed == true) continue
+                db.grammarTopicProgress().upsert(
+                    (cur ?: GrammarTopicProgressEntity(topicId = topicId, unitId = unitId, levelId = levelId)).copy(
+                        testedOut = true,
+                        passed = true,
+                        bestScorePct = maxOf(cur?.bestScorePct ?: 0, 85),
+                        stabilityDays = maxOf(cur?.stabilityDays ?: 0.0, 14.0),
+                        nextReviewAtMs = nowMs + 14L * 86_400_000L,
+                        updatedAtMs = nowMs,
+                    ),
+                )
+            }
+        }
     }
 
     private suspend fun recordDailyActivityLocked(

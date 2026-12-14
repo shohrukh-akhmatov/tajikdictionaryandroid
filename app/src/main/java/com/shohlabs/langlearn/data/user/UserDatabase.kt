@@ -60,6 +60,10 @@ data class FlashcardEntity(
     val contextReps: Int = 0,
     val listeningReps: Int = 0,
     val isSuspended: Int = 0,
+    val formReps: Int = 0,
+    val collocationReps: Int = 0,
+    val calibratedGuesses: Int = 0,
+    val overconfidentErrors: Int = 0,
 )
 
 @Entity(tableName = "coin_ledger", indices = [Index(value = ["createdAtMs"])])
@@ -79,6 +83,101 @@ data class WeeklyHabitEntity(
     val goalDays: Int,
     val completedDays: Int,
     val pausedRestUsed: Int = 0,
+)
+
+@Entity(
+    tableName = "grammar_topic_progress",
+    indices = [
+        Index(value = ["unitId"]),
+        Index(value = ["levelId"]),
+        Index(value = ["nextReviewAtMs"]),
+    ],
+)
+data class GrammarTopicProgressEntity(
+    @PrimaryKey val topicId: String,
+    val unitId: String,
+    val levelId: String,
+    val lessonStageMask: Int = 0,
+    val bestScorePct: Int = 0,
+    val passed: Boolean = false,
+    val testedOut: Boolean = false,
+    val receptiveMastery: Double = 0.0,
+    val productiveMastery: Double = 0.0,
+    val stabilityDays: Double = 0.0,
+    val difficulty: Double = 5.0,
+    val repetitions: Int = 0,
+    val lapses: Int = 0,
+    val lastReviewedAtMs: Long? = null,
+    val nextReviewAtMs: Long = 0L,
+    val weakTargetsJson: String = "[]",
+    val updatedAtMs: Long = 0L,
+)
+
+@Entity(
+    tableName = "grammar_test_attempts",
+    indices = [
+        Index(value = ["targetId"]),
+        Index(value = ["createdAtMs"]),
+    ],
+)
+data class GrammarTestAttemptEntity(
+    @PrimaryKey val id: String,
+    val scope: String,
+    val targetId: String,
+    val scorePct: Int,
+    val correctCount: Int,
+    val totalCount: Int,
+    val passed: Boolean,
+    val missedTargetsJson: String = "[]",
+    val createdAtMs: Long,
+)
+
+@Entity(
+    tableName = "error_events",
+    indices = [
+        Index(value = ["category"]),
+        Index(value = ["createdAtMs"]),
+    ],
+)
+data class ErrorEventEntity(
+    @PrimaryKey val id: String,
+    val category: String,
+    val source: String,
+    val itemId: String,
+    val sessionId: String,
+    val expectedText: String,
+    val actualText: String,
+    val createdAtMs: Long,
+)
+
+@Entity(
+    tableName = "reader_documents",
+    indices = [Index(value = ["updatedAtMs"])],
+)
+data class ReaderDocumentEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val format: String,
+    val bodyText: String,
+    val scrollOffset: Int = 0,
+    val totalTokens: Int = 0,
+    val knownTokens: Int = 0,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "media_lesson_progress",
+    indices = [Index(value = ["updatedAtMs"])],
+)
+data class MediaLessonProgressEntity(
+    @PrimaryKey val lessonId: String,
+    val seriesId: String,
+    val lastPositionMs: Long = 0L,
+    val blindListenDone: Boolean = false,
+    val comprehensionScorePct: Int = 0,
+    val completed: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val updatedAtMs: Long = 0L,
 )
 
 @Entity(tableName = "daily_stats")
@@ -341,6 +440,152 @@ interface WeeklyHabitDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface GrammarTopicProgressDao {
+    @Query("SELECT * FROM grammar_topic_progress ORDER BY topicId ASC")
+    fun observeAll(): Flow<List<GrammarTopicProgressEntity>>
+
+    @Query("SELECT * FROM grammar_topic_progress WHERE topicId = :topicId")
+    suspend fun get(topicId: String): GrammarTopicProgressEntity?
+
+    @Query("SELECT * FROM grammar_topic_progress")
+    suspend fun getAll(): List<GrammarTopicProgressEntity>
+
+    @Query("SELECT * FROM grammar_topic_progress WHERE passed = 1 AND nextReviewAtMs > 0 AND nextReviewAtMs <= :nowMs ORDER BY nextReviewAtMs ASC")
+    suspend fun getDue(nowMs: Long): List<GrammarTopicProgressEntity>
+
+    @Upsert
+    suspend fun upsert(item: GrammarTopicProgressEntity)
+
+    @Query("DELETE FROM grammar_topic_progress")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GrammarTestAttemptDao {
+    @Query("SELECT * FROM grammar_test_attempts ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<GrammarTestAttemptEntity>>
+
+    @Query("SELECT * FROM grammar_test_attempts WHERE targetId = :targetId ORDER BY createdAtMs DESC")
+    suspend fun getForTarget(targetId: String): List<GrammarTestAttemptEntity>
+
+    @Query("SELECT * FROM grammar_test_attempts ORDER BY createdAtMs DESC")
+    suspend fun getAll(): List<GrammarTestAttemptEntity>
+
+    @Upsert
+    suspend fun upsert(item: GrammarTestAttemptEntity)
+
+    @Query("DELETE FROM grammar_test_attempts")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ErrorEventDao {
+    @Query("SELECT * FROM error_events ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<ErrorEventEntity>>
+
+    @Query("SELECT * FROM error_events ORDER BY createdAtMs DESC")
+    suspend fun getAll(): List<ErrorEventEntity>
+
+    @Upsert
+    suspend fun upsert(item: ErrorEventEntity)
+
+    @Query("DELETE FROM error_events WHERE id NOT IN (SELECT id FROM error_events ORDER BY createdAtMs DESC LIMIT 500)")
+    suspend fun trimToRollingCap()
+
+    @Query("DELETE FROM error_events")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ReaderDocumentDao {
+    @Query("SELECT * FROM reader_documents ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<ReaderDocumentEntity>>
+
+    @Query("SELECT * FROM reader_documents WHERE id = :id")
+    suspend fun get(id: String): ReaderDocumentEntity?
+
+    @Query("SELECT * FROM reader_documents ORDER BY updatedAtMs DESC")
+    suspend fun getAll(): List<ReaderDocumentEntity>
+
+    @Upsert
+    suspend fun upsert(item: ReaderDocumentEntity)
+
+    @Query("DELETE FROM reader_documents WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM reader_documents")
+    suspend fun clearAll()
+}
+
+@Dao
+interface MediaLessonProgressDao {
+    @Query("SELECT * FROM media_lesson_progress ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<MediaLessonProgressEntity>>
+
+    @Query("SELECT * FROM media_lesson_progress WHERE lessonId = :lessonId")
+    suspend fun get(lessonId: String): MediaLessonProgressEntity?
+
+    @Query("SELECT * FROM media_lesson_progress ORDER BY updatedAtMs DESC")
+    suspend fun getAll(): List<MediaLessonProgressEntity>
+
+    @Upsert
+    suspend fun upsert(item: MediaLessonProgressEntity)
+
+    @Query("DELETE FROM media_lesson_progress")
+    suspend fun clearAll()
+}
+
+internal object UserDatabaseV7Schema {
+    val ALTER_FLASHCARDS = listOf(
+        "ALTER TABLE `flashcards` ADD COLUMN `formReps` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `flashcards` ADD COLUMN `collocationReps` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `flashcards` ADD COLUMN `calibratedGuesses` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `flashcards` ADD COLUMN `overconfidentErrors` INTEGER NOT NULL DEFAULT 0",
+    )
+
+    val CREATE_TABLES_AND_INDICES = listOf(
+        "CREATE TABLE IF NOT EXISTS `grammar_topic_progress` (" +
+            "`topicId` TEXT NOT NULL, `unitId` TEXT NOT NULL, `levelId` TEXT NOT NULL, " +
+            "`lessonStageMask` INTEGER NOT NULL DEFAULT 0, `bestScorePct` INTEGER NOT NULL DEFAULT 0, " +
+            "`passed` INTEGER NOT NULL DEFAULT 0, `testedOut` INTEGER NOT NULL DEFAULT 0, " +
+            "`receptiveMastery` REAL NOT NULL DEFAULT 0.0, `productiveMastery` REAL NOT NULL DEFAULT 0.0, " +
+            "`stabilityDays` REAL NOT NULL DEFAULT 0.0, `difficulty` REAL NOT NULL DEFAULT 5.0, " +
+            "`repetitions` INTEGER NOT NULL DEFAULT 0, `lapses` INTEGER NOT NULL DEFAULT 0, " +
+            "`lastReviewedAtMs` INTEGER, `nextReviewAtMs` INTEGER NOT NULL DEFAULT 0, " +
+            "`weakTargetsJson` TEXT NOT NULL DEFAULT '[]', `updatedAtMs` INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY(`topicId`))",
+        "CREATE INDEX IF NOT EXISTS `index_grammar_topic_progress_unitId` ON `grammar_topic_progress` (`unitId`)",
+        "CREATE INDEX IF NOT EXISTS `index_grammar_topic_progress_levelId` ON `grammar_topic_progress` (`levelId`)",
+        "CREATE INDEX IF NOT EXISTS `index_grammar_topic_progress_nextReviewAtMs` ON `grammar_topic_progress` (`nextReviewAtMs`)",
+        "CREATE TABLE IF NOT EXISTS `grammar_test_attempts` (" +
+            "`id` TEXT NOT NULL, `scope` TEXT NOT NULL, `targetId` TEXT NOT NULL, " +
+            "`scorePct` INTEGER NOT NULL, `correctCount` INTEGER NOT NULL, `totalCount` INTEGER NOT NULL, " +
+            "`passed` INTEGER NOT NULL, `missedTargetsJson` TEXT NOT NULL DEFAULT '[]', " +
+            "`createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "CREATE INDEX IF NOT EXISTS `index_grammar_test_attempts_targetId` ON `grammar_test_attempts` (`targetId`)",
+        "CREATE INDEX IF NOT EXISTS `index_grammar_test_attempts_createdAtMs` ON `grammar_test_attempts` (`createdAtMs`)",
+        "CREATE TABLE IF NOT EXISTS `error_events` (" +
+            "`id` TEXT NOT NULL, `category` TEXT NOT NULL, `source` TEXT NOT NULL, " +
+            "`itemId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `expectedText` TEXT NOT NULL, " +
+            "`actualText` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "CREATE INDEX IF NOT EXISTS `index_error_events_category` ON `error_events` (`category`)",
+        "CREATE INDEX IF NOT EXISTS `index_error_events_createdAtMs` ON `error_events` (`createdAtMs`)",
+        "CREATE TABLE IF NOT EXISTS `reader_documents` (" +
+            "`id` TEXT NOT NULL, `title` TEXT NOT NULL, `format` TEXT NOT NULL, " +
+            "`bodyText` TEXT NOT NULL, `scrollOffset` INTEGER NOT NULL DEFAULT 0, " +
+            "`totalTokens` INTEGER NOT NULL DEFAULT 0, `knownTokens` INTEGER NOT NULL DEFAULT 0, " +
+            "`updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "CREATE INDEX IF NOT EXISTS `index_reader_documents_updatedAtMs` ON `reader_documents` (`updatedAtMs`)",
+        "CREATE TABLE IF NOT EXISTS `media_lesson_progress` (" +
+            "`lessonId` TEXT NOT NULL, `seriesId` TEXT NOT NULL, `lastPositionMs` INTEGER NOT NULL DEFAULT 0, " +
+            "`blindListenDone` INTEGER NOT NULL DEFAULT 0, `comprehensionScorePct` INTEGER NOT NULL DEFAULT 0, " +
+            "`completed` INTEGER NOT NULL DEFAULT 0, `downloadedBytes` INTEGER NOT NULL DEFAULT 0, " +
+            "`updatedAtMs` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`lessonId`))",
+        "CREATE INDEX IF NOT EXISTS `index_media_lesson_progress_updatedAtMs` ON `media_lesson_progress` (`updatedAtMs`)",
+    )
+}
+
 @Database(
     entities = [
         FavoriteEntity::class,
@@ -351,8 +596,13 @@ interface WeeklyHabitDao {
         LeaderboardPeerEntity::class,
         CoinLedgerEntity::class,
         WeeklyHabitEntity::class,
+        GrammarTopicProgressEntity::class,
+        GrammarTestAttemptEntity::class,
+        ErrorEventEntity::class,
+        ReaderDocumentEntity::class,
+        MediaLessonProgressEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -364,6 +614,11 @@ abstract class UserDatabase : RoomDatabase() {
     abstract fun leaderboardPeers(): LeaderboardPeerDao
     abstract fun coinLedger(): CoinLedgerDao
     abstract fun weeklyHabit(): WeeklyHabitDao
+    abstract fun grammarTopicProgress(): GrammarTopicProgressDao
+    abstract fun grammarTestAttempts(): GrammarTestAttemptDao
+    abstract fun errorEvents(): ErrorEventDao
+    abstract fun readerDocuments(): ReaderDocumentDao
+    abstract fun mediaLessonProgress(): MediaLessonProgressDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -453,6 +708,13 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                UserDatabaseV7Schema.ALTER_FLASHCARDS.forEach(db::execSQL)
+                UserDatabaseV7Schema.CREATE_TABLES_AND_INDICES.forEach(db::execSQL)
+            }
+        }
+
         fun dbFileName(profileId: String): String {
             if (profileId == "default" || profileId.isBlank()) return "user.db"
             val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -461,7 +723,7 @@ abstract class UserDatabase : RoomDatabase() {
 
         fun create(context: Context, profileId: String = "default"): UserDatabase =
             Room.databaseBuilder(context, UserDatabase::class.java, dbFileName(profileId))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
 
         fun deleteForProfile(context: Context, profileId: String) {
