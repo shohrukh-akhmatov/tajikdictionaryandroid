@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -90,6 +91,7 @@ fun TodayScreen(
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
     onOpenWallet: () -> Unit,
+    onOpenYou: () -> Unit = {},
     modifier: Modifier = Modifier,
     dictionary: DictionaryRepository? = null,
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
@@ -197,6 +199,20 @@ fun TodayScreen(
                                     "$coinBalance",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        if (!activeProfile.isChild) {
+                            Surface(
+                                onClick = onOpenYou,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Person,
+                                    contentDescription = stringResource(R.string.tab_you),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(7.dp).size(18.dp),
                                 )
                             }
                         }

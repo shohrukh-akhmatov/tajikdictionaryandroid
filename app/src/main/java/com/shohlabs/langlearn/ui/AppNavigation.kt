@@ -26,12 +26,16 @@ import com.shohlabs.langlearn.ui.wallet.PlusPaywallSheet
 import com.shohlabs.langlearn.ui.wallet.ReferralScreen
 import com.shohlabs.langlearn.ui.wallet.WalletScreen
 import com.shohlabs.langlearn.ui.you.YouScreen
+import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -86,11 +90,14 @@ import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
+import com.shohlabs.langlearn.ui.components.HeaderProfileActions
 import com.shohlabs.langlearn.ui.components.KeyboardDismissRoot
 import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
 import com.shohlabs.langlearn.ui.detail.EntryDetailViewModel
+import com.shohlabs.langlearn.ui.duels.DuelsHubScreen
 import com.shohlabs.langlearn.ui.favorites.FavoritesScreen
 import com.shohlabs.langlearn.ui.history.HistoryScreen
+import com.shohlabs.langlearn.ui.search.DictionarySegment
 import com.shohlabs.langlearn.ui.search.SearchScreen
 import com.shohlabs.langlearn.ui.search.SearchViewModel
 import com.shohlabs.langlearn.ui.search.TopicEntriesScreen
@@ -102,6 +109,7 @@ import com.shohlabs.langlearn.ui.study.PlacementTestScreen
 import com.shohlabs.langlearn.ui.study.StudyScreen
 import com.shohlabs.langlearn.ui.study.VocabularyListScreen
 import com.shohlabs.langlearn.ui.study.WordGameScreen
+import com.shohlabs.langlearn.ui.watch.WatchHubScreen
 
 private enum class TopTab(
     val route: String,
@@ -112,8 +120,8 @@ private enum class TopTab(
     TODAY("today", R.string.tab_today, Icons.Filled.WbSunny, Icons.Outlined.WbSunny),
     SEARCH("search", R.string.tab_dictionary, Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     LEARN("learn", R.string.tab_learn, Icons.Filled.School, Icons.Outlined.School),
-    MY_WORDS("my_words", R.string.tab_my_words, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    YOU("you", R.string.tab_you, Icons.Filled.Person, Icons.Outlined.Person),
+    WATCH("watch", R.string.tab_watch, Icons.Filled.PlayCircleFilled, Icons.Outlined.PlayCircleOutline),
+    DUELS("duels", R.string.tab_duels, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
 }
 
 data class LaunchRequest(
@@ -197,12 +205,13 @@ fun TajikDictionaryRoot(
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val visibleTabs = remember(activeProfile.isChild) {
         if (activeProfile.isChild) {
-            listOf(TopTab.LEARN, TopTab.MY_WORDS, TopTab.SEARCH)
+            listOf(TopTab.LEARN, TopTab.SEARCH, TopTab.WATCH)
         } else {
             TopTab.entries.toList()
         }
     }
     var showPlusSheet by remember { mutableStateOf(false) }
+    var pendingDictionarySegment by rememberSaveable { mutableStateOf<DictionarySegment?>(null) }
 
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
@@ -351,7 +360,24 @@ fun TajikDictionaryRoot(
                 }
                 SearchScreen(
                     viewModel = vm,
+                    userData = container.userData,
                     onEntryClick = openEntry,
+                    onPracticeSaved = {
+                        scope.launch {
+                            container.settings.setStudyMode(container.settings.mode.first())
+                            navController.navigate("game?source=saved")
+                        }
+                    },
+                    initialSegment = pendingDictionarySegment,
+                    onInitialSegmentConsumed = { pendingDictionarySegment = null },
+                    headerActions = {
+                        HeaderProfileActions(
+                            userData = container.userData,
+                            onOpenWallet = { navController.navigate("wallet") },
+                            onOpenYou = { navController.navigate("you") },
+                            isChildProfile = activeProfile.isChild,
+                        )
+                    },
                 )
             }
             composable(
@@ -397,30 +423,62 @@ fun TajikDictionaryRoot(
                     onOpenListening = { navController.navigate("listening") },
                     onOpenReader = { navController.navigate("reader") },
                     onOpenWallet = { navController.navigate("wallet") },
+                    onOpenYou = { navController.navigate("you") },
                 )
             }
-            composable(TopTab.MY_WORDS.route) {
-                MyWordsScreen(
-                    userData = container.userData,
-                    onEntryClick = openEntry,
-                    onPracticeSaved = {
-                        scope.launch {
-                            container.settings.setStudyMode(container.settings.mode.first())
-                            navController.navigate("game?source=saved")
-                        }
-                    },
-                )
+            composable("my_words") {
+                LaunchedEffect(Unit) {
+                    pendingDictionarySegment = DictionarySegment.SAVED
+                    navController.navigate(TopTab.SEARCH.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                    }
+                }
             }
-            composable(TopTab.YOU.route) {
+            composable("you") {
                 YouScreen(
                     userData = container.userData,
                     settings = container.settings,
                     onOpenWallet = { navController.navigate("wallet") },
                     onOpenReferral = { navController.navigate("referral") },
                     onOpenPlus = { showPlusSheet = true },
-                    onOpenHistory = { navController.navigate("history") },
+                    onOpenHistory = {
+                        pendingDictionarySegment = DictionarySegment.HISTORY
+                        navController.navigate(TopTab.SEARCH.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                        }
+                    },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenProgress = { navController.navigate("progress") },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(TopTab.WATCH.route) {
+                WatchHubScreen(
+                    onOpenListeningSession = { navController.navigate("listening") },
+                    onOpenReader = { navController.navigate("reader") },
+                    headerActions = {
+                        HeaderProfileActions(
+                            userData = container.userData,
+                            onOpenWallet = { navController.navigate("wallet") },
+                            onOpenYou = { navController.navigate("you") },
+                            isChildProfile = activeProfile.isChild,
+                        )
+                    },
+                )
+            }
+            composable(TopTab.DUELS.route) {
+                DuelsHubScreen(
+                    onStartWeeklySprint = { navController.navigate("game?source=smart&roundSize=10") },
+                    headerActions = {
+                        HeaderProfileActions(
+                            userData = container.userData,
+                            onOpenWallet = { navController.navigate("wallet") },
+                            onOpenYou = { navController.navigate("you") },
+                            isChildProfile = activeProfile.isChild,
+                        )
+                    },
                 )
             }
             composable("listening") {
@@ -478,6 +536,15 @@ fun TajikDictionaryRoot(
                     onOpenProgress = { navController.navigate("progress") },
                     onOpenListening = { navController.navigate("listening") },
                     onOpenReader = { navController.navigate("reader") },
+                    onOpenGrammarRoadmap = { navController.navigate("grammar") },
+                    headerActions = {
+                        HeaderProfileActions(
+                            userData = container.userData,
+                            onOpenWallet = { navController.navigate("wallet") },
+                            onOpenYou = { navController.navigate("you") },
+                            isChildProfile = activeProfile.isChild,
+                        )
+                    },
                 )
             }
             composable("progress") {
@@ -491,19 +558,22 @@ fun TajikDictionaryRoot(
                 )
             }
             composable("favorites") {
-                FavoritesScreen(
-                    userData = container.userData,
-                    onEntryClick = openEntry,
-                    onStudyClick = {
-                        scope.launch {
-                            container.settings.setStudyMode(container.settings.mode.first())
-                            navController.navigate("game?source=saved")
-                        }
-                    },
-                )
+                LaunchedEffect(Unit) {
+                    pendingDictionarySegment = DictionarySegment.SAVED
+                    navController.navigate(TopTab.SEARCH.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                    }
+                }
             }
             composable("history") {
-                HistoryScreen(userData = container.userData, onEntryClick = openEntry)
+                LaunchedEffect(Unit) {
+                    pendingDictionarySegment = DictionarySegment.HISTORY
+                    navController.navigate(TopTab.SEARCH.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                    }
+                }
             }
             composable("settings") {
                 SettingsScreen(
@@ -689,6 +759,7 @@ internal fun bannerPlacementForRoute(
     route == null || showOnboarding || isChildProfile -> null
     route == "settings" || route == "listening" || route == "wallet" || route == "referral" -> null
     route.startsWith("game") || route.startsWith("study") || route == "placement" -> null
+    route.startsWith("grammar_test") || route == "grammar_placement" || route.startsWith("media_lesson") || route.startsWith("duel_match") -> null
     route.startsWith("entry/") -> AdPlacement.ENTRY_BANNER
     else -> AdPlacement.BANNER
 }

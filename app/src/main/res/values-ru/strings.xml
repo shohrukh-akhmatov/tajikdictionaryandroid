@@ -515,4 +515,18 @@
     <string name="export_csv">Экспорт CSV / Anki</string>
     <string name="submit">Отправить</string>
     <string name="save">Сохранить</string>
+    <string name="tab_watch">Видео</string>
+    <string name="tab_duels">Дуэли</string>
+    <string name="dict_segment_explore">Обзор</string>
+    <string name="dict_segment_saved">Сохранённые</string>
+    <string name="dict_segment_history">История</string>
+    <string name="learn_segment_vocab">Словарь</string>
+    <string name="learn_segment_grammar">Грамматика</string>
+    <string name="watch_segment_videos">Видео</string>
+    <string name="watch_segment_listen">Аудио</string>
+    <string name="watch_segment_read">Чтение</string>
+    <string name="duels_segment_chain">Цепочка</string>
+    <string name="duels_segment_leagues">Лиги</string>
+    <string name="duels_segment_sprint">Спринт</string>
+    <string name="see_all">Все</string>
 </resources>

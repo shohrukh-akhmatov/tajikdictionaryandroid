@@ -515,4 +515,18 @@
     <string name="export_csv">Содироти CSV / Anki</string>
     <string name="submit">Фиристодан</string>
     <string name="save">Захира</string>
+    <string name="tab_watch">Тамошо</string>
+    <string name="tab_duels">Рақобат</string>
+    <string name="dict_segment_explore">Муоина</string>
+    <string name="dict_segment_saved">Захирашуда</string>
+    <string name="dict_segment_history">Таърих</string>
+    <string name="learn_segment_vocab">Луғат</string>
+    <string name="learn_segment_grammar">Грамматика</string>
+    <string name="watch_segment_videos">Видеоҳо</string>
+    <string name="watch_segment_listen">Шунидан</string>
+    <string name="watch_segment_read">Хондан</string>
+    <string name="duels_segment_chain">Занҷира</string>
+    <string name="duels_segment_leagues">Лигаҳо</string>
+    <string name="duels_segment_sprint">Спринт</string>
+    <string name="see_all">Ҳама</string>
 </resources>

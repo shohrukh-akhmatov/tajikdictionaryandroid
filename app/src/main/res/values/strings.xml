@@ -515,4 +515,18 @@
     <string name="export_csv">Export CSV / Anki</string>
     <string name="submit">Submit</string>
     <string name="save">Save</string>
+    <string name="tab_watch">Watch</string>
+    <string name="tab_duels">Duels</string>
+    <string name="dict_segment_explore">Explore</string>
+    <string name="dict_segment_saved">Saved</string>
+    <string name="dict_segment_history">History</string>
+    <string name="learn_segment_vocab">Vocabulary</string>
+    <string name="learn_segment_grammar">Grammar</string>
+    <string name="watch_segment_videos">Videos</string>
+    <string name="watch_segment_listen">Listen</string>
+    <string name="watch_segment_read">Read</string>
+    <string name="duels_segment_chain">Word-Chain</string>
+    <string name="duels_segment_leagues">Leagues</string>
+    <string name="duels_segment_sprint">Sprint</string>
+    <string name="see_all">See all</string>
 </resources>

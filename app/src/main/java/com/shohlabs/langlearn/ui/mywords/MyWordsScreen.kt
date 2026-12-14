@@ -76,6 +76,33 @@ fun MyWordsScreen(
     onPracticeSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    Scaffold(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = { Text(stringResource(R.string.tab_my_words), fontWeight = FontWeight.Bold) },
+            )
+        },
+    ) { padding ->
+        SavedWordsPane(
+            userData = userData,
+            onEntryClick = onEntryClick,
+            onPracticeSaved = onPracticeSaved,
+            modifier = Modifier.fillMaxSize().padding(padding),
+        )
+    }
+}
+
+/** Reusable Saved/Learning/Known pane embedded inside Dictionary -> Saved. */
+@Composable
+fun SavedWordsPane(
+    userData: UserDataRepository,
+    onEntryClick: (Long) -> Unit,
+    onPracticeSaved: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -133,143 +160,134 @@ fun MyWordsScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.tab_my_words), fontWeight = FontWeight.Bold) },
-                actions = {
-                    if (items.isNotEmpty()) {
-                        IconButton(onClick = {
-                            val csv = buildString {
-                                appendLine("headword\tmeaning\tlanguage\tstate")
-                                items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
-                            }
-                            val share = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
-                                putExtra(Intent.EXTRA_TEXT, csv)
-                            }
-                            context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
-                        }) {
-                            Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))
-                        }
-                    }
-                    if (favorites.isNotEmpty() || flashcards.isNotEmpty()) {
-                        FilledTonalButton(
-                            onClick = onPracticeSaved,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.padding(end = 8.dp),
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(stringResource(R.string.study_action))
-                        }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = filter == MyWordsFilter.SAVED,
-                    onClick = { filter = MyWordsFilter.SAVED },
-                    label = { Text("${stringResource(R.string.filter_saved)} (${favorites.size})") },
-                )
-                FilterChip(
-                    selected = filter == MyWordsFilter.LEARNING,
-                    onClick = { filter = MyWordsFilter.LEARNING },
-                    label = { Text(stringResource(R.string.filter_learning)) },
-                )
-                FilterChip(
-                    selected = filter == MyWordsFilter.KNOWN,
-                    onClick = { filter = MyWordsFilter.KNOWN },
-                    label = { Text(stringResource(R.string.filter_known)) },
-                )
-                FilterChip(
-                    selected = filter == MyWordsFilter.LOOKED_UP,
-                    onClick = { filter = MyWordsFilter.LOOKED_UP },
-                    label = { Text(stringResource(R.string.filter_looked_up)) },
+            if (favorites.isNotEmpty() || flashcards.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onPracticeSaved,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text(stringResource(R.string.study_action))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (items.isNotEmpty()) {
+                IconButton(onClick = {
+                    val csv = buildString {
+                        appendLine("headword\tmeaning\tlanguage\tstate")
+                        items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
+                    }
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
+                        putExtra(Intent.EXTRA_TEXT, csv)
+                    }
+                    context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                }) {
+                    Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = filter == MyWordsFilter.SAVED,
+                onClick = { filter = MyWordsFilter.SAVED },
+                label = { Text("${stringResource(R.string.filter_saved)} (${favorites.size})") },
+            )
+            FilterChip(
+                selected = filter == MyWordsFilter.LEARNING,
+                onClick = { filter = MyWordsFilter.LEARNING },
+                label = { Text(stringResource(R.string.filter_learning)) },
+            )
+            FilterChip(
+                selected = filter == MyWordsFilter.KNOWN,
+                onClick = { filter = MyWordsFilter.KNOWN },
+                label = { Text(stringResource(R.string.filter_known)) },
+            )
+            FilterChip(
+                selected = filter == MyWordsFilter.LOOKED_UP,
+                onClick = { filter = MyWordsFilter.LOOKED_UP },
+                label = { Text(stringResource(R.string.filter_looked_up)) },
+            )
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            placeholder = { Text(stringResource(R.string.search_hint_generic)) },
+        )
+
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxSize()) {
+                EmptyState(
+                    icon = Icons.Filled.BookmarkBorder,
+                    title = stringResource(R.string.tab_my_words),
+                    message = stringResource(R.string.saved_empty_message),
                 )
             }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                placeholder = { Text(stringResource(R.string.search_hint_generic)) },
-            )
-
-            if (items.isEmpty()) {
-                Box(Modifier.fillMaxSize()) {
-                    EmptyState(
-                        icon = Icons.Filled.BookmarkBorder,
-                        title = stringResource(R.string.tab_my_words),
-                        message = stringResource(R.string.saved_empty_message),
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    item(key = "words_card") {
-                        AppCard {
-                            items.forEachIndexed { idx, row ->
-                                WordRow(
-                                    language = Language.fromCode(row.langCode),
-                                    headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
-                                    preview = row.preview,
-                                    onClick = { onEntryClick(row.entryId) },
-                                    trailing = {
-                                        if (filter == MyWordsFilter.SAVED) {
-                                            IconButton(onClick = { scope.launch { userData.removeFavorite(row.entryId) } }) {
-                                                Icon(
-                                                    Icons.Filled.Star,
-                                                    contentDescription = stringResource(R.string.remove),
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        } else if (row.hasCard) {
-                                            IconButton(onClick = {
-                                                scope.launch { userData.setFlashcardSuspended(row.entryId, !row.isSuspended) }
-                                            }) {
-                                                Icon(
-                                                    if (row.isSuspended) Icons.Filled.PlayCircleOutline else Icons.Filled.PauseCircleOutline,
-                                                    contentDescription = if (row.isSuspended) "Resume" else "Pause",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item(key = "words_card") {
+                    AppCard {
+                        items.forEachIndexed { idx, row ->
+                            WordRow(
+                                language = Language.fromCode(row.langCode),
+                                headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
+                                preview = row.preview,
+                                onClick = { onEntryClick(row.entryId) },
+                                trailing = {
+                                    if (filter == MyWordsFilter.SAVED) {
+                                        IconButton(onClick = { scope.launch { userData.removeFavorite(row.entryId) } }) {
+                                            Icon(
+                                                Icons.Filled.Star,
+                                                contentDescription = stringResource(R.string.remove),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
                                         }
-                                    },
+                                    } else if (row.hasCard) {
+                                        IconButton(onClick = {
+                                            scope.launch { userData.setFlashcardSuspended(row.entryId, !row.isSuspended) }
+                                        }) {
+                                            Icon(
+                                                if (row.isSuspended) Icons.Filled.PlayCircleOutline else Icons.Filled.PauseCircleOutline,
+                                                contentDescription = if (row.isSuspended) "Resume" else "Pause",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                            if (idx < items.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 )
-                                if (idx < items.lastIndex) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                    )
-                                }
                             }
                         }
                     }

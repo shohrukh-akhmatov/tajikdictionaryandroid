@@ -94,9 +94,18 @@ import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.ui.history.HistoryPane
+import com.shohlabs.langlearn.ui.mywords.SavedWordsPane
 import com.shohlabs.langlearn.ui.share.ShareCardIconButton
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.share.WordSpotlight
+
+enum class DictionarySegment {
+    EXPLORE,
+    SAVED,
+    HISTORY,
+}
 
 private enum class SearchViewState {
     HOME,
@@ -108,7 +117,12 @@ private enum class SearchViewState {
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
+    userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
+    onPracticeSaved: () -> Unit,
+    initialSegment: DictionarySegment? = null,
+    onInitialSegmentConsumed: () -> Unit = {},
+    headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -123,6 +137,15 @@ fun SearchScreen(
     var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var pendingMissingWord by remember { mutableStateOf<String?>(null) }
     var selectedPosFilter by remember(query, mode) { mutableStateOf<PartOfSpeech?>(null) }
+    var activeSegment by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(DictionarySegment.EXPLORE)
+    }
+    androidx.compose.runtime.LaunchedEffect(initialSegment) {
+        if (initialSegment != null) {
+            activeSegment = initialSegment
+            onInitialSegmentConsumed()
+        }
+    }
 
     val voiceSearchLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -168,7 +191,13 @@ fun SearchScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    ModeSwitcher(mode = mode, onModeChange = viewModel::onModeChange)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ModeSwitcher(mode = mode, onModeChange = viewModel::onModeChange)
+                        headerActions()
+                    }
                 }
 
                 val placeholder = when (mode) {
@@ -250,61 +279,105 @@ fun SearchScreen(
         ) { state ->
             when (state) {
                 SearchViewState.HOME -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
-                    ) {
-                        wordOfTheDay?.let { wotd ->
-                            item(key = "wotd") {
-                                val canSpeakWotd = speaker.canSpeak(wotd.entry.language) ||
-                                    (wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner))
-                                WordOfTheDayCard(
-                                    item = wotd,
-                                    canSpeak = canSpeakWotd,
-                                    onSpeak = {
-                                        if (speaker.canSpeak(wotd.entry.language)) {
-                                            speaker.speak(wotd.entry.headword, wotd.entry.language, speechRate, "wotd")
-                                        } else if (wotd.preview.isNotEmpty()) {
-                                            val firstMeaning = wotd.preview.substringBefore(',').trim()
-                                            speaker.speak(firstMeaning, mode.partner, speechRate, "wotd_tr")
-                                        }
-                                    },
-                                    onClick = { onEntryClick(wotd.entry.id) },
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                                Spacer(Modifier.height(20.dp))
-                            }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = activeSegment == DictionarySegment.EXPLORE,
+                                onClick = { activeSegment = DictionarySegment.EXPLORE },
+                                label = { Text(stringResource(R.string.dict_segment_explore)) },
+                            )
+                            FilterChip(
+                                selected = activeSegment == DictionarySegment.SAVED,
+                                onClick = { activeSegment = DictionarySegment.SAVED },
+                                label = { Text(stringResource(R.string.dict_segment_saved)) },
+                            )
+                            FilterChip(
+                                selected = activeSegment == DictionarySegment.HISTORY,
+                                onClick = { activeSegment = DictionarySegment.HISTORY },
+                                label = { Text(stringResource(R.string.dict_segment_history)) },
+                            )
                         }
 
-                        if (recent.isNotEmpty()) {
-                            val recentItems = recent.take(15)
-                            item(key = "recent_header") {
-                                SectionHeader(
-                                    title = stringResource(R.string.recent_searches),
-                                    actionLabel = stringResource(R.string.clear),
-                                    onAction = viewModel::clearHistory,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                                Spacer(Modifier.height(4.dp))
-                            }
-                            item(key = "recent_card") {
-                                AppCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    recentItems.forEachIndexed { idx, item ->
-                                        WordRow(
-                                            language = Language.fromCode(item.lang),
-                                            headword = item.headword,
-                                            preview = item.preview,
-                                            onClick = { onEntryClick(item.entryId) },
-                                        )
-                                        if (idx < recentItems.lastIndex) {
-                                            HorizontalDivider(
-                                                thickness = 0.5.dp,
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        when (activeSegment) {
+                            DictionarySegment.EXPLORE -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                                ) {
+                                    wordOfTheDay?.let { wotd ->
+                                        item(key = "wotd") {
+                                            val canSpeakWotd = speaker.canSpeak(wotd.entry.language) ||
+                                                (wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner))
+                                            WordOfTheDayCard(
+                                                item = wotd,
+                                                canSpeak = canSpeakWotd,
+                                                onSpeak = {
+                                                    if (speaker.canSpeak(wotd.entry.language)) {
+                                                        speaker.speak(wotd.entry.headword, wotd.entry.language, speechRate, "wotd")
+                                                    } else if (wotd.preview.isNotEmpty()) {
+                                                        val firstMeaning = wotd.preview.substringBefore(',').trim()
+                                                        speaker.speak(firstMeaning, mode.partner, speechRate, "wotd_tr")
+                                                    }
+                                                },
+                                                onClick = { onEntryClick(wotd.entry.id) },
                                                 modifier = Modifier.padding(horizontal = 16.dp),
                                             )
+                                            Spacer(Modifier.height(20.dp))
+                                        }
+                                    }
+
+                                    if (recent.isNotEmpty()) {
+                                        val recentItems = recent.take(5)
+                                        item(key = "recent_header") {
+                                            SectionHeader(
+                                                title = stringResource(R.string.recent_searches),
+                                                actionLabel = stringResource(R.string.see_all),
+                                                onAction = { activeSegment = DictionarySegment.HISTORY },
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                        }
+                                        item(key = "recent_card") {
+                                            AppCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                                recentItems.forEachIndexed { idx, item ->
+                                                    WordRow(
+                                                        language = Language.fromCode(item.lang),
+                                                        headword = item.headword,
+                                                        preview = item.preview,
+                                                        onClick = { onEntryClick(item.entryId) },
+                                                    )
+                                                    if (idx < recentItems.lastIndex) {
+                                                        HorizontalDivider(
+                                                            thickness = 0.5.dp,
+                                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                            }
+                            DictionarySegment.SAVED -> {
+                                SavedWordsPane(
+                                    userData = userData,
+                                    onEntryClick = onEntryClick,
+                                    onPracticeSaved = onPracticeSaved,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            DictionarySegment.HISTORY -> {
+                                HistoryPane(
+                                    userData = userData,
+                                    onEntryClick = onEntryClick,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     }

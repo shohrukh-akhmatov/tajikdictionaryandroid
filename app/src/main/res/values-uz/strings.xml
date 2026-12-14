@@ -515,4 +515,18 @@
     <string name="export_csv">CSV / Anki eksporti</string>
     <string name="submit">Yuborish</string>
     <string name="save">Saqlash</string>
+    <string name="tab_watch">Tomosha</string>
+    <string name="tab_duels">Duellar</string>
+    <string name="dict_segment_explore">Koʻrish</string>
+    <string name="dict_segment_saved">Saqlangan</string>
+    <string name="dict_segment_history">Tarix</string>
+    <string name="learn_segment_vocab">Lugʻat</string>
+    <string name="learn_segment_grammar">Grammatika</string>
+    <string name="watch_segment_videos">Videolar</string>
+    <string name="watch_segment_listen">Tinglash</string>
+    <string name="watch_segment_read">Oʻqish</string>
+    <string name="duels_segment_chain">Zanjir</string>
+    <string name="duels_segment_leagues">Ligalar</string>
+    <string name="duels_segment_sprint">Sprint</string>
+    <string name="see_all">Barchasi</string>
 </resources>
