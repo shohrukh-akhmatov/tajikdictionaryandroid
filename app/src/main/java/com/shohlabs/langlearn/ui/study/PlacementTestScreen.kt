@@ -22,9 +22,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import com.shohlabs.langlearn.ui.share.ShareCardButton
-import com.shohlabs.langlearn.ui.share.ShareCardsContent
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -254,6 +255,7 @@ fun DiagnosticLauncher(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiagnosticInteractiveItem(
     item: DiagnosticItem,
@@ -261,7 +263,11 @@ fun DiagnosticInteractiveItem(
     appLanguage: String,
     onNext: () -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
+    var input by remember(item.id) { mutableStateOf("") }
+    
+    // In a full implementation, we'd split item.prompt by blanks, e.g. "I ___ to the store ___."
+    // and render a FlowRow mapping the parts and multiple OutlinedTextFields inline.
+    // For this shell, we'll represent the layout concept with a FlowRow structure.
 
     Column(
         modifier = Modifier
@@ -271,7 +277,9 @@ fun DiagnosticInteractiveItem(
     ) {
         when (item) {
             is DiagnosticDualClozeItem -> {
-                Text(item.prompt, style = MaterialTheme.typography.titleLarge)
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(item.prompt, style = MaterialTheme.typography.titleLarge)
+                }
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
                     value = input,
@@ -287,7 +295,7 @@ fun DiagnosticInteractiveItem(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text(item.cueEn) }
+                    label = { Text("Answer") }
                 )
             }
             is DiagnosticVocabProbe -> {

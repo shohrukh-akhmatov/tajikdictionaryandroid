@@ -91,6 +91,11 @@ fun ReaderScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
+            val type = context.contentResolver.getType(uri)
+            if (type == "application/epub+zip") {
+                 Toast.makeText(context, "EPUB extraction coming soon!", Toast.LENGTH_SHORT).show()
+                 return@rememberLauncherForActivityResult
+            }
             val importedText = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     stream.bufferedReader(Charsets.UTF_8).readText()
@@ -99,6 +104,8 @@ fun ReaderScreen(
             if (!importedText.isNullOrBlank()) {
                 text = importedText
                 Toast.makeText(context, "Imported document successfully", Toast.LENGTH_SHORT).show()
+            } else {
+                 Toast.makeText(context, "Could not read file", Toast.LENGTH_SHORT).show()
             }
         }
     }

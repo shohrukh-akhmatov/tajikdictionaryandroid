@@ -133,14 +133,19 @@ fun YouScreen(
         val inst = settings.getOrCreateInstallId()
         val code = "BD-" + inst.replace("-", "").take(6).uppercase()
         myBuddyCode = code
-        SupabaseSyncClient.upsertStudyBuddyProfile(
-            installId = inst,
-            buddyCode = code,
-            displayAlias = activeProfile.name.ifBlank { "Learner" },
-            weeklyActiveDays = habit.completedDaysThisWeek,
-            weeklyGoalDays = habit.goalDays,
-            lastActiveDay = lastActiveDay,
-        )
+        val alias = activeProfile.name.ifBlank { "Learner" }
+        val sig = "$inst|$alias|${habit.completedDaysThisWeek}|${habit.goalDays}|${lastActiveDay.orEmpty()}"
+        if (settings.getLastSyncedBuddySignature() != sig) {
+            val synced = SupabaseSyncClient.upsertStudyBuddyProfile(
+                installId = inst,
+                buddyCode = code,
+                displayAlias = alias,
+                weeklyActiveDays = habit.completedDaysThisWeek,
+                weeklyGoalDays = habit.goalDays,
+                lastActiveDay = lastActiveDay,
+            )
+            if (synced != null) settings.setLastSyncedBuddySignature(sig)
+        }
         if (linkedBuddyCode.isNotBlank() && buddyStatus == null) {
             buddyStatus = SupabaseSyncClient.linkStudyBuddy(inst, linkedBuddyCode)
         }

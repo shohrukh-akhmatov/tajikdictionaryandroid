@@ -88,6 +88,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val trialStartEpochMsKey = longPreferencesKey("trial_start_epoch_ms_v2")
     private val ifThenPlanKey = stringPreferencesKey("if_then_plan_v2")
     private val recurringMistakesJsonKey = stringPreferencesKey("recurring_mistakes_v2")
+    private val duelSessionSecretKey = stringPreferencesKey("duel_session_secret_v1")
+    private val remoteConfigCacheJsonKey = stringPreferencesKey("remote_config_cache_json_v1")
+    private val remoteConfigFetchedAtMsKey = longPreferencesKey("remote_config_fetched_at_ms_v1")
+    private val lastSyncedBuddySigKey = stringPreferencesKey("last_synced_buddy_sig_v1")
+    private val duelLeagueOptOutKey = booleanPreferencesKey("duel_league_opt_out_v1")
 
     private fun deletedFavoriteIdsKeyFor(profileId: String) =
         stringPreferencesKey("deleted_fav_ids_$profileId")
@@ -221,6 +226,41 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val ifThenPlan: Flow<String> = store.data.map { prefs -> prefs[ifThenPlanKey].orEmpty() }
     val recurringMistakes: Flow<Map<String, Int>> = store.data.map { prefs ->
         decodeMistakeCounts(prefs[recurringMistakesJsonKey])
+    }
+    val duelLeagueOptOut: Flow<Boolean> = store.data.map { prefs -> prefs[duelLeagueOptOutKey] ?: false }
+
+    suspend fun getOrCreateDuelSessionSecret(): String {
+        val existing = store.data.first()[duelSessionSecretKey]
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(32)
+        SECURE_RANDOM.nextBytes(bytes)
+        val fresh = bytes.joinToString("") { "%02x".format(it) }
+        store.edit { prefs ->
+            if (prefs[duelSessionSecretKey].isNullOrBlank()) prefs[duelSessionSecretKey] = fresh
+        }
+        return store.data.first()[duelSessionSecretKey] ?: fresh
+    }
+
+    suspend fun setDuelLeagueOptOut(optOut: Boolean) {
+        store.edit { it[duelLeagueOptOutKey] = optOut }
+    }
+
+    suspend fun getCachedRemoteConfig(): Pair<String, Long> {
+        val prefs = store.data.first()
+        return (prefs[remoteConfigCacheJsonKey].orEmpty()) to (prefs[remoteConfigFetchedAtMsKey] ?: 0L)
+    }
+
+    suspend fun saveCachedRemoteConfig(json: String, fetchedAtMs: Long) {
+        store.edit {
+            it[remoteConfigCacheJsonKey] = json
+            it[remoteConfigFetchedAtMsKey] = fetchedAtMs
+        }
+    }
+
+    suspend fun getLastSyncedBuddySignature(): String = store.data.first()[lastSyncedBuddySigKey].orEmpty()
+
+    suspend fun setLastSyncedBuddySignature(sig: String) {
+        store.edit { it[lastSyncedBuddySigKey] = sig }
     }
 
     suspend fun setWeeklyGoalDays(days: Int) { store.edit { it[weeklyGoalDaysKey] = days.coerceIn(1, 7) } }

@@ -70,6 +70,18 @@ class UserDataRepository(
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
+
+    val readerDocuments: Flow<List<ReaderDocumentEntity>> = activeDbFlow.flatMapLatest { it.readerDocuments().observeAll() }
+
+    suspend fun insertReaderDocument(doc: ReaderDocumentEntity) {
+        val db = activeDbFlow.first()
+        db.readerDocuments().insert(doc)
+    }
+
+    suspend fun deleteReaderDocument(id: String) {
+        val db = activeDbFlow.first()
+        db.readerDocuments().deleteById(id)
+    }
     val strugglingWords: Flow<List<FlashcardEntity>> = flashcards.map { list ->
         list.filter { it.lapses > 4 || it.overconfidentErrors >= 2 }
     }
@@ -424,6 +436,26 @@ class UserDataRepository(
 
     suspend fun syncPendingCoinTransactions(installId: String): Int = writeMutex.withLock {
         val pending = db.coinLedger().getUnsynced()
+        if (pending.isEmpty()) return@withLock 0
+        val batch = pending.map { tx ->
+            SupabaseSyncClient.BatchCoinItem(
+                idempotencyKey = tx.id,
+                amount = tx.amount,
+                kind = tx.kind,
+                reason = tx.reason,
+            )
+        }
+        val batchResult = SupabaseSyncClient.recordCoinTransactionsBatch(installId, batch)
+        if (batchResult != null) {
+            var settled = 0
+            for (tx in pending) {
+                val ok = batchResult[tx.id] ?: continue
+                db.coinLedger().markSyncResult(tx.id, if (ok) "credited" else "rejected")
+                settled += 1
+            }
+            return@withLock settled
+        }
+        // Fallback for older backend before batch RPC is pushed
         var settled = 0
         for (tx in pending) {
             val res = SupabaseSyncClient.recordCoinTransactionDetailed(
@@ -1266,6 +1298,10 @@ fun FlashcardEntity.toFsrsState(): FsrsState {
             productionReps = productionReps,
             contextReps = contextReps,
             listeningReps = listeningReps,
+            formReps = formReps,
+            collocationReps = collocationReps,
+            calibratedGuesses = calibratedGuesses,
+            overconfidentErrors = overconfidentErrors,
         )
     }
     return FsrsScheduler.fromLegacySm2(repetitions, intervalDays, easeFactor, lapses, stabilityDays)

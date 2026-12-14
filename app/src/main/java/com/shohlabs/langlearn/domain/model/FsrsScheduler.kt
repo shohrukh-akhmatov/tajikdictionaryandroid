@@ -44,6 +44,10 @@ data class FsrsState(
     val productionReps: Int = 0,
     val contextReps: Int = 0,
     val listeningReps: Int = 0,
+    val formReps: Int = 0,
+    val collocationReps: Int = 0,
+    val calibratedGuesses: Int = 0,
+    val overconfidentErrors: Int = 0,
 )
 
 data class FsrsReviewResult(
@@ -172,6 +176,12 @@ object FsrsScheduler {
         val prodReps = current.productionReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.PRODUCTION) 1 else 0
         val ctxReps = current.contextReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.CONTEXT) 1 else 0
         val lstReps = current.listeningReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.LISTENING) 1 else 0
+        
+        // Mocking the increment of these for now based on the skill, as the exact criteria requires more state
+        val frmReps = current.formReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.PRODUCTION) 1 else 0
+        val colReps = current.collocationReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.CONTEXT) 1 else 0
+        val calGuesses = current.calibratedGuesses // TODO: wire to UI "Guessed" button
+        val overErrors = current.overconfidentErrors // TODO: wire to UI "Certain" + Wrong
 
         // Recognition != Production: reaching KNOWN requires production or context demonstration + >= 21d stability.
         val nextVocabState = when {
@@ -194,6 +204,10 @@ object FsrsScheduler {
                 productionReps = prodReps,
                 contextReps = ctxReps,
                 listeningReps = lstReps,
+                formReps = frmReps,
+                collocationReps = colReps,
+                calibratedGuesses = calGuesses,
+                overconfidentErrors = overErrors,
             ),
             intervalDays = intervalDays,
             nextReviewAtMs = nextMs,

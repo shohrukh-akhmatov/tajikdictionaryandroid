@@ -133,6 +133,7 @@ data class LaunchRequest(
     val openPractice: Boolean = false,
     val openSearch: Boolean = false,
     val referralCode: String = "",
+    val duelInviteCode: String = "",
     val seq: Long = 0L,
 )
 
@@ -146,12 +147,19 @@ fun TajikDictionaryRoot(
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
+    var pendingDuelInviteCode by rememberSaveable { mutableStateOf("") }
     var defaultTabApplied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching { SupabaseSyncClient.fetchRemoteConfigCached(container.settings) }
+    }
     LaunchedEffect(launchRequest.seq) {
         if (launchRequest.seq == 0L) return@LaunchedEffect
         val entryId = launchRequest.entryId
         if (entryId != null && entryId > 0L) {
             navController.navigate("entry/$entryId") { launchSingleTop = true }
+        } else if (launchRequest.duelInviteCode.isNotBlank()) {
+            pendingDuelInviteCode = launchRequest.duelInviteCode.uppercase()
+            navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
         } else if (launchRequest.referralCode.isNotBlank()) {
             val code = launchRequest.referralCode.uppercase()
             val inst = container.settings.getOrCreateInstallId()
@@ -473,7 +481,15 @@ fun TajikDictionaryRoot(
             }
             composable(TopTab.DUELS.route) {
                 DuelsHubScreen(
+                    duelEngine = container.duelEngine,
+                    dictionary = container.dictionary,
+                    userData = container.userData,
+                    settings = container.settings,
+                    isChildProfile = activeProfile.isChild,
+                    initialInviteCode = pendingDuelInviteCode,
+                    onConsumeInviteCode = { pendingDuelInviteCode = "" },
                     onStartWeeklySprint = { navController.navigate("game?source=smart&roundSize=10") },
+                    onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(
                             userData = container.userData,

@@ -83,7 +83,24 @@ fun AiExplainSheet(
         }
     }
 
-    fun runQuery(action: String) {
+    fun runQuery(action: String, forceOnline: Boolean = false) {
+        if (!forceOnline && (action == "explain" || action == "compare" || action == "explain_mistake")) {
+            response = SupabaseSyncClient.offlineGroundedFallback(
+                action = action,
+                headword = detail.entry.headword,
+                pos = detail.entry.pos?.label,
+                translations = translations,
+                example = example,
+                baseLang = appLanguage,
+                targetLang = detail.entry.language.code,
+                learnerLevel = learnerLevel.ifBlank { "A1" },
+                learnerGoal = if (aiMemoryEnabled) learnerGoal.ifBlank { "everyday" } else "general",
+                userInput = null,
+                compareWith = compareWith.takeIf { action == "compare" },
+            )
+            isLoading = false
+            return
+        }
         isLoading = true
         scope.launch {
             response = SupabaseSyncClient.askAiAssistant(
@@ -273,6 +290,14 @@ fun AiExplainSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        if (response!!.source == "offline_grounded" && (selectedAction == "explain" || selectedAction == "compare")) {
+                            TextButton(
+                                onClick = { runQuery(selectedAction, forceOnline = true) },
+                                enabled = !isLoading,
+                            ) {
+                                Text("Ask AI deeper")
+                            }
+                        }
                     }
                 }
             }

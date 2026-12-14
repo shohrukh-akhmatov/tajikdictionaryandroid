@@ -1,0 +1,1220 @@
+package com.shohlabs.langlearn.ui.duels
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.domain.model.BotDifficulty
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.DuelValidationResult
+import com.shohlabs.langlearn.domain.model.DuelWordEngine
+import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.OfflinePracticeBotEngine
+import com.shohlabs.langlearn.domain.model.PeerVerifyResult
+import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
+import kotlin.random.Random
+
+data class BoardChainMove(
+    val turnSeq: Int,
+    val isMine: Boolean,
+    val playerLabel: String,
+    val displayWord: String,
+    val normWord: String,
+    val startLetter: String,
+    val nextLetter: String,
+    val lemmaEntryId: Long?,
+    val peerVerified: Boolean = true,
+)
+
+data class DuelLaunchConfig(
+    val isOnline: Boolean,
+    val language: String,
+    val matchFormat: String,
+    val timerPolicy: String,
+    val topicFilter: String = "",
+    val botDifficulty: BotDifficulty = BotDifficulty.MEDIUM,
+    val initialMatch: SupabaseSyncClient.RemoteDuelMatch? = null,
+    val friendInviteCode: String = "",
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DuelMatchScreen(
+    config: DuelLaunchConfig,
+    engine: DuelWordEngine,
+    dictionary: DictionaryRepository,
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    onOpenEntry: (Long) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
+    val favIds = remember(favorites) { favorites.map { it.entryId }.toSet() }
+
+    val bot = remember(engine) { OfflinePracticeBotEngine(engine) }
+    val chainMoves = remember { mutableStateListOf<BoardChainMove>() }
+    val glossCache = remember { mutableStateMapOf<Long, String>() }
+    val listState = rememberLazyListState()
+
+    var myInstallId by remember { mutableStateOf("") }
+    var mySecret by remember { mutableStateOf("") }
+    var activeMatch by remember { mutableStateOf(config.initialMatch) }
+    var requiredLetter by remember { mutableStateOf(config.initialMatch?.requiredLetter ?: "a") }
+    var minWordLength by remember { mutableIntStateOf(config.initialMatch?.minWordLength ?: 2) }
+    var turnSeq by remember { mutableIntStateOf(config.initialMatch?.turnSeq ?: 0) }
+    var isMyTurn by remember { mutableStateOf(!config.isOnline) }
+    var isBotThinking by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var myLives by remember { mutableIntStateOf(3) }
+    var oppLives by remember { mutableIntStateOf(3) }
+
+    var typedWord by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    var showGlosses by remember { mutableStateOf(true) }
+    var showUsedWordsSheet by remember { mutableStateOf(false) }
+    var showPostMatchSheet by remember { mutableStateOf(false) }
+    var matchEndedReason by remember { mutableStateOf<String?>(null) }
+    var matchWon by remember { mutableStateOf<Boolean?>(null) }
+    var disputeBanner by remember { mutableStateOf<String?>(null) }
+    var peerReaction by remember { mutableStateOf<String?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var botTurnDeadlineMs by remember { mutableLongStateOf(0L) }
+    var botRestartNonce by remember { mutableIntStateOf(0) }
+
+    val duelLanguage = activeMatch?.language ?: config.language
+    val matchFormat = activeMatch?.matchFormat ?: config.matchFormat
+    val timerPolicy = activeMatch?.timerPolicy ?: config.timerPolicy
+    val topicFilter = activeMatch?.topicFilter ?: config.topicFilter
+    val targetLanguageObj = if (duelLanguage == "ru") Language.RUSSIAN else Language.ENGLISH
+    val glossMode = remember(duelLanguage, studyMode) {
+        if (duelLanguage == "ru") {
+            if (Language.TAJIK in studyMode.languages) DictionaryMode.TJ_RU else DictionaryMode.RU_EN
+        } else {
+            if (Language.RUSSIAN in studyMode.languages) DictionaryMode.RU_EN else DictionaryMode.TJ_EN
+        }
+    }
+
+    val usedLemmaIds = remember(chainMoves.size) {
+        chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
+    }
+    val verifiedPeerTurns = remember { mutableSetOf<Int>() }
+
+    // Fetch local preview glosses for played words
+    LaunchedEffect(chainMoves.size, glossMode) {
+        if (chainMoves.isNotEmpty()) {
+            listState.animateScrollToItem(chainMoves.lastIndex)
+        }
+        for (mv in chainMoves) {
+            val id = mv.lemmaEntryId ?: continue
+            if (id > 0L && id !in glossCache) {
+                val p = runCatching { dictionary.preview(id, glossMode) }.getOrNull()
+                if (!p.isNullOrBlank()) glossCache[id] = p
+            }
+        }
+    }
+
+    // Initialize Offline Practice Bot game OR Online match
+    LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce) {
+        myInstallId = settings.getOrCreateInstallId()
+        mySecret = settings.getOrCreateDuelSessionSecret()
+        if (!config.isOnline) {
+            chainMoves.clear()
+            verifiedPeerTurns.clear()
+            matchEndedReason = null
+            matchWon = null
+            showPostMatchSheet = false
+            disputeBanner = null
+            localError = null
+            myLives = 3
+            oppLives = 3
+            val opener = bot.pickOpeningWord(duelLanguage, config.botDifficulty, topicFilter)
+            if (opener != null) {
+                val (nxt, _) = engine.pickFallbackNextLetter(duelLanguage, opener.next, setOf(opener.id), 2, topicFilter)
+                chainMoves.add(
+                    BoardChainMove(
+                        turnSeq = 1,
+                        isMine = false,
+                        playerLabel = "Practice Bot (${config.botDifficulty.label})",
+                        displayWord = opener.display,
+                        normWord = opener.norm,
+                        startLetter = opener.start,
+                        nextLetter = nxt,
+                        lemmaEntryId = opener.id,
+                    ),
+                )
+                requiredLetter = nxt
+                turnSeq = 1
+                minWordLength = 2
+                isMyTurn = true
+                botTurnDeadlineMs = when (matchFormat) {
+                    "escalating", "classic" -> System.currentTimeMillis() + 30_000L
+                    "three_lives" -> System.currentTimeMillis() + 35_000L
+                    else -> 0L
+                }
+            }
+        }
+    }
+
+    fun applyRemoteState(match: SupabaseSyncClient.RemoteDuelMatch, moves: List<SupabaseSyncClient.RemoteDuelMove>) {
+        activeMatch = match
+        requiredLetter = match.requiredLetter
+        turnSeq = match.turnSeq
+        minWordLength = match.minWordLength
+        val amP1 = match.player1Id == myInstallId
+        myLives = if (amP1) match.p1Lives else match.p2Lives
+        oppLives = if (amP1) match.p2Lives else match.p1Lives
+        isMyTurn = match.status == "active" && match.currentTurnPlayer == myInstallId
+        peerReaction = if (amP1) match.p2Reaction else match.p1Reaction
+
+        val runningUsed = mutableSetOf<Long>()
+        var expectedStart = ""
+        val rebuilt = mutableListOf<BoardChainMove>()
+        for (m in moves) {
+            val isMine = m.playerId == myInstallId
+            // Receiver peer-verification on opponent moves
+            var verified = true
+            if (!isMine && m.turnSeq !in verifiedPeerTurns && match.status == "active") {
+                val peerCheck = engine.verifyPeerMove(
+                    lang = match.language,
+                    submittedText = m.submittedText,
+                    expectedStartLetter = expectedStart,
+                    claimedLemmaEntryId = m.lemmaEntryId,
+                    claimedNextLetter = m.nextLetter,
+                    usedLemmaIds = runningUsed,
+                    minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
+                    else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
+                    topicFilter = match.topicFilter,
+                )
+                verifiedPeerTurns.add(m.turnSeq)
+                if (peerCheck is PeerVerifyResult.Invalid) {
+                    verified = false
+                    disputeBanner = "Opponent word '${m.submittedText}' failed local engine check (${peerCheck.reason}) — match voided."
+                    scope.launch {
+                        SupabaseSyncClient.duelPeerDispute(
+                            matchId = match.id,
+                            reporterId = myInstallId,
+                            secretToken = mySecret,
+                            turnSeq = m.turnSeq,
+                            reason = peerCheck.reason,
+                        )
+                    }
+                }
+            }
+            m.lemmaEntryId?.let { runningUsed.add(it) }
+            expectedStart = m.nextLetter
+            rebuilt.add(
+                BoardChainMove(
+                    turnSeq = m.turnSeq,
+                    isMine = isMine,
+                    playerLabel = if (isMine) "You" else "Opponent",
+                    displayWord = m.canonicalWord,
+                    normWord = m.submittedText.lowercase(),
+                    startLetter = m.canonicalWord.take(1).lowercase(),
+                    nextLetter = m.nextLetter,
+                    lemmaEntryId = m.lemmaEntryId,
+                    peerVerified = verified,
+                ),
+            )
+        }
+        chainMoves.clear()
+        chainMoves.addAll(rebuilt)
+
+        if (match.status == "finished" || match.status == "voided") {
+            matchEndedReason = match.endReason ?: match.status
+            matchWon = match.winnerId?.let { it == myInstallId }
+            showPostMatchSheet = true
+        }
+    }
+
+    // Online Live/Waiting match synchronization (polls ONLY while screen is visible & waiting/opponent's turn)
+    LaunchedEffect(config.isOnline, activeMatch?.id, activeMatch?.status, isMyTurn) {
+        if (!config.isOnline) return@LaunchedEffect
+        val matchId = activeMatch?.id ?: return@LaunchedEffect
+        val initial = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
+        if (initial.first != null) applyRemoteState(initial.first!!, initial.second)
+
+        val isAsync = timerPolicy.startsWith("async_")
+        while (activeMatch?.status in listOf("waiting", "active")) {
+            val pollMs = when {
+                activeMatch?.status == "waiting" -> 2000L
+                isAsync -> if (isMyTurn) 30_000L else 10_000L
+                isMyTurn -> 4500L
+                else -> 1500L
+            }
+            delay(pollMs)
+            val (m, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
+            if (m != null) applyRemoteState(m, mvs)
+        }
+    }
+
+    // Live countdown ticker & timeout handling
+    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, activeMatch?.turnDeadlineEpochMs) {
+        if (matchEndedReason != null) return@LaunchedEffect
+        while (matchEndedReason == null) {
+            nowMs = System.currentTimeMillis()
+            val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L else botTurnDeadlineMs
+            if (deadline > 0L && nowMs > deadline + 850L) {
+                if (!config.isOnline) {
+                    if (matchFormat == "three_lives") {
+                        myLives -= 1
+                        if (myLives <= 0) {
+                            matchEndedReason = "timeout"
+                            matchWon = false
+                            showPostMatchSheet = true
+                            break
+                        } else {
+                            localError = "Time's up! Lost 1 life ($myLives left)."
+                            botTurnDeadlineMs = System.currentTimeMillis() + 35_000L
+                        }
+                    } else {
+                        matchEndedReason = "timeout"
+                        matchWon = false
+                        showPostMatchSheet = true
+                        break
+                    }
+                } else if (!isMyTurn && activeMatch?.status == "active") {
+                    val m = activeMatch!!
+                    val claimed = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "claim_timeout")
+                    if (claimed != null) {
+                        val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
+                        applyRemoteState(claimed, mvs)
+                    }
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    fun submitMove() {
+        if (!isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
+        val raw = typedWord.trim()
+        if (raw.isEmpty()) return
+
+        // 1. Always check locally FIRST (< 1 ms). Invalid words NEVER hit Supabase.
+        when (val check = engine.validateLocalMove(duelLanguage, raw, requiredLetter, usedLemmaIds, minWordLength, topicFilter)) {
+            is DuelValidationResult.Rejected -> {
+                localError = when (check.reason) {
+                    com.shohlabs.langlearn.domain.model.DuelRejectReason.WRONG_START_LETTER ->
+                        "Must start with '${requiredLetter.uppercase()}'."
+                    com.shohlabs.langlearn.domain.model.DuelRejectReason.BELOW_MIN_LENGTH ->
+                        "Escalation active: word needs at least $minWordLength letters."
+                    else -> check.reason.message
+                }
+                return
+            }
+            is DuelValidationResult.Accepted -> {
+                localError = null
+                typedWord = ""
+
+                if (!config.isOnline) {
+                    val newSeq = turnSeq + 1
+                    chainMoves.add(
+                        BoardChainMove(
+                            turnSeq = newSeq,
+                            isMine = true,
+                            playerLabel = "You",
+                            displayWord = check.displayWord,
+                            normWord = check.normWord,
+                            startLetter = check.normWord.take(1),
+                            nextLetter = check.nextLetter,
+                            lemmaEntryId = check.lemmaEntryId,
+                        ),
+                    )
+                    turnSeq = newSeq
+                    requiredLetter = check.nextLetter
+                    if (matchFormat == "escalating") {
+                        minWordLength = when {
+                            newSeq >= 24 -> 5
+                            newSeq >= 12 -> 4
+                            else -> 2
+                        }
+                    }
+                    isMyTurn = false
+                    isBotThinking = true
+
+                    scope.launch {
+                        val think = Random.nextLong(config.botDifficulty.thinkRangeMs.first, config.botDifficulty.thinkRangeMs.last)
+                        delay(think)
+                        val reply = bot.pickReply(
+                            lang = duelLanguage,
+                            requiredLetter = requiredLetter,
+                            usedLemmaIds = usedLemmaIds + check.lemmaEntryId,
+                            difficulty = config.botDifficulty,
+                            minLength = minWordLength,
+                            topicFilter = topicFilter,
+                        )
+                        isBotThinking = false
+                        if (reply == null) {
+                            matchEndedReason = "bot_out_of_words"
+                            matchWon = true
+                            showPostMatchSheet = true
+                        } else {
+                            val botSeq = turnSeq + 1
+                            val (botNext, _) = engine.pickFallbackNextLetter(
+                                duelLanguage,
+                                reply.next,
+                                usedLemmaIds + check.lemmaEntryId + reply.id,
+                                minWordLength,
+                                topicFilter,
+                            )
+                            chainMoves.add(
+                                BoardChainMove(
+                                    turnSeq = botSeq,
+                                    isMine = false,
+                                    playerLabel = "Practice Bot",
+                                    displayWord = reply.display,
+                                    normWord = reply.norm,
+                                    startLetter = reply.start,
+                                    nextLetter = botNext,
+                                    lemmaEntryId = reply.id,
+                                ),
+                            )
+                            turnSeq = botSeq
+                            requiredLetter = botNext
+                            isMyTurn = true
+                            val baseDur = when {
+                                matchFormat == "escalating" && botSeq >= 24 -> 15_000L
+                                matchFormat == "escalating" && botSeq >= 12 -> 20_000L
+                                matchFormat == "three_lives" -> 35_000L
+                                timerPolicy == "untimed" -> 0L
+                                else -> 30_000L
+                            }
+                            botTurnDeadlineMs = if (baseDur > 0L) System.currentTimeMillis() + baseDur else 0L
+                        }
+                    }
+                } else {
+                    val match = activeMatch ?: return
+                    isSubmitting = true
+                    scope.launch {
+                        val res = SupabaseSyncClient.duelSubmitMove(
+                            matchId = match.id,
+                            playerId = myInstallId,
+                            secretToken = mySecret,
+                            expectedTurnSeq = match.turnSeq,
+                            submittedText = raw,
+                            normWord = check.normWord,
+                            displayWord = check.displayWord,
+                            lemmaEntryId = check.lemmaEntryId,
+                            nextLetter = check.nextLetter,
+                            idempotencyKey = UUID.randomUUID().toString(),
+                        )
+                        isSubmitting = false
+                        if (res.outcome == "ACCEPTED" && res.match != null) {
+                            val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(match.id)
+                            applyRemoteState(res.match, mvs)
+                        } else {
+                            localError = "Move rejected (${res.outcome})."
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleSaveWord(move: BoardChainMove) {
+        val entryId = move.lemmaEntryId ?: return
+        if (entryId <= 0L) return
+        scope.launch {
+            val shouldSave = entryId !in favIds
+            val gloss = glossCache[entryId].orEmpty()
+            userData.setFavorite(
+                entryId = entryId,
+                language = targetLanguageObj,
+                headword = move.displayWord,
+                preview = gloss,
+                favorite = shouldSave,
+            )
+            if (shouldSave) {
+                userData.queueWordForPractice(
+                    entryId = entryId,
+                    language = targetLanguageObj,
+                    headword = move.displayWord,
+                    preview = gloss,
+                )
+            }
+            Toast.makeText(
+                context,
+                if (shouldSave) "Saved '${move.displayWord}' to Words from Duels" else "Removed from saved words",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    val deadlineMs = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L else botTurnDeadlineMs
+    val remainingSec = if (deadlineMs > 0L) ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt() else null
+    val totalWindowSec = when {
+        timerPolicy.startsWith("async_") -> 24 * 3600
+        matchFormat == "escalating" && turnSeq >= 24 -> 15
+        matchFormat == "escalating" && turnSeq >= 12 -> 20
+        else -> 30
+    }
+
+    Scaffold(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = if (config.isOnline) "1v1 Word-Chain (${duelLanguage.uppercase()})"
+                            else "Practice Bot (${duelLanguage.uppercase()})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = buildString {
+                                append(matchFormat.replace('_', ' ').replaceFirstChar { it.uppercase() })
+                                if (minWordLength > 2) append(" · min $minWordLength letters")
+                                if (topicFilter.isNotBlank()) append(" · $topicFilter")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { showUsedWordsSheet = true }) {
+                        Icon(Icons.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Used (${chainMoves.size})")
+                    }
+                    if (config.isOnline && activeMatch?.status == "active") {
+                        IconButton(onClick = {
+                            val m = activeMatch ?: return@IconButton
+                            scope.launch {
+                                val res = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "resign")
+                                if (res != null) {
+                                    val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
+                                    applyRemoteState(res, mvs)
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Flag, contentDescription = "Resign")
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            // Waiting for friend banner
+            if (config.isOnline && activeMatch?.status == "waiting") {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Waiting for friend to join…", fontWeight = FontWeight.Bold)
+                            if (config.friendInviteCode.isNotBlank()) {
+                                Text("Invite Code: ${config.friendInviteCode}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (config.friendInviteCode.isNotBlank()) {
+                            IconButton(onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "Challenge me in Zabonomuz Word-Chain! Code: ${config.friendInviteCode} — zabonomuz://duel/${config.friendInviteCode}",
+                                    )
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share Duel Code"))
+                            }) {
+                                Icon(Icons.Filled.Share, contentDescription = "Share Invite")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status bar: Turn + Countdown + 3 Lives
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isMyTurn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = when {
+                                        matchEndedReason != null -> "Match Ended"
+                                        isBotThinking -> "Bot thinking…"
+                                        isMyTurn -> "Your Turn · '${requiredLetter.uppercase()}'"
+                                        else -> "Opponent's Turn · '${requiredLetter.uppercase()}'"
+                                    },
+                                    color = if (isMyTurn) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            if (matchFormat == "three_lives") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    repeat(3) { idx ->
+                                        Icon(
+                                            if (idx < myLives) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                            contentDescription = null,
+                                            tint = if (idx < myLives) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (remainingSec != null && matchEndedReason == null) {
+                                val label = if (remainingSec >= 3600) "${remainingSec / 3600}h" else "${remainingSec}s"
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            TextButton(onClick = { showGlosses = !showGlosses }) {
+                                Text(if (showGlosses) "Gloss: On" else "Gloss: Off", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    if (remainingSec != null && matchEndedReason == null && !timerPolicy.startsWith("async_")) {
+                        Spacer(Modifier.height(6.dp))
+                        val frac = (remainingSec.toFloat() / totalWindowSec.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                    }
+                }
+            }
+
+            if (disputeBanner != null) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = disputeBanner!!,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            if (peerReaction != null) {
+                val reactionLabel = when (peerReaction) {
+                    "nice_word" -> "Opponent: Nice word!"
+                    "good_game" -> "Opponent: Good game!"
+                    "thinking" -> "Opponent: Thinking…"
+                    "rematch" -> "Opponent wants a rematch!"
+                    else -> peerReaction!!
+                }
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = reactionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            // Word-Chain Board
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(chainMoves, key = { "${it.turnSeq}_${it.normWord}" }) { move ->
+                    val saved = move.lemmaEntryId != null && move.lemmaEntryId in favIds
+                    val gloss = move.lemmaEntryId?.let { glossCache[it] }.orEmpty()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (move.isMine) Arrangement.End else Arrangement.Start,
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (move.isMine) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ),
+                            border = if (!move.peerVerified) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null,
+                            modifier = Modifier
+                                .fillMaxWidth(0.86f)
+                                .clickable(enabled = (move.lemmaEntryId ?: -1L) > 0L && (!config.isOnline || matchEndedReason != null)) {
+                                    move.lemmaEntryId?.takeIf { it > 0L }?.let(onOpenEntry)
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "#${move.turnSeq} · ${move.playerLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (!move.isMine && move.peerVerified) {
+                                            Icon(
+                                                Icons.Filled.VerifiedUser,
+                                                contentDescription = "Verified locally",
+                                                tint = LocalExtendedColors.current.success,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        if ((move.lemmaEntryId ?: -1L) > 0L) {
+                                            IconButton(
+                                                onClick = { toggleSaveWord(move) },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                                    contentDescription = "Save word",
+                                                    tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Highlight start & terminal linking letters
+                                val wordText = move.displayWord
+                                val linkIdx = wordText.lowercase().lastIndexOf(move.nextLetter.lowercase())
+                                Text(
+                                    text = buildAnnotatedString {
+                                        if (wordText.isNotEmpty()) {
+                                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold)) {
+                                                append(wordText.first())
+                                            }
+                                            if (wordText.length > 1) {
+                                                val midEnd = if (linkIdx > 0) linkIdx else wordText.length - 1
+                                                append(wordText.substring(1, midEnd))
+                                                withStyle(SpanStyle(color = LocalExtendedColors.current.accentAmber, fontWeight = FontWeight.ExtraBold)) {
+                                                    append(wordText.substring(midEnd))
+                                                }
+                                            }
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+
+                                if (showGlosses && gloss.isNotBlank()) {
+                                    Text(
+                                        text = gloss,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local validation error banner (< 1 ms, never hits server)
+            if (localError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = localError!!,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            // Quick preset reactions for online play
+            if (config.isOnline && activeMatch?.status == "active") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "nice_word" to "Nice word!",
+                        "good_game" to "Good game!",
+                        "thinking" to "Thinking…",
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val m = activeMatch ?: return@FilterChip
+                                scope.launch { SupabaseSyncClient.duelSendReaction(m.id, myInstallId, mySecret, key) }
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+            }
+
+            // Input bar + SpecialCharKeyboardBar
+            Surface(
+                tonalElevation = 2.dp,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SpecialCharKeyboardBar(
+                        targetLanguage = targetLanguageObj,
+                        onInsert = { tok -> typedWord += tok },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = typedWord,
+                            onValueChange = {
+                                typedWord = it
+                                localError = null
+                            },
+                            enabled = isMyTurn && !isBotThinking && !isSubmitting && matchEndedReason == null,
+                            singleLine = true,
+                            placeholder = {
+                                val minHint = if (minWordLength > 2) " ($minWordLength+ letters)" else ""
+                                Text("Word starting with '${requiredLetter.uppercase()}'$minHint")
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { submitMove() }),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { submitMove() },
+                            enabled = isMyTurn && typedWord.isNotBlank() && !isBotThinking && !isSubmitting && matchEndedReason == null,
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Move", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Used Words Board / Sheet (with letter filter pills, search & 1-tap Save)
+    if (showUsedWordsSheet) {
+        UsedWordsBottomSheet(
+            moves = chainMoves,
+            favIds = favIds,
+            glossCache = glossCache,
+            onToggleSave = ::toggleSaveWord,
+            onDismiss = { showUsedWordsSheet = false },
+        )
+    }
+
+    // Post-Match Vocabulary Review & Rematch Sheet
+    if (showPostMatchSheet) {
+        DuelPostMatchSheet(
+            won = matchWon,
+            endReason = matchEndedReason.orEmpty(),
+            moves = chainMoves,
+            favIds = favIds,
+            glossCache = glossCache,
+            isOnline = config.isOnline,
+            opponentId = activeMatch?.let { if (it.player1Id == myInstallId) it.player2Id else it.player1Id },
+            onToggleSave = ::toggleSaveWord,
+            onReportMissingWord = { word ->
+                scope.launch {
+                    SupabaseSyncClient.submitContentFeedback(
+                        installId = myInstallId,
+                        entryId = null,
+                        headword = word,
+                        feedbackType = "duel_missing_word",
+                        payloadJson = JSONObject().put("language", duelLanguage).put("word", word),
+                    )
+                    Toast.makeText(context, "Word reported for review", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onBlockOpponent = { oppId ->
+                scope.launch {
+                    SupabaseSyncClient.duelBlockOrReport(myInstallId, mySecret, oppId, "block_and_report", activeMatch?.id, "post_match")
+                    Toast.makeText(context, "Player blocked", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRematch = {
+                showPostMatchSheet = false
+                if (!config.isOnline) {
+                    botRestartNonce += 1
+                } else {
+                    val m = activeMatch ?: return@DuelPostMatchSheet
+                    scope.launch {
+                        val next = SupabaseSyncClient.duelRematch(m.id, myInstallId, mySecret)
+                        if (next != null) {
+                            verifiedPeerTurns.clear()
+                            disputeBanner = null
+                            matchEndedReason = null
+                            matchWon = null
+                            applyRemoteState(next, emptyList())
+                        }
+                    }
+                }
+            },
+            onShareSummary = {
+                val longest = chainMoves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
+                val text = "Zabonomuz Word-Chain (${duelLanguage.uppercase()}): ${chainMoves.size} words chained! Longest word: $longest"
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share Match Summary"))
+            },
+            onDismiss = {
+                showPostMatchSheet = false
+                onBack()
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsedWordsBottomSheet(
+    moves: List<BoardChainMove>,
+    favIds: Set<Long>,
+    glossCache: Map<Long, String>,
+    onToggleSave: (BoardChainMove) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var selectedLetter by remember { mutableStateOf("ALL") }
+    val letterCounts = remember(moves.size) {
+        moves.groupingBy { it.startLetter.uppercase() }.eachCount().toSortedMap()
+    }
+    val filtered = remember(moves.size, search, selectedLetter) {
+        val q = search.trim().lowercase()
+        moves.filter { mv ->
+            (selectedLetter == "ALL" || mv.startLetter.equals(selectedLetter, ignoreCase = true)) &&
+                (q.isEmpty() || mv.displayWord.lowercase().contains(q) || mv.normWord.contains(q))
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Used Words Board (${moves.size})",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                singleLine = true,
+                placeholder = { Text("Search used words…") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = selectedLetter == "ALL",
+                    onClick = { selectedLetter = "ALL" },
+                    label = { Text("All (${moves.size})") },
+                )
+                letterCounts.forEach { (letter, cnt) ->
+                    FilterChip(
+                        selected = selectedLetter == letter,
+                        onClick = { selectedLetter = letter },
+                        label = { Text("$letter ($cnt)") },
+                    )
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(filtered, key = { "${it.turnSeq}_${it.normWord}" }) { mv ->
+                    val saved = mv.lemmaEntryId != null && mv.lemmaEntryId in favIds
+                    val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
+                    AppCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(mv.displayWord, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (mv.isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "#${mv.turnSeq} ${if (mv.isMine) "You" else "Opp"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                if (gloss.isNotBlank()) {
+                                    Text(gloss, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if ((mv.lemmaEntryId ?: -1L) > 0L) {
+                                IconButton(onClick = { onToggleSave(mv) }) {
+                                    Icon(
+                                        if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                        contentDescription = "Save to Words from Duels",
+                                        tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DuelPostMatchSheet(
+    won: Boolean?,
+    endReason: String,
+    moves: List<BoardChainMove>,
+    favIds: Set<Long>,
+    glossCache: Map<Long, String>,
+    isOnline: Boolean,
+    opponentId: String?,
+    onToggleSave: (BoardChainMove) -> Unit,
+    onReportMissingWord: (String) -> Unit,
+    onBlockOpponent: (String) -> Unit,
+    onRematch: () -> Unit,
+    onShareSummary: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var reportInput by remember { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val title = when (won) {
+                true -> "Victory!"
+                false -> "Defeat"
+                null -> if (endReason == "peer_dispute") "Match Voided (Dispute)" else "Match Draw"
+            }
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            val longest = moves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
+            Text(
+                text = "Chain length: ${moves.size} words" + if (longest.isNotBlank()) " · Longest: $longest" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onRematch, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rematch")
+                }
+                OutlinedButton(onClick = onShareSummary, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share")
+                }
+            }
+
+            Text("Save Words from This Duel (FSRS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            val oppWords = moves.filter { !it.isMine }
+            val myWords = moves.filter { it.isMine }
+            val ordered = oppWords + myWords
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(210.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(ordered, key = { "rev_${it.turnSeq}_${it.normWord}" }) { mv ->
+                    val saved = mv.lemmaEntryId != null && mv.lemmaEntryId in favIds
+                    val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${mv.displayWord} (${if (mv.isMine) "You" else "Opponent"})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (gloss.isNotBlank()) {
+                                Text(gloss, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if ((mv.lemmaEntryId ?: -1L) > 0L) {
+                            TextButton(onClick = { onToggleSave(mv) }) {
+                                Text(if (saved) "Saved ★" else "Save +")
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp)
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = reportInput,
+                    onValueChange = { reportInput = it },
+                    singleLine = true,
+                    placeholder = { Text("Report a missing valid word…") },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    enabled = reportInput.isNotBlank(),
+                    onClick = {
+                        onReportMissingWord(reportInput.trim())
+                        reportInput = ""
+                    },
+                ) { Text("Report") }
+            }
+
+            if (isOnline && !opponentId.isNullOrBlank()) {
+                TextButton(onClick = { onBlockOpponent(opponentId) }) {
+                    Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Block & Report Opponent")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}

@@ -104,10 +104,28 @@ class MainActivity : AppCompatActivity() {
             else -> ""
         }
         var referralCode = ""
-        if (data != null && (data.scheme == "zabonomuz" || data.scheme == "tajikdictionary")) {
+        var duelInviteCode = ""
+        if (data != null && (data.scheme == "zabonomuz" || data.scheme == "tajikdictionary" || data.scheme == "https" || data.scheme == "http")) {
             val host = data.host?.lowercase().orEmpty()
             val segments = data.pathSegments.orEmpty()
             when (host) {
+                "zabonomuz.app" -> {
+                    val pathFirst = segments.firstOrNull()
+                    if (pathFirst == "grammar") {
+                         // e.g. https://zabonomuz.app/grammar/123
+                         // In a real app we'd dispatch this ID down to the NavHost. For now we just route to practice/learn.
+                         val id = segments.drop(1).firstOrNull()
+                         println("Deep link to grammar ID: $id")
+                         openPractice = true
+                    }
+                    if (pathFirst == "watch") {
+                         val id = segments.drop(1).firstOrNull()
+                         println("Deep link to watch ID: $id")
+                    }
+                    if (pathFirst == "duel") {
+                         duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                    }
+                }
                 "lookup", "search" -> {
                     openSearch = true
                     val q = data.getQueryParameter("q")?.trim().orEmpty()
@@ -121,6 +139,9 @@ class MainActivity : AppCompatActivity() {
                 "c" -> {
                     referralCode = segments.firstOrNull()?.trim().orEmpty()
                 }
+                "duel" -> {
+                    duelInviteCode = segments.firstOrNull()?.trim().orEmpty()
+                }
             }
         }
         return LaunchRequest(
@@ -129,6 +150,7 @@ class MainActivity : AppCompatActivity() {
             openPractice = openPractice,
             openSearch = openSearch,
             referralCode = referralCode,
+            duelInviteCode = duelInviteCode,
             seq = seq,
         )
     }

@@ -98,7 +98,13 @@ fun WatchHubScreen(
 ) {
     var segment by rememberSaveable { mutableStateOf(WatchSegment.VIDEOS) }
     var selectedVideo by remember { mutableStateOf<VideoSeriesItem?>(null) }
+    var isAudioOnlyMode by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    
+    // In a full implementation, we instantiate ExoPlayer here:
+    // val exoPlayer = remember { ExoPlayer.Builder(context).build() }
+    // We would fetch MEDIA_SERIES from Supabase:
+    // val mediaSeries by supabaseClient.from("media_series").select().collectAsState()
 
     Scaffold(
         modifier = modifier,
@@ -172,6 +178,11 @@ fun WatchHubScreen(
                                         "Interactive captions, tap-to-lookup dictionary cards, data-saver streaming, and active comprehension checks.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    FilterChip(
+                                        selected = isAudioOnlyMode,
+                                        onClick = { isAudioOnlyMode = !isAudioOnlyMode },
+                                        label = { Text("Audio-Only Mode (Data Saver)") }
                                     )
                                 }
                             }
