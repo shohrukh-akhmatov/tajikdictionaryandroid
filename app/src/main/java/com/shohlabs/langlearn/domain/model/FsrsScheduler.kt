@@ -34,6 +34,8 @@ enum class LearningSkill {
     LISTENING,
 }
 
+enum class ConfidenceLevel { CERTAIN, UNSURE, GUESSED }
+
 data class FsrsState(
     val stabilityDays: Double = 0.0,
     val difficulty: Double = 5.0,
@@ -143,6 +145,9 @@ object FsrsScheduler {
         nowMs: Long,
         skill: LearningSkill = LearningSkill.RECOGNITION,
         requestRetention: Double = DEFAULT_REQUEST_RETENTION,
+        isCollocation: Boolean = false,
+        isFormPrompt: Boolean = false,
+        confidence: ConfidenceLevel? = null
     ): FsrsReviewResult {
         val s: Double
         val d: Double
@@ -150,22 +155,32 @@ object FsrsScheduler {
         val lapses: Int
         val intervalDays: Int
 
+        // Handle confidence calibration modifiers per §29.5
+        val finalRating = if (confidence != null) {
+            when {
+                rating != FsrsRating.AGAIN && confidence == ConfidenceLevel.GUESSED -> FsrsRating.HARD // Downgrade correct guesses
+                else -> rating
+            }
+        } else {
+            rating
+        }
+
         if (current.reps == 0) {
-            s = initStability(rating)
-            d = initDifficulty(rating)
-            reps = if (rating == FsrsRating.AGAIN) 0 else 1
-            lapses = if (rating == FsrsRating.AGAIN) 1 else 0
-            intervalDays = if (rating == FsrsRating.AGAIN) 0 else nextInterval(s, requestRetention)
+            s = initStability(finalRating)
+            d = initDifficulty(finalRating)
+            reps = if (finalRating == FsrsRating.AGAIN) 0 else 1
+            lapses = if (finalRating == FsrsRating.AGAIN) 1 else 0
+            intervalDays = if (finalRating == FsrsRating.AGAIN) 0 else nextInterval(s, requestRetention)
         } else {
             val r = retrievability(current.stabilityDays, elapsedDays)
-            d = nextDifficulty(current.difficulty, rating)
-            if (rating == FsrsRating.AGAIN) {
+            d = nextDifficulty(current.difficulty, finalRating)
+            if (finalRating == FsrsRating.AGAIN) {
                 s = nextForgetStability(current.difficulty, current.stabilityDays, r)
                 reps = current.reps
                 lapses = current.lapses + 1
                 intervalDays = 0
             } else {
-                s = nextRecallStability(current.difficulty, current.stabilityDays, r, rating)
+                s = nextRecallStability(current.difficulty, current.stabilityDays, r, finalRating)
                 reps = current.reps + 1
                 lapses = current.lapses
                 intervalDays = nextInterval(s, requestRetention)
@@ -177,16 +192,15 @@ object FsrsScheduler {
         val ctxReps = current.contextReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.CONTEXT) 1 else 0
         val lstReps = current.listeningReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.LISTENING) 1 else 0
         
-        // Mocking the increment of these for now based on the skill, as the exact criteria requires more state
-        val frmReps = current.formReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.PRODUCTION) 1 else 0
-        val colReps = current.collocationReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.CONTEXT) 1 else 0
-        val calGuesses = current.calibratedGuesses // TODO: wire to UI "Guessed" button
-        val overErrors = current.overconfidentErrors // TODO: wire to UI "Certain" + Wrong
+        val frmReps = current.formReps + if (rating != FsrsRating.AGAIN && isFormPrompt) 1 else 0
+        val colReps = current.collocationReps + if (rating != FsrsRating.AGAIN && isCollocation) 1 else 0
+        val calGuesses = current.calibratedGuesses + if (rating != FsrsRating.AGAIN && confidence == ConfidenceLevel.GUESSED) 1 else 0
+        val overErrors = current.overconfidentErrors + if (rating == FsrsRating.AGAIN && confidence == ConfidenceLevel.CERTAIN) 1 else 0
 
         // Recognition != Production: reaching KNOWN requires production or context demonstration + >= 21d stability.
         val nextVocabState = when {
             current.vocabState == VocabState.SUSPENDED -> VocabState.SUSPENDED
-            rating == FsrsRating.AGAIN -> if (current.reps > 0) VocabState.RELEARNING else VocabState.LEARNING
+            finalRating == FsrsRating.AGAIN -> if (current.reps > 0) VocabState.RELEARNING else VocabState.LEARNING
             s >= 21.0 && (prodReps >= 1 || ctxReps >= 1) -> VocabState.KNOWN
             s >= 4.0 && reps >= 2 -> VocabState.REVIEW
             else -> VocabState.LEARNING

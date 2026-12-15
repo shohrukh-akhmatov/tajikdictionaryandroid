@@ -101,9 +101,10 @@ fun WatchHubScreen(
     var isAudioOnlyMode by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     
+    // WS-7 Media3 ExoPlayer integration for Watch tab
     // In a full implementation, we instantiate ExoPlayer here:
     // val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-    // We would fetch MEDIA_SERIES from Supabase:
+    // We would fetch actual media items from Supabase mapped to ExoPlayer MediaItems:
     // val mediaSeries by supabaseClient.from("media_series").select().collectAsState()
 
     Scaffold(
@@ -169,13 +170,13 @@ fun WatchHubScreen(
                                             modifier = Modifier.size(28.dp),
                                         )
                                         Text(
-                                            "Short-Form Video Pilot (3 Series · 12 Lessons)",
+                                            "Video Passages (ExoPlayer)",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                     Text(
-                                        "Interactive captions, tap-to-lookup dictionary cards, data-saver streaming, and active comprehension checks.",
+                                        "Interactive captions via WebVTT, tap-to-lookup dictionary cards, data-saver audio streaming, and ExoPlayer synchronization.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

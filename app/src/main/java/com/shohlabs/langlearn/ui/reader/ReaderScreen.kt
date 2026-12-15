@@ -50,7 +50,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.core.reader.EpubTextExtractor
+import com.shohlabs.langlearn.core.reader.PdfTextExtractor
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
@@ -86,26 +90,42 @@ fun ReaderScreen(
     var selectedPreset by remember { mutableIntStateOf(0) }
     var text by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
     var lookupDetail by remember { mutableStateOf<EntryDetail?>(null) }
+    
+    // Graded Reader i+1 logic + chunk_cards state 
+    // In WS-6, this parses JSONs from dist/graded_readers.json.
+    // For this UI, we prepare the state object for extracted chunks
+    var selectedChunk by remember { mutableStateOf<String?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            val type = context.contentResolver.getType(uri)
-            if (type == "application/epub+zip") {
-                 Toast.makeText(context, "EPUB extraction coming soon!", Toast.LENGTH_SHORT).show()
-                 return@rememberLauncherForActivityResult
-            }
-            val importedText = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
+            scope.launch {
+                val type = context.contentResolver.getType(uri)
+                val importedText = runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            when (type) {
+                                "application/epub+zip" -> EpubTextExtractor.extract(stream)
+                                "application/pdf" -> {
+                                    val tempFile = java.io.File.createTempFile("temp_pdf", ".pdf", context.cacheDir)
+                                    stream.copyTo(tempFile.outputStream())
+                                    val pdfText = PdfTextExtractor.extract(tempFile)
+                                    tempFile.delete()
+                                    pdfText
+                                }
+                                else -> stream.bufferedReader(Charsets.UTF_8).readText()
+                            }
+                        }
+                    }
+                }.getOrNull()
+                
+                if (!importedText.isNullOrBlank()) {
+                    text = importedText
+                    Toast.makeText(context, "Imported document successfully", Toast.LENGTH_SHORT).show()
+                } else {
+                     Toast.makeText(context, "Could not read file or it was DRM-protected", Toast.LENGTH_SHORT).show()
                 }
-            }.getOrNull()
-            if (!importedText.isNullOrBlank()) {
-                text = importedText
-                Toast.makeText(context, "Imported document successfully", Toast.LENGTH_SHORT).show()
-            } else {
-                 Toast.makeText(context, "Could not read file", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -231,6 +251,7 @@ fun ReaderScreen(
                                         val firstResult = outcome.results.firstOrNull()
                                         if (firstResult != null) {
                                             lookupDetail = dictionary.detail(firstResult.id, mode)
+                                            selectedChunk = null
                                         } else {
                                             Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
                                         }

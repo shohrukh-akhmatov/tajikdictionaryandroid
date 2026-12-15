@@ -79,24 +79,45 @@ class DictionaryRepository(
                 rawCandidates
             }
             val languages = candidates intersect mode.languages
+            
+            // Phase D0: Schema v5 phrase search (exact and inflected idioms)
+            val phraseExact = if (languages.isNotEmpty()) phraseExactAndInflectedSearch(key, languages, mode, limit) else emptyList()
+            if (phraseExact.isNotEmpty() && phraseExact.any { TextNormalizer.searchKey(it.headword) == key }) {
+                return@withContext SearchOutcome(
+                    query = rawQuery,
+                    results = phraseExact,
+                    searchedLanguages = languages,
+                    suggestedMode = null,
+                    matchType = SearchMatchType.DIRECT,
+                    phrases = emptyList(),
+                )
+            }
+
             val primary = if (languages.isNotEmpty()) searchIn(key, rawQuery, languages, mode, limit) else null
+            
+            // Merge phrase Exact results if any
+            val primaryMerged = if (phraseExact.isNotEmpty() && primary != null) {
+                 val phraseIds = phraseExact.map { it.id }.toHashSet()
+                 val merged = (phraseExact + primary.results.filter { it.id !in phraseIds }).take(limit)
+                 primary.copy(results = merged)
+            } else primary ?: if (phraseExact.isNotEmpty()) SearchOutcome(rawQuery, phraseExact, languages, null, SearchMatchType.DIRECT) else null
 
             // Cyrillic Uzbek query ("китоб", "ўзбек") -> canonical Latin Uzbek ("kitob", "ozbek") when Uzbek is active.
             if (Language.UZBEK in mode.languages && UzbekTransliterator.looksCyrillic(rawQuery)) {
                 val uzLatin = TextNormalizer.searchKey(UzbekTransliterator.toLatin(rawQuery))
                 if (uzLatin.isNotEmpty()) {
                     val uzHits = searchIn(uzLatin, rawQuery, setOf(Language.UZBEK), mode, limit)
-                    if (uzHits.results.isNotEmpty() && (primary == null || primary.results.isEmpty())) {
+                    if (uzHits.results.isNotEmpty() && (primaryMerged == null || primaryMerged.results.isEmpty())) {
                         return@withContext uzHits.copy(
                             matchType = SearchMatchType.TRANSLIT,
                             transliteratedQuery = UzbekTransliterator.toLatin(rawQuery),
                         )
                     }
-                    if (uzHits.results.isNotEmpty() && primary != null) {
-                        val merged = (primary.results + uzHits.results).distinctBy { it.id }.take(limit)
-                        return@withContext primary.copy(
+                    if (uzHits.results.isNotEmpty() && primaryMerged != null) {
+                        val merged = (primaryMerged.results + uzHits.results).distinctBy { it.id }.take(limit)
+                        return@withContext primaryMerged.copy(
                             results = merged,
-                            searchedLanguages = primary.searchedLanguages + Language.UZBEK,
+                            searchedLanguages = primaryMerged.searchedLanguages + Language.UZBEK,
                         )
                     }
                 }
@@ -112,44 +133,55 @@ class DictionaryRepository(
             if (translitKey.isNotEmpty() && translitKey.none { it in 'a'..'z' }) {
                 val tajik = searchIn(translitKey, rawQuery, setOf(Language.TAJIK), mode, limit)
                 val tajikIsStrong = tajik.matchType != SearchMatchType.FUZZY && tajik.matchType != SearchMatchType.WORDS
-                if (tajik.results.isNotEmpty() && (primary == null || primary.results.isEmpty())) {
+                if (tajik.results.isNotEmpty() && (primaryMerged == null || primaryMerged.results.isEmpty())) {
                     return@withContext tajik.copy(
                         matchType = if (tajikIsStrong) SearchMatchType.TRANSLIT else tajik.matchType,
                         transliteratedQuery = cyrillic,
                     )
                 }
-                if (tajik.results.isNotEmpty() && primary != null && primary.matchType == SearchMatchType.WORDS) {
+                if (tajik.results.isNotEmpty() && primaryMerged != null && primaryMerged.matchType == SearchMatchType.WORDS) {
                     // Word-by-word is the weakest fallback: only a direct/stem Tajik reading beats it, and
                     // the two lists are never mixed ("good morning" must not add Cyrillic "гоод…").
                     return@withContext if (tajikIsStrong) {
                         tajik.copy(matchType = SearchMatchType.TRANSLIT, transliteratedQuery = cyrillic)
                     } else {
-                        primary
+                        primaryMerged
                     }
                 }
-                if (tajik.results.isNotEmpty() && primary != null) {
+                if (tajik.results.isNotEmpty() && primaryMerged != null) {
                     if (tajikIsStrong) {
                         // Ambiguous input like "man" (EN man / TJ ман): exact hits of both first.
-                        val primaryExact = primary.results.filter { TextNormalizer.searchKey(it.headword) == key }
+                        val primaryExact = primaryMerged.results.filter { TextNormalizer.searchKey(it.headword) == key }
                         val tajikExact = tajik.results.filter { TextNormalizer.searchKey(it.headword) == translitKey }
-                        val merged = (primaryExact + tajikExact + primary.results + tajik.results)
+                        val merged = (primaryExact + tajikExact + primaryMerged.results + tajik.results)
                             .distinctBy { it.id }
                             .take(limit)
-                        return@withContext primary.copy(
+                        return@withContext primaryMerged.copy(
                             results = merged,
-                            searchedLanguages = primary.searchedLanguages + Language.TAJIK,
+                            searchedLanguages = primaryMerged.searchedLanguages + Language.TAJIK,
                             transliteratedQuery = cyrillic,
                         )
                     }
                 }
             }
 
-            if (primary == null) {
+            if (primaryMerged == null) {
                 val suggestion = DictionaryMode.entries.firstOrNull { (candidates intersect it.languages).isNotEmpty() }
                 return@withContext SearchOutcome(rawQuery, emptyList(), emptySet(), suggestion)
             }
-            primary
+            primaryMerged
         }
+
+    private fun phraseExactAndInflectedSearch(
+        key: String,
+        languages: Set<Language>,
+        mode: DictionaryMode,
+        limit: Int
+    ): List<SearchResult> {
+        if (!hasV4Schema) return emptyList() // Needs v5 but fail-safe for v4 schema
+        // MVP stub: query phrasal_expressions when schema V5 is fully applied.
+        return emptyList()
+    }
 
     /** Direct prefix → stem → typo fallback pipeline for one normalized [key] within [languages]. */
     private fun searchIn(

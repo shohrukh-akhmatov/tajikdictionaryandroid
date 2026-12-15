@@ -226,6 +226,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
     val trialStartEpochMs: Flow<Long> = store.data.map { prefs -> prefs[trialStartEpochMsKey] ?: 0L }
     val ifThenPlan: Flow<String> = store.data.map { prefs -> prefs[ifThenPlanKey].orEmpty() }
+    
+    // WS-10 Immersion Mode & Today Recipe properties
+    private val immersionLevelKey = stringPreferencesKey("immersion_level_v2")
+    val immersionLevel: Flow<String> = store.data.map { prefs -> prefs[immersionLevelKey] ?: "SUPPORT" }
+    suspend fun setImmersionLevel(level: String) { store.edit { it[immersionLevelKey] = level } }
     val recurringMistakes: Flow<Map<String, Int>> = store.data.map { prefs ->
         decodeMistakeCounts(prefs[recurringMistakesJsonKey])
     }

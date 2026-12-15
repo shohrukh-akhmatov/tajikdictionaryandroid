@@ -313,9 +313,17 @@ fun SearchScreen(
                                         item(key = "wotd") {
                                             val canSpeakWotd = speaker.canSpeak(wotd.entry.language) ||
                                                 (wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner))
+                                            
+                                            // Explicitly badge WOTD audio when tg TTS is unavailable per WS-2 Core Polish
+                                            val tgTtsMissing = wotd.entry.language == com.shohlabs.langlearn.domain.model.Language.TAJIK && !speaker.canSpeak(wotd.entry.language)
+                                            val badgeLabel = if (tgTtsMissing && wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner)) {
+                                                if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH) "🔊 EN" else "🔊 RU"
+                                            } else null
+
                                             WordOfTheDayCard(
                                                 item = wotd,
                                                 canSpeak = canSpeakWotd,
+                                                badgeLabel = badgeLabel,
                                                 onSpeak = {
                                                     if (speaker.canSpeak(wotd.entry.language)) {
                                                         speaker.speak(wotd.entry.headword, wotd.entry.language, speechRate, "wotd")
@@ -693,6 +701,7 @@ private fun CompactSearchBar(
 private fun WordOfTheDayCard(
     item: WordOfTheDayUi,
     canSpeak: Boolean,
+    badgeLabel: String? = null,
     onSpeak: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -736,7 +745,21 @@ private fun WordOfTheDayCard(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                LanguageTag(item.entry.language)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (badgeLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    LanguageTag(item.entry.language)
+                }
             }
 
             Row(

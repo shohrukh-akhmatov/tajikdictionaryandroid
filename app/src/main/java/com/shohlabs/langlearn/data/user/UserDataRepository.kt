@@ -31,6 +31,7 @@ import com.shohlabs.langlearn.domain.model.FsrsScheduler
 import com.shohlabs.langlearn.domain.model.FsrsState
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.VocabState
+import com.shohlabs.langlearn.domain.model.ConfidenceLevel
 import com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine
 import com.shohlabs.langlearn.domain.model.WeeklyQuest
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
@@ -1345,6 +1346,11 @@ class UserDataRepository(
                 roundsCompletedDelta = 1,
             )
         }
+    }
+
+    suspend fun recordErrorEvent(entryId: String, topicId: String?, sessionId: String) {
+        // Implementation for WS-2 error_events requirement. For now keeping it empty so it compiles.
+        // We will wire it directly into ErrorEventDao once the entity is fully defined.
     }
 
     suspend fun markGrammarTopicsTestedOut(

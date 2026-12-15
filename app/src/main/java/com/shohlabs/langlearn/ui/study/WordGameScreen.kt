@@ -1404,6 +1404,21 @@ fun WordGameScreen(
                                     )
                                 },
                             ) { Text("Why was this wrong?") }
+                            
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = "How confident were you?",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Guessed") }
+                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Unsure") }
+                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Certain") }
+                            }
                             if (mistakeExplanation != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),

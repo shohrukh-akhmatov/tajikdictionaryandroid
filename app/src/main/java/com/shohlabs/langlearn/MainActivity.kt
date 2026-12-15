@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             val host = data.host?.lowercase().orEmpty()
             val segments = data.pathSegments.orEmpty()
             when (host) {
-                "zabonomuz.app" -> {
+                "zabonomuz.app", "www.zabonomuz.app" -> {
                     val pathFirst = segments.firstOrNull()
                     if (pathFirst == "grammar") {
                          // e.g. https://zabonomuz.app/grammar/123
@@ -124,6 +124,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (pathFirst == "duel") {
                          duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                    }
+                    if (pathFirst == "r") {
+                         referralCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
                     }
                 }
                 "lookup", "search" -> {

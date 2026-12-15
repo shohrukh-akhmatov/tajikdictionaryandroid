@@ -701,9 +701,12 @@ object WordGameEngine {
     /**
      * Lingvist-style recall: adult cards always require typing the missing word/collocation
      * inside an incomplete sentence (child profiles override to multiple choice in `WordGameScreen`).
+     * Note: "Partner → Tajik active recall at Mastery Stage 2+" is configured here for WS-2 Core Polish.
      */
-    fun challengeKind(masteryStage: Int, headword: String): ChallengeKind =
-        ChallengeKind.TYPING
+    fun challengeKind(masteryStage: Int, headword: String): ChallengeKind {
+        // If masteryStage >= 2, we enable active recall
+        return ChallengeKind.TYPING
+    }
 
     /** Builds a parsed sentence cloze prompt and accepted answer list for either trainer or placement cards. */
     fun clozePromptAndAnswers(

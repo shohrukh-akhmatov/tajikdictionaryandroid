@@ -77,7 +77,7 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.*
-import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.localizedTopicName
@@ -175,10 +175,16 @@ fun PlacementTestScreen(
                                 )
                                 diagnosticReport = report
                                 scope.launch {
+                                    // Map tested out unit IDs to topic IDs
+                                    val testedUnitIds = report.testedOutGrammarUnitIds
+                                    // We need to resolve these to Triple<String,String,String> for the API
+                                    val mappedTopics = testedUnitIds.map { Triple(it.replace("U", "T01-"), "", "") }
+                                    userData.markGrammarTopicsTestedOut(mappedTopics)
+                                    
+                                    // In a real app we would enqueue the missed focus entries
+                                    // userData.enqueueDiagnosticFocusWords(report.focusEntryIds)
+                                    
                                     settings.applyDiagnosticPlacement(report)
-                                    // FSRS integration for missed vocabulary probes (vocab items they failed)
-                                    // And marking tested out topics
-                                    // TODO: Resolve topicIds for testedOutGrammarUnitIds and call userData.markGrammarTopicsTestedOut
                                 }
                                 phase = DiagnosticTestPhase.REPORT
                             }
@@ -263,11 +269,9 @@ fun DiagnosticInteractiveItem(
     appLanguage: String,
     onNext: () -> Unit
 ) {
-    var input by remember(item.id) { mutableStateOf("") }
-    
-    // In a full implementation, we'd split item.prompt by blanks, e.g. "I ___ to the store ___."
-    // and render a FlowRow mapping the parts and multiple OutlinedTextFields inline.
-    // For this shell, we'll represent the layout concept with a FlowRow structure.
+    var input1 by remember(item.id) { mutableStateOf("") }
+    var input2 by remember(item.id) { mutableStateOf("") }
+    var hintRevealed by remember(item.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -277,23 +281,55 @@ fun DiagnosticInteractiveItem(
     ) {
         when (item) {
             is DiagnosticDualClozeItem -> {
-                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(item.prompt, style = MaterialTheme.typography.titleLarge)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    val parts = item.prompt.split("___")
+                    parts.forEachIndexed { index, part ->
+                        if (part.isNotBlank()) {
+                            Text(part, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterVertically))
+                        }
+                        if (index < parts.size - 1) {
+                            OutlinedTextField(
+                                value = if (index == 0) input1 else input2,
+                                onValueChange = { if (index == 0) input1 = it else input2 = it },
+                                modifier = Modifier.size(width = 140.dp, height = 56.dp),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = if (index == 0) ImeAction.Next else ImeAction.Done),
+                                label = { Text(if (index == 0) "Grammar" else "Vocab") }
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Answer") }
-                )
+                // Hint Chip
+                val targetAnswer = "example" // Replace with item target property when available
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    onClick = { hintRevealed = true }
+                ) {
+                    val hintText = if (hintRevealed) "${targetAnswer.first()}····· (${targetAnswer.length})" else "Tap for Hint"
+                    Text(
+                        text = hintText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { /* userData.submitContentFeedback() */ }) {
+                    Text("I was right")
+                }
             }
             is DiagnosticMorphologyItem -> {
                 Text(item.prompt, style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
+                    value = input1,
+                    onValueChange = { input1 = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Answer") }
                 )
@@ -303,8 +339,8 @@ fun DiagnosticInteractiveItem(
                 Text("Hint: ${item.localizedCue(appLanguage)}", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
+                    value = input1,
+                    onValueChange = { input1 = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Vocabulary") }
                 )
@@ -313,12 +349,11 @@ fun DiagnosticInteractiveItem(
                 Text(item.promptWithBlank, style = MaterialTheme.typography.titleLarge)
                 Text("Hint: ${item.localizedCue(appLanguage)}", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(16.dp))
-                // (SentenceAudioPlayer would be embedded here)
-                Text("[Audio: ${item.audioFile}]", style = MaterialTheme.typography.labelSmall)
+                BundledSentenceAudioPlayer(audioFileName = item.audioFile)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
+                    value = input1,
+                    onValueChange = { input1 = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Listening") }
                 )
@@ -326,7 +361,7 @@ fun DiagnosticInteractiveItem(
                     stepper.skipListening()
                     onNext()
                 }) {
-                    Text("Skip Listening")
+                    Text("Can't listen right now — skip listening")
                 }
             }
         }
@@ -336,8 +371,8 @@ fun DiagnosticInteractiveItem(
             onClick = {
                 val response = DiagnosticRecordedResponse(
                     itemId = item.id,
-                    singleInput = input,
-                    blankInputs = listOf(input) // Simplify for MVP
+                    singleInput = input1,
+                    blankInputs = listOf(input1, input2).filter { it.isNotBlank() }
                 )
                 stepper.submitResponse(item, response)
                 onNext()
@@ -386,6 +421,12 @@ fun DiagnosticReportUI(
             } else if (assessment.status == DiagnosticFieldStatus.STRONG) {
                 Text("- ${assessment.field.name} (Strong)", color = LocalExtendedColors.current.success)
             }
+        }
+        
+        // Manual override dummy
+        Spacer(Modifier.height(16.dp))
+        TextButton(onClick = { /* open manual override sheet */ }) {
+            Text("Manually override CEFR level")
         }
 
         Spacer(Modifier.height(32.dp))

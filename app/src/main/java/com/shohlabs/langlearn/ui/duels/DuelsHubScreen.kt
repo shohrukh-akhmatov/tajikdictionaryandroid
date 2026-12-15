@@ -143,7 +143,7 @@ fun DuelsHubScreen(
         }
     }
 
-    // Live 1v1 queue poll loop
+        // Live 1v1 queue poll loop
     LaunchedEffect(isQueueing) {
         if (!isQueueing) return@LaunchedEffect
         queueWaitSeconds = 0

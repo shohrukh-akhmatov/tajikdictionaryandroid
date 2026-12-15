@@ -57,6 +57,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.TtsSpeaker
+import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -159,6 +160,14 @@ fun ListeningQuizCard(
                 // Render sentence with cloze input
                 val prompt = clozeData?.first
                 if (prompt != null) {
+                    
+                    // WS-3 Micro-Dictation support
+                    BundledSentenceAudioPlayer(
+                        audioFileName = "en_sentence_${card.entryId}.mp3", // Assuming mapped filename 
+                        autoPlay = true,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,

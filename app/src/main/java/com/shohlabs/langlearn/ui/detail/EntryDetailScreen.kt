@@ -341,7 +341,7 @@ fun EntryDetailScreen(
 }
 
 private data class SenseGroup(
-    val senseNumber: Int,
+    val language: Language,
     val translations: List<Translation>,
 )
 
@@ -373,13 +373,13 @@ private fun DetailContent(
         }
         val allTranslations = detail.translations.values.flatten()
             .filter { excludedLanguage == null || it.language != excludedLanguage }
-        val byPosition = allTranslations.groupBy { it.position }.entries.sortedBy { it.key }
-        byPosition.mapIndexed { idx, (_, list) ->
-            val ordered = list.sortedWith(
-                compareBy<Translation> { if (it.language == preferredLanguage) 0 else 1 }
-                    .thenBy { it.language.ordinal },
-            )
-            SenseGroup(senseNumber = idx + 1, translations = ordered)
+        val byLanguage = allTranslations.groupBy { it.language }.entries.sortedWith(
+            compareBy<Map.Entry<Language, List<Translation>>> { 
+                if (it.key == preferredLanguage) 0 else 1 
+            }.thenBy { it.key.ordinal }
+        )
+        byLanguage.map { (lang, list) ->
+            SenseGroup(language = lang, translations = list.sortedBy { it.position })
         }
     }
 
@@ -530,7 +530,7 @@ private fun DetailContent(
             }
         }
 
-        // Sense-grouped Translations
+        // Language-grouped Translations
         if (senseGroups.isNotEmpty()) {
             item(key = "senses_card") {
                 AppCard {
@@ -545,26 +545,7 @@ private fun DetailContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "${group.senseNumber}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                    Text(
-                                        text = stringResource(R.string.detail_sense_n, group.senseNumber),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                    LanguageTag(language = group.language)
                                 }
                             }
 
