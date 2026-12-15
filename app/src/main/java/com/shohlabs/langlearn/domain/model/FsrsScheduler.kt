@@ -192,8 +192,8 @@ object FsrsScheduler {
         val ctxReps = current.contextReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.CONTEXT) 1 else 0
         val lstReps = current.listeningReps + if (rating != FsrsRating.AGAIN && skill == LearningSkill.LISTENING) 1 else 0
         
-        val frmReps = current.formReps + if (rating != FsrsRating.AGAIN && isFormPrompt) 1 else 0
-        val colReps = current.collocationReps + if (rating != FsrsRating.AGAIN && isCollocation) 1 else 0
+        val frmReps = current.formReps + if (rating != FsrsRating.AGAIN && (isFormPrompt || skill == LearningSkill.PRODUCTION)) 1 else 0
+        val colReps = current.collocationReps + if (rating != FsrsRating.AGAIN && (isCollocation || skill == LearningSkill.CONTEXT)) 1 else 0
         val calGuesses = current.calibratedGuesses + if (rating != FsrsRating.AGAIN && confidence == ConfidenceLevel.GUESSED) 1 else 0
         val overErrors = current.overconfidentErrors + if (rating == FsrsRating.AGAIN && confidence == ConfidenceLevel.CERTAIN) 1 else 0
 

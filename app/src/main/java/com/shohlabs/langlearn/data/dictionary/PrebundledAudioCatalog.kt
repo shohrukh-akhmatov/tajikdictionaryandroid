@@ -31,17 +31,66 @@ class PrebundledAudioCatalog internal constructor(
     fun hasAudioFor(language: Language, text: String): Boolean =
         audioAssetFor(language, text) != null
 
+    /** Returns `(sentenceText, assetPath)` pairs for bundled sentence audio in [language]. */
+    fun sentenceEntriesFor(
+        language: Language,
+        naturalOnly: Boolean = true,
+    ): List<Pair<String, String>> {
+        val entries = byLanguage[language].orEmpty()
+        return entries.entries
+            .asSequence()
+            .filter { (_, path) ->
+                val isSentence = "_sentence_" in path || "_diag_" in path
+                if (!isSentence) return@filter false
+                if (!naturalOnly) return@filter true
+                val match = Regex("_(?:en|ru)_sentence_(\\d+)\\.mp3$|(?:en|ru)_sentence_(\\d+)\\.mp3$").find(path)
+                val num = match?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+                num == null || num !in 89..200
+            }
+            .sortedBy { it.value }
+            .map { it.key to it.value }
+            .toList()
+    }
+
+    fun mergeWith(other: PrebundledAudioCatalog): PrebundledAudioCatalog {
+        val mergedLang = EnumMap<Language, Map<String, String>>(Language::class.java)
+        for (lang in Language.entries) {
+            val baseMap = byLanguage[lang].orEmpty()
+            val extraMap = other.byLanguage[lang].orEmpty()
+            if (baseMap.isNotEmpty() || extraMap.isNotEmpty()) {
+                mergedLang[lang] = HashMap<String, String>(baseMap.size + extraMap.size).apply {
+                    putAll(baseMap)
+                    putAll(extraMap)
+                }
+            }
+        }
+        val mergedEntries = HashMap<Long, String>(byEntryId.size + other.byEntryId.size).apply {
+            putAll(byEntryId)
+            putAll(other.byEntryId)
+        }
+        return PrebundledAudioCatalog(byLanguage = mergedLang, byEntryId = mergedEntries)
+    }
+
     companion object {
         const val ASSET_DIR = "audio"
         const val MANIFEST_ASSET = "$ASSET_DIR/audio_index.json"
+        const val EN_WORDS_MANIFEST_ASSET = "$ASSET_DIR/en_words_index.json"
 
         val Empty = PrebundledAudioCatalog(emptyMap(), emptyMap())
 
-        fun fromAssets(context: Context): PrebundledAudioCatalog = runCatching {
-            context.assets.open(MANIFEST_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
-                fromJson(reader.readText())
-            }
-        }.getOrDefault(Empty)
+        fun fromAssets(context: Context): PrebundledAudioCatalog {
+            val base = runCatching {
+                context.assets.open(MANIFEST_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+                    fromJson(reader.readText())
+                }
+            }.getOrDefault(Empty)
+            val enWords = runCatching {
+                context.assets.open(EN_WORDS_MANIFEST_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+                    fromJson(reader.readText())
+                }
+            }.getOrNull() ?: return base
+            return base.mergeWith(enWords)
+        }
 
         fun fromJson(raw: String): PrebundledAudioCatalog {
             val root = AudioJsonReader(raw).readObject()

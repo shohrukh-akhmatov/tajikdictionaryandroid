@@ -17,6 +17,7 @@ import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
+import com.shohlabs.langlearn.domain.model.ImmersionMode
 
 data class EntryDetailUiState(
     val detail: EntryDetail? = null,
@@ -31,6 +32,7 @@ data class EntryDetailUiState(
     val learnerGoalTag: String = "",
     val installId: String = "",
     val aiMemoryEnabled: Boolean = true,
+    val immersionMode: ImmersionMode = ImmersionMode.SUPPORT,
 )
 
 class EntryDetailViewModel(
@@ -46,8 +48,8 @@ class EntryDetailViewModel(
         combine(loaded, userData.isFavorite(entryId), userData.flashcard(entryId), ::Triple),
         combine(settings.mode, settings.speechRate, settings.fontScale, ::Triple),
         combine(settings.appLanguage, settings.learnerGoalTag, settings.aiMemoryEnabled, ::Triple),
-        combine(settings.placementLevel, settings.installId, ::Pair),
-    ) { (loadPair, fav, card), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId) ->
+        combine(settings.placementLevel, settings.installId, settings.immersionLevel, ::Triple),
+    ) { (loadPair, fav, card), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId, immRaw) ->
         val (detail, loading) = loadPair
         EntryDetailUiState(
             detail = detail,
@@ -62,6 +64,7 @@ class EntryDetailViewModel(
             learnerGoalTag = goalTag,
             installId = instId,
             aiMemoryEnabled = aiMem,
+            immersionMode = ImmersionMode.fromCode(immRaw),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EntryDetailUiState())
 

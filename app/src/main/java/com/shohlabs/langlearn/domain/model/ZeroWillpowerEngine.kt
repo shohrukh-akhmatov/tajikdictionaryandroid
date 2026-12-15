@@ -79,6 +79,19 @@ data class CoinBalanceSummary(
     val dailyCap: Int,
 )
 
+data class ErrorEventSnapshot(
+    val category: String,
+    val sessionId: String,
+    val createdAtMs: Long,
+)
+
+data class RecurringErrorPattern(
+    val category: String,
+    val errorCount: Int,
+    val distinctSessions: Int,
+    val latestEpochMs: Long,
+)
+
 /**
  * Pure domain logic for ZABONOMUZ's zero-willpower habits, comeback mode, backlog cap,
  * auto-capture, progressive hints, and adaptive notification cadence.
@@ -276,5 +289,30 @@ object ZeroWillpowerEngine {
             listeningCount = active.count { it.masteryStage >= 2 },
             knownCount = active.count { it.stabilityDays >= 21.0 },
         )
+    }
+
+    fun detectRecurringErrorPatterns(
+        events: List<ErrorEventSnapshot>,
+        minErrors: Int = 4,
+        minSessions: Int = 2,
+    ): List<RecurringErrorPattern> {
+        if (events.isEmpty()) return emptyList()
+        return events
+            .filter { it.category.isNotBlank() && it.sessionId.isNotBlank() }
+            .groupBy { it.category.trim() }
+            .mapNotNull { (category, items) ->
+                val distinctSessions = items.map { it.sessionId }.distinct().size
+                if (items.size >= minErrors && distinctSessions >= minSessions) {
+                    RecurringErrorPattern(
+                        category = category,
+                        errorCount = items.size,
+                        distinctSessions = distinctSessions,
+                        latestEpochMs = items.maxOf { it.createdAtMs },
+                    )
+                } else {
+                    null
+                }
+            }
+            .sortedWith(compareByDescending<RecurringErrorPattern> { it.errorCount }.thenByDescending { it.latestEpochMs })
     }
 }

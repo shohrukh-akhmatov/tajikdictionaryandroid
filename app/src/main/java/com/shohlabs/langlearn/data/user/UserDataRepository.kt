@@ -83,6 +83,13 @@ class UserDataRepository(
         val db = activeDbFlow.first()
         db.readerDocuments().deleteById(id)
     }
+    val errorEvents: Flow<List<ErrorEventEntity>> = activeDbFlow.flatMapLatest { it.errorEvents().observeAll() }
+    val mediaProgress: Flow<List<MediaLessonProgressEntity>> = activeDbFlow.flatMapLatest { it.mediaLessonProgress().observeAll() }
+
+    suspend fun saveMediaLessonProgress(progress: MediaLessonProgressEntity) = writeMutex.withLock {
+        db.mediaLessonProgress().upsert(progress)
+    }
+
     val strugglingWords: Flow<List<FlashcardEntity>> = flashcards.map { list ->
         list.filter { it.lapses > 4 || it.overconfidentErrors >= 2 }
     }
@@ -227,6 +234,8 @@ class UserDataRepository(
             elapsedDays = elapsedDays,
             nowMs = now,
             skill = LearningSkill.RECOGNITION,
+            isCollocation = ' ' in headword.trim(),
+            isFormPrompt = false,
         )
         val (eval, newlyLearned) = WordGameEngine.evaluateClassicFlashcard(
             existing = existing?.toSnapshot(),
@@ -258,8 +267,10 @@ class UserDataRepository(
                 contextReps = fsrsResult.state.contextReps,
                 listeningReps = fsrsResult.state.listeningReps,
                 isSuspended = existing?.isSuspended ?: 0,
-                calibratedGuesses = existing?.calibratedGuesses ?: 0,
-                overconfidentErrors = existing?.overconfidentErrors ?: 0,
+                formReps = fsrsResult.state.formReps,
+                collocationReps = fsrsResult.state.collocationReps,
+                calibratedGuesses = fsrsResult.state.calibratedGuesses,
+                overconfidentErrors = fsrsResult.state.overconfidentErrors,
             ),
         )
         recordDailyActivityLocked(
@@ -307,14 +318,22 @@ class UserDataRepository(
         val elapsedDays = existing?.lastReviewedAt?.let {
             max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
         } ?: 0.0
-        val fsrsResult = FsrsScheduler.review(currentFsrs, rating, elapsedDays, now, skill)
-
-        val isOverconfidentError = !isCorrect && assessment == Confidence.CERTAIN
-        val previousGuesses = existing?.calibratedGuesses ?: 0
-        val nextGuesses = previousGuesses + if (assessment == Confidence.GUESSED) 1 else 0
-        val previousErrors = existing?.overconfidentErrors ?: 0
-        val nextErrors = previousErrors + if (isOverconfidentError) 1 else 0
-
+        val confidenceLevel = when (assessment) {
+            Confidence.CERTAIN -> ConfidenceLevel.CERTAIN
+            Confidence.UNSURE -> ConfidenceLevel.UNSURE
+            Confidence.GUESSED -> ConfidenceLevel.GUESSED
+            null -> null
+        }
+        val fsrsResult = FsrsScheduler.review(
+            current = currentFsrs,
+            rating = rating,
+            elapsedDays = elapsedDays,
+            nowMs = now,
+            skill = skill,
+            isCollocation = ' ' in card.headword.trim() || !card.clozeEn.isNullOrBlank(),
+            isFormPrompt = skill == LearningSkill.PRODUCTION,
+            confidence = confidenceLevel,
+        )
 
         db.flashcards().upsert(
             FlashcardEntity(
@@ -338,10 +357,10 @@ class UserDataRepository(
                 contextReps = fsrsResult.state.contextReps,
                 listeningReps = fsrsResult.state.listeningReps,
                 isSuspended = existing?.isSuspended ?: 0,
-                formReps = existing?.formReps ?: 0,
-                collocationReps = existing?.collocationReps ?: 0,
-                calibratedGuesses = nextGuesses,
-                overconfidentErrors = nextErrors,
+                formReps = fsrsResult.state.formReps,
+                collocationReps = fsrsResult.state.collocationReps,
+                calibratedGuesses = fsrsResult.state.calibratedGuesses,
+                overconfidentErrors = fsrsResult.state.overconfidentErrors,
             ),
         )
 
@@ -373,7 +392,15 @@ class UserDataRepository(
             max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
         } ?: 0.0
         val rating = if (knewIt) FsrsRating.GOOD else FsrsRating.AGAIN
-        val res = FsrsScheduler.review(currentFsrs, rating, elapsedDays, now, skill)
+        val res = FsrsScheduler.review(
+            current = currentFsrs,
+            rating = rating,
+            elapsedDays = elapsedDays,
+            nowMs = now,
+            skill = skill,
+            isCollocation = ' ' in headword.trim(),
+            isFormPrompt = skill == LearningSkill.PRODUCTION,
+        )
         db.flashcards().upsert(
             FlashcardEntity(
                 entryId = entryId,
@@ -396,6 +423,10 @@ class UserDataRepository(
                 contextReps = res.state.contextReps,
                 listeningReps = res.state.listeningReps,
                 isSuspended = existing?.isSuspended ?: 0,
+                formReps = res.state.formReps,
+                collocationReps = res.state.collocationReps,
+                calibratedGuesses = res.state.calibratedGuesses,
+                overconfidentErrors = res.state.overconfidentErrors,
             ),
         )
         recordDailyActivityLocked(
@@ -1282,18 +1313,21 @@ class UserDataRepository(
         actualText: String,
         nowMs: Long = System.currentTimeMillis(),
     ) = writeMutex.withLock {
-        db.errorEvents().upsert(
-            ErrorEventEntity(
-                id = java.util.UUID.randomUUID().toString(),
-                category = category,
-                source = source,
-                itemId = itemId,
-                sessionId = sessionId,
-                expectedText = expectedText,
-                actualText = actualText,
-                createdAtMs = nowMs,
-            ),
-        )
+        db.withTransaction {
+            db.errorEvents().upsert(
+                ErrorEventEntity(
+                    id = java.util.UUID.randomUUID().toString(),
+                    category = category,
+                    source = source,
+                    itemId = itemId,
+                    sessionId = sessionId,
+                    expectedText = expectedText,
+                    actualText = actualText,
+                    createdAtMs = nowMs,
+                ),
+            )
+            db.errorEvents().trimToRollingCap()
+        }
     }
 
     suspend fun recordGrammarFsrsReview(
@@ -1348,9 +1382,91 @@ class UserDataRepository(
         }
     }
 
-    suspend fun recordErrorEvent(entryId: String, topicId: String?, sessionId: String) {
-        // Implementation for WS-2 error_events requirement. For now keeping it empty so it compiles.
-        // We will wire it directly into ErrorEventDao once the entity is fully defined.
+    suspend fun recordErrorEvent(
+        category: String,
+        source: String,
+        itemId: String,
+        sessionId: String,
+        expectedText: String = "",
+        actualText: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        db.withTransaction {
+            db.errorEvents().upsert(
+                ErrorEventEntity(
+                    id = java.util.UUID.randomUUID().toString(),
+                    category = category,
+                    source = source,
+                    itemId = itemId,
+                    sessionId = sessionId,
+                    expectedText = expectedText,
+                    actualText = actualText,
+                    createdAtMs = nowMs,
+                ),
+            )
+            db.errorEvents().trimToRollingCap()
+        }
+    }
+
+    suspend fun recordConfidenceCalibration(
+        entryId: Long,
+        wasCorrect: Boolean,
+        confidence: Confidence,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        val existing = db.flashcards().get(entryId) ?: return@withLock
+        val updated = when {
+            wasCorrect && confidence == Confidence.GUESSED -> {
+                val halvedInterval = max(1, (existing.intervalDays + 1) / 2)
+                existing.copy(
+                    calibratedGuesses = existing.calibratedGuesses + 1,
+                    intervalDays = halvedInterval,
+                    stabilityDays = min(existing.stabilityDays, halvedInterval.toDouble()),
+                    nextReviewAt = nowMs + halvedInterval * FsrsScheduler.DAY_MS,
+                )
+            }
+            !wasCorrect && confidence == Confidence.CERTAIN -> existing.copy(
+                overconfidentErrors = existing.overconfidentErrors + 1,
+            )
+            !wasCorrect && confidence == Confidence.GUESSED -> existing.copy(
+                calibratedGuesses = existing.calibratedGuesses + 1,
+            )
+            else -> existing
+        }
+        if (updated != existing) {
+            db.flashcards().upsert(updated)
+        }
+    }
+
+    suspend fun enqueueDiagnosticFocusWords(
+        cards: List<WordCardCandidate>,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = writeMutex.withLock {
+        if (cards.isEmpty()) return@withLock
+        db.withTransaction {
+            for (card in cards) {
+                if (db.flashcards().get(card.entryId) != null) continue
+                db.flashcards().upsert(
+                    FlashcardEntity(
+                        entryId = card.entryId,
+                        lang = card.language.code,
+                        headword = card.headword,
+                        preview = card.preview,
+                        repetitions = 0,
+                        intervalDays = 1,
+                        easeFactor = 2.5,
+                        nextReviewAt = nowMs,
+                        masteryStage = 0,
+                        stabilityDays = 0.0,
+                        lapses = 0,
+                        lastReviewedAt = null,
+                        isKnownSkipped = false,
+                        difficulty = 5.0,
+                        vocabState = VocabState.LEARNING.code,
+                    ),
+                )
+            }
+        }
     }
 
     suspend fun markGrammarTopicsTestedOut(

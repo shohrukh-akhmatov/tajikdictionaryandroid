@@ -1,8 +1,12 @@
 package com.shohlabs.langlearn.ui.watch
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,31 +18,47 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,65 +67,69 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.media.MediaCatalog
+import com.shohlabs.langlearn.data.media.MediaCatalogRepository
+import com.shohlabs.langlearn.data.media.MediaLesson
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.MediaLessonProgressEntity
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.EntryDetail
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.TtsSpeaker
+import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class WatchSegment { VIDEOS, LISTEN, READ }
 
-private data class VideoSeriesItem(
-    val id: String,
-    val title: String,
-    val description: String,
-    val level: String,
-    val lessonCount: Int,
-    val sampleTranscript: String,
-)
-
-private val MEDIA_SERIES = listOf(
-    VideoSeriesItem(
-        id = "series_travel_basics",
-        title = "Travel & Getting Around",
-        description = "4 practical dialogues at the station, airport, hotel, and city streets.",
-        level = "A2",
-        lessonCount = 4,
-        sampleTranscript = "Good morning! Excuse me, which platform does the train to Dushanbe leave from?",
-    ),
-    VideoSeriesItem(
-        id = "series_work_interviews",
-        title = "Work & Job Interviews",
-        description = "4 short workplace episodes covering interviews, meetings, schedules, and projects.",
-        level = "B1",
-        lessonCount = 4,
-        sampleTranscript = "Could you briefly describe your work experience with language projects?",
-    ),
-    VideoSeriesItem(
-        id = "series_everyday_stories",
-        title = "Everyday Conversations",
-        description = "4 natural conversations with family, friends, cafe orders, and health visits.",
-        level = "A2",
-        lessonCount = 4,
-        sampleTranscript = "Hello! I would like to order hot tea and fresh bread, please.",
-    ),
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WatchHubScreen(
+    mediaCatalog: MediaCatalogRepository,
+    dictionary: DictionaryRepository,
+    userData: UserDataRepository,
+    settings: SettingsRepository,
     onOpenListeningSession: () -> Unit,
     onOpenReader: () -> Unit,
+    onOpenEntry: (Long) -> Unit = {},
+    initialLessonId: String = "",
+    onConsumeLessonId: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var segment by rememberSaveable { mutableStateOf(WatchSegment.VIDEOS) }
-    var selectedVideo by remember { mutableStateOf<VideoSeriesItem?>(null) }
-    var isAudioOnlyMode by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    
-    // WS-7 Media3 ExoPlayer integration for Watch tab
-    // In a full implementation, we instantiate ExoPlayer here:
-    // val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-    // We would fetch actual media items from Supabase mapped to ExoPlayer MediaItems:
-    // val mediaSeries by supabaseClient.from("media_series").select().collectAsState()
+    val scope = rememberCoroutineScope()
+    val speaker = rememberTtsSpeaker()
+    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val mediaProgressList by userData.mediaProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val progressByLesson = remember(mediaProgressList) { mediaProgressList.associateBy { it.lessonId } }
+
+    val catalog by produceState<MediaCatalog?>(initialValue = null, mediaCatalog) {
+        value = mediaCatalog.loadCatalog()
+    }
+
+    var segment by rememberSaveable { mutableStateOf(WatchSegment.VIDEOS) }
+    var blindListenFirst by rememberSaveable { mutableStateOf(true) }
+    var activeLesson by remember { mutableStateOf<MediaLesson?>(null) }
+    var tokenLookupDetail by remember { mutableStateOf<EntryDetail?>(null) }
+
+    LaunchedEffect(initialLessonId, catalog) {
+        val loaded = catalog ?: return@LaunchedEffect
+        if (initialLessonId.isNotBlank()) {
+            val found = loaded.findLesson(initialLessonId)
+                ?: loaded.lessonsForSeries(initialLessonId).firstOrNull()
+            if (found != null) {
+                activeLesson = found
+            }
+            onConsumeLessonId()
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -153,7 +177,7 @@ fun WatchHubScreen(
             ) {
                 when (segment) {
                     WatchSegment.VIDEOS -> {
-                        item(key = "video_header") {
+                        item(key = "dialogue_header") {
                             AppCard {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
@@ -164,107 +188,133 @@ fun WatchHubScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Icon(
-                                            Icons.Filled.PlayCircleOutline,
+                                            Icons.Filled.Headphones,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(28.dp),
+                                            modifier = Modifier.size(26.dp),
                                         )
                                         Text(
-                                            "Video Passages (ExoPlayer)",
+                                            text = "Audio & Dialogue Passages",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                     Text(
-                                        "Interactive captions via WebVTT, tap-to-lookup dictionary cards, data-saver audio streaming, and ExoPlayer synchronization.",
+                                        text = "Offline situational dialogues with synchronized captions, tap-to-save vocabulary, and cue-level comprehension checks.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     FilterChip(
-                                        selected = isAudioOnlyMode,
-                                        onClick = { isAudioOnlyMode = !isAudioOnlyMode },
-                                        label = { Text("Audio-Only Mode (Data Saver)") }
+                                        selected = blindListenFirst,
+                                        onClick = { blindListenFirst = !blindListenFirst },
+                                        label = { Text("Blind Listen First (hide captions initially)") },
                                     )
                                 }
                             }
                         }
 
-                        items(MEDIA_SERIES, key = { it.id }) { series ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        val loadedCatalog = catalog
+                        if (loadedCatalog == null) {
+                            item(key = "loading") {
+                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                        } else {
+                            items(loadedCatalog.series, key = { it.id }) { series ->
+                                val seriesLessons = remember(loadedCatalog, series.id) {
+                                    loadedCatalog.lessonsForSeries(series.id)
+                                }
+                                val completedCount = seriesLessons.count { progressByLesson[it.id]?.completed == true }
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = series.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                        ) {
-                                            Text(
-                                                text = series.level,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-
-                                    Text(
-                                        text = series.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(10.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = "\"${series.sampleTranscript}\"",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium,
+                                                text = series.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f),
                                             )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = "${series.cefrLevel} · $completedCount/${seriesLessons.size}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
-                                    }
 
-                                    Button(
-                                        onClick = {
-                                            selectedVideo = series
-                                            Toast.makeText(context, "Playing ${series.title} lesson...", Toast.LENGTH_SHORT).show()
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Icon(Icons.Filled.PlayCircle, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Watch & Practice (${series.lessonCount} Lessons)")
+                                        Text(
+                                            text = series.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+
+                                        seriesLessons.forEach { lesson ->
+                                            val prog = progressByLesson[lesson.id]
+                                            Surface(
+                                                onClick = { activeLesson = lesson },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "${lesson.sequenceNo}. ${lesson.title}",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                        Text(
+                                                            text = lesson.objective,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    if (prog?.completed == true) {
+                                                        Icon(
+                                                            Icons.Filled.CheckCircle,
+                                                            contentDescription = "Completed",
+                                                            tint = LocalExtendedColors.current.success,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Filled.PlayArrow,
+                                                            contentDescription = "Open Lesson",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
                     WatchSegment.LISTEN -> {
-                        item {
+                        item(key = "listen_card") {
                             AppCard {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
@@ -291,7 +341,6 @@ fun WatchHubScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Spacer(Modifier.height(4.dp))
                                     Button(onClick = onOpenListeningSession) {
                                         Text(stringResource(R.string.study_action))
                                     }
@@ -299,8 +348,9 @@ fun WatchHubScreen(
                             }
                         }
                     }
+
                     WatchSegment.READ -> {
-                        item {
+                        item(key = "read_card") {
                             AppCard {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
@@ -327,7 +377,6 @@ fun WatchHubScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Spacer(Modifier.height(4.dp))
                                     Button(onClick = onOpenReader) {
                                         Text(stringResource(R.string.study_action))
                                     }
@@ -337,6 +386,322 @@ fun WatchHubScreen(
                     }
                 }
             }
+        }
+    }
+
+    activeLesson?.let { lesson ->
+        MediaLessonPlayerSheet(
+            lesson = lesson,
+            speaker = speaker,
+            initialShowCaptions = !blindListenFirst,
+            onDismiss = { activeLesson = null },
+            onTapToken = { entryId, word ->
+                scope.launch {
+                    val detail = if (entryId > 0) {
+                        dictionary.detail(entryId, mode)
+                    } else null
+                    val resolved = detail ?: dictionary.search(word, mode, limit = 1)
+                        .results.firstOrNull()?.let { dictionary.detail(it.id, mode) }
+                    if (resolved != null) {
+                        tokenLookupDetail = resolved
+                    } else {
+                        Toast.makeText(context, "No dictionary match for '$word'", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onSaveProgress = { scorePct ->
+                scope.launch {
+                    userData.saveMediaLessonProgress(
+                        MediaLessonProgressEntity(
+                            lessonId = lesson.id,
+                            seriesId = lesson.seriesId,
+                            lastPositionMs = 0L,
+                            blindListenDone = true,
+                            comprehensionScorePct = scorePct,
+                            completed = true,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    Toast.makeText(context, "Saved '${lesson.title}' ($scorePct%)", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
+    tokenLookupDetail?.let { detail ->
+        ModalBottomSheet(onDismissRequest = { tokenLookupDetail = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = detail.entry.headword,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                val transList = detail.translations[mode.partner].orEmpty()
+                if (transList.isNotEmpty()) {
+                    Text(
+                        text = transList.joinToString(", ") { it.headword },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val preview = transList.firstOrNull()?.headword ?: detail.entry.headword
+                                userData.queueWordForPractice(
+                                    entryId = detail.entry.id,
+                                    language = detail.entry.language,
+                                    headword = detail.entry.headword,
+                                    preview = preview,
+                                )
+                                Toast.makeText(context, "Saved '${detail.entry.headword}' to FSRS", Toast.LENGTH_SHORT).show()
+                                tokenLookupDetail = null
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save to Flashcards")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val id = detail.entry.id
+                            tokenLookupDetail = null
+                            activeLesson = null
+                            onOpenEntry(id)
+                        },
+                    ) {
+                        Text("Full Entry")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun MediaLessonPlayerSheet(
+    lesson: MediaLesson,
+    speaker: TtsSpeaker,
+    initialShowCaptions: Boolean,
+    onDismiss: () -> Unit,
+    onTapToken: (entryId: Long, word: String) -> Unit,
+    onSaveProgress: (scorePct: Int) -> Unit,
+) {
+    var activeCueIndex by remember(lesson.id) { mutableIntStateOf(0) }
+    var isPlaying by remember(lesson.id) { mutableStateOf(false) }
+    var speechRate by remember(lesson.id) { mutableFloatStateOf(1.0f) }
+    var showCaptions by remember(lesson.id) { mutableStateOf(initialShowCaptions) }
+    val selectedAnswers = remember(lesson.id) { mutableStateMapOf<String, String>() }
+    var quizSubmitted by remember(lesson.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isPlaying, activeCueIndex, speechRate) {
+        if (!isPlaying) return@LaunchedEffect
+        val cue = lesson.cues.getOrNull(activeCueIndex)
+        if (cue == null) {
+            isPlaying = false
+            return@LaunchedEffect
+        }
+        speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_${lesson.id}_$activeCueIndex")
+        val durationMs = ((cue.endMs - cue.startMs).coerceIn(2400L, 6500L) / speechRate).toLong()
+        delay(durationMs)
+        if (!isPlaying) return@LaunchedEffect
+        if (activeCueIndex < lesson.cues.lastIndex) {
+            activeCueIndex += 1
+        } else {
+            isPlaying = false
+            showCaptions = true
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = {
+        isPlaying = false
+        onDismiss()
+    }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = lesson.title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "${lesson.cefrLevel} · ${lesson.objective}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!isPlaying && activeCueIndex >= lesson.cues.size) activeCueIndex = 0
+                                isPlaying = !isPlaying
+                            },
+                        ) {
+                            Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isPlaying) "Pause" else "Play Dialogue")
+                        }
+                        IconButton(onClick = {
+                            val cue = lesson.cues.getOrNull(activeCueIndex) ?: return@IconButton
+                            speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_replay_$activeCueIndex")
+                        }) {
+                            Icon(Icons.Filled.Replay, contentDescription = "Replay line")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = speechRate == 0.75f,
+                            onClick = { speechRate = if (speechRate == 0.75f) 1.0f else 0.75f },
+                            label = { Text(if (speechRate == 0.75f) "0.75x" else "1.0x") },
+                        )
+                        FilterChip(
+                            selected = showCaptions,
+                            onClick = { showCaptions = !showCaptions },
+                            leadingIcon = { Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (showCaptions) "Captions" else "Show") },
+                        )
+                    }
+                }
+            }
+
+            if (showCaptions) {
+                Text("Transcript (tap key words to look up & save):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                lesson.cues.forEachIndexed { idx, cue ->
+                    val isCurrent = idx == activeCueIndex
+                    Surface(
+                        onClick = {
+                            activeCueIndex = idx
+                            speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_cue_$idx")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerLowest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(cue.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            if (cue.tokens.isNotEmpty()) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    cue.tokens.forEach { tok ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onTapToken(tok.entryId, tok.word) },
+                                            label = { Text(tok.word) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (lesson.questions.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp)
+                Text("Comprehension Check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                lesson.questions.forEach { q ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("${q.sequenceNo}. ${q.prompt}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    val matchingCue = lesson.cues.indexOfFirst { it.startMs >= q.segmentStartMs && it.startMs <= q.segmentEndMs }
+                                    val targetCue = lesson.cues.getOrNull(if (matchingCue >= 0) matchingCue else 0)
+                                    if (targetCue != null) {
+                                        speaker.speak(targetCue.text, Language.ENGLISH, speechRate, "watch_q_${q.id}")
+                                    }
+                                }) {
+                                    Text("Replay cue")
+                                }
+                            }
+                            q.options.forEach { opt ->
+                                val picked = selectedAnswers[q.id] == opt
+                                val isAnswer = opt.equals(q.answer, ignoreCase = true)
+                                FilterChip(
+                                    selected = picked,
+                                    enabled = !quizSubmitted,
+                                    onClick = { selectedAnswers[q.id] = opt },
+                                    label = {
+                                        val suffix = when {
+                                            quizSubmitted && isAnswer -> " ✓"
+                                            quizSubmitted && picked && !isAnswer -> " ✗"
+                                            else -> ""
+                                        }
+                                        Text("$opt$suffix")
+                                    },
+                                )
+                            }
+                            if (quizSubmitted && q.explanation.isNotBlank()) {
+                                Text(q.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                if (!quizSubmitted) {
+                    Button(
+                        enabled = lesson.questions.all { selectedAnswers.containsKey(it.id) },
+                        onClick = {
+                            quizSubmitted = true
+                            val correctCount = lesson.questions.count { q ->
+                                selectedAnswers[q.id].equals(q.answer, ignoreCase = true)
+                            }
+                            val pct = ((correctCount * 100) / lesson.questions.size.coerceAtLeast(1)).coerceIn(0, 100)
+                            onSaveProgress(pct)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Submit & Complete Lesson")
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            isPlaying = false
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Done")
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

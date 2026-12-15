@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.shohlabs.langlearn.ui.ai.AiExplainSheet
 import com.shohlabs.langlearn.domain.model.EntryDetail
+import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.Translation
@@ -262,6 +263,7 @@ fun EntryDetailScreen(
                     detail = detail,
                     preferredLanguage = state.mode.translationTarget(detail.entry.language),
                     leadWithUzbek = detail.entry.language == Language.UZBEK || state.mode.base == Language.UZBEK,
+                    immersionMode = state.immersionMode,
                     speaker = speaker,
                     speechRate = state.speechRate,
                     fontScale = state.fontScale.scale,
@@ -351,6 +353,7 @@ private fun DetailContent(
     detail: EntryDetail,
     preferredLanguage: Language,
     leadWithUzbek: Boolean,
+    immersionMode: ImmersionMode,
     speaker: TtsSpeaker,
     speechRate: Float,
     fontScale: Float,
@@ -381,6 +384,10 @@ private fun DetailContent(
         byLanguage.map { (lang, list) ->
             SenseGroup(language = lang, translations = list.sortedBy { it.position })
         }
+    }
+
+    var translationsRevealed by remember(detail.entry.id, immersionMode) {
+        mutableStateOf(immersionMode == ImmersionMode.SUPPORT)
     }
 
     LazyColumn(
@@ -530,11 +537,26 @@ private fun DetailContent(
             }
         }
 
-        // Language-grouped Translations
+        // Language-grouped Translations (1-tap reveal in Bridge / Immersion modes)
         if (senseGroups.isNotEmpty()) {
             item(key = "senses_card") {
                 AppCard {
-                    senseGroups.forEachIndexed { groupIdx, group ->
+                    if (!translationsRevealed) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Immersion mode (${immersionMode.code.lowercase()}) hides L1 glosses first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = { translationsRevealed = true }) {
+                                Text("Show L1 Translations")
+                            }
+                        }
+                    } else {
+                        senseGroups.forEachIndexed { groupIdx, group ->
                         Column {
                             if (senseGroups.size > 1) {
                                 Row(
@@ -579,6 +601,7 @@ private fun DetailContent(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                             )
                         }
+                    }
                     }
                 }
             }

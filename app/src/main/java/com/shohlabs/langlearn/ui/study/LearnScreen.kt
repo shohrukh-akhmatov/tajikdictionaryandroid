@@ -28,8 +28,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
@@ -112,6 +114,9 @@ fun LearnScreen(
     onOpenListening: () -> Unit = {},
     onOpenReader: () -> Unit = {},
     onOpenGrammarRoadmap: () -> Unit = {},
+    onOpenWritingStudio: () -> Unit = {},
+    onOpenPronunciationLab: () -> Unit = {},
+    onOpenFluencySprint: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -567,6 +572,27 @@ fun LearnScreen(
                 title = stringResource(R.string.reader_mode_title),
                 subtitle = stringResource(R.string.reader_mode_sub),
                 onClick = onOpenReader,
+            )
+
+            LearnLinkRow(
+                icon = Icons.Filled.Edit,
+                title = "Writing Studio & Due-Word Synthesis",
+                subtitle = "Guided notes, work emails, IELTS writing & offline grammar checks",
+                onClick = onOpenWritingStudio,
+            )
+
+            LearnLinkRow(
+                icon = Icons.Filled.GraphicEq,
+                title = "Pronunciation Lab & Shadowing",
+                subtitle = "8 contrastive L1 modules + 4-sec offline clip shadowing",
+                onClick = onOpenPronunciationLab,
+            )
+
+            LearnLinkRow(
+                icon = Icons.Filled.Bolt,
+                title = "Fluency Speed Sprint",
+                subtitle = "45s zero-penalty automaticity drill from your stabilized words",
+                onClick = onOpenFluencySprint,
             )
 
             // Exam Packs & Deadline Sprinter Plan

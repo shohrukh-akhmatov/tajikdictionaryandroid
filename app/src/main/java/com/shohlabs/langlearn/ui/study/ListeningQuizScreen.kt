@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,25 +27,33 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,11 +62,43 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
+import com.shohlabs.langlearn.domain.model.DiagnosticAnswerGrader
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
-import com.shohlabs.langlearn.ui.components.TtsSpeaker
+import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
+import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.components.TtsSpeaker
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private enum class QuizInputMode(val label: String) {
+    CLOZE("Cloze Blank"),
+    TILES("Word Tiles"),
+}
+
+private fun analyzeConnectedSpeechNotes(sentence: String): List<String> {
+    val notes = ArrayList<String>()
+    val lower = sentence.lowercase()
+    if (Regex("\\b\\w+'(t|s|re|ve|ll|d|m)\\b").containsMatchIn(lower)) {
+        notes += "Contractions merge two words smoothly without a pause (e.g. don't, I'm, it's)."
+    }
+    val weakForms = listOf("to", "for", "of", "the", "and", "a", "an", "at")
+        .filter { Regex("\\b$it\\b").containsMatchIn(lower) }
+    if (weakForms.isNotEmpty()) {
+        notes += "Weak forms (${weakForms.take(4).joinToString(", ")}) often compress to a quick schwa /ə/ in connected speech."
+    }
+    if (Regex("[bcdfghjklmnpqrstvwxyz]\\s+[aeiou]").containsMatchIn(lower)) {
+        notes += "Consonant-to-vowel linking connects a final consonant directly onto the next vowel."
+    }
+    if (notes.isEmpty()) {
+        notes += "Listen for content-word stress (nouns, main verbs, adjectives) while function words stay light."
+    }
+    return notes
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,41 +109,81 @@ fun ListeningQuizCard(
     onAnswerEvaluated: (isCorrect: Boolean) -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    audioCatalog: PrebundledAudioCatalog = PrebundledAudioCatalog.Empty,
+    installId: String = "",
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val clozeData = remember(card, studyMode) {
         WordGameEngine.clozePromptAndAnswers(card, studyMode)
     }
 
-    var typedInput by remember(card) { mutableStateOf("") }
-    var isSubmitted by remember(card) { mutableStateOf(false) }
-    var isCorrect by remember(card) { mutableStateOf(false) }
+    val partnerLang = studyMode.partner
+    val targetSentence = remember(card, clozeData, studyMode) {
+        clozeData?.first?.fullSentence?.takeIf { it.isNotBlank() }
+            ?: card.examplePartner?.takeIf { it.isNotBlank() }
+            ?: WordGameEngine.primaryTargetWord(card.preview).ifEmpty { card.headword }
+    }
+    val audioLang = remember(card, clozeData, partnerLang) {
+        if (clozeData != null || !card.examplePartner.isNullOrBlank()) partnerLang else card.language
+    }
+    val bundledAsset = remember(card.entryId, targetSentence, audioLang, audioCatalog) {
+        audioCatalog.audioAssetFor(audioLang, targetSentence)
+            ?: audioCatalog.audioAssetForEntry(card.entryId)
+    }
 
-    val partnerLang = studyMode.translationTarget(card.language)
+    val sentenceTokens = remember(targetSentence) {
+        targetSentence.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val shuffledTiles = remember(card.entryId, sentenceTokens) {
+        sentenceTokens.withIndex().shuffled()
+    }
+    val pickedTileIndices = remember(card.entryId) { mutableStateListOf<Int>() }
 
-    // Play sentence audio automatically when card is presented
-    LaunchedEffect(card, speaker.isReady) {
-        val audioText = clozeData?.first?.translationTg ?: card.preview
-        if (speaker.canSpeak(partnerLang, audioText)) {
-            speaker.speak(audioText, partnerLang, 1.0f, "quiz_${card.entryId}")
+    var inputMode by remember(card.entryId) {
+        mutableStateOf(
+            if (clozeData != null) QuizInputMode.CLOZE
+            else if (sentenceTokens.size >= 2) QuizInputMode.TILES
+            else QuizInputMode.CLOZE,
+        )
+    }
+    var typedInput by remember(card.entryId) { mutableStateOf("") }
+    var playbackRate by remember(card.entryId) { mutableFloatStateOf(1.0f) }
+    var isSubmitted by remember(card.entryId) { mutableStateOf(false) }
+    var isCorrect by remember(card.entryId) { mutableStateOf(false) }
+    var appealSent by remember(card.entryId) { mutableStateOf(false) }
+    var showConnectedSpeech by remember(card.entryId) { mutableStateOf(false) }
+    val connectedNotes = remember(targetSentence) { analyzeConnectedSpeechNotes(targetSentence) }
+
+    LaunchedEffect(card.entryId, speaker.isReady, bundledAsset) {
+        if (bundledAsset == null && speaker.canSpeak(audioLang, targetSentence)) {
+            speaker.speak(targetSentence, audioLang, playbackRate, "quiz_${card.entryId}")
         }
     }
 
-    fun playAudio() {
-        val audioText = clozeData?.first?.translationTg ?: card.preview
-        speaker.speak(audioText, partnerLang, 1.0f, "quiz_manual_${card.entryId}")
+    fun playTts() {
+        if (speaker.canSpeak(audioLang, targetSentence)) {
+            speaker.speak(targetSentence, audioLang, playbackRate, "quiz_manual_${card.entryId}")
+        } else {
+            Toast.makeText(context, "TTS unavailable for this language on device", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun checkAnswer() {
-        if (typedInput.isBlank() || isSubmitted) return
+        if (isSubmitted) return
         keyboardController?.hide()
-
-        val userAttempt = typedInput.trim().lowercase()
-        val acceptedList = clozeData?.second.orEmpty().map { it.trim().lowercase() }
-        val targetAnswer = clozeData?.first?.target?.trim()?.lowercase().orEmpty()
-
-        val match = userAttempt in acceptedList || (targetAnswer.isNotEmpty() && userAttempt == targetAnswer)
+        val match = when (inputMode) {
+            QuizInputMode.CLOZE -> {
+                val accepted = clozeData?.second ?: listOf(WordGameEngine.primaryTargetWord(card.preview).ifEmpty { card.headword })
+                DiagnosticAnswerGrader.gradeBlank(typedInput, accepted, typoTolerance = true)
+            }
+            QuizInputMode.TILES -> {
+                val assembled = pickedTileIndices.mapNotNull { idx -> sentenceTokens.getOrNull(idx) }.joinToString(" ")
+                DiagnosticAnswerGrader.normalize(assembled) == DiagnosticAnswerGrader.normalize(targetSentence)
+            }
+        }
         isCorrect = match
         isSubmitted = true
         onAnswerEvaluated(match)
@@ -116,124 +197,251 @@ fun ListeningQuizCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Audio Replay Button
-                Surface(
-                    onClick = { playAudio() },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(72.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Listen Sentence Audio",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(36.dp),
+            if (clozeData != null && sentenceTokens.size >= 2) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuizInputMode.entries.forEach { modeOption ->
+                        FilterChip(
+                            selected = inputMode == modeOption,
+                            enabled = !isSubmitted,
+                            onClick = { inputMode = modeOption },
+                            label = { Text(modeOption.label) },
                         )
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = stringResource(R.string.listening_mode_sub),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Render sentence with cloze input
-                val prompt = clozeData?.first
-                if (prompt != null) {
-                    
-                    // WS-3 Micro-Dictation support
-                    BundledSentenceAudioPlayer(
-                        audioFileName = "en_sentence_${card.entryId}.mp3", // Assuming mapped filename 
-                        autoPlay = true,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (prompt.prefix.isNotEmpty()) {
-                            Text(
-                                text = prompt.prefix,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontSize = 20.sp,
-                                modifier = Modifier.padding(end = 4.dp),
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = typedInput,
-                            onValueChange = { if (!isSubmitted) typedInput = it },
-                            enabled = !isSubmitted,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            ),
-                            placeholder = { Text("____", fontSize = 20.sp) },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            ),
-                            modifier = Modifier
-                                .width(140.dp)
-                                .padding(horizontal = 4.dp),
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (bundledAsset != null) {
+                        BundledSentenceAudioPlayer(
+                            audioFileName = bundledAsset,
+                            autoPlay = true,
                         )
-
-                        if (prompt.suffix.isNotEmpty()) {
-                            Text(
-                                text = prompt.suffix,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontSize = 20.sp,
-                                modifier = Modifier.padding(start = 4.dp),
-                            )
+                    } else {
+                        Surface(
+                            onClick = { playTts() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(68.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "Listen Sentence Audio",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.15f to "1.15x").forEach { (rate, label) ->
+                                FilterChip(
+                                    selected = playbackRate == rate,
+                                    onClick = {
+                                        playbackRate = rate
+                                        playTts()
+                                    },
+                                    label = { Text(label) },
+                                )
+                            }
                         }
                     }
 
-                    if (!prompt.translationTg.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = prompt.translationTg,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.secondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                } else {
-                    // Fallback preview
                     Text(
-                        text = card.preview,
-                        style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center,
+                        text = stringResource(R.string.listening_mode_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    val prompt = clozeData?.first
+                    if (inputMode == QuizInputMode.CLOZE) {
+                        if (prompt != null) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (prompt.prefix.isNotEmpty()) {
+                                    Text(
+                                        text = prompt.prefix,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontSize = 19.sp,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = typedInput,
+                                    onValueChange = { if (!isSubmitted) typedInput = it },
+                                    enabled = !isSubmitted,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                    ),
+                                    placeholder = { Text("____") },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    ),
+                                    modifier = Modifier
+                                        .width(150.dp)
+                                        .padding(horizontal = 4.dp),
+                                )
+                                if (prompt.suffix.isNotEmpty()) {
+                                    Text(
+                                        text = prompt.suffix,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontSize = 19.sp,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                }
+                            }
+                            if (!prompt.translationTg.isNullOrBlank()) {
+                                Text(
+                                    text = prompt.translationTg,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = card.preview,
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center,
+                            )
+                            OutlinedTextField(
+                                value = typedInput,
+                                onValueChange = { if (!isSubmitted) typedInput = it },
+                                enabled = !isSubmitted,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
+                                label = { Text("Type what you hear") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        SpecialCharKeyboardBar(
+                            targetLanguage = audioLang,
+                            onInsert = { if (!isSubmitted) typedInput += it },
+                        )
+                    } else {
+                        Text(
+                            text = "Tap the words in order:",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (pickedTileIndices.isEmpty()) {
+                                    Text(
+                                        text = "Tap tiles below…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    pickedTileIndices.forEachIndexed { pos, tokIdx ->
+                                        val word = sentenceTokens[tokIdx]
+                                        val tokenMismatch = isSubmitted &&
+                                            pos < sentenceTokens.size &&
+                                            !DiagnosticAnswerGrader.normalize(word)
+                                                .equals(DiagnosticAnswerGrader.normalize(sentenceTokens[pos]), ignoreCase = true)
+                                        FilterChip(
+                                            selected = !tokenMismatch,
+                                            enabled = !isSubmitted,
+                                            onClick = { pickedTileIndices.removeAt(pos) },
+                                            label = {
+                                                Text(
+                                                    text = word,
+                                                    color = if (tokenMismatch) MaterialTheme.colorScheme.error else Color.Unspecified,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            shuffledTiles.forEach { indexed ->
+                                val alreadyPicked = indexed.index in pickedTileIndices
+                                if (!alreadyPicked) {
+                                    FilterChip(
+                                        selected = false,
+                                        enabled = !isSubmitted,
+                                        onClick = { pickedTileIndices.add(indexed.index) },
+                                        label = { Text(indexed.value) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AppCard(onClick = { showConnectedSpeech = !showConnectedSpeech }) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Why did it sound like that?",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Icon(
+                            imageVector = if (showConnectedSpeech) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = null,
+                        )
+                    }
+                    AnimatedVisibility(visible = showConnectedSpeech) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            connectedNotes.forEach { note ->
+                                Text(
+                                    text = "• $note",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Feedback Banner & Actions
         Column(modifier = Modifier.fillMaxWidth()) {
             AnimatedVisibility(
                 visible = isSubmitted,
@@ -246,34 +454,54 @@ fun ListeningQuizCard(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
+                        .padding(bottom = 12.dp),
                     shape = RoundedCornerShape(12.dp),
                     color = bannerBg,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (isCorrect) Icons.Default.Check else Icons.Default.Close,
-                            contentDescription = null,
-                            tint = bannerContent,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (isCorrect) "Correct!" else "Incorrect",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = bannerContent,
-                                fontWeight = FontWeight.Bold,
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (isCorrect) Icons.Default.Check else Icons.Default.Close,
+                                contentDescription = null,
+                                tint = bannerContent,
+                                modifier = Modifier.size(26.dp),
                             )
-                            if (!isCorrect && clozeData?.first?.target != null) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
                                 Text(
-                                    text = "Correct word: ${clozeData.first.target}",
+                                    text = if (isCorrect) "Correct!" else "Check transcript",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = bannerContent,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = targetSentence,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = bannerContent,
                                 )
+                            }
+                        }
+                        if (!isCorrect && !appealSent && inputMode == QuizInputMode.CLOZE) {
+                            TextButton(
+                                onClick = {
+                                    appealSent = true
+                                    scope.launch {
+                                        SupabaseSyncClient.submitContentFeedback(
+                                            installId = installId.ifBlank { null },
+                                            entryId = card.entryId,
+                                            headword = card.headword,
+                                            feedbackType = "listening_appeal",
+                                            payloadJson = JSONObject()
+                                                .put("typed", typedInput)
+                                                .put("sentence", targetSentence),
+                                        )
+                                        onAnswerEvaluated(true)
+                                        isCorrect = true
+                                        Toast.makeText(context, "Marked accepted & feedback sent", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            ) {
+                                Text("I was right")
                             }
                         }
                     }
@@ -281,28 +509,39 @@ fun ListeningQuizCard(
             }
 
             if (!isSubmitted) {
+                val canSubmit = if (inputMode == QuizInputMode.CLOZE) {
+                    typedInput.isNotBlank()
+                } else {
+                    pickedTileIndices.isNotEmpty()
+                }
                 Button(
                     onClick = { checkAnswer() },
-                    enabled = typedInput.isNotBlank(),
+                    enabled = canSubmit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .height(50.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text(text = "Check Answer", fontSize = 17.sp)
+                    Text(text = "Check Answer", fontSize = 16.sp)
+                }
+                TextButton(
+                    onClick = onNext,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Can't listen right now — skip")
                 }
             } else {
                 Button(
                     onClick = onNext,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .height(50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isCorrect) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
                     ),
                 ) {
-                    Text(text = "Next Card", fontSize = 17.sp)
+                    Text(text = "Next Card", fontSize = 16.sp)
                 }
             }
         }

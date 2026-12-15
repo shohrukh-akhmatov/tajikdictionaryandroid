@@ -106,12 +106,15 @@ import com.shohlabs.langlearn.ui.search.SearchViewModel
 import com.shohlabs.langlearn.ui.search.TopicEntriesScreen
 import com.shohlabs.langlearn.ui.settings.GrammarGuideScreen
 import com.shohlabs.langlearn.ui.settings.SettingsScreen
+import com.shohlabs.langlearn.ui.study.FluencySprintScreen
 import com.shohlabs.langlearn.ui.study.GameDeckSource
 import com.shohlabs.langlearn.ui.study.LearnScreen
 import com.shohlabs.langlearn.ui.study.PlacementTestScreen
+import com.shohlabs.langlearn.ui.study.PronunciationLabScreen
 import com.shohlabs.langlearn.ui.study.StudyScreen
 import com.shohlabs.langlearn.ui.study.VocabularyListScreen
 import com.shohlabs.langlearn.ui.study.WordGameScreen
+import com.shohlabs.langlearn.ui.study.WritingStudioScreen
 import com.shohlabs.langlearn.ui.watch.WatchHubScreen
 
 private enum class TopTab(
@@ -134,6 +137,8 @@ data class LaunchRequest(
     val openSearch: Boolean = false,
     val referralCode: String = "",
     val duelInviteCode: String = "",
+    val grammarTargetId: String = "",
+    val watchLessonId: String = "",
     val seq: Long = 0L,
 )
 
@@ -148,6 +153,7 @@ fun TajikDictionaryRoot(
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
     var pendingDuelInviteCode by rememberSaveable { mutableStateOf("") }
+    var pendingWatchLessonId by rememberSaveable { mutableStateOf("") }
     var defaultTabApplied by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         runCatching { SupabaseSyncClient.fetchRemoteConfigCached(container.settings) }
@@ -157,6 +163,16 @@ fun TajikDictionaryRoot(
         val entryId = launchRequest.entryId
         if (entryId != null && entryId > 0L) {
             navController.navigate("entry/$entryId") { launchSingleTop = true }
+        } else if (launchRequest.grammarTargetId.isNotBlank()) {
+            val gId = launchRequest.grammarTargetId
+            if ("-T" in gId) {
+                navController.navigate("grammar_topic/${Uri.encode(gId)}?step=0") { launchSingleTop = true }
+            } else {
+                navController.navigate("grammar?unitId=${Uri.encode(gId)}") { launchSingleTop = true }
+            }
+        } else if (launchRequest.watchLessonId.isNotBlank()) {
+            pendingWatchLessonId = launchRequest.watchLessonId
+            navController.navigate(TopTab.WATCH.route) { launchSingleTop = true }
         } else if (launchRequest.duelInviteCode.isNotBlank()) {
             pendingDuelInviteCode = launchRequest.duelInviteCode.uppercase()
             navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
@@ -227,7 +243,7 @@ fun TajikDictionaryRoot(
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
         defaultTabApplied = true
-        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank()) {
+        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank() || launchRequest.grammarTargetId.isNotBlank() || launchRequest.watchLessonId.isNotBlank()) {
             return@LaunchedEffect
         }
         val goal = container.settings.learnerGoalTag.first()
@@ -438,6 +454,10 @@ fun TajikDictionaryRoot(
                     onOpenGrammarFsrsReview = { navController.navigate("grammar_test/fsrs_review/interleaved") },
                     onOpenGrammarUnit = { unitId -> navController.navigate("grammar?unitId=${Uri.encode(unitId)}") },
                     onOpenGrammarRoadmap = { navController.navigate("grammar") },
+                    onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onOpenWritingStudio = { navController.navigate("writing_studio") },
+                    onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
+                    onOpenFluencySprint = { navController.navigate("fluency_sprint") },
                 )
             }
             composable("my_words") {
@@ -470,8 +490,15 @@ fun TajikDictionaryRoot(
             }
             composable(TopTab.WATCH.route) {
                 WatchHubScreen(
+                    mediaCatalog = container.mediaCatalog,
+                    dictionary = container.dictionary,
+                    userData = container.userData,
+                    settings = container.settings,
                     onOpenListeningSession = { navController.navigate("listening") },
                     onOpenReader = { navController.navigate("reader") },
+                    onOpenEntry = openEntry,
+                    initialLessonId = pendingWatchLessonId,
+                    onConsumeLessonId = { pendingWatchLessonId = "" },
                     headerActions = {
                         HeaderProfileActions(
                             userData = container.userData,
@@ -508,6 +535,7 @@ fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
+                    audioCatalog = container.sentenceAudio,
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -516,6 +544,30 @@ fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
+                    onOpenEntry = openEntry,
+                    onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("writing_studio") {
+                WritingStudioScreen(
+                    userData = container.userData,
+                    settings = container.settings,
+                    onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("pronunciation_lab") {
+                PronunciationLabScreen(
+                    audioCatalog = container.sentenceAudio,
+                    settings = container.settings,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("fluency_sprint") {
+                FluencySprintScreen(
+                    userData = container.userData,
+                    onStartNormalPractice = { navController.navigate("game?source=smart&roundSize=5") },
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -557,6 +609,9 @@ fun TajikDictionaryRoot(
                     onOpenListening = { navController.navigate("listening") },
                     onOpenReader = { navController.navigate("reader") },
                     onOpenGrammarRoadmap = { navController.navigate("grammar") },
+                    onOpenWritingStudio = { navController.navigate("writing_studio") },
+                    onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
+                    onOpenFluencySprint = { navController.navigate("fluency_sprint") },
                     headerActions = {
                         HeaderProfileActions(
                             userData = container.userData,
@@ -766,6 +821,7 @@ fun TajikDictionaryRoot(
             composable("placement") {
                 PlacementTestScreen(
                     dictionary = container.dictionary,
+                    grammar = container.grammar,
                     userData = container.userData,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
@@ -851,6 +907,7 @@ internal fun bannerPlacementForRoute(
 ): AdPlacement? = when {
     route == null || showOnboarding || isChildProfile -> null
     route == "settings" || route == "listening" || route == "wallet" || route == "referral" -> null
+    route == "writing_studio" || route == "pronunciation_lab" || route == "fluency_sprint" -> null
     route.startsWith("game") || route.startsWith("study") || route == "placement" -> null
     route.startsWith("grammar_test") || route == "grammar_placement" || route.startsWith("media_lesson") || route.startsWith("duel_match") -> null
     route.startsWith("entry/") -> AdPlacement.ENTRY_BANNER

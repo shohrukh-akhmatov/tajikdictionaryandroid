@@ -73,6 +73,7 @@ import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WordGameEngine
@@ -107,6 +108,8 @@ fun YouScreen(
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
     val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val immersionLevelRaw by settings.immersionLevel.collectAsStateWithLifecycle(initialValue = "SUPPORT")
+    val activeImmersion = remember(immersionLevelRaw) { ImmersionMode.fromCode(immersionLevelRaw) }
     val learnerGoalTag by settings.learnerGoalTag.collectAsStateWithLifecycle(initialValue = "")
     val recurringMistakes by settings.recurringMistakes.collectAsStateWithLifecycle(initialValue = emptyMap())
     val recurringFocus = remember(recurringMistakes) { SettingsRepository.recurringFocusWords(recurringMistakes) }
@@ -522,6 +525,37 @@ fun YouScreen(
                                         scope.launch { settings.setIfThenPlan("") }
                                     },
                                 ) { Text("Clear") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "immersion_dial") {
+                SectionHeader(title = "Immersion Dial")
+                Spacer(Modifier.height(6.dp))
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = activeImmersion.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = activeImmersion.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ImmersionMode.entries.forEach { modeOption ->
+                                FilterChip(
+                                    selected = activeImmersion == modeOption,
+                                    onClick = { scope.launch { settings.setImmersionLevel(modeOption.code) } },
+                                    label = { Text(modeOption.code.lowercase().replaceFirstChar { it.uppercase() }) },
+                                )
                             }
                         }
                     }

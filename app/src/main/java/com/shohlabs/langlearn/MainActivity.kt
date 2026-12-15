@@ -105,6 +105,8 @@ class MainActivity : AppCompatActivity() {
         }
         var referralCode = ""
         var duelInviteCode = ""
+        var grammarTargetId = ""
+        var watchLessonId = ""
         if (data != null && (data.scheme == "zabonomuz" || data.scheme == "tajikdictionary" || data.scheme == "https" || data.scheme == "http")) {
             val host = data.host?.lowercase().orEmpty()
             val segments = data.pathSegments.orEmpty()
@@ -112,21 +114,21 @@ class MainActivity : AppCompatActivity() {
                 "zabonomuz.app", "www.zabonomuz.app" -> {
                     val pathFirst = segments.firstOrNull()
                     if (pathFirst == "grammar") {
-                         // e.g. https://zabonomuz.app/grammar/123
-                         // In a real app we'd dispatch this ID down to the NavHost. For now we just route to practice/learn.
-                         val id = segments.drop(1).firstOrNull()
-                         println("Deep link to grammar ID: $id")
-                         openPractice = true
+                        val id = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                        if (id.isNotEmpty()) {
+                            grammarTargetId = id
+                        } else {
+                            openPractice = true
+                        }
                     }
                     if (pathFirst == "watch") {
-                         val id = segments.drop(1).firstOrNull()
-                         println("Deep link to watch ID: $id")
+                        watchLessonId = segments.drop(1).firstOrNull()?.trim().orEmpty()
                     }
                     if (pathFirst == "duel") {
-                         duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                        duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
                     }
                     if (pathFirst == "r") {
-                         referralCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                        referralCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
                     }
                 }
                 "lookup", "search" -> {
@@ -154,6 +156,8 @@ class MainActivity : AppCompatActivity() {
             openSearch = openSearch,
             referralCode = referralCode,
             duelInviteCode = duelInviteCode,
+            grammarTargetId = grammarTargetId,
+            watchLessonId = watchLessonId,
             seq = seq,
         )
     }

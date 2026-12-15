@@ -313,42 +313,23 @@ object SupabaseSyncClient {
         grammarRule: String? = null,
         rubric: List<String> = emptyList(),
         modelAnswer: String? = null,
-    ): AiAssistantResponse = withContext(Dispatchers.IO) {
-        val online = runCatching {
-            val body = JSONObject()
-                .put("action", action)
-                .put("headword", headword)
-                .put("targetLang", targetLang)
-                .put("baseLang", baseLang)
-                .put("pos", pos.orEmpty())
-                .put("translations", JSONArray(translations))
-                .put("example", example.orEmpty())
-                .put("learnerLevel", learnerLevel)
-                .put("learnerGoal", learnerGoal)
-                .put("userInput", userInput.orEmpty())
-                .put("compareWith", compareWith.orEmpty())
-                .put("scenario", scenario ?: "cafe")
-                .put("turnIndex", turnIndex)
-                .put("grammarTopicId", grammarTopicId.orEmpty())
-                .put("grammarRule", grammarRule.orEmpty())
-                .put("rubric", JSONArray(rubric))
-                .put("modelAnswer", modelAnswer.orEmpty())
-            val raw = post("/functions/v1/ai-assistant", body.toString()) ?: return@runCatching null
-            val obj = JSONObject(raw)
-            val txt = obj.optString("text")
-            if (txt.isBlank()) null else AiAssistantResponse(
-                source = obj.optString("source", "ai_grounded"),
-                label = obj.optString("label", "AI Assistant"),
-                text = txt,
-            )
-        }.getOrNull()
-        online ?: offlineGroundedFallback(
-            action, headword, pos, translations, example, baseLang, targetLang, learnerLevel, learnerGoal, userInput, compareWith, scenario ?: "cafe",
-            rubric = rubric,
-            modelAnswer = modelAnswer,
-            grammarRule = grammarRule,
-        )
-    }
+    ): AiAssistantResponse = offlineGroundedFallback(
+        action = action,
+        headword = headword,
+        pos = pos,
+        translations = translations,
+        example = example,
+        baseLang = baseLang,
+        targetLang = targetLang,
+        learnerLevel = learnerLevel,
+        learnerGoal = learnerGoal,
+        userInput = userInput,
+        compareWith = compareWith,
+        scenario = scenario ?: "cafe",
+        rubric = rubric,
+        modelAnswer = modelAnswer,
+        grammarRule = grammarRule,
+    )
 
     suspend fun upsertStudyBuddyProfile(
         installId: String,

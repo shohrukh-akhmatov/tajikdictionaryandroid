@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -214,6 +215,10 @@ fun WordGameScreen(
     var mistakeAiLoading by remember { mutableStateOf(false) }
     var pendingMcGuessWindow by remember { mutableStateOf(false) }
     var showSentenceTranslation by remember { mutableStateOf(false) }
+    val roundSessionId = remember { java.util.UUID.randomUUID().toString() }
+    var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId, cardPhase) {
+        mutableStateOf<UserDataRepository.Confidence?>(null)
+    }
 
     var comboCount by remember { mutableIntStateOf(0) }
     var sessionXp by remember { mutableIntStateOf(0) }
@@ -468,6 +473,14 @@ fun WordGameScreen(
             if (aiMemoryEnabled) {
                 settings.recordMistakeWord(item.card.headword)
             }
+            userData.recordErrorEvent(
+                category = "vocab:${item.card.topic ?: item.card.pos?.code ?: "general"}",
+                source = "word_game",
+                itemId = item.card.entryId.toString(),
+                sessionId = roundSessionId,
+                expectedText = item.buildTarget,
+                actualText = lastAttempt.ifBlank { selectedChoice.orEmpty() },
+            )
             userData.recordGameReview(
                 card = item.card,
                 isCorrect = false,
@@ -1405,19 +1418,45 @@ fun WordGameScreen(
                                 },
                             ) { Text("Why was this wrong?") }
                             
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "How confident were you?",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             ) {
-                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Guessed") }
-                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Unsure") }
-                                OutlinedButton(onClick = { /* wire confidence */ }) { Text("Certain") }
+                                listOf(
+                                    UserDataRepository.Confidence.GUESSED to "Guessed",
+                                    UserDataRepository.Confidence.UNSURE to "Unsure",
+                                    UserDataRepository.Confidence.CERTAIN to "Certain",
+                                ).forEach { (conf, label) ->
+                                    FilterChip(
+                                        selected = selectedConfidence == conf,
+                                        onClick = {
+                                            if (selectedConfidence == null) {
+                                                selectedConfidence = conf
+                                                scope.launch {
+                                                    userData.recordConfidenceCalibration(
+                                                        entryId = item.card.entryId,
+                                                        wasCorrect = false,
+                                                        confidence = conf,
+                                                    )
+                                                }
+                                                if (conf == UserDataRepository.Confidence.CERTAIN) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Noted — we'll bring this card back sooner",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                        label = { Text(label) },
+                                    )
+                                }
                             }
                             if (mistakeExplanation != null) {
                                 Surface(

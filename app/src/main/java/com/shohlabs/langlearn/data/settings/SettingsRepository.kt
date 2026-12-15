@@ -695,6 +695,25 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
+    suspend fun applyManualCefrOverride(level: CefrLevel) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val activeStudyMode = resolveStudyMode(prefs, profile)
+            prefs[diagGrammarLevelKeyFor(profile.id, activeStudyMode)] = level.name
+            prefs[diagVocabLevelKeyFor(profile.id, activeStudyMode)] = level.name
+            prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] = level.baselineKnownWords
+            prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] = level >= CefrLevel.C1
+            writePlacementForProfile(
+                prefs = prefs,
+                profileId = profile.id,
+                level = level,
+                ceilingFreq = level.recommendedCeilingFrequency,
+                baselineWords = level.baselineKnownWords,
+                studyMode = activeStudyMode,
+            )
+        }
+    }
+
     suspend fun applyPlacementBackup(cefrCode: String, ceilingFreq: Int, baselineWords: Int) {
         val level = CefrLevel.entries.firstOrNull { it.code.equals(cefrCode, ignoreCase = true) || it.name.equals(cefrCode, ignoreCase = true) }
             ?: return

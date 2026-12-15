@@ -246,4 +246,45 @@ class FsrsSchedulerTest {
         )
         assertEquals(listOf("мактаб", "китоб"), focus)
     }
+
+    @Test
+    fun tracksSixDimensionsAndConfidenceCalibration() {
+        val now = 1_700_000_000_000L
+        val guessedCorrect = FsrsScheduler.review(
+            current = FsrsState(stabilityDays = 5.0, difficulty = 5.0, reps = 2, lapses = 0, vocabState = VocabState.REVIEW),
+            rating = FsrsRating.GOOD,
+            elapsedDays = 5.0,
+            nowMs = now,
+            skill = LearningSkill.PRODUCTION,
+            isCollocation = true,
+            isFormPrompt = true,
+            confidence = ConfidenceLevel.GUESSED,
+        )
+        val uncalibratedGood = FsrsScheduler.review(
+            current = FsrsState(stabilityDays = 5.0, difficulty = 5.0, reps = 2, lapses = 0, vocabState = VocabState.REVIEW),
+            rating = FsrsRating.GOOD,
+            elapsedDays = 5.0,
+            nowMs = now,
+            skill = LearningSkill.PRODUCTION,
+            isCollocation = true,
+            isFormPrompt = true,
+            confidence = ConfidenceLevel.CERTAIN,
+        )
+        assertEquals(1, guessedCorrect.state.formReps)
+        assertEquals(1, guessedCorrect.state.collocationReps)
+        assertEquals(1, guessedCorrect.state.calibratedGuesses)
+        assertEquals(0, guessedCorrect.state.overconfidentErrors)
+        assertTrue(guessedCorrect.state.stabilityDays < uncalibratedGood.state.stabilityDays)
+
+        val overconfidentWrong = FsrsScheduler.review(
+            current = guessedCorrect.state,
+            rating = FsrsRating.AGAIN,
+            elapsedDays = 2.0,
+            nowMs = now,
+            skill = LearningSkill.CONTEXT,
+            confidence = ConfidenceLevel.CERTAIN,
+        )
+        assertEquals(1, overconfidentWrong.state.overconfidentErrors)
+        assertEquals(VocabState.RELEARNING, overconfidentWrong.state.vocabState)
+    }
 }

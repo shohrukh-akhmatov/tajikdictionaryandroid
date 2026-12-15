@@ -1,17 +1,31 @@
 package com.shohlabs.langlearn.ui.components
 
-import android.content.Context
-import android.content.res.AssetFileDescriptor
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
-import android.util.Log
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -23,125 +37,180 @@ import kotlinx.coroutines.isActive
 fun BundledSentenceAudioPlayer(
     audioFileName: String,
     modifier: Modifier = Modifier,
-    autoPlay: Boolean = true
+    autoPlay: Boolean = true,
 ) {
     val context = LocalContext.current
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var replayCount by remember { mutableStateOf(0) }
-    var currentSpeed by remember { mutableStateOf(1f) }
-    var progress by remember { mutableStateOf(0f) }
+    val assetPath = remember(audioFileName) {
+        val trimmed = audioFileName.trim().removePrefix("/")
+        if (trimmed.startsWith("audio/")) trimmed else "audio/$trimmed"
+    }
+    var mediaPlayer by remember(assetPath) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(assetPath) { mutableStateOf(false) }
+    var loadError by remember(assetPath) { mutableStateOf(false) }
+    var isPlaying by remember(assetPath) { mutableStateOf(false) }
+    var replayCount by remember(assetPath) { mutableIntStateOf(0) }
+    var currentSpeed by remember(assetPath) { mutableFloatStateOf(1f) }
+    var progress by remember(assetPath) { mutableFloatStateOf(0f) }
 
-    // Cleanup on dispose
-    DisposableEffect(audioFileName) {
-        val player = MediaPlayer()
-        mediaPlayer = player
-
-        try {
-            val descriptor: AssetFileDescriptor = context.assets.openFd("audio/$audioFileName")
-            player.setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
-            descriptor.close()
-
-            player.prepare()
-
-            player.setOnCompletionListener {
-                isPlaying = false
-                progress = 1f
-                replayCount++
-                it.seekTo(0)
+    fun applySpeed(player: MediaPlayer, speed: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                player.playbackParams = PlaybackParams().apply { setSpeed(speed) }
             }
-
-            if (autoPlay) {
-                player.start()
-                isPlaying = true
-            }
-        } catch (e: Exception) {
-            Log.e("AudioPlayer", "Error playing audio $audioFileName: ${e.message}")
-        }
-
-        onDispose {
-            player.stop()
-            player.release()
-            mediaPlayer = null
         }
     }
 
-    // Update progress
-    LaunchedEffect(isPlaying) {
-        while (isActive && isPlaying) {
+    DisposableEffect(assetPath) {
+        val player = MediaPlayer()
+        mediaPlayer = player
+        isPrepared = false
+        loadError = false
+        isPlaying = false
+        progress = 0f
+
+        val ready = runCatching {
+            context.assets.openFd(assetPath).use { afd ->
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            player.prepare()
+            player.setOnCompletionListener { completed ->
+                isPlaying = false
+                progress = 1f
+                replayCount += 1
+                runCatching { completed.seekTo(0) }
+            }
+            true
+        }.getOrDefault(false)
+
+        if (ready) {
+            isPrepared = true
+            if (autoPlay) {
+                runCatching {
+                    player.start()
+                    applySpeed(player, currentSpeed)
+                    isPlaying = true
+                }.onFailure { loadError = true }
+            }
+        } else {
+            loadError = true
+        }
+
+        onDispose {
+            runCatching {
+                if (isPrepared && player.isPlaying) {
+                    player.stop()
+                }
+            }
+            runCatching { player.release() }
+            mediaPlayer = null
+            isPrepared = false
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(isPlaying, isPrepared) {
+        while (isActive && isPlaying && isPrepared) {
             mediaPlayer?.let { player ->
-                if (player.duration > 0) {
-                    progress = player.currentPosition.toFloat() / player.duration
+                runCatching {
+                    val dur = player.duration
+                    if (dur > 0) {
+                        progress = (player.currentPosition.toFloat() / dur).coerceIn(0f, 1f)
+                    }
                 }
             }
             delay(50)
         }
     }
 
+    if (loadError) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        ) {
+            Text(
+                text = "Audio clip unavailable offline ($assetPath)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+        return
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
+                enabled = isPrepared,
                 onClick = {
-                    mediaPlayer?.let { player ->
+                    val player = mediaPlayer ?: return@IconButton
+                    if (!isPrepared) return@IconButton
+                    runCatching {
                         if (player.isPlaying) {
                             player.pause()
                             isPlaying = false
                         } else {
-                            if (progress >= 1f) {
+                            if (progress >= 0.99f) {
                                 player.seekTo(0)
                                 progress = 0f
                             }
                             player.start()
+                            applySpeed(player, currentSpeed)
                             isPlaying = true
                         }
                     }
-                }
+                },
             ) {
                 Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.FastForward else Icons.Default.PlayArrow, // Replace with proper pause icon if available
-                    contentDescription = if (isPlaying) "Pause" else "Play"
+                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
                 )
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 8.dp),
             ) {
                 LinearProgressIndicator(
                     progress = { progress },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     text = "Replays: $replayCount",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
             TextButton(
+                enabled = isPrepared,
                 onClick = {
-                    mediaPlayer?.let { player ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            val newSpeed = if (currentSpeed == 1f) 0.75f else 1f
-                            currentSpeed = newSpeed
-                            if (player.isPlaying) {
-                                val params = PlaybackParams()
-                                params.speed = newSpeed
-                                player.playbackParams = params
-                            }
-                        }
+                    val newSpeed = when (currentSpeed) {
+                        1.0f -> 0.75f
+                        0.75f -> 1.15f
+                        else -> 1.0f
                     }
-                }
+                    currentSpeed = newSpeed
+                    val player = mediaPlayer
+                    if (player != null && isPrepared && runCatching { player.isPlaying }.getOrDefault(false)) {
+                        applySpeed(player, newSpeed)
+                    }
+                },
             ) {
-                Text("${currentSpeed}x")
+                val label = when (currentSpeed) {
+                    0.75f -> "0.75x"
+                    1.15f -> "1.15x"
+                    else -> "1.0x"
+                }
+                Text(label)
             }
         }
     }

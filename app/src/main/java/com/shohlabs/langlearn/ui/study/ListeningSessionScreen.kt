@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -82,10 +83,15 @@ fun ListeningSessionScreen(
     settings: SettingsRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    audioCatalog: PrebundledAudioCatalog = PrebundledAudioCatalog.Empty,
 ) {
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var installId by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        installId = settings.getOrCreateInstallId()
+    }
 
     var selectedTab by remember { mutableStateOf(ListeningModeTab.HANDS_FREE) }
     var studyMode by remember { mutableStateOf(DictionaryMode.TJ_EN) }
@@ -216,6 +222,8 @@ fun ListeningSessionScreen(
                     card = card,
                     speaker = speaker,
                     studyMode = studyMode,
+                    audioCatalog = audioCatalog,
+                    installId = installId,
                     onAnswerEvaluated = { isCorrect ->
                         scope.launch {
                             userData.recordGameReview(

@@ -20,6 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.PlayArrow
@@ -63,6 +66,7 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
+import com.shohlabs.langlearn.domain.model.ErrorEventSnapshot
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
@@ -95,6 +99,10 @@ fun TodayScreen(
     onOpenGrammarFsrsReview: () -> Unit = {},
     onOpenGrammarUnit: (String) -> Unit = {},
     onOpenGrammarRoadmap: () -> Unit = {},
+    onOpenGrammarTopic: (String) -> Unit = {},
+    onOpenWritingStudio: () -> Unit = {},
+    onOpenPronunciationLab: () -> Unit = {},
+    onOpenFluencySprint: () -> Unit = {},
     modifier: Modifier = Modifier,
     dictionary: DictionaryRepository? = null,
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
@@ -116,6 +124,7 @@ fun TodayScreen(
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val errorEvents by userData.errorEvents.collectAsStateWithLifecycle(initialValue = emptyList())
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
 
     var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
@@ -140,6 +149,11 @@ fun TodayScreen(
     }
     val weakGrammarUnits = remember(diagnosticReport) {
         diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
+    }
+    val recurringErrorPatterns = remember(errorEvents) {
+        ZeroWillpowerEngine.detectRecurringErrorPatterns(
+            events = errorEvents.map { ErrorEventSnapshot(it.category, it.sessionId, it.createdAtMs) },
+        )
     }
     val autoCaptureIds = remember(history, flashcards, autoLearnAll) {
         val counts = history.associate { it.entryId to it.lookupCount }
@@ -484,6 +498,44 @@ fun TodayScreen(
                 }
             }
 
+            if (recurringErrorPatterns.isNotEmpty()) {
+                val topPattern = recurringErrorPatterns.first()
+                item(key = "recurring_error_loop") {
+                    AppCard(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Fix Recurring Pattern",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Text(
+                                    text = "${topPattern.errorCount} mistakes across ${topPattern.distinctSessions} sessions in ${topPattern.category}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if ("-T" in topPattern.category) {
+                                        onOpenGrammarTopic(topPattern.category)
+                                    } else {
+                                        onOpenGrammarRoadmap()
+                                    }
+                                },
+                            ) {
+                                Text("Fix")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (dueGrammarTopics.isNotEmpty() || weakGrammarUnits.isNotEmpty()) {
                 item(key = "grammar_focus") {
                     AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)) {
@@ -572,24 +624,55 @@ fun TodayScreen(
             }
 
             item(key = "quick_modes") {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onOpenListening,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.listening_mode_title), maxLines = 1)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onOpenListening,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.listening_mode_title), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenReader,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.reader_mode_title), maxLines = 1)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onOpenWritingStudio,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Writing Studio", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFluencySprint,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("45s Fluency", maxLines = 1)
+                        }
                     }
                     OutlinedButton(
-                        onClick = onOpenReader,
-                        modifier = Modifier.weight(1f),
+                        onClick = onOpenPronunciationLab,
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.reader_mode_title), maxLines = 1)
+                        Text("Pronunciation Lab & Shadowing")
                     }
                 }
             }

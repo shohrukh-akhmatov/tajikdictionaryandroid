@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.reader
 
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -48,23 +52,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.shohlabs.langlearn.core.reader.EpubTextExtractor
-import com.shohlabs.langlearn.core.reader.PdfTextExtractor
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.core.reader.EpubTextExtractor
 import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private val SAMPLE_PASSAGES = listOf(
     "A1 Café" to "Salom! Men bugun choy va non istayman. Rahmat, bu juda mazali. Good morning, can I have tea and fresh bread please?",
@@ -79,56 +86,22 @@ fun ReaderScreen(
     userData: UserDataRepository,
     settings: SettingsRepository,
     onBack: () -> Unit,
+    onOpenEntry: (Long) -> Unit = {},
+    onOpenGrammarTopic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val savedDocs by userData.readerDocuments.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var selectedPreset by remember { mutableIntStateOf(0) }
+    var activeSavedDocId by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
     var lookupDetail by remember { mutableStateOf<EntryDetail?>(null) }
-    
-    // Graded Reader i+1 logic + chunk_cards state 
-    // In WS-6, this parses JSONs from dist/graded_readers.json.
-    // For this UI, we prepare the state object for extracted chunks
-    var selectedChunk by remember { mutableStateOf<String?>(null) }
-
-    val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val type = context.contentResolver.getType(uri)
-                val importedText = runCatching {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            when (type) {
-                                "application/epub+zip" -> EpubTextExtractor.extract(stream)
-                                "application/pdf" -> {
-                                    val tempFile = java.io.File.createTempFile("temp_pdf", ".pdf", context.cacheDir)
-                                    stream.copyTo(tempFile.outputStream())
-                                    val pdfText = PdfTextExtractor.extract(tempFile)
-                                    tempFile.delete()
-                                    pdfText
-                                }
-                                else -> stream.bufferedReader(Charsets.UTF_8).readText()
-                            }
-                        }
-                    }
-                }.getOrNull()
-                
-                if (!importedText.isNullOrBlank()) {
-                    text = importedText
-                    Toast.makeText(context, "Imported document successfully", Toast.LENGTH_SHORT).show()
-                } else {
-                     Toast.makeText(context, "Could not read file or it was DRM-protected", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
+    var explainSentence by remember { mutableStateOf<String?>(null) }
 
     val knownKeys = remember(flashcards) {
         flashcards
@@ -136,8 +109,68 @@ fun ReaderScreen(
             .map { TextNormalizer.searchKey(it.headword) }
             .toSet()
     }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val type = context.contentResolver.getType(uri).orEmpty().lowercase()
+            val displayName = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()
+            }?.takeIf { it.isNotBlank() } ?: "Imported Document"
+
+            val isEpub = type == "application/epub+zip" || displayName.lowercase().endsWith(".epub")
+            val format = if (isEpub) "epub" else "txt"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        if (isEpub) {
+                            EpubTextExtractor.extract(stream)
+                        } else {
+                            stream.bufferedReader(Charsets.UTF_8).readText().take(300_000)
+                        }
+                    }.orEmpty()
+                }
+            }
+
+            result.onSuccess { imported ->
+                val cleaned = imported.trim()
+                if (cleaned.isNotBlank()) {
+                    val docTokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+                    val knownHits = docTokens.count { tok ->
+                        val k = TextNormalizer.searchKey(tok)
+                        k.length <= 2 || k in knownKeys
+                    }
+                    val entity = ReaderDocumentEntity(
+                        id = UUID.randomUUID().toString(),
+                        title = displayName.substringBeforeLast('.').take(40).ifBlank { displayName },
+                        format = format,
+                        bodyText = cleaned,
+                        scrollOffset = 0,
+                        totalTokens = docTokens.size,
+                        knownTokens = knownHits,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    userData.insertReaderDocument(entity)
+                    activeSavedDocId = entity.id
+                    text = cleaned
+                    Toast.makeText(context, "Saved '${entity.title}' to Library", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Document contains no readable text", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "Could not read file", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     val tokens = remember(text) {
-        text.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        text.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }.take(2500)
     }
     val knownPercent = remember(tokens, knownKeys) {
         if (tokens.isEmpty()) 0 else {
@@ -147,6 +180,13 @@ fun ReaderScreen(
             }
             ((hits * 100f) / tokens.size).toInt().coerceIn(0, 100)
         }
+    }
+    val activeLeadSentence = remember(text) {
+        text.split(Regex("(?<=[.!?])\\s+"))
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.take(220)
+            ?: text.take(220)
     }
 
     Scaffold(
@@ -178,53 +218,101 @@ fun ReaderScreen(
                 ) {
                     SAMPLE_PASSAGES.forEachIndexed { idx, (label, passage) ->
                         FilterChip(
-                            selected = selectedPreset == idx && text == passage,
+                            selected = activeSavedDocId == null && selectedPreset == idx && text == passage,
                             onClick = {
+                                activeSavedDocId = null
                                 selectedPreset = idx
                                 text = passage
                             },
                             label = { Text(label) },
                         )
                     }
+                    savedDocs.forEach { doc ->
+                        FilterChip(
+                            selected = activeSavedDocId == doc.id,
+                            onClick = {
+                                activeSavedDocId = doc.id
+                                text = doc.bodyText
+                            },
+                            label = {
+                                Text(
+                                    text = doc.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            userData.deleteReaderDocument(doc.id)
+                                            if (activeSavedDocId == doc.id) {
+                                                activeSavedDocId = null
+                                                text = SAMPLE_PASSAGES.first().second
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Delete", modifier = Modifier.size(14.dp))
+                                }
+                            },
+                        )
+                    }
                     OutlinedButton(
-                        onClick = { filePicker.launch("*/*") },
+                        onClick = { filePicker.launch(arrayOf("text/plain", "text/markdown", "application/epub+zip")) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Import File")
+                        Text("Import TXT / EPUB")
                     }
                 }
             }
 
             item(key = "stats") {
                 AppCard(cornerRadius = 18.dp) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column {
-                            Text(
-                                text = "Vocabulary Coverage",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "$knownPercent% known vocabulary",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (knownPercent >= 80) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        IconButton(onClick = {
-                            if (speaker.canSpeak(mode.partner)) {
-                                speaker.speak(text.take(300), mode.partner, 0.9f, "reader_full")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Vocabulary Coverage",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "$knownPercent% known vocabulary (${tokens.size} words)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (knownPercent >= 80) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
+                                )
                             }
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Read Aloud")
+                            IconButton(onClick = {
+                                if (speaker.canSpeak(mode.partner)) {
+                                    speaker.speak(text.take(300), mode.partner, 0.9f, "reader_full")
+                                }
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Read Aloud")
+                            }
+                        }
+                        if (activeLeadSentence.isNotBlank()) {
+                            TextButton(
+                                onClick = { explainSentence = activeLeadSentence },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Explain opening sentence grammar & words")
+                            }
                         }
                     }
                 }
@@ -246,12 +334,12 @@ fun ReaderScreen(
                                 color = if (isKnown) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
                                 shape = RoundedCornerShape(6.dp),
                                 onClick = {
+                                    if (clean.isEmpty()) return@Surface
                                     scope.launch {
                                         val outcome = dictionary.search(clean, mode, limit = 1)
                                         val firstResult = outcome.results.firstOrNull()
                                         if (firstResult != null) {
                                             lookupDetail = dictionary.detail(firstResult.id, mode)
-                                            selectedChunk = null
                                         } else {
                                             Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
                                         }
@@ -327,5 +415,16 @@ fun ReaderScreen(
                 }
             }
         }
+    }
+
+    explainSentence?.let { sentence ->
+        SentenceExplainerSheet(
+            sentence = sentence,
+            mode = mode,
+            dictionary = dictionary,
+            onOpenEntry = onOpenEntry,
+            onOpenGrammarTopic = onOpenGrammarTopic,
+            onDismissRequest = { explainSentence = null },
+        )
     }
 }

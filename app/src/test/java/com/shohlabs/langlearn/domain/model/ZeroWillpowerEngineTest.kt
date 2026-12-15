@@ -67,4 +67,29 @@ class ZeroWillpowerEngineTest {
         assertEquals(NotificationCadence.WEEKLY_SUMMARY, ZeroWillpowerEngine.nextNotificationCadence(NotificationCadence.EVERY_TWO_DAYS, 7, false))
         assertEquals(NotificationCadence.DAILY, ZeroWillpowerEngine.nextNotificationCadence(NotificationCadence.WEEKLY_SUMMARY, 7, true))
     }
+
+    @Test
+    fun detectsRecurringErrorPatternsAcrossDistinctSessions() {
+        val events = listOf(
+            // Single session with 4 mistakes -> should NOT trigger (needs >= 2 sessions)
+            ErrorEventSnapshot("A1-U01-T02", "s1", 100L),
+            ErrorEventSnapshot("A1-U01-T02", "s1", 101L),
+            ErrorEventSnapshot("A1-U01-T02", "s1", 102L),
+            ErrorEventSnapshot("A1-U01-T02", "s1", 103L),
+            // 3 mistakes across 3 sessions -> below minErrors = 4
+            ErrorEventSnapshot("A1-U03-T02", "s1", 200L),
+            ErrorEventSnapshot("A1-U03-T02", "s2", 201L),
+            ErrorEventSnapshot("A1-U03-T02", "s3", 202L),
+            // 4 mistakes across 2 sessions -> MUST trigger
+            ErrorEventSnapshot("B1-U09-T01", "s1", 300L),
+            ErrorEventSnapshot("B1-U09-T01", "s1", 301L),
+            ErrorEventSnapshot("B1-U09-T01", "s2", 302L),
+            ErrorEventSnapshot("B1-U09-T01", "s2", 303L),
+        )
+        val patterns = ZeroWillpowerEngine.detectRecurringErrorPatterns(events)
+        assertEquals(1, patterns.size)
+        assertEquals("B1-U09-T01", patterns.first().category)
+        assertEquals(4, patterns.first().errorCount)
+        assertEquals(2, patterns.first().distinctSessions)
+    }
 }

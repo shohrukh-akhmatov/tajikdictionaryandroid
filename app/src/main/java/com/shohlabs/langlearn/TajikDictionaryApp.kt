@@ -14,6 +14,7 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
+import com.shohlabs.langlearn.data.media.MediaCatalogRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.UserDatabase
@@ -34,6 +35,7 @@ class AppContainer(context: Context) {
     val sentenceAudio: PrebundledAudioCatalog by lazy { PrebundledAudioCatalog.fromAssets(appContext) }
     val sentenceAudioPlayer: SentenceAudioPlayer by lazy { SentenceAudioPlayer(appContext, sentenceAudio) }
     val grammar: GrammarRepository by lazy { GrammarRepository.fromAssets(appContext) }
+    val mediaCatalog: MediaCatalogRepository by lazy { MediaCatalogRepository.fromAssets(appContext) }
     val duelEngine: DuelWordEngine by lazy { DuelWordEngine.fromAssets(appContext) }
     val userData: UserDataRepository by lazy {
         UserDataRepository(
