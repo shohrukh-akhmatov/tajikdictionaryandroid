@@ -24,19 +24,19 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.AssistChip
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +72,7 @@ fun GrammarRoadmapScreen(
     onOpenExercise: (scope: String, targetId: String) -> Unit,
     onOpenPlacement: () -> Unit,
     initialUnitId: String? = null,
+    onInitialUnitConsumed: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -110,6 +111,7 @@ fun GrammarRoadmapScreen(
         val unit = index?.unitById?.get(targetUnitId) ?: return@LaunchedEffect
         selectedLevel = unit.level
         expandedUnitId = unit.id
+        onInitialUnitConsumed()
     }
 
     Scaffold(

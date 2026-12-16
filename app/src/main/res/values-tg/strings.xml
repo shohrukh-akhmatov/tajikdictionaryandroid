@@ -485,6 +485,8 @@
     <string name="listening_mode_sub">Такрори овозӣ дар роҳ ё сайр</string>
     <string name="reader_mode_title">Хониш бо тарҷума</string>
     <string name="reader_mode_sub">Матнро гузоред ва калимаҳоро захира кунед</string>
+    <string name="reader_paste_text">Матнро часпонед</string>
+    <string name="reader_clipboard_empty">Ҳофизаи муваққатӣ холӣ аст</string>
     <string name="reader_known_pct">Шумо %1$d%% калимаҳои ин матнро медонед</string>
     <string name="reader_practice_unknown">Машқи калимаҳои нав</string>
     <string name="wallet_title">Ҳамёни тангаҳо</string>

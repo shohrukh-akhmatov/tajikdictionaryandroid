@@ -485,6 +485,8 @@
     <string name="listening_mode_sub">Повторение на слух в дороге или на прогулке</string>
     <string name="reader_mode_title">Чтение с переводом</string>
     <string name="reader_mode_sub">Вставьте текст и нажимайте слова для сохранения</string>
+    <string name="reader_paste_text">Вставить текст</string>
+    <string name="reader_clipboard_empty">Буфер обмена пуст</string>
     <string name="reader_known_pct">Вы знаете %1$d%% слов в этом тексте</string>
     <string name="reader_practice_unknown">Учить незнакомые слова</string>
     <string name="wallet_title">Кошелёк монет</string>

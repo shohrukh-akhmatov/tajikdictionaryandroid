@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -36,13 +36,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -125,23 +125,13 @@ fun PlacementTestScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var phase by remember { mutableStateOf(DiagnosticTestPhase.INTERACTIVE) }
+    var phase by remember { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
     var payload by remember { mutableStateOf<DiagnosticPayload?>(null) }
     var stepper by remember { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
     var currentItem by remember { mutableStateOf<DiagnosticItem?>(null) }
     var itemsCompleted by remember { mutableIntStateOf(0) }
     var listeningSkipped by remember { mutableStateOf(false) }
     var diagnosticReport by remember { mutableStateOf<DiagnosticReport?>(null) }
-
-    fun startAdaptiveSession(loaded: DiagnosticPayload, diagMode: DiagnosticMode = DiagnosticMode.QUICK) {
-        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, DiagnosticAnchor.BASICS)
-        stepper = newStepper
-        itemsCompleted = 0
-        listeningSkipped = false
-        diagnosticReport = null
-        currentItem = newStepper.nextItem()
-        phase = DiagnosticTestPhase.INTERACTIVE
-    }
 
     LaunchedEffect(Unit) {
         val loaded = withContext(Dispatchers.IO) {
@@ -150,9 +140,6 @@ fun PlacementTestScreen(
             }
         }
         payload = loaded
-        if (stepper == null) {
-            startAdaptiveSession(loaded, DiagnosticMode.QUICK)
-        }
     }
 
     Scaffold(
@@ -312,7 +299,12 @@ fun PlacementTestScreen(
                         },
                         onDone = onBack,
                         onRetake = {
-                            startAdaptiveSession(loadedPayload, DiagnosticMode.QUICK)
+                            diagnosticReport = null
+                            stepper = null
+                            currentItem = null
+                            itemsCompleted = 0
+                            listeningSkipped = false
+                            phase = DiagnosticTestPhase.LAUNCHER
                         },
                     )
                 }

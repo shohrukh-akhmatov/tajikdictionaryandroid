@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Zabonomuz</string>
-    <string name="process_text_label">Zabonomuz</string>
+    <string name="app_name">ZABONOMUZ</string>
+    <string name="process_text_label">ZABONOMUZ</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_saved">Saved</string>
     <string name="tab_history">History</string>
@@ -485,6 +485,8 @@
     <string name="listening_mode_sub">Spaced audio review while walking or commuting</string>
     <string name="reader_mode_title">Contextual Reader</string>
     <string name="reader_mode_sub">Paste any text, tap words to save &amp; learn</string>
+    <string name="reader_paste_text">Paste text</string>
+    <string name="reader_clipboard_empty">Clipboard is empty</string>
     <string name="reader_known_pct">You know %1$d%% of words in this text</string>
     <string name="reader_practice_unknown">Practice unknown words</string>
     <string name="wallet_title">Coin Wallet</string>

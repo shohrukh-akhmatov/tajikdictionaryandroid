@@ -17,17 +17,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -203,7 +204,13 @@ fun AiExplainSheet(
                     onValueChange = { compareWith = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Compare \"${detail.entry.headword}\" with...") },
+                    label = {
+                        Text(
+                            text = "Compare \"${detail.entry.headword}\" with...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     trailingIcon = {
                         Button(
                             onClick = { if (compareWith.isNotBlank()) runQuery("compare") },
@@ -216,7 +223,13 @@ fun AiExplainSheet(
                     value = userInput,
                     onValueChange = { userInput = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Write a sentence using \"${detail.entry.headword}\"") },
+                    label = {
+                        Text(
+                            text = "Write a sentence using \"${detail.entry.headword}\"",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 Button(
                     onClick = { if (userInput.isNotBlank()) runQuery("correct") },
@@ -253,7 +266,13 @@ fun AiExplainSheet(
                     value = userInput,
                     onValueChange = { userInput = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Reply using \"${detail.entry.headword}\"...") },
+                    label = {
+                        Text(
+                            text = "Reply using \"${detail.entry.headword}\"...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     trailingIcon = {
                         Button(
                             enabled = userInput.isNotBlank() && !isLoading,

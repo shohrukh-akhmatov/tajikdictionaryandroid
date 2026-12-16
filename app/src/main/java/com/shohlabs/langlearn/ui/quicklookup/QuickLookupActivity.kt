@@ -25,14 +25,14 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue

@@ -50,16 +50,17 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.Button
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -287,7 +288,7 @@ fun SearchScreen(
             when (state) {
                 SearchViewState.HOME -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
+                        AdaptiveChipRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 8.dp),

@@ -42,18 +42,19 @@ import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -430,7 +431,7 @@ fun LearnScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(5, 10, 15).forEach { size ->
                                     val selected = activeRoundSize == size
                                     FilterChip(
@@ -599,7 +600,7 @@ fun LearnScreen(
                             )
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(14L to "14-day Sprint", 30L to "30-day Sprint").forEach { (days, title) ->
                                 FilterChip(
                                     selected = false,

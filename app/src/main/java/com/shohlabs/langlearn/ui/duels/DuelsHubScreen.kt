@@ -25,19 +25,20 @@ import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -54,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -209,7 +211,7 @@ fun DuelsHubScreen(
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding()),
         ) {
-            Row(
+            AdaptiveChipRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -251,7 +253,7 @@ fun DuelsHubScreen(
                             AppCard {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Duel Language (EN / RU)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         FilterChip(
                                             selected = selectedLang == "en",
                                             onClick = { selectedLang = "en"; selectedTopic = "" },
@@ -313,7 +315,7 @@ fun DuelsHubScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         BotDifficulty.entries.forEach { diff ->
                                             FilterChip(
                                                 selected = botDifficulty == diff,
@@ -518,7 +520,13 @@ fun DuelsHubScreen(
                                                 value = joinCodeInput,
                                                 onValueChange = { joinCodeInput = it.uppercase().take(8) },
                                                 singleLine = true,
-                                                placeholder = { Text("Enter 6-char code") },
+                                                placeholder = {
+                                                    Text(
+                                                        text = "Enter 6-char code",
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
                                                 modifier = Modifier.weight(1f),
                                             )
                                             OutlinedButton(

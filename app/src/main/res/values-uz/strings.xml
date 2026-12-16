@@ -485,6 +485,8 @@
     <string name="listening_mode_sub">Yoʻlda yoki sayrda ovozli takrorlash</string>
     <string name="reader_mode_title">Matn orqali oʻqish</string>
     <string name="reader_mode_sub">Matn joylashtiring, soʻzlarni bosing va saqlang</string>
+    <string name="reader_paste_text">Matnni qoʻyish</string>
+    <string name="reader_clipboard_empty">Vaqtinchalik xotira boʻsh</string>
     <string name="reader_known_pct">Bu matndagi soʻzlarning %1$d%% ini bilasiz</string>
     <string name="reader_practice_unknown">Notanish soʻzlarni mashq qilish</string>
     <string name="wallet_title">Tanga hamyoni</string>

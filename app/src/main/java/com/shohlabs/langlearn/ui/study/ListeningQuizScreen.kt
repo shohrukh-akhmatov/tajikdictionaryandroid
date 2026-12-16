@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,18 +30,19 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -203,7 +205,7 @@ fun ListeningQuizCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (clozeData != null && sentenceTokens.size >= 2) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuizInputMode.entries.forEach { modeOption ->
                         FilterChip(
                             selected = inputMode == modeOption,
@@ -249,7 +251,7 @@ fun ListeningQuizCard(
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.15f to "1.15x").forEach { (rate, label) ->
                                 FilterChip(
                                     selected = playbackRate == rate,
@@ -519,7 +521,7 @@ fun ListeningQuizCard(
                     enabled = canSubmit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(text = "Check Answer", fontSize = 16.sp)
@@ -535,7 +537,7 @@ fun ListeningQuizCard(
                     onClick = onNext,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isCorrect) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,

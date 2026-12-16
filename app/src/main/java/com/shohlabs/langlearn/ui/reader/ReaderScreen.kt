@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.reader
 
+import android.content.ClipboardManager
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,25 +27,27 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -81,6 +84,7 @@ import com.shohlabs.langlearn.data.reader.GradedReadersRepository
 import com.shohlabs.langlearn.data.reader.GradedStory
 import com.shohlabs.langlearn.data.reader.GradedStoryCoverage
 import com.shohlabs.langlearn.data.reader.KnownCoverageCalculator
+import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -124,6 +128,9 @@ fun ReaderScreen(
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
+    val wordSize by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
+    val pasteTextLabel = stringResource(R.string.reader_paste_text)
+    val clipboardEmptyLabel = stringResource(R.string.reader_clipboard_empty)
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -286,7 +293,6 @@ fun ReaderScreen(
         if (currentStory != null) {
             GradedStoryDetailView(
                 story = currentStory,
-                knownKeys = knownKeys,
                 savedChunkCount = chunkCards.size,
                 mode = readerMode,
                 dictionary = dictionary,
@@ -295,6 +301,7 @@ fun ReaderScreen(
                 onOpenLookup = { lookupDetail = it },
                 onExplainSentence = { explainSentence = it },
                 padding = padding,
+                fontScale = wordSize.scale,
             )
         } else if (readerTab == 0) {
             val filteredStories = remember(rankedStories, levelFilter) {
@@ -487,6 +494,29 @@ fun ReaderScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Import TXT / EPUB")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            val pasted = context.getSystemService(ClipboardManager::class.java)
+                                ?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.trim()
+                                .orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                activeSavedDocId = null
+                                text = pasted.take(300_000)
+                            } else {
+                                Toast.makeText(context, clipboardEmptyLabel, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(pasteTextLabel)
+                    }
                 }
             }
 
@@ -542,7 +572,6 @@ fun ReaderScreen(
                 AppCard(cornerRadius = 20.dp) {
                     BookProseReader(
                         rawText = text,
-                        knownKeys = knownKeys,
                         onTokenTap = { _, token ->
                             val clean = TextNormalizer.searchKey(token)
                             if (clean.isEmpty()) return@BookProseReader
@@ -556,6 +585,7 @@ fun ReaderScreen(
                             }
                         },
                         modifier = Modifier.padding(20.dp),
+                        fontScale = wordSize.scale,
                     )
                 }
             }
@@ -644,7 +674,6 @@ fun ReaderScreen(
 @Composable
 private fun GradedStoryDetailView(
     story: GradedStory,
-    knownKeys: Set<String>,
     savedChunkCount: Int,
     mode: DictionaryMode,
     dictionary: DictionaryRepository,
@@ -653,6 +682,7 @@ private fun GradedStoryDetailView(
     onOpenLookup: (EntryDetail) -> Unit,
     onExplainSentence: (String) -> Unit,
     padding: PaddingValues = PaddingValues(0.dp),
+    fontScale: Float = 1f,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -709,7 +739,7 @@ private fun GradedStoryDetailView(
                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Listen")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !phraseMode,
                             onClick = {
@@ -775,7 +805,6 @@ private fun GradedStoryDetailView(
             AppCard(cornerRadius = 20.dp) {
                 BookProseReader(
                     rawText = story.text,
-                    knownKeys = knownKeys,
                     spanStart = spanStart,
                     spanEnd = spanEnd,
                     onTokenTap = { idx, tok ->
@@ -803,6 +832,7 @@ private fun GradedStoryDetailView(
                         }
                     },
                     modifier = Modifier.padding(20.dp),
+                    fontScale = fontScale,
                 )
             }
         }
@@ -953,17 +983,16 @@ private suspend fun lookupReaderToken(
 @Composable
 private fun BookProseReader(
     rawText: String,
-    knownKeys: Set<String>,
     onTokenTap: (tokenIndex: Int, rawToken: String) -> Unit,
     modifier: Modifier = Modifier,
     spanStart: Int? = null,
     spanEnd: Int? = null,
+    fontScale: Float = 1f,
 ) {
     val spanBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-    val unknownBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
     val tokenMatches = remember(rawText) { Regex("\\S+").findAll(rawText).toList() }
 
-    val annotated = remember(rawText, tokenMatches, knownKeys, spanStart, spanEnd, spanBg, unknownBg) {
+    val annotated = remember(rawText, tokenMatches, spanStart, spanEnd, spanBg) {
         buildAnnotatedString {
             var cursor = 0
             tokenMatches.forEachIndexed { idx, match ->
@@ -971,20 +1000,13 @@ private fun BookProseReader(
                     append(rawText.substring(cursor, match.range.first))
                 }
                 val tok = match.value
-                val clean = TextNormalizer.searchKey(tok)
-                val isKnown = clean.length <= 2 || clean in knownKeys
                 val inSpan = spanStart != null && (
                     (spanEnd == null && idx == spanStart) ||
                         (spanEnd != null && idx in minOf(spanStart, spanEnd)..maxOf(spanStart, spanEnd))
                     )
-                val bg = when {
-                    inSpan -> spanBg
-                    !isKnown -> unknownBg
-                    else -> Color.Transparent
-                }
                 pushStringAnnotation(tag = "TOKEN", annotation = idx.toString())
-                if (bg != Color.Transparent) {
-                    withStyle(SpanStyle(background = bg)) {
+                if (inSpan) {
+                    withStyle(SpanStyle(background = spanBg)) {
                         append(tok)
                     }
                 } else {
@@ -1019,8 +1041,8 @@ private fun BookProseReader(
         text = annotated,
         style = MaterialTheme.typography.bodyLarge.copy(
             fontFamily = FontFamily.Serif,
-            fontSize = 18.sp,
-            lineHeight = 30.sp,
+            fontSize = 18.sp * fontScale,
+            lineHeight = 30.sp * fontScale,
             color = MaterialTheme.colorScheme.onSurface,
         ),
         onTextLayout = { textLayout = it },
