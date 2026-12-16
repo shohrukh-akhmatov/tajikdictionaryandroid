@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -502,7 +503,13 @@ fun GrammarExercisePlayerScreen(
                                     OutlinedTextField(
                                         value = value,
                                         onValueChange = { if (lastGrade == null) blankAnswers[bIdx] = it },
-                                        label = { Text(stringResource(R.string.grammar_blank_fmt, bIdx + 1)) },
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.grammar_blank_fmt, bIdx + 1),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -525,7 +532,13 @@ fun GrammarExercisePlayerScreen(
                                 OutlinedTextField(
                                     value = textAnswer,
                                     onValueChange = { if (lastGrade == null) textAnswer = it },
-                                    label = { Text(stringResource(R.string.grammar_your_corrected_sentence)) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.grammar_your_corrected_sentence),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 ApostropheHelperBar(
@@ -570,7 +583,12 @@ fun GrammarExercisePlayerScreen(
                                 OutlinedTextField(
                                     value = textAnswer,
                                     onValueChange = { textAnswer = it },
-                                    label = { Text(stringResource(R.string.grammar_write_response_fmt, item.minWords)) },
+                                    placeholder = {
+                                        Text(
+                                            text = stringResource(R.string.grammar_write_response_fmt, item.minWords),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
                                     minLines = 4,
                                     modifier = Modifier.fillMaxWidth(),
                                 )

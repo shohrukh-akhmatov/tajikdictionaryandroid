@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -237,7 +238,13 @@ fun WritingStudioScreen(
                     draft = it
                     analysis = null
                 },
-                label = { Text(stringResource(R.string.writing_studio_placeholder)) },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.writing_studio_placeholder),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 minLines = 5,
                 maxLines = 10,
                 modifier = Modifier.fillMaxWidth(),

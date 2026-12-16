@@ -147,9 +147,10 @@ fun WatchHubScreen(
         },
     ) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize()
+                .padding(
+                    top = padding.calculateTopPadding()
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -176,7 +177,12 @@ fun WatchHubScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = padding.calculateBottomPadding() + 16.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (segment) {

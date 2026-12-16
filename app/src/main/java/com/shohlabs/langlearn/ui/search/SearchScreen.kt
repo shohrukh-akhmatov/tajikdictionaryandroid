@@ -23,12 +23,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -123,6 +128,7 @@ fun SearchScreen(
     initialSegment: DictionarySegment? = null,
     onInitialSegmentConsumed: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
+    todayDashboard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -166,7 +172,8 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
     ) {
         // Integrated search & mode header
         Surface(
@@ -335,6 +342,15 @@ fun SearchScreen(
                                                 onClick = { onEntryClick(wotd.entry.id) },
                                                 modifier = Modifier.padding(horizontal = 16.dp),
                                             )
+                                            Spacer(Modifier.height(20.dp))
+                                        }
+                                    }
+
+                                    todayDashboard?.let { dashboard ->
+                                        item(key = "today_dashboard") {
+                                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                                dashboard()
+                                            }
                                             Spacer(Modifier.height(20.dp))
                                         }
                                     }

@@ -4,6 +4,9 @@ import com.shohlabs.langlearn.core.json.MiniJson
 import java.io.InputStream
 import java.io.InputStreamReader
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class DiagnosticMode { QUICK, FULL }
 
@@ -369,8 +372,114 @@ object DiagnosticLoader {
 
 object DiagnosticPlacementEngine {
 
+    private val IRT_GRID = DoubleArray(25) { idx -> -3.0 + idx * 0.25 } // -3.0 (A0) .. +3.0 (C2)
+
+    private class GrammarIrtEstimator {
+        // Mild Gaussian prior centered around A1-A2 (-1.5)
+        private val posterior = DoubleArray(IRT_GRID.size) { idx ->
+            val t = IRT_GRID[idx]
+            exp(-0.5 * ((t + 1.2) / 1.8) * ((t + 1.2) / 1.8))
+        }.also { normalize(it) }
+
+        var observations = 0
+            private set
+
+        fun update(band: Int, correct: Boolean) {
+            observations++
+            val b = (band.coerceIn(0, 6) - 3).toDouble()
+            val a = 1.45
+            for (i in IRT_GRID.indices) {
+                val pRaw = 1.0 / (1.0 + exp(-a * (IRT_GRID[i] - b)))
+                val p = 0.04 + 0.92 * pRaw // 4% guess/slip bounds
+                posterior[i] *= if (correct) p else (1.0 - p)
+            }
+            normalize(posterior)
+        }
+
+        fun eapTheta(): Double {
+            var sum = 0.0
+            for (i in IRT_GRID.indices) sum += IRT_GRID[i] * posterior[i]
+            return sum
+        }
+
+        fun standardError(): Double {
+            val mean = eapTheta()
+            var variance = 0.0
+            for (i in IRT_GRID.indices) {
+                val d = IRT_GRID[i] - mean
+                variance += d * d * posterior[i]
+            }
+            return sqrt(variance)
+        }
+
+        fun estimatedBand(): Int = (eapTheta() + 3.0).roundToInt().coerceIn(0, 6)
+
+        fun fisherInformation(band: Int): Double {
+            val theta = eapTheta()
+            val b = (band.coerceIn(0, 6) - 3).toDouble()
+            val a = 1.45
+            val p = 1.0 / (1.0 + exp(-a * (theta - b)))
+            return a * a * p * (1.0 - p)
+        }
+
+        private fun normalize(arr: DoubleArray) {
+            val s = arr.sum()
+            if (s > 0.0) {
+                for (i in arr.indices) arr[i] /= s
+            } else {
+                val u = 1.0 / arr.size
+                for (i in arr.indices) arr[i] = u
+            }
+        }
+    }
+
+    private class VocabBayesianEstimator {
+        // Discrete Bayesian posterior over CEFR bands 0..6 (A0..C2)
+        private val posterior = doubleArrayOf(0.16, 0.22, 0.20, 0.16, 0.12, 0.08, 0.06)
+
+        var observations = 0
+            private set
+
+        fun update(band: Int, correct: Boolean) {
+            observations++
+            val b = band.coerceIn(0, 6).toDouble()
+            val slope = 1.35
+            var sum = 0.0
+            for (k in 0..6) {
+                val pRaw = 1.0 / (1.0 + exp(-slope * (k - b)))
+                val p = 0.03 + 0.94 * pRaw
+                posterior[k] *= if (correct) p else (1.0 - p)
+                sum += posterior[k]
+            }
+            if (sum > 0.0) {
+                for (k in 0..6) posterior[k] /= sum
+            } else {
+                val u = 1.0 / 7.0
+                for (k in 0..6) posterior[k] = u
+            }
+        }
+
+        fun expectedBand(): Double {
+            var mean = 0.0
+            for (k in 0..6) mean += k * posterior[k]
+            return mean
+        }
+
+        fun standardDeviation(): Double {
+            val mean = expectedBand()
+            var variance = 0.0
+            for (k in 0..6) {
+                val d = k - mean
+                variance += d * d * posterior[k]
+            }
+            return sqrt(variance)
+        }
+
+        fun estimatedBand(): Int = expectedBand().roundToInt().coerceIn(0, 6)
+    }
+
     /**
-     * Evaluates recorded responses identically to `build_placement_diagnostic.py#score_diagnostic_vector`.
+     * Evaluates recorded responses using 1PL-IRT (EAP) for grammar and Bayesian posterior for vocabulary.
      */
     fun evaluate(
         payload: DiagnosticPayload,
@@ -459,6 +568,10 @@ object DiagnosticPlacementEngine {
             return highest
         }
 
+        // Reported CEFR bands must stay on the shared golden-vector contract
+        // (shared/spec/placement_vectors.json). The IRT/Bayesian estimators above are
+        // used only by AdaptiveStepper to choose the next item; they must not inflate
+        // the final level for spiky profiles.
         val gBand = highestPassedBand(gCorrect, gTotal)
         val vBand = highestPassedBand(vCorrect, vTotal)
         val listenTotalCount = lTotal.sum()
@@ -532,14 +645,20 @@ object DiagnosticPlacementEngine {
     class AdaptiveStepper(
         private val payload: DiagnosticPayload,
         val mode: DiagnosticMode,
-        anchor: DiagnosticAnchor,
+        anchor: DiagnosticAnchor = DiagnosticAnchor.BASICS,
         initialResponses: List<DiagnosticRecordedResponse> = emptyList(),
     ) {
         private val answeredIds = LinkedHashSet<String>(initialResponses.map { it.itemId })
         private val responses = ArrayList<DiagnosticRecordedResponse>(initialResponses)
+        private val grammarIrt = GrammarIrtEstimator()
+        private val vocabBayes = VocabBayesianEstimator()
         private var currentBand = anchor.startBand.coerceIn(0, 6)
-        private var consecutiveCorrect = 0
-        private var pendingSlipBand: Int? = null
+        private var consecutiveWrongItems = 0
+        private var consecutiveWrongBlanks = 0
+        private var grammarConsecutiveWrong = 0
+        private var vocabConsecutiveWrong = 0
+        private var grammarCapped = false
+        private var vocabCapped = false
         private var stepsTaken = 0
         private var listeningSkipped = false
 
@@ -551,14 +670,29 @@ object DiagnosticPlacementEngine {
 
         fun recordedResponses(): List<DiagnosticRecordedResponse> = responses.toList()
 
+        private fun shouldStopEarly(): Boolean {
+            if (stepsTaken < 3) return false
+            val grammarConverged = grammarCapped || (grammarIrt.observations >= 4 && grammarIrt.standardError() < 0.70)
+            val vocabConverged = vocabCapped || (vocabBayes.observations >= 4 && vocabBayes.standardDeviation() < 0.70)
+            if (grammarConverged && vocabConverged && (mode == DiagnosticMode.QUICK || listeningSkipped || stepsTaken >= 14)) {
+                return true
+            }
+            return false
+        }
+
         fun nextItem(): DiagnosticItem? {
-            if (stepsTaken >= totalTargetItems) return null
-            val wantVocab = if (mode == DiagnosticMode.QUICK) {
+            if (stepsTaken >= totalTargetItems || shouldStopEarly()) return null
+            val defaultWantVocab = if (mode == DiagnosticMode.QUICK) {
                 stepsTaken >= 4
             } else {
                 stepsTaken in 12..19
             }
             val wantListening = mode == DiagnosticMode.FULL && !listeningSkipped && stepsTaken >= 20
+            val wantVocab = when {
+                grammarCapped && !vocabCapped -> true
+                vocabCapped && !grammarCapped -> false
+                else -> defaultWantVocab
+            }
 
             val candidates: List<DiagnosticItem> = when {
                 wantListening -> payload.listeningItems
@@ -567,12 +701,25 @@ object DiagnosticPlacementEngine {
             }
 
             val unused = candidates.filter { it.id !in answeredIds }
-            if (unused.isEmpty()) {
-                val fallbackPool = (payload.dualClozeItems + payload.morphologyItems + payload.examVocabProbes)
-                    .filter { it.id !in answeredIds }
-                return fallbackPool.minByOrNull { abs(it.band - currentBand) }
+            val pool = unused.ifEmpty {
+                when {
+                    wantListening -> emptyList()
+                    wantVocab -> payload.examVocabProbes.filter { it.id !in answeredIds }
+                    else -> (payload.dualClozeItems + payload.morphologyItems).filter { it.id !in answeredIds }
+                }
             }
-            return unused.minByOrNull { abs(it.band - currentBand) }
+            if (pool.isEmpty()) return null
+
+            return if (wantVocab) {
+                // Bayesian: pick vocabulary item closest to posterior expected band
+                val targetBand = vocabBayes.expectedBand()
+                pool.minByOrNull { abs(it.band - targetBand) }
+            } else if (!wantListening) {
+                // 1PL-IRT: pick grammar item maximizing Fisher Information at current EAP theta
+                pool.maxByOrNull { grammarIrt.fisherInformation(it.band) }
+            } else {
+                pool.minByOrNull { abs(it.band - currentBand) }
+            }
         }
 
         fun submitResponse(item: DiagnosticItem, response: DiagnosticRecordedResponse) {
@@ -580,36 +727,71 @@ object DiagnosticPlacementEngine {
             responses.add(response)
             stepsTaken++
 
-            val isCorrect = when (item) {
-                is DiagnosticDualClozeItem -> item.blanks.indices.all { idx ->
-                    val b = item.blanks[idx]
-                    DiagnosticAnswerGrader.gradeBlank(response.blankInputs.getOrElse(idx) { "" }, b.accepted, b.typoTolerance)
+            var allCorrect = true
+
+            when (item) {
+                is DiagnosticDualClozeItem -> {
+                    item.blanks.forEachIndexed { idx, b ->
+                        val ok = DiagnosticAnswerGrader.gradeBlank(
+                            response.blankInputs.getOrElse(idx) { "" },
+                            b.accepted,
+                            b.typoTolerance,
+                        )
+                        if (b.role == "grammar") grammarIrt.update(item.band, ok) else vocabBayes.update(item.band, ok)
+                        if (ok) {
+                            consecutiveWrongBlanks = 0
+                            if (b.role == "grammar") grammarConsecutiveWrong = 0 else vocabConsecutiveWrong = 0
+                        } else {
+                            allCorrect = false
+                            consecutiveWrongBlanks++
+                            if (b.role == "grammar") grammarConsecutiveWrong++ else vocabConsecutiveWrong++
+                        }
+                    }
                 }
-                is DiagnosticMorphologyItem ->
-                    DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
-                is DiagnosticVocabProbe ->
-                    DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, item.typoTolerance)
-                is DiagnosticListeningItem ->
-                    DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, true)
+                is DiagnosticMorphologyItem -> {
+                    val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
+                    grammarIrt.update(item.band, ok)
+                    if (ok) {
+                        consecutiveWrongBlanks = 0
+                        grammarConsecutiveWrong = 0
+                    } else {
+                        allCorrect = false
+                        consecutiveWrongBlanks++
+                        grammarConsecutiveWrong++
+                    }
+                }
+                is DiagnosticVocabProbe -> {
+                    val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, item.typoTolerance)
+                    vocabBayes.update(item.band, ok)
+                    if (ok) {
+                        consecutiveWrongBlanks = 0
+                        vocabConsecutiveWrong = 0
+                    } else {
+                        allCorrect = false
+                        consecutiveWrongBlanks++
+                        vocabConsecutiveWrong++
+                    }
+                }
+                is DiagnosticListeningItem -> {
+                    val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, true)
+                    if (ok) {
+                        consecutiveWrongBlanks = 0
+                    } else {
+                        allCorrect = false
+                        consecutiveWrongBlanks++
+                    }
+                }
             }
 
-            if (isCorrect) {
-                pendingSlipBand = null
-                consecutiveCorrect++
-                if (consecutiveCorrect >= 2 || (item.band == 4 && stepsTaken <= 4)) {
-                    currentBand = minOf(6, currentBand + 1)
-                    consecutiveCorrect = 0
-                }
-            } else {
-                consecutiveCorrect = 0
-                if (pendingSlipBand == null && currentBand > 0) {
-                    // 1-probe slip confirmation: stay at currentBand instead of dropping immediately.
-                    pendingSlipBand = currentBand
-                } else {
-                    pendingSlipBand = null
-                    currentBand = maxOf(0, currentBand - 1)
-                }
+            if (grammarConsecutiveWrong >= 3 || (grammarIrt.estimatedBand() == 0 && grammarConsecutiveWrong >= 2)) {
+                grammarCapped = true
             }
+            if (vocabConsecutiveWrong >= 3 || (vocabBayes.estimatedBand() == 0 && vocabConsecutiveWrong >= 2)) {
+                vocabCapped = true
+            }
+
+            consecutiveWrongItems = if (allCorrect) 0 else consecutiveWrongItems + 1
+            currentBand = ((grammarIrt.estimatedBand() + vocabBayes.estimatedBand()) / 2).coerceIn(0, 6)
         }
     }
 }

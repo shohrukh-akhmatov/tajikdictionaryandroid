@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -124,13 +125,23 @@ fun PlacementTestScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var phase by remember { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
+    var phase by remember { mutableStateOf(DiagnosticTestPhase.INTERACTIVE) }
     var payload by remember { mutableStateOf<DiagnosticPayload?>(null) }
     var stepper by remember { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
     var currentItem by remember { mutableStateOf<DiagnosticItem?>(null) }
     var itemsCompleted by remember { mutableIntStateOf(0) }
     var listeningSkipped by remember { mutableStateOf(false) }
     var diagnosticReport by remember { mutableStateOf<DiagnosticReport?>(null) }
+
+    fun startAdaptiveSession(loaded: DiagnosticPayload, diagMode: DiagnosticMode = DiagnosticMode.QUICK) {
+        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, DiagnosticAnchor.BASICS)
+        stepper = newStepper
+        itemsCompleted = 0
+        listeningSkipped = false
+        diagnosticReport = null
+        currentItem = newStepper.nextItem()
+        phase = DiagnosticTestPhase.INTERACTIVE
+    }
 
     LaunchedEffect(Unit) {
         val loaded = withContext(Dispatchers.IO) {
@@ -139,6 +150,9 @@ fun PlacementTestScreen(
             }
         }
         payload = loaded
+        if (stepper == null) {
+            startAdaptiveSession(loaded, DiagnosticMode.QUICK)
+        }
     }
 
     Scaffold(
@@ -298,11 +312,7 @@ fun PlacementTestScreen(
                         },
                         onDone = onBack,
                         onRetake = {
-                            phase = DiagnosticTestPhase.LAUNCHER
-                            diagnosticReport = null
-                            stepper = null
-                            itemsCompleted = 0
-                            listeningSkipped = false
+                            startAdaptiveSession(loadedPayload, DiagnosticMode.QUICK)
                         },
                     )
                 }
@@ -456,12 +466,17 @@ fun DiagnosticInteractiveItem(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val domainLabel = when (item) {
+                is DiagnosticDualClozeItem, is DiagnosticMorphologyItem -> "Grammar"
+                is DiagnosticVocabProbe -> "Vocabulary"
+                is DiagnosticListeningItem -> "Listening"
+            }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
             ) {
                 Text(
-                    text = item.level,
+                    text = "$domainLabel · ${item.level}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -478,52 +493,52 @@ fun DiagnosticInteractiveItem(
 
         when (item) {
             is DiagnosticDualClozeItem -> {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val parts = item.prompt.split("___")
-                    parts.forEachIndexed { index, part ->
-                        if (part.isNotBlank()) {
-                            Text(
-                                text = part,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                        }
-                        if (index < parts.size - 1) {
-                            val blank = item.blanks.getOrNull(index)
-                            val cue = blank?.localizedCue(appLanguage).orEmpty()
-                            val labelText = cue.ifBlank {
-                                if (blank?.role == "grammar") "Grammar" else "Word"
-                            }
-                            val isLastBlank = index >= dualBlankCount - 1
-                            OutlinedTextField(
-                                value = blankInputs.getOrElse(index) { "" },
-                                onValueChange = { value ->
-                                    if (index < blankInputs.size) blankInputs[index] = value
-                                },
-                                modifier = Modifier
-                                    .widthIn(min = 136.dp, max = 210.dp)
-                                    .focusRequester(blankRequesters[index])
-                                    .onFocusChanged { if (it.isFocused) activeBlankIndex = index },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    imeAction = if (isLastBlank) ImeAction.Done else ImeAction.Next,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onNext = {
-                                        if (index + 1 < blankRequesters.size) {
-                                            blankRequesters[index + 1].requestFocus()
-                                        }
-                                    },
-                                    onDone = { submitCurrent() },
-                                ),
-                                label = { Text(labelText, maxLines = 1) },
-                            )
-                        }
+                val numberedPrompt = remember(item.id) {
+                    var n = 0
+                    item.prompt.replace(Regex("___")) {
+                        n += 1
+                        "($n) ____"
                     }
+                }
+                Text(
+                    text = numberedPrompt,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                item.blanks.forEachIndexed { index, blank ->
+                    val cue = blank.localizedCue(appLanguage)
+                    val labelText = if (cue.isNotBlank()) "${index + 1}. $cue" else {
+                        "${index + 1}. ${if (blank.role == "grammar") "Grammar" else "Word"}"
+                    }
+                    val isLastBlank = index >= dualBlankCount - 1
+                    OutlinedTextField(
+                        value = blankInputs.getOrElse(index) { "" },
+                        onValueChange = { value ->
+                            if (index < blankInputs.size) blankInputs[index] = value
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(blankRequesters[index])
+                            .onFocusChanged { if (it.isFocused) activeBlankIndex = index },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (isLastBlank) ImeAction.Done else ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = {
+                                if (index + 1 < blankRequesters.size) {
+                                    blankRequesters[index + 1].requestFocus()
+                                }
+                            },
+                            onDone = { submitCurrent() },
+                        ),
+                        label = {
+                            Text(
+                                text = labelText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
                 }
             }
 

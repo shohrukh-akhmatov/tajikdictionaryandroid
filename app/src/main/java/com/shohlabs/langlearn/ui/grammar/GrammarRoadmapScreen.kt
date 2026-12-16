@@ -67,11 +67,12 @@ fun GrammarRoadmapScreen(
     grammar: GrammarRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     onOpenTopic: (String) -> Unit,
     onOpenExercise: (scope: String, targetId: String) -> Unit,
     onOpenPlacement: () -> Unit,
     initialUnitId: String? = null,
+    headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val index by produceState<GrammarCourseIndex?>(initialValue = null, grammar) {
@@ -117,10 +118,13 @@ fun GrammarRoadmapScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.grammar_roadmap_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                        }
                     }
                 },
+                actions = { headerActions() },
             )
         },
     ) { padding ->

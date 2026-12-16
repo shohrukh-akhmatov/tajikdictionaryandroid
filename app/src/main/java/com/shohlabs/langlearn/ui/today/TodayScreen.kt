@@ -84,6 +84,424 @@ private data class TodayWordOfTheDay(
     val imageKey: String?,
 )
 
+@Composable
+fun TodayDashboardSection(
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
+    onStartComeback: (cardIds: List<Long>) -> Unit = { ids -> onContinuePractice(ids.size.coerceIn(3, 10), false) },
+    onOpenListening: () -> Unit,
+    onOpenReader: () -> Unit,
+    onOpenGrammarFsrsReview: () -> Unit = {},
+    onOpenGrammarUnit: (String) -> Unit = {},
+    onOpenGrammarRoadmap: () -> Unit = {},
+    onOpenGrammarTopic: (String) -> Unit = {},
+    onOpenWritingStudio: () -> Unit = {},
+    onOpenPronunciationLab: () -> Unit = {},
+    onOpenFluencySprint: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
+    val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
+    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
+    val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
+    val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
+    val ifThenPlan by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
+
+    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val errorEvents by userData.errorEvents.collectAsStateWithLifecycle(initialValue = emptyList())
+    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
+
+    var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
+    val nowMs = remember { System.currentTimeMillis() }
+
+    val cardSnapshots = remember(flashcards) { flashcards.map { it.toSnapshot() } }
+    val logSnapshots = remember(dailyStats) { dailyStats.map { it.toSnapshot() } }
+
+    val habit = remember(logSnapshots, weeklyGoalDays) {
+        ZeroWillpowerEngine.computeWeeklyHabit(logSnapshots, weeklyGoalDays)
+    }
+    val comebackPlan = remember(cardSnapshots, logSnapshots, nowMs) {
+        ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
+    }
+    val cappedDue = remember(cardSnapshots, nowMs) {
+        ZeroWillpowerEngine.capVisibleDueQueue(cardSnapshots, nowMs)
+    }
+    val dueGrammarTopics = remember(grammarProgress, nowMs) {
+        grammarProgress
+            .filter { (it.passed || it.nextReviewAtMs > 0L) && it.nextReviewAtMs in 1..nowMs }
+            .sortedBy { it.nextReviewAtMs }
+    }
+    val weakGrammarUnits = remember(diagnosticReport) {
+        diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
+    }
+    val recurringErrorPatterns = remember(errorEvents) {
+        ZeroWillpowerEngine.detectRecurringErrorPatterns(
+            events = errorEvents.map { ErrorEventSnapshot(it.category, it.sessionId, it.createdAtMs) },
+        )
+    }
+    val autoCaptureIds = remember(history, flashcards, autoLearnAll) {
+        val counts = history.associate { it.entryId to it.lookupCount }
+        val existingIds = flashcards.map { it.entryId }.toSet()
+        ZeroWillpowerEngine.autoCaptureCandidateIds(counts, existingIds, autoLearnAll = autoLearnAll)
+    }
+    val knownCount = remember(flashcards) {
+        flashcards.count { it.isKnownSkipped || it.vocabState == VocabState.KNOWN.code || it.masteryStage >= 4 }
+    }
+    val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
+    val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
+
+    val approxMinutes = when (selectedCardsCount) {
+        1 -> 1
+        10 -> 3
+        else -> 1
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (comebackPlan != null) {
+            AppCard(
+                containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.comeback_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(
+                        onClick = { onStartComeback(comebackPlan.cardIds) },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(stringResource(R.string.continue_learning))
+                    }
+                }
+            }
+        }
+
+        AppCard(
+            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val anchorLabel = when (anchor) {
+                    RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
+                    RoutineAnchor.COMMUTE -> stringResource(R.string.anchor_commute)
+                    RoutineAnchor.LUNCH -> stringResource(R.string.anchor_lunch)
+                    RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
+                }
+                Text(
+                    anchorLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (ifThenPlan.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = "Plan: $ifThenPlan",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    listOf(
+                        1 to stringResource(R.string.session_30s),
+                        5 to stringResource(R.string.session_1m),
+                        10 to stringResource(R.string.session_3m),
+                    ).forEach { (size, label) ->
+                        FilterChip(
+                            selected = selectedCardsCount == size,
+                            onClick = { selectedCardsCount = size },
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+                Button(
+                    onClick = { onContinuePractice(selectedCardsCount, flashcards.isEmpty()) },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${stringResource(R.string.continue_learning)} · ${stringResource(R.string.continue_subtitle_min, approxMinutes, selectedCardsCount)}",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        AppCard {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.weekly_goal_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LinearProgressIndicator(
+                    progress = { habit.fraction },
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                )
+                if (habit.isPausedThisWeek) {
+                    Text(
+                        stringResource(R.string.weekly_streak_paused),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalExtendedColors.current.success,
+                    )
+                }
+                if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
+                    val daysLeft = (sprinterTargetEpochDay - java.time.LocalDate.now().toEpochDay()).coerceAtLeast(1L)
+                    val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    ) {
+                        Text(
+                            "Sprinter (${sprinterExamTag.uppercase()}): ~$dailyPace cards/day · $daysLeft days left",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (recurringErrorPatterns.isNotEmpty()) {
+            val topPattern = recurringErrorPatterns.first()
+            AppCard(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Fix Recurring Pattern",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = "${topPattern.errorCount} mistakes across ${topPattern.distinctSessions} sessions in ${topPattern.category}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if ("-T" in topPattern.category) {
+                                onOpenGrammarTopic(topPattern.category)
+                            } else {
+                                onOpenGrammarRoadmap()
+                            }
+                        },
+                    ) {
+                        Text("Fix")
+                    }
+                }
+            }
+        }
+
+        if (dueGrammarTopics.isNotEmpty() || weakGrammarUnits.isNotEmpty()) {
+            AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (dueGrammarTopics.isNotEmpty()) {
+                            Text(
+                                text = if (dueGrammarTopics.size == 1) {
+                                    stringResource(R.string.grammar_due_topic_one, 1)
+                                } else {
+                                    stringResource(R.string.grammar_due_topic_many, dueGrammarTopics.size)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = stringResource(R.string.grammar_fsrs_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(
+                                    R.string.grammar_today_weak_title_fmt,
+                                    weakGrammarUnits.take(3).joinToString(" · "),
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = stringResource(R.string.grammar_today_weak_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (dueGrammarTopics.isNotEmpty()) {
+                        Button(onClick = onOpenGrammarFsrsReview) {
+                            Text(stringResource(R.string.grammar_review_btn))
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onOpenGrammarUnit(weakGrammarUnits.first()) }) {
+                            Text(stringResource(R.string.grammar_today_practice_btn))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (autoCaptureIds.isNotEmpty() || cappedDue.isNotEmpty()) {
+            AppCard(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onContinuePractice(selectedCardsCount, false) }
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        text = if (autoCaptureIds.isNotEmpty()) {
+                            stringResource(R.string.recommended_reason_lookups, autoCaptureIds.size)
+                        } else {
+                            stringResource(R.string.recommended_reason_due, cappedDue.size)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onOpenListening,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.listening_mode_title), maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenReader,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.reader_mode_title), maxLines = 1)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onOpenWritingStudio,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Writing Studio", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenFluencySprint,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("45s Fluency", maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = onOpenPronunciationLab,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Pronunciation Lab & Shadowing")
+            }
+        }
+
+        val mLabel = when (nextMilestone.id) {
+            "greetings" -> stringResource(R.string.milestone_greetings)
+            "cafe" -> stringResource(R.string.milestone_cafe)
+            "travel" -> stringResource(R.string.milestone_travel)
+            "work" -> stringResource(R.string.milestone_work)
+            else -> stringResource(R.string.milestone_media)
+        }
+        AppCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.real_world_milestones), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(mLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(
+                    progress = { nextMilestone.progress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                )
+                Text(
+                    "${minOf(nextMilestone.currentKnownWords, nextMilestone.targetKnownWords)} / ${nextMilestone.targetKnownWords}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
@@ -249,10 +667,13 @@ fun TodayScreen(
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = padding.calculateTopPadding() + 16.dp,
+                bottom = padding.calculateBottomPadding() + 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "search_shortcut") {

@@ -12,16 +12,16 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.WbSunny
 import com.shohlabs.langlearn.ui.mywords.MyWordsScreen
 import com.shohlabs.langlearn.ui.reader.ReaderScreen
 import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
-import com.shohlabs.langlearn.ui.today.TodayScreen
+import com.shohlabs.langlearn.ui.today.TodayDashboardSection
 import com.shohlabs.langlearn.ui.wallet.PlusPaywallSheet
 import com.shohlabs.langlearn.ui.wallet.ReferralScreen
 import com.shohlabs.langlearn.ui.wallet.WalletScreen
@@ -123,9 +123,9 @@ private enum class TopTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    TODAY("today", R.string.tab_today, Icons.Filled.WbSunny, Icons.Outlined.WbSunny),
-    SEARCH("search", R.string.tab_dictionary, Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
+    DICTIONARY("search", R.string.tab_dictionary, Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     LEARN("learn", R.string.tab_learn, Icons.Filled.School, Icons.Outlined.School),
+    GRAMMAR("grammar_tab", R.string.learn_segment_grammar, Icons.Filled.AutoStories, Icons.Outlined.AutoStories),
     WATCH("watch", R.string.tab_watch, Icons.Filled.PlayCircleFilled, Icons.Outlined.PlayCircleOutline),
     DUELS("duels", R.string.tab_duels, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
 }
@@ -185,7 +185,7 @@ fun TajikDictionaryRoot(
         } else if (launchRequest.openPractice) {
             navController.navigate("game?source=smart&roundSize=5") { launchSingleTop = true }
         } else if (launchRequest.openSearch || launchRequest.query.isNotBlank()) {
-            navController.navigate(TopTab.SEARCH.route) {
+            navController.navigate(TopTab.DICTIONARY.route) {
                 popUpTo(navController.graph.findStartDestination().id)
                 launchSingleTop = true
             }
@@ -232,13 +232,14 @@ fun TajikDictionaryRoot(
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val visibleTabs = remember(activeProfile.isChild) {
         if (activeProfile.isChild) {
-            listOf(TopTab.LEARN, TopTab.SEARCH, TopTab.WATCH)
+            listOf(TopTab.LEARN, TopTab.DICTIONARY, TopTab.WATCH)
         } else {
             TopTab.entries.toList()
         }
     }
     var showPlusSheet by remember { mutableStateOf(false) }
     var pendingDictionarySegment by rememberSaveable { mutableStateOf<DictionarySegment?>(null) }
+    var pendingGrammarUnitId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
@@ -246,16 +247,8 @@ fun TajikDictionaryRoot(
         if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank() || launchRequest.grammarTargetId.isNotBlank() || launchRequest.watchLessonId.isNotBlank()) {
             return@LaunchedEffect
         }
-        val goal = container.settings.learnerGoalTag.first()
-        val favCount = container.userData.favorites.first().size
-        val cardCount = container.userData.flashcards.first().size
-        val target = when {
-            activeProfile.isChild -> TopTab.LEARN.route
-            goal.isNotBlank() || favCount + cardCount >= 3 -> TopTab.TODAY.route
-            else -> TopTab.SEARCH.route
-        }
-        if (target != TopTab.SEARCH.route) {
-            navController.navigate(target) {
+        if (activeProfile.isChild) {
+            navController.navigate(TopTab.LEARN.route) {
                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
             }
@@ -303,7 +296,7 @@ fun TajikDictionaryRoot(
     Scaffold(
         modifier = dismissModifier,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0.dp),
         bottomBar = {
             if (showBottomBar || visiblePlacement != null) {
                 Column {
@@ -364,14 +357,12 @@ fun TajikDictionaryRoot(
 
         NavHost(
             navController = navController,
-            startDestination = TopTab.SEARCH.route,
-            modifier = Modifier
-                .padding(padding)
-                .consumeWindowInsets(padding),
+            startDestination = TopTab.DICTIONARY.route,
+            modifier = Modifier.padding(padding),
             enterTransition = { fadeIn(animationSpec = tween(180)) },
             exitTransition = { fadeOut(animationSpec = tween(140)) },
         ) {
-            composable(TopTab.SEARCH.route) {
+            composable(TopTab.DICTIONARY.route) {
                 val vm: SearchViewModel = viewModel(
                     factory = SearchViewModel.Factory(
                         dictionary = container.dictionary,
@@ -405,6 +396,45 @@ fun TajikDictionaryRoot(
                             isChildProfile = activeProfile.isChild,
                         )
                     },
+                    todayDashboard = if (!activeProfile.isChild) {
+                        {
+                            TodayDashboardSection(
+                                userData = container.userData,
+                                settings = container.settings,
+                                onContinuePractice = { size, isStarter ->
+                                    navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
+                                },
+                                onStartComeback = { cardIds ->
+                                    val idsArg = cardIds.joinToString(",")
+                                    navController.navigate("game?source=smart&roundSize=${cardIds.size.coerceIn(3, 10)}&starter=false&cardIds=${Uri.encode(idsArg)}")
+                                },
+                                onOpenListening = { navController.navigate("listening") },
+                                onOpenReader = { navController.navigate("reader") },
+                                onOpenGrammarFsrsReview = { navController.navigate("grammar_test/fsrs_review/interleaved") },
+                                onOpenGrammarUnit = { unitId ->
+                                    pendingGrammarUnitId = unitId
+                                    navController.navigate(TopTab.GRAMMAR.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenGrammarRoadmap = {
+                                    navController.navigate(TopTab.GRAMMAR.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                                onOpenWritingStudio = { navController.navigate("writing_studio") },
+                                onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
+                                onOpenFluencySprint = { navController.navigate("fluency_sprint") },
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
             composable(
@@ -426,44 +456,32 @@ fun TajikDictionaryRoot(
                     },
                 )
             }
-            composable(TopTab.TODAY.route) {
-                TodayScreen(
+            composable(TopTab.GRAMMAR.route) {
+                GrammarRoadmapScreen(
+                    grammar = container.grammar,
                     userData = container.userData,
                     settings = container.settings,
-                    dictionary = container.dictionary,
-                    wordImages = container.wordImages,
-                    onOpenEntry = openEntry,
-                    onContinuePractice = { size, isStarter ->
-                        navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
+                    onBack = null,
+                    onOpenTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onOpenExercise = { scopeType, targetId ->
+                        navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
                     },
-                    onStartComeback = { cardIds ->
-                        val idsArg = cardIds.joinToString(",")
-                        navController.navigate("game?source=smart&roundSize=${cardIds.size.coerceIn(3, 10)}&starter=false&cardIds=${Uri.encode(idsArg)}")
+                    onOpenPlacement = { navController.navigate("placement") },
+                    initialUnitId = pendingGrammarUnitId,
+                    headerActions = {
+                        HeaderProfileActions(
+                            userData = container.userData,
+                            onOpenWallet = { navController.navigate("wallet") },
+                            onOpenYou = { navController.navigate("you") },
+                            isChildProfile = activeProfile.isChild,
+                        )
                     },
-                    onOpenSearch = {
-                        navController.navigate(TopTab.SEARCH.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    onOpenListening = { navController.navigate("listening") },
-                    onOpenReader = { navController.navigate("reader") },
-                    onOpenWallet = { navController.navigate("wallet") },
-                    onOpenYou = { navController.navigate("you") },
-                    onOpenGrammarFsrsReview = { navController.navigate("grammar_test/fsrs_review/interleaved") },
-                    onOpenGrammarUnit = { unitId -> navController.navigate("grammar?unitId=${Uri.encode(unitId)}") },
-                    onOpenGrammarRoadmap = { navController.navigate("grammar") },
-                    onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
-                    onOpenWritingStudio = { navController.navigate("writing_studio") },
-                    onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
-                    onOpenFluencySprint = { navController.navigate("fluency_sprint") },
                 )
             }
             composable("my_words") {
                 LaunchedEffect(Unit) {
                     pendingDictionarySegment = DictionarySegment.SAVED
-                    navController.navigate(TopTab.SEARCH.route) {
+                    navController.navigate(TopTab.DICTIONARY.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
                     }
@@ -478,7 +496,7 @@ fun TajikDictionaryRoot(
                     onOpenPlus = { showPlusSheet = true },
                     onOpenHistory = {
                         pendingDictionarySegment = DictionarySegment.HISTORY
-                        navController.navigate(TopTab.SEARCH.route) {
+                        navController.navigate(TopTab.DICTIONARY.route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                             launchSingleTop = true
                         }
@@ -635,7 +653,7 @@ fun TajikDictionaryRoot(
             composable("favorites") {
                 LaunchedEffect(Unit) {
                     pendingDictionarySegment = DictionarySegment.SAVED
-                    navController.navigate(TopTab.SEARCH.route) {
+                    navController.navigate(TopTab.DICTIONARY.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
                     }
@@ -644,7 +662,7 @@ fun TajikDictionaryRoot(
             composable("history") {
                 LaunchedEffect(Unit) {
                     pendingDictionarySegment = DictionarySegment.HISTORY
-                    navController.navigate(TopTab.SEARCH.route) {
+                    navController.navigate(TopTab.DICTIONARY.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
                     }

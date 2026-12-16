@@ -4,6 +4,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -59,11 +60,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.reader.EpubTextExtractor
@@ -79,8 +87,10 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.PosBadge
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
@@ -112,6 +122,7 @@ fun ReaderScreen(
     val storyProgressList by userData.gradedStoryProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val chunkCards by userData.chunkCards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
@@ -246,6 +257,13 @@ fun ReaderScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                         }
                     },
+                    actions = {
+                        ModeSwitcher(
+                            mode = readerMode,
+                            onModeChange = { readerMode = it },
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    },
                 )
                 if (activeStory == null) {
                     SecondaryTabRow(selectedTabIndex = readerTab) {
@@ -270,13 +288,13 @@ fun ReaderScreen(
                 story = currentStory,
                 knownKeys = knownKeys,
                 savedChunkCount = chunkCards.size,
-                mode = mode,
+                mode = readerMode,
                 dictionary = dictionary,
                 userData = userData,
                 speaker = speaker,
                 onOpenLookup = { lookupDetail = it },
                 onExplainSentence = { explainSentence = it },
-                modifier = Modifier.padding(padding),
+                padding = padding,
             )
         } else if (readerTab == 0) {
             val filteredStories = remember(rankedStories, levelFilter) {
@@ -285,9 +303,13 @@ fun ReaderScreen(
             }
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = padding.calculateTopPadding() + 16.dp,
+                    bottom = padding.calculateBottomPadding() + 16.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "level_filters") {
@@ -400,9 +422,13 @@ fun ReaderScreen(
         } else {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
+                .fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = padding.calculateTopPadding() + 16.dp,
+                bottom = padding.calculateBottomPadding() + 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "presets") {
@@ -514,40 +540,23 @@ fun ReaderScreen(
 
             item(key = "content") {
                 AppCard(cornerRadius = 20.dp) {
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        tokens.forEach { token ->
+                    BookProseReader(
+                        rawText = text,
+                        knownKeys = knownKeys,
+                        onTokenTap = { _, token ->
                             val clean = TextNormalizer.searchKey(token)
-                            val isKnown = clean.length <= 2 || clean in knownKeys
-                            Surface(
-                                color = if (isKnown) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                                shape = RoundedCornerShape(6.dp),
-                                onClick = {
-                                    if (clean.isEmpty()) return@Surface
-                                    scope.launch {
-                                        val outcome = dictionary.search(clean, mode, limit = 1)
-                                        val firstResult = outcome.results.firstOrNull()
-                                        if (firstResult != null) {
-                                            lookupDetail = dictionary.detail(firstResult.id, mode)
-                                        } else {
-                                            Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text(
-                                    text = token,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                )
+                            if (clean.isEmpty()) return@BookProseReader
+                            scope.launch {
+                                val detail = lookupReaderToken(dictionary, clean, readerMode, preferEnglish = false)
+                                if (detail != null) {
+                                    lookupDetail = detail
+                                } else {
+                                    Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    }
+                        },
+                        modifier = Modifier.padding(20.dp),
+                    )
                 }
             }
         }
@@ -581,7 +590,14 @@ fun ReaderScreen(
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                 )
-                val transList = detail.translations[mode.partner].orEmpty()
+                val targetLang = when {
+                    detail.entry.language == readerMode.base -> readerMode.partner
+                    detail.entry.language == readerMode.partner -> readerMode.base
+                    detail.entry.language == Language.ENGLISH -> Language.TAJIK
+                    else -> readerMode.partner
+                }
+                val transList = detail.translations[targetLang].orEmpty()
+                    .ifEmpty { detail.translations.values.flatten() }
                 if (transList.isNotEmpty()) {
                     Text(
                         text = "• ${transList.joinToString(", ") { it.headword }}",
@@ -636,7 +652,7 @@ private fun GradedStoryDetailView(
     speaker: com.shohlabs.langlearn.ui.components.TtsSpeaker,
     onOpenLookup: (EntryDetail) -> Unit,
     onExplainSentence: (String) -> Unit,
-    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -663,8 +679,13 @@ private fun GradedStoryDetailView(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = padding.calculateTopPadding() + 16.dp,
+            bottom = padding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "story_header") {
@@ -720,15 +741,16 @@ private fun GradedStoryDetailView(
                             Button(
                                 onClick = {
                                     scope.launch {
-                                        val hit = dictionary.search(selectedPhrase, mode, limit = 1).results.firstOrNull()
+                                        val detail = lookupReaderToken(dictionary, selectedPhrase, mode, preferEnglish = true)
+                                        val translation = detail?.translations?.values?.flatten()?.firstOrNull()?.headword.orEmpty()
                                         val sentence = story.text.split(Regex("(?<=[.!?])\\s+"))
                                             .firstOrNull { it.contains(selectedPhrase, ignoreCase = true) }
                                             .orEmpty()
                                         userData.saveChunkCard(
                                             phrase = selectedPhrase,
-                                            baseEntryId = hit?.id,
+                                            baseEntryId = detail?.entry?.id,
                                             contextSentence = sentence,
-                                            translationL1 = hit?.preview.orEmpty(),
+                                            translationL1 = translation,
                                             sourceType = "graded_reader",
                                             sourceId = story.id,
                                         )
@@ -751,57 +773,37 @@ private fun GradedStoryDetailView(
 
         item(key = "story_body") {
             AppCard(cornerRadius = 20.dp) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    storyTokens.forEachIndexed { idx, tok ->
+                BookProseReader(
+                    rawText = story.text,
+                    knownKeys = knownKeys,
+                    spanStart = spanStart,
+                    spanEnd = spanEnd,
+                    onTokenTap = { idx, tok ->
                         val clean = TextNormalizer.searchKey(tok)
-                        val isKnown = clean.length <= 2 || clean in knownKeys
-                        val inSpan = spanStart != null && (
-                            (spanEnd == null && idx == spanStart) ||
-                                (spanEnd != null && idx in minOf(spanStart!!, spanEnd!!)..maxOf(spanStart!!, spanEnd!!))
-                            )
-                        Surface(
-                            color = when {
-                                inSpan -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                isKnown -> Color.Transparent
-                                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            onClick = {
-                                if (phraseMode) {
-                                    val s = spanStart
-                                    if (s == null || spanEnd != null) {
-                                        spanStart = idx
-                                        spanEnd = null
-                                    } else {
-                                        val lo = minOf(s, idx)
-                                        val hi = minOf(maxOf(s, idx), lo + 4)
-                                        spanStart = lo
-                                        spanEnd = hi
-                                    }
-                                } else if (clean.isNotEmpty()) {
-                                    scope.launch {
-                                        val hit = dictionary.search(clean, mode, limit = 1).results.firstOrNull()
-                                        if (hit != null) {
-                                            dictionary.detail(hit.id, mode)?.let(onOpenLookup)
-                                        } else {
-                                            Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                        if (phraseMode) {
+                            val s = spanStart
+                            if (s == null || spanEnd != null) {
+                                spanStart = idx
+                                spanEnd = null
+                            } else {
+                                val lo = minOf(s, idx)
+                                val hi = minOf(maxOf(s, idx), lo + 4)
+                                spanStart = lo
+                                spanEnd = hi
+                            }
+                        } else if (clean.isNotEmpty()) {
+                            scope.launch {
+                                val detail = lookupReaderToken(dictionary, clean, mode, preferEnglish = true)
+                                if (detail != null) {
+                                    onOpenLookup(detail)
+                                } else {
+                                    Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                        ) {
-                            Text(
-                                text = tok,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
+                            }
                         }
-                    }
-                }
+                    },
+                    modifier = Modifier.padding(20.dp),
+                )
             }
         }
 
@@ -904,4 +906,131 @@ private fun GradedStoryDetailView(
             }
         }
     }
+}
+
+private suspend fun lookupReaderToken(
+    dictionary: DictionaryRepository,
+    query: String,
+    currentMode: DictionaryMode,
+    preferEnglish: Boolean,
+): EntryDetail? {
+    val clean = TextNormalizer.searchKey(query)
+    if (clean.isEmpty()) return null
+    val englishMode = when (currentMode) {
+        DictionaryMode.UZ_RU -> DictionaryMode.UZ_EN
+        DictionaryMode.RU_EN, DictionaryMode.UZ_EN, DictionaryMode.TJ_EN -> currentMode
+        DictionaryMode.TJ_RU -> DictionaryMode.TJ_EN
+    }
+    if (preferEnglish) {
+        val outcome = dictionary.search(clean, englishMode, limit = 5)
+        val hit = outcome.results.firstOrNull { it.language == Language.ENGLISH }
+            ?: outcome.results.firstOrNull()
+            ?: return null
+        return dictionary.detail(hit.id, englishMode)
+    }
+    if (Language.ENGLISH !in currentMode.languages && clean.any { it in 'a'..'z' }) {
+        val enOutcome = dictionary.search(clean, englishMode, limit = 5)
+        if (enOutcome.matchType == SearchMatchType.DIRECT || enOutcome.matchType == SearchMatchType.STEM) {
+            val enHit = enOutcome.results.firstOrNull { it.language == Language.ENGLISH }
+            if (enHit != null) {
+                return dictionary.detail(enHit.id, englishMode)
+            }
+        }
+    }
+    val initial = dictionary.search(clean, currentMode, limit = 5)
+    val effectiveMode = initial.suggestedMode ?: currentMode
+    val outcome = if (effectiveMode != currentMode) {
+        dictionary.search(clean, effectiveMode, limit = 5)
+    } else {
+        initial
+    }
+    val hit = outcome.results.firstOrNull {
+        it.language == Language.ENGLISH && TextNormalizer.searchKey(it.headword) == clean
+    } ?: outcome.results.firstOrNull() ?: return null
+    return dictionary.detail(hit.id, effectiveMode)
+}
+
+@Composable
+private fun BookProseReader(
+    rawText: String,
+    knownKeys: Set<String>,
+    onTokenTap: (tokenIndex: Int, rawToken: String) -> Unit,
+    modifier: Modifier = Modifier,
+    spanStart: Int? = null,
+    spanEnd: Int? = null,
+) {
+    val spanBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+    val unknownBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    val tokenMatches = remember(rawText) { Regex("\\S+").findAll(rawText).toList() }
+
+    val annotated = remember(rawText, tokenMatches, knownKeys, spanStart, spanEnd, spanBg, unknownBg) {
+        buildAnnotatedString {
+            var cursor = 0
+            tokenMatches.forEachIndexed { idx, match ->
+                if (match.range.first > cursor) {
+                    append(rawText.substring(cursor, match.range.first))
+                }
+                val tok = match.value
+                val clean = TextNormalizer.searchKey(tok)
+                val isKnown = clean.length <= 2 || clean in knownKeys
+                val inSpan = spanStart != null && (
+                    (spanEnd == null && idx == spanStart) ||
+                        (spanEnd != null && idx in minOf(spanStart, spanEnd)..maxOf(spanStart, spanEnd))
+                    )
+                val bg = when {
+                    inSpan -> spanBg
+                    !isKnown -> unknownBg
+                    else -> Color.Transparent
+                }
+                pushStringAnnotation(tag = "TOKEN", annotation = idx.toString())
+                if (bg != Color.Transparent) {
+                    withStyle(SpanStyle(background = bg)) {
+                        append(tok)
+                    }
+                } else {
+                    append(tok)
+                }
+                pop()
+                cursor = match.range.last + 1
+            }
+            if (cursor < rawText.length) {
+                append(rawText.substring(cursor))
+            }
+        }
+    }
+
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    fun handleTapAt(pos: androidx.compose.ui.geometry.Offset) {
+        val layout = textLayout ?: return
+        val offset = layout.getOffsetForPosition(pos)
+        val hit = annotated.getStringAnnotations(tag = "TOKEN", start = offset, end = offset).firstOrNull()
+            ?: if (offset > 0) {
+                annotated.getStringAnnotations(tag = "TOKEN", start = offset - 1, end = offset - 1).firstOrNull()
+            } else {
+                null
+            }
+        val idx = hit?.item?.toIntOrNull() ?: return
+        val tok = tokenMatches.getOrNull(idx)?.value ?: return
+        onTokenTap(idx, tok)
+    }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = FontFamily.Serif,
+            fontSize = 18.sp,
+            lineHeight = 30.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        ),
+        onTextLayout = { textLayout = it },
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(annotated, tokenMatches) {
+                detectTapGestures(
+                    onTap = { pos -> handleTapAt(pos) },
+                    onDoubleTap = { pos -> handleTapAt(pos) },
+                )
+            },
+    )
 }

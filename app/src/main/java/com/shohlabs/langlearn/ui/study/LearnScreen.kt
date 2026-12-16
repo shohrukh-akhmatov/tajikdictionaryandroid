@@ -150,7 +150,6 @@ fun LearnScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var learnSegment by rememberSaveable { mutableStateOf("vocab") }
     var selectedSource by remember { mutableStateOf<GameDeckSource>(GameDeckSource.SmartMix) }
     var showProfileSwitcher by rememberSaveable { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
@@ -205,66 +204,15 @@ fun LearnScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = padding.calculateTopPadding() + 8.dp,
+                    bottom = padding.calculateBottomPadding() + 8.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = learnSegment == "vocab",
-                    onClick = { learnSegment = "vocab" },
-                    label = { Text(stringResource(R.string.learn_segment_vocab)) },
-                )
-                FilterChip(
-                    selected = learnSegment == "grammar",
-                    onClick = { learnSegment = "grammar" },
-                    label = { Text(stringResource(R.string.learn_segment_grammar)) },
-                )
-            }
-
-            if (learnSegment == "grammar") {
-                val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
-                val passedTopics = remember(grammarProgress) { grammarProgress.count { it.passed } }
-                val dueGrammar = remember(grammarProgress) {
-                    val now = System.currentTimeMillis()
-                    grammarProgress.count { it.passed && it.nextReviewAtMs in 1..now }
-                }
-                AppCard {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            "English Grammar: A0 (Pre-A1) to C2",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "58 step-by-step units · 233 topics · interactive exercises, Tajik/Russian/Uzbek L1 notes, and unit mastery tests.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "$passedTopics / 233 topics mastered · $dueGrammar due for FSRS review",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onOpenGrammarRoadmap) {
-                                Text("Open Curriculum")
-                            }
-                            OutlinedButton(onClick = onOpenPlacement) {
-                                Text(stringResource(R.string.placement_cta_check))
-                            }
-                        }
-                    }
-                }
-            } else {
             // Streak & Level Card
             AppCard {
                 Column(
@@ -713,7 +661,6 @@ fun LearnScreen(
             )
 
             Spacer(Modifier.height(16.dp))
-            }
         }
     }
 
