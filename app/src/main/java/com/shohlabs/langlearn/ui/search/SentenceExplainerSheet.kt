@@ -25,9 +25,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
@@ -78,7 +80,7 @@ fun SentenceExplainerSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Sentence Breakdown (Offline)",
+                text = stringResource(R.string.sentence_sheet_breakdown),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
@@ -97,7 +99,7 @@ fun SentenceExplainerSheet(
 
             if (patterns.isNotEmpty()) {
                 Text(
-                    text = "Grammar Structures",
+                    text = stringResource(R.string.sentence_sheet_grammar),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -146,7 +148,7 @@ fun SentenceExplainerSheet(
             }
 
             Text(
-                text = "Key Words & Expressions",
+                text = stringResource(R.string.sentence_sheet_key_words),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -161,7 +163,7 @@ fun SentenceExplainerSheet(
                 }
             } else if (words.isEmpty()) {
                 Text(
-                    text = "Tap individual words in the text to look them up in the dictionary.",
+                    text = stringResource(R.string.sentence_sheet_tap_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -202,7 +204,7 @@ fun SentenceExplainerSheet(
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButton(onClick = onDismissRequest) {
-                    Text("Close")
+                    Text(stringResource(R.string.sentence_sheet_close))
                 }
             }
             Spacer(Modifier.height(12.dp))

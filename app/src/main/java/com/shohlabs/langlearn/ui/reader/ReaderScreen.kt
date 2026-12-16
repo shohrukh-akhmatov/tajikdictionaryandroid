@@ -23,18 +23,25 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -42,9 +49,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,15 +69,22 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.reader.EpubTextExtractor
 import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.reader.GradedReadersRepository
+import com.shohlabs.langlearn.data.reader.GradedStory
+import com.shohlabs.langlearn.data.reader.GradedStoryCoverage
+import com.shohlabs.langlearn.data.reader.KnownCoverageCalculator
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.ui.components.PosBadge
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,10 +109,21 @@ fun ReaderScreen(
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val savedDocs by userData.readerDocuments.collectAsStateWithLifecycle(initialValue = emptyList())
+    val storyProgressList by userData.gradedStoryProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val chunkCards by userData.chunkCards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    val gradedRepo = remember(context) { GradedReadersRepository.fromAssets(context) }
+    val allStories by produceState<List<GradedStory>>(initialValue = emptyList(), gradedRepo) {
+        value = gradedRepo.loadStories()
+    }
+    var readerTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Graded Stories (i+1), 1 = My Docs & Paste
+    var levelFilter by rememberSaveable { mutableStateOf("ALL") }
+    var activeStory by remember { mutableStateOf<GradedStory?>(null) }
 
     var selectedPreset by remember { mutableIntStateOf(0) }
     var activeSavedDocId by remember { mutableStateOf<String?>(null) }
@@ -104,10 +132,17 @@ fun ReaderScreen(
     var explainSentence by remember { mutableStateOf<String?>(null) }
 
     val knownKeys = remember(flashcards) {
-        flashcards
-            .filter { it.isKnownSkipped || it.masteryStage >= 2 || it.repetitions >= 1 }
-            .map { TextNormalizer.searchKey(it.headword) }
-            .toSet()
+        KnownCoverageCalculator.knownKeySet(flashcards)
+    }
+    val rankedStories = remember(allStories, flashcards, diagnosticReport) {
+        KnownCoverageCalculator.rankStories(
+            stories = allStories,
+            flashcards = flashcards,
+            vocabFloorRank = diagnosticReport?.vocabFloorRank ?: 0,
+        )
+    }
+    val progressByStory = remember(storyProgressList) {
+        storyProgressList.associateBy { it.storyId }
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -193,17 +228,176 @@ fun ReaderScreen(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.reader_mode_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    title = {
+                        Text(
+                            text = activeStory?.title ?: stringResource(R.string.reader_mode_title),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (activeStory != null) activeStory = null else onBack()
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        }
+                    },
+                )
+                if (activeStory == null) {
+                    SecondaryTabRow(selectedTabIndex = readerTab) {
+                        Tab(
+                            selected = readerTab == 0,
+                            onClick = { readerTab = 0 },
+                            text = { Text("Graded Stories (i+1)") },
+                        )
+                        Tab(
+                            selected = readerTab == 1,
+                            onClick = { readerTab = 1 },
+                            text = { Text("My Docs & Paste") },
+                        )
                     }
-                },
-            )
+                }
+            }
         },
     ) { padding ->
+        val currentStory = activeStory
+        if (currentStory != null) {
+            GradedStoryDetailView(
+                story = currentStory,
+                knownKeys = knownKeys,
+                savedChunkCount = chunkCards.size,
+                mode = mode,
+                dictionary = dictionary,
+                userData = userData,
+                speaker = speaker,
+                onOpenLookup = { lookupDetail = it },
+                onExplainSentence = { explainSentence = it },
+                modifier = Modifier.padding(padding),
+            )
+        } else if (readerTab == 0) {
+            val filteredStories = remember(rankedStories, levelFilter) {
+                if (levelFilter == "ALL") rankedStories
+                else rankedStories.filter { it.story.level.equals(levelFilter, ignoreCase = true) }
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "level_filters") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("ALL", "A1", "A2", "B1", "B2", "C1").forEach { lvl ->
+                            FilterChip(
+                                selected = levelFilter == lvl,
+                                onClick = { levelFilter = lvl },
+                                label = { Text(if (lvl == "ALL") "All (${allStories.size})" else lvl) },
+                            )
+                        }
+                    }
+                }
+                if (chunkCards.isNotEmpty()) {
+                    item(key = "chunks_summary") {
+                        AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Mined FSRS Phrase Chunks",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                PosBadge("${chunkCards.size} saved")
+                            }
+                        }
+                    }
+                }
+                items(filteredStories.size, key = { idx -> filteredStories[idx].story.id }) { idx ->
+                    val cov: GradedStoryCoverage = filteredStories[idx]
+                    val prog = progressByStory[cov.story.id]
+                    AppCard(
+                        onClick = { activeStory = cov.story },
+                        borderColor = if (cov.isIdealMatch) LocalExtendedColors.current.success.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    PosBadge(cov.story.level)
+                                    PosBadge(cov.story.genre)
+                                    if (cov.isIdealMatch) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = LocalExtendedColors.current.successContainer,
+                                        ) {
+                                            Text(
+                                                text = "Ideal i+1 Match",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = LocalExtendedColors.current.success,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "${cov.knownPct}% known",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (cov.knownPct >= 95) LocalExtendedColors.current.success else MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Text(
+                                text = cov.story.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = cov.story.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${cov.story.wordCount} words · ${cov.story.questions.size} Qs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (prog?.completed == true) {
+                                    Text(
+                                        text = "✓ ${prog.comprehensionScore}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalExtendedColors.current.success,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -357,6 +551,7 @@ fun ReaderScreen(
                 }
             }
         }
+        }
     }
 
     lookupDetail?.let { detail ->
@@ -426,5 +621,287 @@ fun ReaderScreen(
             onOpenGrammarTopic = onOpenGrammarTopic,
             onDismissRequest = { explainSentence = null },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GradedStoryDetailView(
+    story: GradedStory,
+    knownKeys: Set<String>,
+    savedChunkCount: Int,
+    mode: DictionaryMode,
+    dictionary: DictionaryRepository,
+    userData: UserDataRepository,
+    speaker: com.shohlabs.langlearn.ui.components.TtsSpeaker,
+    onOpenLookup: (EntryDetail) -> Unit,
+    onExplainSentence: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val storyTokens = remember(story.id) {
+        story.text.split(Regex("\\s+")).filter { it.isNotBlank() }
+    }
+    var phraseMode by remember(story.id) { mutableStateOf(false) }
+    var spanStart by remember(story.id) { mutableStateOf<Int?>(null) }
+    var spanEnd by remember(story.id) { mutableStateOf<Int?>(null) }
+    var showSpeechNotes by remember(story.id) { mutableStateOf(false) }
+    val selectedAnswers = remember(story.id) { mutableStateMapOf<String, Int>() }
+    var quizSubmitted by remember(story.id) { mutableStateOf(false) }
+    var quizScore by remember(story.id) { mutableIntStateOf(0) }
+
+    val selectedPhrase = remember(spanStart, spanEnd, storyTokens) {
+        val s = spanStart
+        val e = spanEnd
+        if (s != null && e != null) {
+            val lo = minOf(s, e)
+            val hi = maxOf(s, e).coerceAtMost(storyTokens.lastIndex)
+            storyTokens.subList(lo, hi + 1).joinToString(" ")
+                .trim(',', '.', '!', '?', ';', ':', '"', '\'')
+        } else ""
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "story_header") {
+            AppCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PosBadge(story.level)
+                            PosBadge(story.genre)
+                            PosBadge("${story.wordCount}w")
+                        }
+                        IconButton(onClick = {
+                            if (speaker.canSpeak(Language.ENGLISH)) {
+                                speaker.speak(story.text.take(400), Language.ENGLISH, 0.92f, "story_${story.id}")
+                            }
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Listen")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !phraseMode,
+                            onClick = {
+                                phraseMode = false
+                                spanStart = null
+                                spanEnd = null
+                            },
+                            label = { Text("Tap Word Lookup") },
+                        )
+                        FilterChip(
+                            selected = phraseMode,
+                            onClick = {
+                                phraseMode = true
+                                spanStart = null
+                                spanEnd = null
+                            },
+                            label = { Text("Mine Phrase (2–5w)") },
+                        )
+                    }
+                    if (phraseMode) {
+                        Text(
+                            text = if (spanStart == null) "Tap the first word of a phrase, then tap the last word."
+                            else if (selectedPhrase.isNotBlank()) "Selected: \"$selectedPhrase\""
+                            else "Now tap the end word (2–5 words).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (selectedPhrase.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val hit = dictionary.search(selectedPhrase, mode, limit = 1).results.firstOrNull()
+                                        val sentence = story.text.split(Regex("(?<=[.!?])\\s+"))
+                                            .firstOrNull { it.contains(selectedPhrase, ignoreCase = true) }
+                                            .orEmpty()
+                                        userData.saveChunkCard(
+                                            phrase = selectedPhrase,
+                                            baseEntryId = hit?.id,
+                                            contextSentence = sentence,
+                                            translationL1 = hit?.preview.orEmpty(),
+                                            sourceType = "graded_reader",
+                                            sourceId = story.id,
+                                        )
+                                        Toast.makeText(context, "Saved phrase '$selectedPhrase' to FSRS ($savedChunkCount+ chunks)", Toast.LENGTH_SHORT).show()
+                                        spanStart = null
+                                        spanEnd = null
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Phrase to FSRS")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "story_body") {
+            AppCard(cornerRadius = 20.dp) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    storyTokens.forEachIndexed { idx, tok ->
+                        val clean = TextNormalizer.searchKey(tok)
+                        val isKnown = clean.length <= 2 || clean in knownKeys
+                        val inSpan = spanStart != null && (
+                            (spanEnd == null && idx == spanStart) ||
+                                (spanEnd != null && idx in minOf(spanStart!!, spanEnd!!)..maxOf(spanStart!!, spanEnd!!))
+                            )
+                        Surface(
+                            color = when {
+                                inSpan -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                isKnown -> Color.Transparent
+                                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            onClick = {
+                                if (phraseMode) {
+                                    val s = spanStart
+                                    if (s == null || spanEnd != null) {
+                                        spanStart = idx
+                                        spanEnd = null
+                                    } else {
+                                        val lo = minOf(s, idx)
+                                        val hi = minOf(maxOf(s, idx), lo + 4)
+                                        spanStart = lo
+                                        spanEnd = hi
+                                    }
+                                } else if (clean.isNotEmpty()) {
+                                    scope.launch {
+                                        val hit = dictionary.search(clean, mode, limit = 1).results.firstOrNull()
+                                        if (hit != null) {
+                                            dictionary.detail(hit.id, mode)?.let(onOpenLookup)
+                                        } else {
+                                            Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = tok,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (story.connectedSpeechNotes.isNotEmpty()) {
+            item(key = "speech_notes") {
+                AppCard {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Why did it sound like that?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { showSpeechNotes = !showSpeechNotes }, modifier = Modifier.size(28.dp)) {
+                                Icon(if (showSpeechNotes) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                            }
+                        }
+                        if (showSpeechNotes) {
+                            story.connectedSpeechNotes.forEach { note ->
+                                Text("• $note", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        val firstSentence = story.text.split(Regex("(?<=[.!?])\\s+")).firstOrNull().orEmpty()
+                        if (firstSentence.isNotBlank()) {
+                            TextButton(onClick = { onExplainSentence(firstSentence) }, contentPadding = PaddingValues(0.dp)) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Break down opening sentence")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (story.questions.isNotEmpty()) {
+            item(key = "quiz_header") {
+                Text("Comprehension Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            items(story.questions.size, key = { idx -> story.questions[idx].id }) { idx ->
+                val q = story.questions[idx]
+                AppCard {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${idx + 1}. ${q.prompt}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        q.options.forEachIndexed { optIdx, opt ->
+                            val picked = selectedAnswers[q.id] == optIdx
+                            OutlinedButton(
+                                onClick = { if (!quizSubmitted) selectedAnswers[q.id] = optIdx },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = if (picked) "● $opt" else "○ $opt",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                        if (quizSubmitted) {
+                            val ok = selectedAnswers[q.id] == q.answerIndex
+                            Text(
+                                text = if (ok) "✓ Correct — ${q.explanation}" else "Answer: ${q.options.getOrNull(q.answerIndex).orEmpty()} — ${q.explanation}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) LocalExtendedColors.current.success else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "quiz_submit") {
+                if (quizSubmitted) {
+                    AppCard(containerColor = LocalExtendedColors.current.successContainer) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Comprehension Score: $quizScore%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = LocalExtendedColors.current.success)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            val correct = story.questions.count { selectedAnswers[it.id] == it.answerIndex }
+                            val pct = ((correct * 100f) / story.questions.size.coerceAtLeast(1)).toInt()
+                            quizScore = pct
+                            quizSubmitted = true
+                            scope.launch {
+                                userData.saveGradedStoryProgress(story.id, completed = true, comprehensionScore = pct)
+                                userData.recordRoundCompleted(bonusXp = 10)
+                            }
+                        },
+                        enabled = selectedAnswers.size == story.questions.size,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Check Answers")
+                    }
+                }
+            }
+        }
     }
 }

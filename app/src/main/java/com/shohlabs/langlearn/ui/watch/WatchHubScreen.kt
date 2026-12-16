@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.watch
 
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -494,6 +498,7 @@ private fun MediaLessonPlayerSheet(
     onTapToken: (entryId: Long, word: String) -> Unit,
     onSaveProgress: (scorePct: Int) -> Unit,
 ) {
+    val context = LocalContext.current
     var activeCueIndex by remember(lesson.id) { mutableIntStateOf(0) }
     var isPlaying by remember(lesson.id) { mutableStateOf(false) }
     var speechRate by remember(lesson.id) { mutableFloatStateOf(1.0f) }
@@ -501,22 +506,125 @@ private fun MediaLessonPlayerSheet(
     val selectedAnswers = remember(lesson.id) { mutableStateMapOf<String, String>() }
     var quizSubmitted by remember(lesson.id) { mutableStateOf(false) }
 
-    LaunchedEffect(isPlaying, activeCueIndex, speechRate) {
-        if (!isPlaying) return@LaunchedEffect
-        val cue = lesson.cues.getOrNull(activeCueIndex)
-        if (cue == null) {
+    var mediaPlayer by remember(lesson.id) { mutableStateOf<MediaPlayer?>(null) }
+    var audioPrepared by remember(lesson.id) { mutableStateOf(false) }
+    var cueStopAtMs by remember(lesson.id) { mutableStateOf<Long?>(null) }
+
+    fun applyRate(player: MediaPlayer, rate: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { player.playbackParams = PlaybackParams().apply { setSpeed(rate) } }
+        }
+    }
+
+    DisposableEffect(lesson.id) {
+        val assetPath = lesson.audioOnlyUrl.trim().removePrefix("/").let {
+            if (it.isBlank()) "" else if (it.startsWith("audio/")) it else "audio/$it"
+        }
+        val player = MediaPlayer()
+        val ready = if (assetPath.isNotBlank()) {
+            runCatching {
+                context.assets.openFd(assetPath).use { afd ->
+                    player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                }
+                player.prepare()
+                player.setOnCompletionListener {
+                    isPlaying = false
+                    cueStopAtMs = null
+                    showCaptions = true
+                }
+                true
+            }.getOrDefault(false)
+        } else false
+
+        if (ready) {
+            mediaPlayer = player
+            audioPrepared = true
+        } else {
+            runCatching { player.release() }
+            mediaPlayer = null
+            audioPrepared = false
+        }
+
+        onDispose {
+            runCatching { if (player.isPlaying) player.stop() }
+            runCatching { player.release() }
+            mediaPlayer = null
+            audioPrepared = false
             isPlaying = false
+        }
+    }
+
+    fun playFromCue(idx: Int, singleCueOnly: Boolean) {
+        val cue = lesson.cues.getOrNull(idx) ?: return
+        activeCueIndex = idx
+        val mp = mediaPlayer
+        if (audioPrepared && mp != null) {
+            runCatching {
+                cueStopAtMs = if (singleCueOnly) cue.endMs else null
+                mp.seekTo(cue.startMs.toInt().coerceAtLeast(0))
+                mp.start()
+                applyRate(mp, speechRate)
+                isPlaying = true
+                return
+            }
+        }
+        speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_cue_${lesson.id}_$idx")
+    }
+
+    LaunchedEffect(isPlaying, audioPrepared, speechRate) {
+        val mp = mediaPlayer
+        if (!isPlaying) {
+            if (audioPrepared && mp != null) {
+                runCatching { if (mp.isPlaying) mp.pause() }
+            }
             return@LaunchedEffect
         }
-        speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_${lesson.id}_$activeCueIndex")
-        val durationMs = ((cue.endMs - cue.startMs).coerceIn(2400L, 6500L) / speechRate).toLong()
-        delay(durationMs)
-        if (!isPlaying) return@LaunchedEffect
-        if (activeCueIndex < lesson.cues.lastIndex) {
-            activeCueIndex += 1
+        if (audioPrepared && mp != null) {
+            runCatching {
+                if (!mp.isPlaying) {
+                    mp.start()
+                }
+                applyRate(mp, speechRate)
+            }
+            while (isPlaying) {
+                val posMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                val stopAt = cueStopAtMs
+                if (stopAt != null && posMs >= stopAt) {
+                    runCatching { mp.pause() }
+                    cueStopAtMs = null
+                    isPlaying = false
+                    break
+                }
+                val matchingIdx = lesson.cues.indexOfLast { posMs >= it.startMs }
+                if (matchingIdx >= 0 && matchingIdx != activeCueIndex) {
+                    activeCueIndex = matchingIdx
+                }
+                if (runCatching { !mp.isPlaying }.getOrDefault(true)) {
+                    isPlaying = false
+                    showCaptions = true
+                    break
+                }
+                delay(70L)
+            }
         } else {
-            isPlaying = false
-            showCaptions = true
+            // Fallback only when bundled lesson MP3 is unavailable
+            while (isPlaying) {
+                val cue = lesson.cues.getOrNull(activeCueIndex)
+                if (cue == null) {
+                    isPlaying = false
+                    break
+                }
+                speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_${lesson.id}_$activeCueIndex")
+                val durationMs = ((cue.endMs - cue.startMs).coerceIn(2400L, 6500L) / speechRate).toLong()
+                delay(durationMs)
+                if (!isPlaying) break
+                if (activeCueIndex < lesson.cues.lastIndex) {
+                    activeCueIndex += 1
+                } else {
+                    isPlaying = false
+                    showCaptions = true
+                }
+            }
         }
     }
 
@@ -555,7 +663,21 @@ private fun MediaLessonPlayerSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                if (!isPlaying && activeCueIndex >= lesson.cues.size) activeCueIndex = 0
+                                if (!isPlaying) {
+                                    if (activeCueIndex >= lesson.cues.size) activeCueIndex = 0
+                                    cueStopAtMs = null
+                                    if (audioPrepared && mediaPlayer != null) {
+                                        val startMs = lesson.cues.getOrNull(activeCueIndex)?.startMs?.toInt() ?: 0
+                                        runCatching {
+                                            if (mediaPlayer!!.currentPosition >= mediaPlayer!!.duration - 200) {
+                                                mediaPlayer!!.seekTo(0)
+                                                activeCueIndex = 0
+                                            } else if (activeCueIndex == 0 && mediaPlayer!!.currentPosition == 0) {
+                                                mediaPlayer!!.seekTo(startMs)
+                                            }
+                                        }
+                                    }
+                                }
                                 isPlaying = !isPlaying
                             },
                         ) {
@@ -564,8 +686,7 @@ private fun MediaLessonPlayerSheet(
                             Text(if (isPlaying) "Pause" else "Play Dialogue")
                         }
                         IconButton(onClick = {
-                            val cue = lesson.cues.getOrNull(activeCueIndex) ?: return@IconButton
-                            speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_replay_$activeCueIndex")
+                            playFromCue(activeCueIndex, singleCueOnly = true)
                         }) {
                             Icon(Icons.Filled.Replay, contentDescription = "Replay line")
                         }
@@ -592,8 +713,7 @@ private fun MediaLessonPlayerSheet(
                     val isCurrent = idx == activeCueIndex
                     Surface(
                         onClick = {
-                            activeCueIndex = idx
-                            speaker.speak(cue.text, Language.ENGLISH, speechRate, "watch_cue_$idx")
+                            playFromCue(idx, singleCueOnly = true)
                         },
                         shape = RoundedCornerShape(10.dp),
                         color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -642,10 +762,7 @@ private fun MediaLessonPlayerSheet(
                                 Text("${q.sequenceNo}. ${q.prompt}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 TextButton(onClick = {
                                     val matchingCue = lesson.cues.indexOfFirst { it.startMs >= q.segmentStartMs && it.startMs <= q.segmentEndMs }
-                                    val targetCue = lesson.cues.getOrNull(if (matchingCue >= 0) matchingCue else 0)
-                                    if (targetCue != null) {
-                                        speaker.speak(targetCue.text, Language.ENGLISH, speechRate, "watch_q_${q.id}")
-                                    }
+                                    playFromCue(if (matchingCue >= 0) matchingCue else 0, singleCueOnly = true)
                                 }) {
                                     Text("Replay cue")
                                 }

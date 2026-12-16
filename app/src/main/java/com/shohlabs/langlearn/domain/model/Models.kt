@@ -60,6 +60,63 @@ data class Translation(
 
 data class Example(val tg: String, val ru: String?, val en: String?, val uz: String? = null)
 
+data class LexicalSense(
+    val id: Long,
+    val order: Int,
+    val pos: String?,
+    val cefrLevel: String?,
+    val defEn: String?,
+    val grammarPattern: String?,
+    val glosses: Map<String, String> = emptyMap(),
+    val exampleEn: String? = null,
+)
+
+data class CollocationRecord(
+    val id: Long,
+    val patternType: String,
+    val phrase: String,
+    val glossTg: String?,
+    val glossRu: String?,
+    val glossUz: String?,
+    val exampleEn: String?,
+)
+
+data class PhrasalExpressionRecord(
+    val id: Long,
+    val phrase: String,
+    val pos: String?,
+    val defEn: String?,
+    val glossTg: String?,
+    val glossRu: String?,
+    val glossUz: String?,
+    val exampleEn: String?,
+    val cefrLevel: String?,
+)
+
+data class WordFamilyLink(
+    val rootLemma: String,
+    val entryId: Long?,
+    val headword: String,
+    val pos: String,
+    val cefrLevel: String?,
+)
+
+data class LexicalWarning(
+    val id: Long,
+    val targetL1: String,
+    val warningType: String,
+    val title: String,
+    val explanation: String,
+)
+
+data class LearnerDetail(
+    val senses: List<LexicalSense> = emptyList(),
+    val collocations: List<CollocationRecord> = emptyList(),
+    val phrasalExpressions: List<PhrasalExpressionRecord> = emptyList(),
+    val wordFamily: List<WordFamilyLink> = emptyList(),
+    val warnings: List<LexicalWarning> = emptyList(),
+)
+
 data class EntryDetail(
     val entry: Entry,
     /** Translations grouped by language, in sense order. */
@@ -73,6 +130,8 @@ data class EntryDetail(
     val relatedWords: List<SearchResult> = emptyList(),
     /** Multi-word phrases containing this single-word entry. */
     val phrases: List<SearchResult> = emptyList(),
+    /** Schema v5 learner enrichment (senses, collocations, phrasal verbs, word family, L1 warnings). */
+    val learnerDetail: LearnerDetail? = null,
 )
 
 data class DictionaryInfo(val dataVersion: String, val stats: String)

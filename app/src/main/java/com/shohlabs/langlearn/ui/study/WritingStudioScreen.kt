@@ -118,7 +118,7 @@ fun WritingStudioScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("Writing Studio", fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(R.string.writing_studio_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -165,7 +165,7 @@ fun WritingStudioScreen(
                             color = MaterialTheme.colorScheme.primaryContainer,
                         ) {
                             Text(
-                                text = "${activePrompt.level} · ${activePrompt.minWords}–${activePrompt.maxWords}w",
+                                text = stringResource(R.string.writing_studio_level_meta, activePrompt.level, activePrompt.minWords, activePrompt.maxWords),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
@@ -181,13 +181,13 @@ fun WritingStudioScreen(
                             },
                             modifier = Modifier.align(Alignment.End),
                         ) {
-                            Text("Switch prompt")
+                            Text(stringResource(R.string.writing_studio_switch_prompt))
                         }
                     }
 
                     if (targetWords.isNotEmpty()) {
                         Text(
-                            text = "Target words (turn green when used):",
+                            text = stringResource(R.string.writing_studio_target_words),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -223,7 +223,7 @@ fun WritingStudioScreen(
 
                     if (activePrompt.suggestedConnectors.isNotEmpty()) {
                         Text(
-                            text = "Connectors: ${activePrompt.suggestedConnectors.joinToString(" · ")}",
+                            text = stringResource(R.string.writing_studio_connectors, activePrompt.suggestedConnectors.joinToString(" · ")),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -237,7 +237,7 @@ fun WritingStudioScreen(
                     draft = it
                     analysis = null
                 },
-                label = { Text("Write your response in English") },
+                label = { Text(stringResource(R.string.writing_studio_placeholder)) },
                 minLines = 5,
                 maxLines = 10,
                 modifier = Modifier.fillMaxWidth(),
@@ -252,13 +252,13 @@ fun WritingStudioScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "$liveWordCount words (goal: ${activePrompt.minWords}+)",
+                    text = stringResource(R.string.writing_studio_word_count, liveWordCount, activePrompt.minWords),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (liveWordCount >= activePrompt.minWords) LocalExtendedColors.current.success else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (draft.isNotEmpty()) {
                     TextButton(onClick = { draft = ""; analysis = null }) {
-                        Text("Clear")
+                        Text(stringResource(R.string.clear))
                     }
                 }
             }
@@ -311,14 +311,14 @@ fun WritingStudioScreen(
                         }
                         if (res.wordCount >= activePrompt.minWords) {
                             userData.recordRoundCompleted(bonusXp = 20)
-                            Toast.makeText(context, "Writing checked (+20 XP)", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.writing_studio_checked_toast), Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Check Writing (Offline)")
+                Text(stringResource(R.string.writing_studio_check_offline))
             }
 
             analysis?.let { res ->
@@ -331,7 +331,7 @@ fun WritingStudioScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Score: ${res.scorePct}%",
+                            text = stringResource(R.string.writing_studio_score, res.scorePct),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -339,14 +339,14 @@ fun WritingStudioScreen(
 
                         if (res.cohesionMarkersFound.isNotEmpty()) {
                             Text(
-                                text = "Cohesion connectors used: ${res.cohesionMarkersFound.joinToString(", ")}",
+                                text = stringResource(R.string.writing_studio_cohesion_used, res.cohesionMarkersFound.joinToString(", ")),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalExtendedColors.current.success,
                             )
                         }
 
                         if (res.issues.isNotEmpty()) {
-                            Text("Suggestions:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.writing_studio_suggestions), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             res.issues.forEach { issue ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -355,7 +355,7 @@ fun WritingStudioScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
-                                            text = "\"${issue.original}\" -> ${issue.suggestion}",
+                                            text = stringResource(R.string.writing_studio_suggestion_item, issue.original, issue.suggestion),
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.error,
@@ -369,7 +369,7 @@ fun WritingStudioScreen(
                                             onClick = { onOpenGrammarTopic(issue.grammarTopicId) },
                                             shape = RoundedCornerShape(8.dp),
                                         ) {
-                                            Text("Review ${issue.grammarTopicId}")
+                                            Text(stringResource(R.string.writing_studio_review_topic, issue.grammarTopicId))
                                         }
                                     }
                                 }

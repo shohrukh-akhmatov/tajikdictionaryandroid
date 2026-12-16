@@ -1,5 +1,13 @@
 package com.shohlabs.langlearn.ui.study
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.PlaybackParams
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,6 +31,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -38,6 +48,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,9 +57,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
+import java.io.File
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -68,7 +84,7 @@ private data class PronunciationModule(
     val id: String,
     val title: String,
     val contrastLabel: String,
-    val tip: String,
+    val tipRes: Int,
     val pairs: List<PhoneticPair>,
 )
 
@@ -77,7 +93,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "th_s_z",
         title = "Interdental /θ/ & /ð/",
         contrastLabel = "think vs. sink · they vs. day",
-        tip = "Place the tip of your tongue gently between your teeth — do not press against the ridge like /s/ or /z/.",
+        tipRes = R.string.pron_lab_tip_th_s_z,
         pairs = listOf(
             PhoneticPair("think", "sink", "/θɪŋk/", "/sɪŋk/"),
             PhoneticPair("thank", "sank", "/θæŋk/", "/sæŋk/"),
@@ -89,7 +105,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "w_v",
         title = "/w/ vs. /v/",
         contrastLabel = "west vs. vest · wine vs. vine",
-        tip = "For /w/, round both lips into a tiny 'u' circle without touching your lower lip to your teeth. Use upper teeth on lower lip only for /v/.",
+        tipRes = R.string.pron_lab_tip_w_v,
         pairs = listOf(
             PhoneticPair("west", "vest", "/west/", "/vest/"),
             PhoneticPair("wine", "vine", "/waɪn/", "/vaɪn/"),
@@ -101,7 +117,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "short_long_i",
         title = "/ɪ/ vs. /iː/",
         contrastLabel = "ship vs. sheep · live vs. leave",
-        tip = "Relax your cheeks and keep /ɪ/ short and crisp (ship); smile gently and stretch /iː/ (sheep).",
+        tipRes = R.string.pron_lab_tip_short_long_i,
         pairs = listOf(
             PhoneticPair("ship", "sheep", "/ʃɪp/", "/ʃiːp/"),
             PhoneticPair("live", "leave", "/lɪv/", "/liːv/"),
@@ -113,7 +129,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "ae_e",
         title = "/æ/ vs. /e/",
         contrastLabel = "bad vs. bed · man vs. men",
-        tip = "Drop your jaw lower for /æ/ (bad, man) than Tajik/Russian 'э' (bed, men).",
+        tipRes = R.string.pron_lab_tip_ae_e,
         pairs = listOf(
             PhoneticPair("bad", "bed", "/bæd/", "/bed/"),
             PhoneticPair("man", "men", "/mæn/", "/men/"),
@@ -125,7 +141,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "u_short_long",
         title = "/ʊ/ vs. /uː/",
         contrastLabel = "full vs. fool · pull vs. pool",
-        tip = "Keep /ʊ/ lax and brief (book, full), unlike rounded long /uː/ (fool, pool).",
+        tipRes = R.string.pron_lab_tip_u_short_long,
         pairs = listOf(
             PhoneticPair("full", "fool", "/fʊl/", "/fuːl/"),
             PhoneticPair("pull", "pool", "/pʊl/", "/puːl/"),
@@ -137,7 +153,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "velar_ng",
         title = "Velar /ŋ/ (no hard /g/)",
         contrastLabel = "sin vs. sing · thin vs. thing",
-        tip = "Let air flow through your nose at the back of your tongue without releasing a hard 'k/g' click at the end of '-ing'.",
+        tipRes = R.string.pron_lab_tip_velar_ng,
         pairs = listOf(
             PhoneticPair("sin", "sing", "/sɪn/", "/sɪŋ/"),
             PhoneticPair("thin", "thing", "/θɪn/", "/θɪŋ/"),
@@ -149,7 +165,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "aspiration_voicing",
         title = "Aspiration & Final Voicing",
         contrastLabel = "cap vs. cab · back vs. bag",
-        tip = "Add a clear puff of air to stressed initial /p, t, k/, and keep final /b, d, g/ voiced without turning into /p, t, k/.",
+        tipRes = R.string.pron_lab_tip_aspiration_voicing,
         pairs = listOf(
             PhoneticPair("cap", "cab", "/kæp/", "/kæb/"),
             PhoneticPair("back", "bag", "/bæk/", "/bæɡ/"),
@@ -161,7 +177,7 @@ private val PRONUNCIATION_MODULES = listOf(
         id = "word_stress",
         title = "Noun/Verb Word Stress",
         contrastLabel = "PREsent (noun) vs. preSENT (verb)",
-        tip = "Two-syllable noun/verb pairs shift stress: nouns stress syllable 1 (REcord, PREsent); verbs stress syllable 2 (reCORD, preSENT).",
+        tipRes = R.string.pron_lab_tip_word_stress,
         pairs = listOf(
             PhoneticPair("record", "export", "/ˈrekɔːd/", "/ɪkˈspɔːt/"),
             PhoneticPair("present", "permit", "/ˈprezənt/", "/pəˈmɪt/"),
@@ -184,6 +200,7 @@ fun PronunciationLabScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
     var activeTab by remember { mutableStateOf(PronLabTab.MINIMAL_PAIRS) }
     var selectedModuleIdx by remember { mutableIntStateOf(0) }
@@ -197,6 +214,102 @@ fun PronunciationLabScreen(
     var activeShadowIdx by remember { mutableIntStateOf(0) }
     var smoothCount by remember { mutableIntStateOf(0) }
 
+    // Local RAM/cache-only 4s shadowing recorder + playback (deleted on exit per §38.2)
+    val shadowTempFile = remember(context) { File(context.cacheDir, "zabonomuz_shadow_tmp.m4a") }
+    var wordPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var isRecording by remember { mutableStateOf(false) }
+    var hasRecordedShadow by remember { mutableStateOf(false) }
+    var micStatus by remember { mutableStateOf<String?>(null) }
+
+    fun stopAndCleanupAudio() {
+        runCatching { wordPlayer?.stop() }
+        runCatching { wordPlayer?.release() }
+        wordPlayer = null
+        runCatching { activeRecorder?.stop() }
+        runCatching { activeRecorder?.release() }
+        activeRecorder = null
+        isRecording = false
+        runCatching { if (shadowTempFile.exists()) shadowTempFile.delete() }
+        hasRecordedShadow = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopAndCleanupAudio() }
+    }
+
+    fun startShadowRecording() {
+        micStatus = null
+        runCatching { activeRecorder?.release() }
+        @Suppress("DEPRECATION")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            MediaRecorder()
+        }
+        val started = runCatching {
+            if (shadowTempFile.exists()) shadowTempFile.delete()
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(16_000)
+            rec.setAudioChannels(1)
+            rec.setOutputFile(shadowTempFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            true
+        }.getOrElse { err ->
+            runCatching { rec.release() }
+            micStatus = err.message ?: "Could not start recording"
+            false
+        }
+        if (started) {
+            activeRecorder = rec
+            isRecording = true
+            hasRecordedShadow = false
+        }
+    }
+
+    fun stopShadowRecording() {
+        runCatching { activeRecorder?.stop() }
+        runCatching { activeRecorder?.release() }
+        activeRecorder = null
+        isRecording = false
+        hasRecordedShadow = shadowTempFile.exists() && shadowTempFile.length() > 0L
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startShadowRecording()
+        else micStatus = "Microphone permission needed only if you want to record & compare (optional)."
+    }
+
+    LaunchedEffect(isRecording) {
+        if (!isRecording) return@LaunchedEffect
+        delay(4_000L)
+        if (isRecording) stopShadowRecording()
+    }
+
+    fun playRecordedShadow() {
+        if (!shadowTempFile.exists()) return
+        runCatching { wordPlayer?.stop() }
+        runCatching { wordPlayer?.release() }
+        val p = MediaPlayer()
+        val ok = runCatching {
+            p.setDataSource(shadowTempFile.absolutePath)
+            p.prepare()
+            p.setOnCompletionListener { runCatching { it.release() } }
+            p.start()
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            wordPlayer = p
+        } else {
+            runCatching { p.release() }
+        }
+    }
+
     val activeModule = PRONUNCIATION_MODULES[selectedModuleIdx]
     val activePair = activeModule.pairs[activePairIdx % activeModule.pairs.size]
 
@@ -205,8 +318,28 @@ fun PronunciationLabScreen(
     }
 
     fun playPromptWord(word: String, rate: Float = 1.0f) {
-        if (speaker.canSpeak(Language.ENGLISH, word)) {
-            speaker.speak(word, Language.ENGLISH, rate, "pron_lab_${word}_$rate")
+        val assetPath = "audio/pron_lab/${word.trim().lowercase()}.mp3"
+        runCatching { wordPlayer?.stop() }
+        runCatching { wordPlayer?.release() }
+        val player = MediaPlayer()
+        val played = runCatching {
+            context.assets.openFd(assetPath).use { afd ->
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            player.prepare()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                runCatching { player.playbackParams = PlaybackParams().apply { setSpeed(rate) } }
+            }
+            player.setOnCompletionListener { runCatching { it.release() } }
+            player.start()
+            wordPlayer = player
+            true
+        }.getOrDefault(false)
+        if (!played) {
+            runCatching { player.release() }
+            if (speaker.canSpeak(Language.ENGLISH, word)) {
+                speaker.speak(word, Language.ENGLISH, rate, "pron_lab_${word}_$rate")
+            }
         }
     }
 
@@ -217,7 +350,7 @@ fun PronunciationLabScreen(
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text("Pronunciation & Shadowing", fontWeight = FontWeight.Bold) },
+                    title = { Text(stringResource(R.string.pron_lab_title), fontWeight = FontWeight.Bold) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -228,13 +361,13 @@ fun PronunciationLabScreen(
                     Tab(
                         selected = activeTab == PronLabTab.MINIMAL_PAIRS,
                         onClick = { activeTab = PronLabTab.MINIMAL_PAIRS },
-                        text = { Text("8 L1 Modules") },
+                        text = { Text(stringResource(R.string.pron_lab_tab_modules)) },
                         icon = { Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
                         selected = activeTab == PronLabTab.SHADOWING,
                         onClick = { activeTab = PronLabTab.SHADOWING },
-                        text = { Text("4-Sec Shadowing") },
+                        text = { Text(stringResource(R.string.pron_lab_tab_shadowing)) },
                         icon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
@@ -271,7 +404,7 @@ fun PronunciationLabScreen(
                 AppCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(activeModule.contrastLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(activeModule.tip, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(activeModule.tipRes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -286,8 +419,8 @@ fun PronunciationLabScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Hear & Distinguish (Silent-Safe)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Score: $drillCorrect/$drillTotal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(stringResource(R.string.pron_lab_hear_distinguish), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.pron_lab_score, drillCorrect, drillTotal), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
 
                         val targetWord = if (targetIsRight) activePair.right else activePair.left
@@ -295,14 +428,14 @@ fun PronunciationLabScreen(
                             Button(onClick = { playPromptWord(targetWord, 1.0f) }) {
                                 Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Play Word (1.0x)")
+                                Text(stringResource(R.string.pron_lab_play_word))
                             }
                             OutlinedButton(onClick = { playPromptWord(targetWord, 0.75f) }) {
-                                Text("Slow 0.75x")
+                                Text(stringResource(R.string.pron_lab_slow_play))
                             }
                         }
 
-                        Text("Which word did you hear?", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.pron_lab_which_word), style = MaterialTheme.typography.bodyMedium)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -334,9 +467,9 @@ fun PronunciationLabScreen(
 
                         quizFeedback?.let { ok ->
                             val label = if (ok) {
-                                "Correct! The spoken word was \"$targetWord\"."
+                                stringResource(R.string.pron_lab_correct_word, targetWord)
                             } else {
-                                "That clip was \"$targetWord\". Replay slowly above, then continue."
+                                stringResource(R.string.pron_lab_incorrect_word, targetWord)
                             }
                             Text(
                                 text = label,
@@ -353,7 +486,7 @@ fun PronunciationLabScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Next Minimal Pair")
+                                Text(stringResource(R.string.pron_lab_next_pair))
                             }
                         }
                     }
@@ -371,12 +504,12 @@ fun PronunciationLabScreen(
                     AppCard {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "4-Second Offline Clip Shadowing",
+                                text = stringResource(R.string.pron_lab_shadowing_title),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Listen to a natural bundled clip, shadow right along with the speaker's rhythm, and mark Smooth once you match pace. 100% offline.",
+                                text = stringResource(R.string.pron_lab_shadowing_body),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -384,15 +517,15 @@ fun PronunciationLabScreen(
                                 FilterChip(
                                     selected = shadowingLang == Language.ENGLISH,
                                     onClick = { shadowingLang = Language.ENGLISH; activeShadowIdx = 0 },
-                                    label = { Text("English") },
+                                    label = { Text(stringResource(R.string.lang_english)) },
                                 )
                                 FilterChip(
                                     selected = shadowingLang == Language.RUSSIAN,
                                     onClick = { shadowingLang = Language.RUSSIAN; activeShadowIdx = 0 },
-                                    label = { Text("Russian") },
+                                    label = { Text(stringResource(R.string.lang_russian)) },
                                 )
                                 Text(
-                                    text = "Smooth: $smoothCount",
+                                    text = stringResource(R.string.pron_lab_smooth_count, smoothCount),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = LocalExtendedColors.current.success,
                                     modifier = Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
@@ -405,7 +538,7 @@ fun PronunciationLabScreen(
                 if (shadowClips.isEmpty()) {
                     item(key = "no_clips") {
                         Text(
-                            text = "No bundled sentence clips found for this language.",
+                            text = stringResource(R.string.pron_lab_no_clips),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(16.dp),
                         )
@@ -416,7 +549,7 @@ fun PronunciationLabScreen(
                         AppCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Clip ${activeShadowIdx + 1} / ${shadowClips.size}",
+                                    text = stringResource(R.string.pron_lab_clip_position, activeShadowIdx + 1, shadowClips.size),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -429,6 +562,48 @@ fun PronunciationLabScreen(
                                     audioFileName = activeClip.second,
                                     autoPlay = false,
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isRecording) {
+                                                stopShadowRecording()
+                                            } else {
+                                                val granted = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (granted) startShadowRecording()
+                                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isRecording) "Stop (4s)" else "Record & Compare")
+                                    }
+                                    if (hasRecordedShadow && !isRecording) {
+                                        OutlinedButton(
+                                            onClick = { playRecordedShadow() },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Play Mine")
+                                        }
+                                    }
+                                }
+                                micStatus?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = {
@@ -439,7 +614,7 @@ fun PronunciationLabScreen(
                                     ) {
                                         Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Smooth -> Next")
+                                        Text(stringResource(R.string.pron_lab_smooth_next))
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -447,7 +622,7 @@ fun PronunciationLabScreen(
                                         },
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("Skip Clip")
+                                        Text(stringResource(R.string.pron_lab_skip_clip))
                                     }
                                 }
                             }
@@ -466,7 +641,7 @@ fun PronunciationLabScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "${idx + 1}. ${clip.first.replaceFirstChar { it.uppercase() }}",
+                                text = stringResource(R.string.pron_lab_item_number, idx + 1, clip.first.replaceFirstChar { it.uppercase() }),
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )

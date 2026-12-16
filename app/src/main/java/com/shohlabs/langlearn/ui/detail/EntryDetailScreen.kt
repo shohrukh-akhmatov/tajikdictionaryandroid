@@ -85,6 +85,7 @@ import com.shohlabs.langlearn.ui.ai.AiExplainSheet
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerDetail
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.Translation
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -262,6 +263,7 @@ fun EntryDetailScreen(
                 DetailContent(
                     detail = detail,
                     preferredLanguage = state.mode.translationTarget(detail.entry.language),
+                    baseLanguage = state.mode.base,
                     leadWithUzbek = detail.entry.language == Language.UZBEK || state.mode.base == Language.UZBEK,
                     immersionMode = state.immersionMode,
                     speaker = speaker,
@@ -352,6 +354,7 @@ private data class SenseGroup(
 private fun DetailContent(
     detail: EntryDetail,
     preferredLanguage: Language,
+    baseLanguage: Language,
     leadWithUzbek: Boolean,
     immersionMode: ImmersionMode,
     speaker: TtsSpeaker,
@@ -529,6 +532,133 @@ private fun DetailContent(
                             HorizontalDivider(
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Schema v5 Learner Senses (graded English definitions + grammar pattern + aligned examples)
+        val learner = detail.learnerDetail
+        if (learner != null && learner.warnings.isNotEmpty()) {
+            item(key = "v5_warnings_header") {
+                SectionHeader(title = "Usage & L1 Warnings")
+            }
+            items(learner.warnings, key = { "warn_${it.id}" }) { w ->
+                AppCard(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                    borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = w.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        Text(
+                            text = w.explanation,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (learner != null && learner.senses.isNotEmpty()) {
+            item(key = "v5_senses_header") {
+                SectionHeader(title = "Learner Senses")
+            }
+            item(key = "v5_senses_card") {
+                AppCard {
+                    learner.senses.forEachIndexed { idx, s ->
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                ) {
+                                    Text(
+                                        text = "${s.order}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                                s.grammarPattern?.takeIf { it.isNotBlank() }?.let { pat ->
+                                    PosBadge(pat)
+                                }
+                                s.cefrLevel?.takeIf { it.isNotBlank() }?.let { lvl ->
+                                    PosBadge(lvl)
+                                }
+                            }
+                            s.defEn?.takeIf { it.isNotBlank() }?.let { defText ->
+                                Text(
+                                    text = defText,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (translationsRevealed) {
+                                val l1Gloss = s.glosses[baseLanguage.code]
+                                    ?: s.glosses[preferredLanguage.code]
+                                    ?: s.glosses.values.firstOrNull()
+                                if (!l1Gloss.isNullOrBlank()) {
+                                    Text(
+                                        text = l1Gloss,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            s.exampleEn?.takeIf { it.isNotBlank() }?.let { ex ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "\"$ex\"",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontStyle = FontStyle.Italic,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (speaker.canSpeak(Language.ENGLISH)) {
+                                        IconButton(
+                                            onClick = { speaker.speak(ex, Language.ENGLISH, speechRate, "v5_ex_${s.id}") },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.VolumeUp,
+                                                contentDescription = stringResource(R.string.listen),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (idx < learner.senses.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
                         }
@@ -761,6 +891,139 @@ private fun DetailContent(
                     ) {
                         detail.relatedWords.forEach { item ->
                             RelatedChip(item = item, onClick = { onEntryClick(item.id) })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Schema v5 Collocations, Phrasal Verbs & Word Family
+        if (learner != null && learner.collocations.isNotEmpty()) {
+            item(key = "v5_collocations") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(title = "Common Collocations")
+                    AppCard {
+                        learner.collocations.forEachIndexed { idx, col ->
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = col.phrase,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    PosBadge(col.patternType)
+                                }
+                                col.exampleEn?.takeIf { it.isNotBlank() }?.let { ex ->
+                                    Text(
+                                        text = ex,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (idx < learner.collocations.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (learner != null && learner.phrasalExpressions.isNotEmpty()) {
+            item(key = "v5_phrasals") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(title = "Phrasal Verbs & Idioms")
+                    AppCard {
+                        learner.phrasalExpressions.forEachIndexed { idx, phr ->
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = phr.phrase,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                phr.defEn?.takeIf { it.isNotBlank() }?.let { d ->
+                                    Text(
+                                        text = d,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                phr.exampleEn?.takeIf { it.isNotBlank() }?.let { ex ->
+                                    Text(
+                                        text = "\"$ex\"",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontStyle = FontStyle.Italic,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (idx < learner.phrasalExpressions.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (learner != null && learner.wordFamily.isNotEmpty()) {
+            item(key = "v5_word_family") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(title = "Word Family")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        learner.wordFamily.forEach { link ->
+                            Surface(
+                                onClick = { link.entryId?.let(onEntryClick) },
+                                enabled = link.entryId != null && link.entryId != detail.entry.id,
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (link.entryId == detail.entry.id) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
+                                },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = link.headword,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (link.entryId == detail.entry.id) FontWeight.Bold else FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = link.pos,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

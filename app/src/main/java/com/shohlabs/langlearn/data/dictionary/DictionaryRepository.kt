@@ -9,14 +9,19 @@ import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.core.text.UzbekTransliterator
 import com.shohlabs.langlearn.core.text.WordStemmer
+import com.shohlabs.langlearn.domain.model.CollocationRecord
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Example
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerDetail
+import com.shohlabs.langlearn.domain.model.LexicalSense
+import com.shohlabs.langlearn.domain.model.LexicalWarning
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.PartOfSpeech
+import com.shohlabs.langlearn.domain.model.PhrasalExpressionRecord
 import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.domain.model.SearchOutcome
 import com.shohlabs.langlearn.domain.model.SearchResult
@@ -24,6 +29,7 @@ import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.Translation
 import com.shohlabs.langlearn.domain.model.WeeklyDeckCandidate
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
+import com.shohlabs.langlearn.domain.model.WordFamilyLink
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import java.time.LocalDate
 
@@ -64,6 +70,15 @@ class DictionaryRepository(
                 }
                 false
             }
+        }.getOrDefault(false)
+    }
+
+    private val hasV5Schema: Boolean by lazy {
+        runCatching {
+            db.get().rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='senses'",
+                null,
+            ).use { it.moveToFirst() }
         }.getOrDefault(false)
     }
 
@@ -176,11 +191,39 @@ class DictionaryRepository(
         key: String,
         languages: Set<Language>,
         mode: DictionaryMode,
-        limit: Int
+        limit: Int,
     ): List<SearchResult> {
-        if (!hasV4Schema) return emptyList() // Needs v5 but fail-safe for v4 schema
-        // MVP stub: query phrasal_expressions when schema V5 is fully applied.
-        return emptyList()
+        if (!hasV5Schema || ' ' !in key) return emptyList()
+        if (Language.ENGLISH !in languages) return emptyList()
+        val glossCol = when (mode.base) {
+            Language.RUSSIAN -> "p.gloss_ru"
+            Language.UZBEK -> "p.gloss_uz"
+            else -> "p.gloss_tg"
+        }
+        return runCatching {
+            db.get().rawQuery(
+                """
+                SELECT p.base_entry_id, p.phrase, p.pos,
+                       COALESCE(NULLIF(p.def_en, ''), $glossCol, '') AS preview
+                FROM phrasal_expressions p
+                WHERE p.search_key = ?
+                   OR (length(?) >= 4 AND p.search_key LIKE ? || '%')
+                ORDER BY (p.search_key = ?) DESC, length(p.search_key) ASC
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(key, key, key, key, limit.toString()),
+            ).use { c ->
+                c.mapRows {
+                    SearchResult(
+                        id = getLong(0),
+                        language = Language.ENGLISH,
+                        headword = getString(1),
+                        pos = PartOfSpeech.fromCode(stringOrNull(2)),
+                        preview = stringOrNull(3).orEmpty(),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** Direct prefix → stem → typo fallback pipeline for one normalized [key] within [languages]. */
@@ -621,6 +664,8 @@ class DictionaryRepository(
             phrasesContaining(entryKey, setOf(entry.language), mode, excludingId = id, limit = 8)
         }
 
+        val learnerDetail = fetchLearnerDetail(id, mode.base)
+
         EntryDetail(
             entry = entry,
             translations = translations.groupBy { it.language },
@@ -629,7 +674,125 @@ class DictionaryRepository(
             synonyms = synonyms,
             relatedWords = relatedWords,
             phrases = phrases,
+            learnerDetail = learnerDetail,
         )
+    }
+
+    private fun fetchLearnerDetail(entryId: Long, baseLang: Language): LearnerDetail? {
+        if (!hasV5Schema) return null
+        return runCatching {
+            val database = db.get()
+            val senses = database.rawQuery(
+                "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC",
+                arrayOf(entryId.toString()),
+            ).use { c ->
+                c.mapRows {
+                    val sId = getLong(0)
+                    val glosses = mutableMapOf<String, String>()
+                    database.rawQuery(
+                        "SELECT lang, gloss FROM sense_translations WHERE sense_id = ?",
+                        arrayOf(sId.toString()),
+                    ).use { gc ->
+                        while (gc.moveToNext()) {
+                            glosses[gc.getString(0)] = gc.getString(1)
+                        }
+                    }
+                    val exampleEn = database.rawQuery(
+                        "SELECT en_text FROM sense_examples WHERE sense_id = ? AND en_text IS NOT NULL LIMIT 1",
+                        arrayOf(sId.toString()),
+                    ).use { xc -> if (xc.moveToFirst()) xc.stringOrNull(0) else null }
+                    LexicalSense(
+                        id = sId,
+                        order = getInt(1),
+                        pos = stringOrNull(2),
+                        cefrLevel = stringOrNull(3),
+                        defEn = stringOrNull(4),
+                        grammarPattern = stringOrNull(5),
+                        glosses = glosses,
+                        exampleEn = exampleEn,
+                    )
+                }
+            }
+
+            val collocations = database.rawQuery(
+                "SELECT id, pattern_type, phrase, gloss_tg, gloss_ru, gloss_uz, example_en FROM collocations WHERE entry_id = ? LIMIT 8",
+                arrayOf(entryId.toString()),
+            ).use { c ->
+                c.mapRows {
+                    CollocationRecord(
+                        id = getLong(0),
+                        patternType = getString(1),
+                        phrase = getString(2),
+                        glossTg = stringOrNull(3),
+                        glossRu = stringOrNull(4),
+                        glossUz = stringOrNull(5),
+                        exampleEn = stringOrNull(6),
+                    )
+                }
+            }
+
+            val phrasals = database.rawQuery(
+                "SELECT id, phrase, pos, def_en, gloss_tg, gloss_ru, gloss_uz, example_en, cefr_level FROM phrasal_expressions WHERE base_entry_id = ? LIMIT 8",
+                arrayOf(entryId.toString()),
+            ).use { c ->
+                c.mapRows {
+                    PhrasalExpressionRecord(
+                        id = getLong(0),
+                        phrase = getString(1),
+                        pos = stringOrNull(2),
+                        defEn = stringOrNull(3),
+                        glossTg = stringOrNull(4),
+                        glossRu = stringOrNull(5),
+                        glossUz = stringOrNull(6),
+                        exampleEn = stringOrNull(7),
+                        cefrLevel = stringOrNull(8),
+                    )
+                }
+            }
+
+            val family = database.rawQuery(
+                "SELECT root_lemma, entry_id, headword, pos, cefr_level FROM word_families WHERE family_id IN (SELECT family_id FROM word_families WHERE entry_id = ?) ORDER BY headword ASC LIMIT 12",
+                arrayOf(entryId.toString()),
+            ).use { c ->
+                c.mapRows {
+                    val eid = if (isNull(1)) null else getLong(1).takeIf { it > 0L }
+                    WordFamilyLink(
+                        rootLemma = getString(0),
+                        entryId = eid,
+                        headword = getString(2),
+                        pos = getString(3),
+                        cefrLevel = stringOrNull(4),
+                    )
+                }
+            }
+
+            val warnings = database.rawQuery(
+                "SELECT id, target_l1, warning_type, title, explanation FROM lexical_warnings WHERE entry_id = ? AND target_l1 = ? LIMIT 4",
+                arrayOf(entryId.toString(), baseLang.code),
+            ).use { c ->
+                c.mapRows {
+                    LexicalWarning(
+                        id = getLong(0),
+                        targetL1 = getString(1),
+                        warningType = getString(2),
+                        title = getString(3),
+                        explanation = getString(4),
+                    )
+                }
+            }
+
+            if (senses.isEmpty() && collocations.isEmpty() && phrasals.isEmpty() && family.isEmpty() && warnings.isEmpty()) {
+                null
+            } else {
+                LearnerDetail(
+                    senses = senses,
+                    collocations = collocations,
+                    phrasalExpressions = phrasals,
+                    wordFamily = family,
+                    warnings = warnings,
+                )
+            }
+        }.getOrNull()
     }
 
     /** Deterministic, offline word of the day — identical algorithm on iOS (§4.4). */

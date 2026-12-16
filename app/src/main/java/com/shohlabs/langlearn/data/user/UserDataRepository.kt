@@ -85,9 +85,66 @@ class UserDataRepository(
     }
     val errorEvents: Flow<List<ErrorEventEntity>> = activeDbFlow.flatMapLatest { it.errorEvents().observeAll() }
     val mediaProgress: Flow<List<MediaLessonProgressEntity>> = activeDbFlow.flatMapLatest { it.mediaLessonProgress().observeAll() }
+    val chunkCards: Flow<List<ChunkCardEntity>> = activeDbFlow.flatMapLatest { it.chunkCards().observeAll() }
+    val gradedStoryProgress: Flow<List<GradedStoryProgressEntity>> = activeDbFlow.flatMapLatest { it.gradedStoryProgress().observeAll() }
 
     suspend fun saveMediaLessonProgress(progress: MediaLessonProgressEntity) = writeMutex.withLock {
         db.mediaLessonProgress().upsert(progress)
+    }
+
+    suspend fun saveChunkCard(
+        phrase: String,
+        baseEntryId: Long? = null,
+        contextSentence: String = "",
+        translationL1: String = "",
+        sourceType: String = "graded_reader",
+        sourceId: String = "",
+    ): ChunkCardEntity = writeMutex.withLock {
+        val clean = phrase.trim()
+        val key = com.shohlabs.langlearn.core.text.TextNormalizer.searchKey(clean).ifBlank { clean.lowercase() }
+        val existing = db.chunkCards().getByKey(key)
+        val now = System.currentTimeMillis()
+        val card = existing?.copy(
+            contextSentence = contextSentence.ifBlank { existing.contextSentence },
+            translationL1 = translationL1.ifBlank { existing.translationL1 },
+            baseEntryId = baseEntryId ?: existing.baseEntryId,
+            dueEpochMs = minOf(existing.dueEpochMs, now),
+        ) ?: ChunkCardEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            phrase = clean,
+            normalizedKey = key,
+            baseEntryId = baseEntryId,
+            contextSentence = contextSentence,
+            translationL1 = translationL1,
+            sourceType = sourceType,
+            sourceId = sourceId,
+            vocabState = VocabState.LEARNING.code,
+            stabilityDays = 0.25,
+            difficulty = 5.0,
+            dueEpochMs = now,
+            reps = 0,
+            lapses = 0,
+            lastReviewEpochMs = null,
+            createdAtMs = now,
+        )
+        db.chunkCards().upsert(card)
+        card
+    }
+
+    suspend fun saveGradedStoryProgress(
+        storyId: String,
+        completed: Boolean,
+        comprehensionScore: Int,
+    ) = writeMutex.withLock {
+        val existing = db.gradedStoryProgress().get(storyId)
+        val updated = GradedStoryProgressEntity(
+            storyId = storyId,
+            completed = (existing?.completed ?: false) || completed,
+            comprehensionScore = maxOf(existing?.comprehensionScore ?: 0, comprehensionScore),
+            lastReadEpochMs = System.currentTimeMillis(),
+            audioDownloaded = existing?.audioDownloaded ?: false,
+        )
+        db.gradedStoryProgress().upsert(updated)
     }
 
     val strugglingWords: Flow<List<FlashcardEntity>> = flashcards.map { list ->
@@ -154,6 +211,8 @@ class UserDataRepository(
             defaultDb.errorEvents().clearAll()
             defaultDb.readerDocuments().clearAll()
             defaultDb.mediaLessonProgress().clearAll()
+            defaultDb.chunkCards().clearAll()
+            defaultDb.gradedStoryProgress().clearAll()
         } else {
             if (activeProfileId == profileId) {
                 // Must not close the active DB while it's active. Switch first (to default profile).

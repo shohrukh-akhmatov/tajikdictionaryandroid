@@ -124,7 +124,7 @@ fun FluencySprintScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("Fluency Speed Sprint", fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(R.string.fluency_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -145,21 +145,21 @@ fun FluencySprintScreen(
                 Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Master 4+ words to unlock Fluency Sprints",
+                    text = stringResource(R.string.fluency_locked_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Fluency sprints only recycle your already-stabilized words (7d+ stability or Known) for zero-penalty reading speed training.",
+                    text = stringResource(R.string.fluency_locked_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(20.dp))
                 Button(onClick = onStartNormalPractice, modifier = Modifier.fillMaxWidth()) {
-                    Text("Practice Regular Deck")
+                    Text(stringResource(R.string.fluency_practice_deck))
                 }
             }
             return@Scaffold
@@ -182,9 +182,9 @@ fun FluencySprintScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
-                        Text("45-Second Automaticity Drill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.fluency_drill_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "${sprintDeck.size} known words ready. Tap the matching meaning as quickly as you comfortably can — no penalty to FSRS stability.",
+                            text = stringResource(R.string.fluency_drill_body, sprintDeck.size),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -196,7 +196,7 @@ fun FluencySprintScreen(
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Start 45s Sprint")
+                    Text(stringResource(R.string.fluency_start))
                 }
             } else if (isFinished) {
                 val elapsedSecs = (45 - secondsLeft).coerceAtLeast(1)
@@ -214,9 +214,9 @@ fun FluencySprintScreen(
                             tint = LocalExtendedColors.current.success,
                             modifier = Modifier.size(56.dp),
                         )
-                        Text("Sprint Complete (+15 XP)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.fluency_complete_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "$correctCount / $answeredCount accurate · ~$cpm cards/min",
+                            text = stringResource(R.string.fluency_complete_stats, correctCount, answeredCount, cpm),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -235,10 +235,10 @@ fun FluencySprintScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Sprint Again")
+                        Text(stringResource(R.string.fluency_sprint_again))
                     }
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                        Text("Done")
+                        Text(stringResource(R.string.fluency_done))
                     }
                 }
             } else {
@@ -247,8 +247,8 @@ fun FluencySprintScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("${secondsLeft}s left", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text("$correctCount correct", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.fluency_seconds_left, secondsLeft), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.fluency_correct_count, correctCount), style = MaterialTheme.typography.titleMedium)
                     }
                     LinearProgressIndicator(
                         progress = { secondsLeft / 45f },
@@ -270,7 +270,7 @@ fun FluencySprintScreen(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Tap the true meaning:",
+                            text = stringResource(R.string.fluency_tap_meaning),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

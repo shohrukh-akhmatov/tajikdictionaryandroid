@@ -182,6 +182,44 @@ data class MediaLessonProgressEntity(
     val updatedAtMs: Long = 0L,
 )
 
+@Entity(
+    tableName = "chunk_cards",
+    indices = [
+        Index(value = ["normalizedKey"]),
+        Index(value = ["dueEpochMs"]),
+    ],
+)
+data class ChunkCardEntity(
+    @PrimaryKey val id: String,
+    val phrase: String,
+    val normalizedKey: String,
+    val baseEntryId: Long? = null,
+    val contextSentence: String = "",
+    val translationL1: String = "",
+    val sourceType: String = "graded_reader",
+    val sourceId: String = "",
+    val vocabState: String = "LEARNING",
+    val stabilityDays: Double = 0.0,
+    val difficulty: Double = 5.0,
+    val dueEpochMs: Long = 0L,
+    val reps: Int = 0,
+    val lapses: Int = 0,
+    val lastReviewEpochMs: Long? = null,
+    val createdAtMs: Long = 0L,
+)
+
+@Entity(
+    tableName = "graded_story_progress",
+    indices = [Index(value = ["lastReadEpochMs"])],
+)
+data class GradedStoryProgressEntity(
+    @PrimaryKey val storyId: String,
+    val completed: Boolean = false,
+    val comprehensionScore: Int = 0,
+    val lastReadEpochMs: Long = 0L,
+    val audioDownloaded: Boolean = false,
+)
+
 @Entity(tableName = "daily_stats")
 data class DailyStatsEntity(
     @PrimaryKey val dateKey: String,
@@ -538,6 +576,48 @@ interface MediaLessonProgressDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface ChunkCardDao {
+    @Query("SELECT * FROM chunk_cards ORDER BY dueEpochMs ASC")
+    fun observeAll(): Flow<List<ChunkCardEntity>>
+
+    @Query("SELECT * FROM chunk_cards WHERE normalizedKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): ChunkCardEntity?
+
+    @Query("SELECT * FROM chunk_cards WHERE id = :id")
+    suspend fun get(id: String): ChunkCardEntity?
+
+    @Query("SELECT * FROM chunk_cards ORDER BY dueEpochMs ASC")
+    suspend fun getAll(): List<ChunkCardEntity>
+
+    @Upsert
+    suspend fun upsert(item: ChunkCardEntity)
+
+    @Query("DELETE FROM chunk_cards WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM chunk_cards")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GradedStoryProgressDao {
+    @Query("SELECT * FROM graded_story_progress ORDER BY lastReadEpochMs DESC")
+    fun observeAll(): Flow<List<GradedStoryProgressEntity>>
+
+    @Query("SELECT * FROM graded_story_progress WHERE storyId = :storyId")
+    suspend fun get(storyId: String): GradedStoryProgressEntity?
+
+    @Query("SELECT * FROM graded_story_progress")
+    suspend fun getAll(): List<GradedStoryProgressEntity>
+
+    @Upsert
+    suspend fun upsert(item: GradedStoryProgressEntity)
+
+    @Query("DELETE FROM graded_story_progress")
+    suspend fun clearAll()
+}
+
 internal object UserDatabaseV7Schema {
     val ALTER_FLASHCARDS = listOf(
         "ALTER TABLE `flashcards` ADD COLUMN `formReps` INTEGER NOT NULL DEFAULT 0",
@@ -588,6 +668,27 @@ internal object UserDatabaseV7Schema {
     )
 }
 
+internal object UserDatabaseV8Schema {
+    val CREATE_TABLES_AND_INDICES = listOf(
+        "CREATE TABLE IF NOT EXISTS `chunk_cards` (" +
+            "`id` TEXT NOT NULL, `phrase` TEXT NOT NULL, `normalizedKey` TEXT NOT NULL, " +
+            "`baseEntryId` INTEGER, `contextSentence` TEXT NOT NULL DEFAULT '', " +
+            "`translationL1` TEXT NOT NULL DEFAULT '', `sourceType` TEXT NOT NULL DEFAULT 'graded_reader', " +
+            "`sourceId` TEXT NOT NULL DEFAULT '', `vocabState` TEXT NOT NULL DEFAULT 'LEARNING', " +
+            "`stabilityDays` REAL NOT NULL DEFAULT 0.0, `difficulty` REAL NOT NULL DEFAULT 5.0, " +
+            "`dueEpochMs` INTEGER NOT NULL DEFAULT 0, `reps` INTEGER NOT NULL DEFAULT 0, " +
+            "`lapses` INTEGER NOT NULL DEFAULT 0, `lastReviewEpochMs` INTEGER, " +
+            "`createdAtMs` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
+        "CREATE INDEX IF NOT EXISTS `index_chunk_cards_normalizedKey` ON `chunk_cards` (`normalizedKey`)",
+        "CREATE INDEX IF NOT EXISTS `index_chunk_cards_dueEpochMs` ON `chunk_cards` (`dueEpochMs`)",
+        "CREATE TABLE IF NOT EXISTS `graded_story_progress` (" +
+            "`storyId` TEXT NOT NULL, `completed` INTEGER NOT NULL DEFAULT 0, " +
+            "`comprehensionScore` INTEGER NOT NULL DEFAULT 0, `lastReadEpochMs` INTEGER NOT NULL DEFAULT 0, " +
+            "`audioDownloaded` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`storyId`))",
+        "CREATE INDEX IF NOT EXISTS `index_graded_story_progress_lastReadEpochMs` ON `graded_story_progress` (`lastReadEpochMs`)",
+    )
+}
+
 @Database(
     entities = [
         FavoriteEntity::class,
@@ -603,8 +704,10 @@ internal object UserDatabaseV7Schema {
         ErrorEventEntity::class,
         ReaderDocumentEntity::class,
         MediaLessonProgressEntity::class,
+        ChunkCardEntity::class,
+        GradedStoryProgressEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -621,6 +724,8 @@ abstract class UserDatabase : RoomDatabase() {
     abstract fun errorEvents(): ErrorEventDao
     abstract fun readerDocuments(): ReaderDocumentDao
     abstract fun mediaLessonProgress(): MediaLessonProgressDao
+    abstract fun chunkCards(): ChunkCardDao
+    abstract fun gradedStoryProgress(): GradedStoryProgressDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -717,6 +822,12 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                UserDatabaseV8Schema.CREATE_TABLES_AND_INDICES.forEach(db::execSQL)
+            }
+        }
+
         fun dbFileName(profileId: String): String {
             if (profileId == "default" || profileId.isBlank()) return "user.db"
             val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -725,7 +836,15 @@ abstract class UserDatabase : RoomDatabase() {
 
         fun create(context: Context, profileId: String = "default"): UserDatabase =
             Room.databaseBuilder(context, UserDatabase::class.java, dbFileName(profileId))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                )
                 .build()
 
         fun deleteForProfile(context: Context, profileId: String) {
