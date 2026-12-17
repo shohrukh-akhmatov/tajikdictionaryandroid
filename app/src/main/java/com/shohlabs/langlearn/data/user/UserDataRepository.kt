@@ -25,6 +25,7 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.ReviewRating
+import com.shohlabs.langlearn.domain.model.SavedReviewProgress
 import com.shohlabs.langlearn.domain.model.FsrsRating
 import com.shohlabs.langlearn.domain.model.FsrsScheduler
 import com.shohlabs.langlearn.domain.model.FsrsState
@@ -933,6 +934,7 @@ class UserDataRepository(
             backup.diagnosticPlacement?.let { d ->
                 settings.applyDiagnosticBackup(d)
             }
+            settings.bumpProfileActivationGeneration()
         }
         count
     }
@@ -992,6 +994,7 @@ class UserDataRepository(
                 settings.applyDiagnosticBackup(d)
             }
             refreshProfileStatsLocked(settings.activeProfileId.first(), db, settings)
+            settings.bumpProfileActivationGeneration()
             return@withLock count
         }
 
@@ -1047,6 +1050,7 @@ class UserDataRepository(
         }
         val activeId = settings.activeProfileId.first()
         switchProfileLocked(activeId)
+        settings.bumpProfileActivationGeneration()
         totalImported
     }
 
@@ -1220,26 +1224,14 @@ class UserDataRepository(
     }
 
     /**
-     * Re-links stored Favorites, History, and Flashcards by `(lang, headword)` whenever the bundled
-     * `dictionary.sqlite` `data_version` changes so user records survive dictionary rebuilds.
+     * Held pending verified cross-artifact sense identity (CORE-05).
+     * Never automatically rewrites, merges, or drops unverified saved rows on startup,
+     * profile switch, or unverified dictionary version transitions.
      */
     suspend fun relinkIfNeeded(
         dictionary: DictionaryRepository,
         prefs: SharedPreferences? = null,
-    ): Int = writeMutex.withLock {
-        val dataVersion = dictionary.info().dataVersion
-        if (prefs != null && dataVersion.isNotEmpty() && prefs.getString(PREF_RELINKED_DATA_VERSION, null) == dataVersion) {
-            return@withLock 0
-        }
-        val relinked = relinkAllLocked(
-            lookupEntry = { id -> dictionary.entry(id)?.let { it.language.code to it.headword } },
-            resolveId = { lang, hw, preview -> dictionary.resolveEntryId(lang, hw, preview) },
-        )
-        if (prefs != null && dataVersion.isNotEmpty()) {
-            prefs.edit().putString(PREF_RELINKED_DATA_VERSION, dataVersion).apply()
-        }
-        relinked
-    }
+    ): Int = 0
 
     internal suspend fun relinkAllLocked(
         lookupEntry: suspend (Long) -> Pair<String, String>?,
@@ -1909,6 +1901,19 @@ fun FlashcardEntity.toSnapshot() = WordProgressSnapshot(
     isKnownSkipped = isKnownSkipped,
     isSuspended = isSuspended != 0,
     vocabState = vocabState,
+)
+
+fun FlashcardEntity.toSavedReviewProgress() = SavedReviewProgress(
+    repetitions = repetitions,
+    intervalDays = intervalDays,
+    nextReviewAtMs = nextReviewAt,
+    masteryStage = masteryStage,
+    stabilityDays = stabilityDays,
+    lapses = lapses,
+    vocabState = vocabState,
+    isKnownSkipped = isKnownSkipped,
+    isSuspended = isSuspended != 0,
+    lastReviewedAtMs = lastReviewedAt,
 )
 
 fun DailyStatsEntity.toSnapshot() = DailyStudySnapshot(

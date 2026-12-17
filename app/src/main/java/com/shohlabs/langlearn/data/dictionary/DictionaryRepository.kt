@@ -12,6 +12,7 @@ import com.shohlabs.langlearn.core.text.WordStemmer
 import com.shohlabs.langlearn.domain.model.CollocationRecord
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.DictionarySenseCandidate
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Example
@@ -542,6 +543,79 @@ class DictionaryRepository(
             else -> "SELECT id, lang, headword, pos, frequency, topic FROM entries WHERE id = ?"
         }
         db.get().rawQuery(sql, arrayOf(id.toString())).use { c -> c.mapRows { toEntry() }.firstOrNull() }
+    }
+
+    /**
+     * Read-only lookup of live dictionary candidates for [SavedWordIdentityGuard]:
+     * returns the row currently at [savedEntryId] (if any) plus same-language homographs
+     * sharing [headword]'s canonical search key, along with translation previews across languages.
+     */
+    suspend fun candidatesForSavedWord(
+        savedEntryId: Long,
+        language: Language,
+        headword: String,
+    ): List<DictionarySenseCandidate> = withContext(io) {
+        val byId = LinkedHashMap<Long, Entry>()
+        val baseSql = when {
+            hasIpaExamCols -> "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level, ipa, exam_tag FROM entries"
+            hasV4Schema -> "SELECT id, lang, headword, pos, frequency, topic, stressed_headword, cefr_level FROM entries"
+            else -> "SELECT id, lang, headword, pos, frequency, topic FROM entries"
+        }
+        db.get().rawQuery("$baseSql WHERE id = ?", arrayOf(savedEntryId.toString())).use { c ->
+            c.mapRows { toEntry() }.forEach { byId[it.id] = it }
+        }
+        val key = TextNormalizer.searchKey(headword)
+        if (key.isNotEmpty()) {
+            db.get().rawQuery(
+                "$baseSql WHERE lang = ? AND search_key = ? ORDER BY frequency DESC, id ASC LIMIT 20",
+                arrayOf(language.code, key),
+            ).use { c ->
+                c.mapRows { toEntry() }.forEach { byId.putIfAbsent(it.id, it) }
+            }
+        } else if (headword.isNotBlank()) {
+            db.get().rawQuery(
+                "$baseSql WHERE lang = ? AND LOWER(headword) = LOWER(?) ORDER BY frequency DESC, id ASC LIMIT 20",
+                arrayOf(language.code, headword.trim()),
+            ).use { c ->
+                c.mapRows { toEntry() }.forEach { byId.putIfAbsent(it.id, it) }
+            }
+        }
+        byId.values.map { entry ->
+            val byLang = LinkedHashMap<String, MutableList<String>>()
+            db.get().rawQuery(
+                """
+                SELECT t2.lang, t2.headword
+                FROM translations t
+                JOIN entries t2 ON t2.id = t.to_id
+                WHERE t.from_id = ?
+                ORDER BY t.position, t.id
+                """.trimIndent(),
+                arrayOf(entry.id.toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val tLang = c.getString(0)
+                    val tWord = c.getString(1)
+                    byLang.getOrPut(tLang) { mutableListOf() }.add(tWord)
+                }
+            }
+            val meanings = buildList {
+                byLang.values.forEach { words ->
+                    val distinct = words.distinct()
+                    val shortPreview = distinct.take(4).joinToString(", ")
+                    val fullPreview = distinct.joinToString(", ")
+                    if (shortPreview.isNotBlank()) add(shortPreview)
+                    if (fullPreview.isNotBlank() && fullPreview != shortPreview) add(fullPreview)
+                }
+            }
+            DictionarySenseCandidate(
+                entryId = entry.id,
+                language = entry.language,
+                headword = entry.headword,
+                meaning = meanings.firstOrNull().orEmpty(),
+                allMeanings = meanings,
+                stableId = null,
+            )
+        }
     }
 
     suspend fun detail(id: Long, mode: DictionaryMode = DictionaryMode.TJ_RU): EntryDetail? = withContext(io) {

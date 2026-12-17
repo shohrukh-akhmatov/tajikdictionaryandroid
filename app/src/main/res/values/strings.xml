@@ -718,4 +718,16 @@
     <string name="trial_reminder_body">Your free trial renews in 2 days — manage anytime in Play Store.</string>
     <string name="onboarding_take_placement">Take a quick placement test</string>
     <string name="grammar_not_found">This grammar lesson is not available.</string>
+    <string name="saved_snapshot_title">Saved Word Snapshot</string>
+    <string name="saved_snapshot_notice">The dictionary entry changed, so your original saved meaning and study progress are preserved here read-only.</string>
+    <string name="saved_snapshot_word_label">Saved word</string>
+    <string name="saved_snapshot_meaning_label">Saved meaning</string>
+    <string name="saved_snapshot_progress_label">Preserved progress</string>
+    <string name="saved_snapshot_progress_summary">%1$d reviews · %2$d d interval · %3$s</string>
+    <string name="saved_snapshot_progress_saved_only">Saved bookmark (no review history yet)</string>
+    <string name="saved_snapshot_state_due">Due now</string>
+    <string name="saved_snapshot_state_due_in_days">Due in %1$d d</string>
+    <string name="saved_snapshot_state_known">Known</string>
+    <string name="saved_snapshot_state_paused">Paused</string>
+    <string name="saved_snapshot_state_saved">Saved</string>
 </resources>

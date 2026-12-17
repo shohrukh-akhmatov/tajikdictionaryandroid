@@ -401,6 +401,8 @@ fun TajikDictionaryRoot(
                 SearchScreen(
                     viewModel = vm,
                     userData = container.userData,
+                    dictionary = container.dictionary,
+                    settings = container.settings,
                     onEntryClick = openEntry,
                     onPracticeSaved = {
                         scope.launch {
