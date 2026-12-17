@@ -14,6 +14,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 
 internal data class PrivateCandidateOpening(
+    val lessonId: String,
     val title: String,
     val passage: String,
     val prompts: CandidateOpeningPrompts,
@@ -54,7 +55,7 @@ internal suspend fun loadPrivateCandidateOpening(context: Context): PrivateCandi
             val candidate = TodayCandidateDecoder.decode(json, CandidateSource(
                 LESSON_ID, story.id, grammar.id, story.questions.map { it.id },
             )) ?: return@withContext null
-            PrivateCandidateOpening(story.title, story.text, candidate.opening, CANDIDATE_SHA256, candidate.selfReview)
+            PrivateCandidateOpening(candidate.lessonId, story.title, story.text, candidate.opening, CANDIDATE_SHA256, candidate.selfReview)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: IOException) {

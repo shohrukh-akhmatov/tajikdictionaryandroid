@@ -18,3 +18,4 @@ __pycache__/
 
 # Opt-in local Today lesson; never commit the private Debug asset.
 /app/src/debug/assets/today_a2.v1.json
+/app/src/debug/assets/lu01_lookup.private.v1.json

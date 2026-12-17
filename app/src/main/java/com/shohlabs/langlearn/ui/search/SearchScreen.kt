@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -120,8 +121,12 @@ private enum class SearchViewState {
     RESULTS,
 }
 
+internal fun interface PrivateLookupFocus {
+    fun requestIfCurrent(focus: () -> Unit): Boolean
+}
+
 @Composable
-fun SearchScreen(
+internal fun SearchScreen(
     viewModel: SearchViewModel,
     userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
@@ -131,6 +136,7 @@ fun SearchScreen(
     headerActions: @Composable () -> Unit = {},
     todayDashboard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    privateLookupLesson: (@Composable (String, DictionaryMode, (PrivateLookupFocus) -> Unit) -> Unit)? = null,
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
@@ -147,6 +153,7 @@ fun SearchScreen(
     var activeSegment by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(DictionarySegment.EXPLORE)
     }
+    var revealLocalToday by remember { mutableStateOf<PrivateLookupFocus?>(null) }
     androidx.compose.runtime.LaunchedEffect(initialSegment) {
         if (initialSegment != null) {
             activeSegment = initialSegment
@@ -272,6 +279,16 @@ fun SearchScreen(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
         )
 
+        if (todayDashboard != null && query.isNotBlank()) {
+            privateLookupLesson?.invoke(query, mode) { request ->
+                // Only the variant-authorized explicit tap requests this transient focus.
+                revealLocalToday = request
+                activeSegment = DictionarySegment.EXPLORE
+                fieldValue = TextFieldValue("")
+                viewModel.onQueryChange("")
+            }
+        }
+
         val viewState = when {
             query.isBlank() -> SearchViewState.HOME
             outcome.suggestedMode != null -> SearchViewState.SUGGEST_MODE
@@ -313,7 +330,20 @@ fun SearchScreen(
 
                         when (activeSegment) {
                             DictionarySegment.EXPLORE -> {
+                                val exploreState = rememberLazyListState()
+                                androidx.compose.runtime.LaunchedEffect(revealLocalToday, todayDashboard != null) {
+                                    val request = revealLocalToday
+                                    if (request != null && todayDashboard != null) {
+                                        val focused = request.requestIfCurrent {
+                                            // Only the optional word-of-the-day item precedes Today.
+                                            exploreState.requestScrollToItem(if (wordOfTheDay == null) 0 else 1)
+                                        }
+                                        if (focused) keyboard?.hide()
+                                        revealLocalToday = null
+                                    }
+                                }
                                 LazyColumn(
+                                    state = exploreState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                                 ) {
