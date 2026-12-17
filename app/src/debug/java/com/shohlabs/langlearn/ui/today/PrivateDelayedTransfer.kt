@@ -8,11 +8,80 @@ import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DelayedTransfer
 import com.shohlabs.langlearn.domain.model.hasTransferText
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal enum class PrivateDelayedPresentation { Hidden, Checking, Unavailable, WaitingForDeadline, Transfer, Original }
+
+/**
+ * In-memory visibility state for the exact active route. Reopening the dialog does not reset it,
+ * but another activation, profile, lesson, or revision receives a fresh latch.
+ */
+internal class PrivateDelayedDeadlineMemory {
+    private data class Route(val token: ProfileActivationToken, val scope: DelayedTransfer.Scope)
+
+    private var route: Route? = null
+    private var latch = PrivateDelayedDeadlineLatch()
+
+    fun forRoute(token: ProfileActivationToken, scope: DelayedTransfer.Scope): PrivateDelayedDeadlineLatch {
+        val next = Route(token, scope)
+        if (route != next) {
+            route = next
+            latch = PrivateDelayedDeadlineLatch()
+        }
+        return latch
+    }
+}
+
+/** One-way visibility barrier, not a grant of clock eligibility or durable learning state. */
+internal class PrivateDelayedDeadlineLatch {
+    private var reached = false
+
+    fun observe(transfer: PrivateDelayedTransfer.State?, nowMs: Long): Boolean {
+        val dueAt = transfer?.dueAtEpochMs
+        if (transfer != null && transfer.isScheduled && !transfer.isCompleted &&
+            dueAt != null && (nowMs >= dueAt || transfer.isEligible)
+        ) {
+            reached = true
+        }
+        return reached
+    }
+}
+
+/** Shared by composition and callbacks: published clock state can lag the current wall clock. */
+internal fun privateDelayedPresentation(
+    routeCurrent: Boolean,
+    firstResponseLoaded: Boolean,
+    firstResponseCorrupt: Boolean,
+    transferRequired: Boolean,
+    transfer: PrivateDelayedTransfer.State?,
+    openFailed: Boolean,
+    nowMs: Long,
+    deadlineObserved: Boolean = false,
+): PrivateDelayedPresentation {
+    if (!routeCurrent || transfer?.rejectedStale == true) return PrivateDelayedPresentation.Hidden
+    if (firstResponseCorrupt) return PrivateDelayedPresentation.Unavailable
+    if (!firstResponseLoaded) return PrivateDelayedPresentation.Checking
+    if (!transferRequired) {
+        return if (deadlineObserved) PrivateDelayedPresentation.Checking else PrivateDelayedPresentation.Original
+    }
+    if (openFailed || transfer?.corrupt == true) return PrivateDelayedPresentation.Unavailable
+    if (transfer == null || !transfer.loaded) return PrivateDelayedPresentation.Checking
+    val dueAt = transfer.dueAtEpochMs ?: return PrivateDelayedPresentation.Unavailable
+    if (transfer.isCompleted) return PrivateDelayedPresentation.Original
+    if (nowMs < dueAt && deadlineObserved) return PrivateDelayedPresentation.WaitingForDeadline
+    if (nowMs >= dueAt) return PrivateDelayedPresentation.Transfer
+    // Transfer writes can fail after a clock change. Do not expose the original during that write.
+    return if (transfer.submitting || transfer.saveFailed || !transfer.isHiddenNotDue) {
+        PrivateDelayedPresentation.Unavailable
+    } else {
+        PrivateDelayedPresentation.Original
+    }
+}
 
 /**
  * Coordinates Debug-only seven-day delayed transfer (`LU-04`) behind [ProfileActivationToken]
@@ -179,7 +248,12 @@ internal class PrivateDelayedTransfer private constructor(
             _state.value = current.copy(rejectedStale = true, promptView = null)
             return
         }
-        applyTransfer(currentTransfer, nowMs, draft = current.draft)
+        val availability = currentTransfer?.availability(scope, nowMs)
+        // Refreshing on resume/deadline must not clear an in-flight save or its error.
+        _state.value = current.copy(
+            availability = availability,
+            promptView = (availability as? DelayedTransfer.Availability.Eligible)?.promptView,
+        )
     }
 
     fun editDraft(candidate: String) {
@@ -246,14 +320,28 @@ internal class PrivateDelayedTransfer private constructor(
                     SubmitOutcome.StaleAfterWrite
                 }
                 is DelayedTransferCommitResult.AlreadyCommitted -> {
-                    if (settings.isActivationTokenLive(capturedToken)) {
-                        val reloaded = (settings.loadDelayedTransferStatus(scope) as? DelayedTransferLoadResult.Ready)?.transfer
-                            ?: transfer.submit(scope, result.existing.submittedAtMs, result.existing.originalResponse, wasUnaided = true)
-                        applyTransfer(reloaded, nowMs, draft = PrivatePreviewDraft())
+                    val reloaded = if (settings.isActivationTokenLive(capturedToken)) {
+                        settings.loadDelayedTransferStatus(scope)
                     } else {
-                        _state.value = _state.value.copy(submitting = false, rejectedStale = true, promptView = null)
+                        DelayedTransferLoadResult.InactiveProfile
                     }
-                    SubmitOutcome.AlreadyCommitted(result.existing)
+                    when {
+                        reloaded == DelayedTransferLoadResult.InactiveProfile ||
+                            !settings.isActivationTokenLive(capturedToken) -> {
+                            _state.value = _state.value.copy(submitting = false, rejectedStale = true, promptView = null)
+                            SubmitOutcome.StaleAfterWrite
+                        }
+                        reloaded is DelayedTransferLoadResult.Ready &&
+                            reloaded.transfer.committed(scope) == result.existing -> {
+                            applyTransfer(reloaded.transfer, nowMs, draft = PrivatePreviewDraft())
+                            SubmitOutcome.AlreadyCommitted(result.existing)
+                        }
+                        else -> {
+                            // Do not reconstruct visible evidence from a stale or unreadable record.
+                            _state.value = _state.value.copy(submitting = false, corrupt = true, promptView = null)
+                            SubmitOutcome.Corrupt
+                        }
+                    }
                 }
                 DelayedTransferCommitResult.CorruptPayload -> {
                     _state.value = _state.value.copy(submitting = false, corrupt = true, promptView = null)
@@ -289,6 +377,17 @@ internal class PrivateDelayedTransfer private constructor(
         } catch (cancelled: CancellationException) {
             _state.value = _state.value.copy(submitting = false)
             throw cancelled
+        } catch (failedRead: IOException) {
+            // A commit preflight or acknowledgement read can fail before returning a typed result.
+            // Keep the draft and transfer-only view; let the learner retry the same immutable write.
+            val stale = !settings.isActivationTokenLive(capturedToken)
+            _state.value = _state.value.copy(
+                submitting = false,
+                saveFailed = !stale,
+                rejectedStale = stale,
+                promptView = if (stale) null else _state.value.promptView,
+            )
+            return if (stale) SubmitOutcome.Stale else SubmitOutcome.Failed(failedRead)
         } finally {
             inFlight.set(false)
         }

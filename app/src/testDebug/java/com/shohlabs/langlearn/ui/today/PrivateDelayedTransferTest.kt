@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.today
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -10,6 +12,7 @@ import com.shohlabs.langlearn.data.settings.DelayedTransferLoadResult
 import com.shohlabs.langlearn.data.settings.DelayedTransferScheduleResult
 import com.shohlabs.langlearn.data.settings.FirstResponseCommitResult
 import com.shohlabs.langlearn.data.settings.InMemoryPreferences
+import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.SlotLoadResult
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.Availability
@@ -26,7 +29,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -52,6 +57,150 @@ class PrivateDelayedTransferTest {
         prompt = unseenPrompt,
         sameSkillAndUnseenReviewed = true,
     )
+
+    private fun presentation(
+        transfer: PrivateDelayedTransfer.State? = null,
+        nowMs: Long = dueAtMs - 1,
+        required: Boolean = true,
+        live: Boolean = true,
+        loaded: Boolean = true,
+        corrupt: Boolean = false,
+        openFailed: Boolean = false,
+        deadlineObserved: Boolean = false,
+    ) = privateDelayedPresentation(live, loaded, corrupt, required, transfer, openFailed, nowMs, deadlineObserved)
+
+    @Test
+    fun originalContentWaitsForAuthoritativeStorageAndFailsClosed() {
+        assertEquals(PrivateDelayedPresentation.Checking, presentation(required = false, loaded = false))
+        assertEquals(PrivateDelayedPresentation.Unavailable, presentation(required = false, corrupt = true))
+        assertEquals(PrivateDelayedPresentation.Checking, presentation())
+        assertEquals(PrivateDelayedPresentation.Checking, presentation(PrivateDelayedTransfer.State()))
+        assertEquals(PrivateDelayedPresentation.Unavailable, presentation(openFailed = true))
+        assertEquals(PrivateDelayedPresentation.Unavailable,
+            presentation(PrivateDelayedTransfer.State(loaded = true, saveFailed = true)))
+        assertEquals(PrivateDelayedPresentation.Unavailable,
+            presentation(PrivateDelayedTransfer.State(loaded = true, corrupt = true)))
+        assertEquals(PrivateDelayedPresentation.Unavailable,
+            presentation(PrivateDelayedTransfer.State(loaded = true)))
+        assertEquals(PrivateDelayedPresentation.Hidden,
+            presentation(PrivateDelayedTransfer.State(rejectedStale = true)))
+        assertEquals(PrivateDelayedPresentation.Hidden, presentation(required = false, live = false))
+        assertEquals(PrivateDelayedPresentation.Original, presentation(required = false))
+    }
+
+    @Test
+    fun freshDeadlineSuppressesOriginalEvenBeforeCoordinatorRefreshes() {
+        val publishedBeforeDue = PrivateDelayedTransfer.State(
+            loaded = true,
+            dueAtEpochMs = dueAtMs,
+            availability = Availability.HiddenNotDue(dueAtMs),
+        )
+        assertEquals(PrivateDelayedPresentation.Original, presentation(publishedBeforeDue))
+        assertEquals(PrivateDelayedPresentation.Transfer, presentation(publishedBeforeDue, nowMs = dueAtMs))
+        assertEquals(PrivateDelayedPresentation.Transfer,
+            presentation(publishedBeforeDue, nowMs = dueAtMs + 1))
+        assertEquals(PrivateDelayedPresentation.Unavailable,
+            presentation(publishedBeforeDue.copy(submitting = true)))
+    }
+
+    @Test
+    fun deadlineRollbackNeverReopensOriginalForSameActivationAndRoute() {
+        val publishedBeforeDue = PrivateDelayedTransfer.State(
+            loaded = true,
+            dueAtEpochMs = dueAtMs,
+            availability = Availability.HiddenNotDue(dueAtMs),
+        )
+        val profile = "profile-a"
+        val firstActivation = ProfileActivationToken("store-1", profile, 1L, Any())
+        val route = Scope(profile, candidateId, revision)
+        val memory = PrivateDelayedDeadlineMemory()
+        val opened = memory.forRoute(firstActivation, route)
+        fun now(latch: PrivateDelayedDeadlineLatch, ms: Long, state: PrivateDelayedTransfer.State? = publishedBeforeDue) =
+            presentation(state, nowMs = ms, deadlineObserved = latch.observe(state, ms))
+
+        assertEquals(PrivateDelayedPresentation.Original, now(opened, dueAtMs - 1))
+        assertEquals(PrivateDelayedPresentation.Transfer, now(opened, dueAtMs))
+        assertEquals(PrivateDelayedPresentation.Checking, now(opened, dueAtMs - 1, state = null))
+
+        // A new dialog for the same exact route receives an unresolved storage result, then its
+        // own coordinator. Neither restores original material after the prior due observation.
+        val reopened = memory.forRoute(firstActivation.copy(), route.copy())
+        assertTrue(opened === reopened)
+        assertEquals(PrivateDelayedPresentation.Checking, now(reopened, dueAtMs - 1, state = null))
+        assertEquals(PrivateDelayedPresentation.WaitingForDeadline, now(reopened, dueAtMs - 1))
+        assertEquals(PrivateDelayedPresentation.Transfer, now(reopened, dueAtMs))
+
+        val evidence = com.shohlabs.langlearn.domain.model.DelayedTransfer.Evidence(
+            route, "first-attempt", unseenContextId, "Authoritative saved answer", dueAtMs,
+        )
+        val completed = publishedBeforeDue.copy(
+            availability = Availability.Completed(evidence), committedEvidence = evidence,
+        )
+        assertEquals(PrivateDelayedPresentation.Original, now(reopened, dueAtMs - 1, completed))
+
+        val nextActivation = firstActivation.copy(activationGeneration = 2L, previewToken = Any())
+        val next = memory.forRoute(nextActivation, route)
+        assertEquals(PrivateDelayedPresentation.Original, now(next, dueAtMs - 1))
+        assertEquals(PrivateDelayedPresentation.Transfer, now(next, dueAtMs))
+
+        val changedLesson = memory.forRoute(nextActivation, Scope(profile, "different-lesson", revision))
+        assertEquals(PrivateDelayedPresentation.Original, now(changedLesson, dueAtMs - 1))
+    }
+
+    @Test
+    fun transferReadFailureClearsSavingAndRetryKeepsExistingEvidence() = runBlocking {
+        val backing = InMemoryPreferences()
+        var readsBeforeFailure: Int? = null
+        val failingStore = object : DataStore<Preferences> by backing {
+            override val data: Flow<Preferences> = flow {
+                val remaining = readsBeforeFailure
+                if (remaining == 0) {
+                    readsBeforeFailure = null
+                    throw IOException("temporary read error")
+                }
+                readsBeforeFailure = remaining?.minus(1)
+                emit(backing.data.first())
+            }
+        }
+        val settings = SettingsRepository(failingStore)
+        val profileId = settings.activeProfileId.first()
+        val scope = Scope(profileId, candidateId, revision)
+        val token = checkNotNull(settings.capturePrivatePreviewToken())
+        assertTrue(settings.commitFirstResponse(
+            token, scope.toLearningSlotKey(), "Original first response", initialAtMs,
+        ) is FirstResponseCommitResult.Committed)
+        val coordinator = checkNotNull(PrivateDelayedTransfer.open(
+            settings, candidateId, revision, originalContextId, probeFor(scope), dueAtMs,
+        ))
+        val draft = "A draft worth keeping for retry"
+        val existing = "An independent response already saved"
+        coordinator.editDraft(draft)
+
+        // Fail the preflight DataStore read. There is nothing to reveal and the draft must survive.
+        readsBeforeFailure = 0
+        assertTrue(coordinator.submitTransfer(dueAtMs) is SubmitOutcome.Failed)
+        assertFalse(coordinator.state.value.submitting)
+        assertTrue(coordinator.state.value.saveFailed)
+        assertNull(coordinator.state.value.committedEvidence)
+        assertEquals(draft, coordinator.state.value.draft.text)
+
+        assertTrue(settings.commitDelayedTransfer(
+            token, scope, existing, dueAtMs, wasUnaided = true,
+        ) is DelayedTransferCommitResult.Committed)
+
+        // Let preflight find the prior write but fail the acknowledgement reload.
+        readsBeforeFailure = 1
+        assertTrue(coordinator.submitTransfer(dueAtMs) is SubmitOutcome.Failed)
+        assertFalse(coordinator.state.value.submitting)
+        assertTrue(coordinator.state.value.saveFailed)
+        assertNull(coordinator.state.value.committedEvidence)
+        assertEquals(draft, coordinator.state.value.draft.text)
+
+        assertTrue(coordinator.submitTransfer(dueAtMs) is SubmitOutcome.AlreadyCommitted)
+        assertEquals(existing, coordinator.state.value.committedEvidence?.originalResponse)
+        assertFalse(coordinator.state.value.submitting)
+        assertFalse(coordinator.state.value.saveFailed)
+    }
 
     @Test
     fun d7_01_deduplicatedSchedulingFromPacket2SubmissionAndRejectionOfNonQualifying() = runBlocking {

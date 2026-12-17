@@ -1,5 +1,9 @@
 package com.shohlabs.langlearn.ui.today
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +19,10 @@ import kotlinx.coroutines.isActive
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -30,13 +38,19 @@ import kotlinx.coroutines.delay
 import java.io.IOException
 
 private val LocalPrivatePreviewCommitMemory = compositionLocalOf<PrivatePreviewCommitMemory?> { null }
+private val LocalPrivateDelayedDeadlineMemory = compositionLocalOf<PrivateDelayedDeadlineMemory?> { null }
 
 @Composable
 internal fun PrivatePreviewMemoryOwner(settings: SettingsRepository, content: @Composable () -> Unit) {
     val token by settings.privatePreviewActivation.tokens.collectAsStateWithLifecycle()
     val owner = remember(settings, token) { PrivatePreviewCommitMemory() }
+    val deadlineMemory = remember(settings, token) { PrivateDelayedDeadlineMemory() }
     DisposableEffect(owner) { onDispose { owner.clearAndClose() } }
-    CompositionLocalProvider(LocalPrivatePreviewCommitMemory provides owner, content = content)
+    CompositionLocalProvider(
+        LocalPrivatePreviewCommitMemory provides owner,
+        LocalPrivateDelayedDeadlineMemory provides deadlineMemory,
+        content = content,
+    )
 }
 
 @Composable
@@ -87,6 +101,7 @@ internal fun LearningPreview(
     val generation = settings.profileActivationGeneration
     val storeId = settings.storeInstanceId
     val owner = LocalPrivatePreviewCommitMemory.current ?: return true
+    val deadlineMemory = LocalPrivateDelayedDeadlineMemory.current ?: return true
     key(owner, adult.id, token, generation, available.lessonId, available.revision) {
         val localScope = rememberCoroutineScope()
         var choices by remember { mutableStateOf(LookupToUseTodayChoices<PrivateTodayRoute>()) }
@@ -99,6 +114,12 @@ internal fun LearningPreview(
         val route = PrivateTodayRoute(adult.id, available.revision, token)
         val capturedToken = remember(storeId, adult.id, generation, token) {
             ProfileActivationToken(storeId, adult.id, generation, token)
+        }
+        val delayedScope = remember(adult.id, available.lessonId, available.revision) {
+            DelayedTransfer.Scope(adult.id, available.lessonId, available.revision)
+        }
+        val deadlineLatch = remember(deadlineMemory, capturedToken, delayedScope) {
+            deadlineMemory.forRoute(capturedToken, delayedScope)
         }
         DisposableEffect(owner, route, item) {
             owner.attach(route, item)
@@ -155,27 +176,38 @@ internal fun LearningPreview(
             val response = uiState.response
             val first = response.submitted
             var delayedSession by remember(session.session) { mutableStateOf<PrivateDelayedTransfer?>(null) }
+            var delayedOpenFailed by remember(session.session) { mutableStateOf(false) }
+            var delayedRetry by remember(session.session) { mutableIntStateOf(0) }
             val delayedProbeSpec = content.delayedProbe
-            LaunchedEffect(session.session, first != null, delayedProbeSpec) {
+            var clockRefreshMs by remember(session.session) { mutableLongStateOf(clock()) }
+            LaunchedEffect(session.session, first != null, delayedProbeSpec, delayedRetry) {
                 if (first == null || delayedProbeSpec == null || !canUseRoute()) return@LaunchedEffect
-                val d7Scope = DelayedTransfer.Scope(adult.id, content.lessonId, content.revision)
                 val probe = DelayedTransfer.VettedProbe(
-                    scope = d7Scope,
+                    scope = delayedScope,
                     unseenContextId = "${content.lessonId}:probe:d7",
                     prompt = delayedProbeSpec.prompt,
                     sameSkillAndUnseenReviewed = true,
                 )
-                val opened = PrivateDelayedTransfer.open(
-                    settings = settings,
-                    candidateId = content.lessonId,
-                    revision = content.revision,
-                    originalContextId = content.lessonId,
-                    probe = probe,
-                    nowMs = clock(),
-                    expectedToken = capturedToken,
-                )
-                if (opened != null && isActive && canUseRoute()) {
+                val opened = try {
+                    PrivateDelayedTransfer.open(
+                        settings = settings,
+                        candidateId = content.lessonId,
+                        revision = content.revision,
+                        originalContextId = content.lessonId,
+                        probe = probe,
+                        nowMs = clock(),
+                        expectedToken = capturedToken,
+                    )
+                } catch (_: IOException) {
+                    // Reading DataStore can fail before the coordinator has any state.
+                    null
+                }
+                if (isActive && canUseRoute()) {
+                    val now = clock()
+                    deadlineLatch.observe(opened?.state?.value, now)
+                    clockRefreshMs = now
                     delayedSession = opened
+                    delayedOpenFailed = opened == null
                 }
             }
             val delayedStateFlow: StateFlow<PrivateDelayedTransfer.State?> = remember(delayedSession) {
@@ -183,23 +215,81 @@ internal fun LearningPreview(
             }
             val delayedState by delayedStateFlow.collectAsStateWithLifecycle()
             if (delayedState?.rejectedStale == true) return@let
-            LaunchedEffect(delayedSession, delayedState?.dueAtEpochMs, delayedState?.isCompleted) {
-                val coordinator = delayedSession ?: return@LaunchedEffect
-                val dueAt = delayedState?.dueAtEpochMs ?: return@LaunchedEffect
-                if (delayedState?.isCompleted == true || delayedState?.corrupt == true) return@LaunchedEffect
-                var now = clock()
-                coordinator.refreshClock(now)
-                while (now < dueAt && isActive) {
-                    delay((dueAt - now).coerceIn(1L, 60_000L))
-                    now = clock()
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            fun refreshTransferClock(coordinator: PrivateDelayedTransfer, now: Long) {
+                if (activeSession === session && delayedSession === coordinator && canUseRoute()) {
+                    deadlineLatch.observe(coordinator.state.value, now)
+                    clockRefreshMs = now
                     coordinator.refreshClock(now)
                 }
             }
+            DisposableEffect(context, lifecycle, delayedSession, clock) {
+                val coordinator = delayedSession ?: return@DisposableEffect onDispose { }
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) refreshTransferClock(coordinator, clock())
+                }
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        if (intent.action == Intent.ACTION_TIME_CHANGED) refreshTransferClock(coordinator, clock())
+                    }
+                }
+                ContextCompat.registerReceiver(context, receiver, IntentFilter(Intent.ACTION_TIME_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED)
+                lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycle.removeObserver(observer)
+                    context.unregisterReceiver(receiver)
+                }
+            }
+            val deadlineIsInFuture = delayedState?.dueAtEpochMs?.let { clockRefreshMs < it }
+            LaunchedEffect(delayedSession, delayedState?.dueAtEpochMs, delayedState?.corrupt,
+                deadlineIsInFuture, clock,
+            ) {
+                val coordinator = delayedSession ?: return@LaunchedEffect
+                val dueAt = delayedState?.dueAtEpochMs ?: return@LaunchedEffect
+                if (delayedState?.corrupt == true) return@LaunchedEffect
+                while (isActive) {
+                    val now = clock()
+                    refreshTransferClock(coordinator, now)
+                    // While the private dialog stays open, rearm after a clock rollback.
+                    delay(if (now < dueAt) (dueAt - now).coerceIn(1L, 60_000L) else 60_000L)
+                }
+            }
+            fun currentPresentation(): PrivateDelayedPresentation {
+                val live = session.state.value
+                val liveTransfer = delayedSession?.state?.value
+                val now = clock()
+                return privateDelayedPresentation(
+                    routeCurrent = activeSession === session && canUseRoute() && !live.rejectedStale,
+                    firstResponseLoaded = live.loaded,
+                    firstResponseCorrupt = live.corrupt,
+                    transferRequired = live.response.submitted != null && delayedProbeSpec != null,
+                    transfer = liveTransfer,
+                    openFailed = delayedOpenFailed,
+                    nowMs = now,
+                    deadlineObserved = deadlineLatch.observe(liveTransfer, now),
+                )
+            }
+            // Observe time signals even when DataStore's value is unchanged, and still use fresh time.
+            val renderNow = clockRefreshMs.let { clock() }
+            val presentation = privateDelayedPresentation(
+                routeCurrent = activeSession === session && canUseRoute(),
+                firstResponseLoaded = uiState.loaded,
+                firstResponseCorrupt = uiState.corrupt,
+                transferRequired = first != null && delayedProbeSpec != null,
+                transfer = delayedState,
+                openFailed = delayedOpenFailed,
+                nowMs = renderNow,
+                deadlineObserved = deadlineLatch.observe(delayedState, renderNow),
+            )
             val savingAny = uiState.submitting || (delayedState?.submitting == true)
             fun close() {
-                if (!savingAny) {
-                    activation.whileCurrent(token) {
-                        if (activeSession === session) activeSession = null
+                activation.whileCurrent(token) {
+                    // Dismiss can run before Compose consumes a newly published saving state.
+                    if (activeSession === session && !session.state.value.submitting &&
+                        delayedSession?.state?.value?.submitting != true
+                    ) {
+                        activeSession = null
                     }
                 }
             }
@@ -212,11 +302,49 @@ internal fun LearningPreview(
                         TextButton(onClick = { close() }, enabled = !savingAny) {
                             Text(if (savingAny) "Saving…" else "Close")
                         }
-                        Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                        val coordinator = delayedSession
-                        val eligibleD7 = delayedState?.takeIf { it.isEligible }
-                        val d7Prompt = eligibleD7?.promptView
-                        if (d7Prompt != null && coordinator != null) {
+                        // Do not compose *any* original lesson content until storage and the deadline
+                        // allow it; otherwise even a single frame can expose an answer or hint.
+                        when (presentation) {
+                            PrivateDelayedPresentation.Hidden -> return@Column
+                            PrivateDelayedPresentation.Checking -> {
+                                Text("Checking saved work…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                return@Column
+                            }
+                            PrivateDelayedPresentation.Unavailable -> {
+                                if (uiState.corrupt) {
+                                    Text(stringResource(R.string.private_preview_corrupt_slot),
+                                        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                } else {
+                                    Text("Saved transfer is unavailable. Your original exercise stays hidden.",
+                                        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                    if (delayedOpenFailed || delayedState?.saveFailed == true) {
+                                        TextButton(onClick = {
+                                            if (currentPresentation() == PrivateDelayedPresentation.Unavailable) {
+                                                delayedSession = null
+                                                delayedOpenFailed = false
+                                                delayedRetry++
+                                            }
+                                        }) { Text("Retry") }
+                                    }
+                                }
+                                return@Column
+                            }
+                            PrivateDelayedPresentation.WaitingForDeadline -> {
+                                Text("Waiting until this transfer is due.",
+                                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                return@Column
+                            }
+                            PrivateDelayedPresentation.Transfer,
+                            PrivateDelayedPresentation.Original -> Unit
+                        }
+                        if (presentation == PrivateDelayedPresentation.Transfer) {
+                            val coordinator = delayedSession ?: return@Column
+                            val eligibleD7 = delayedState?.takeIf { it.isEligible }
+                            val d7Prompt = eligibleD7?.promptView
+                            if (eligibleD7 == null || d7Prompt == null) {
+                                Text("Checking saved transfer…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                return@Column
+                            }
                             // D7-04 barrier: hide original answer, hints, model, and feedback while transfer is due.
                             Text("Seven-day recall · Debug preview", Modifier.semantics { heading() })
                             if (d7Prompt.isOverdue) {
@@ -233,7 +361,11 @@ internal fun LearningPreview(
                             OutlinedTextField(
                                 value = d7Draft.text,
                                 onValueChange = { edit ->
-                                    if (canUseRoute()) coordinator.editDraft(edit)
+                                    if (delayedSession === coordinator &&
+                                        currentPresentation() == PrivateDelayedPresentation.Transfer
+                                    ) {
+                                        coordinator.editDraft(edit)
+                                    }
                                 },
                                 enabled = eligibleD7.canEdit,
                                 label = { Text("Your transfer response") },
@@ -252,7 +384,9 @@ internal fun LearningPreview(
                             Button(
                                 onClick = {
                                     localScope.launch {
-                                        if (!canUseRoute()) return@launch
+                                        if (delayedSession !== coordinator ||
+                                            currentPresentation() != PrivateDelayedPresentation.Transfer
+                                        ) return@launch
                                         when (coordinator.submitTransfer(clock(), wasUnaided = true)) {
                                             PrivateDelayedTransfer.SubmitOutcome.Stale,
                                             PrivateDelayedTransfer.SubmitOutcome.StaleAfterWrite -> {
@@ -266,6 +400,7 @@ internal fun LearningPreview(
                             ) { Text(if (eligibleD7.submitting) "Saving…" else "Submit delayed transfer") }
                             return@Column
                         }
+                        Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                         Text("Text only · Your first response is saved locally for this profile. No grade, progress or audio credit.")
                         val statusTextId = when {
                             uiState.corrupt -> R.string.private_preview_corrupt_slot
@@ -281,18 +416,11 @@ internal fun LearningPreview(
                         Text(content.prompts.writePrompt)
                         Text(content.prompts.supportTg)
                         when {
-                            !uiState.loaded -> Text("Loading…")
-                            uiState.corrupt || delayedState?.corrupt == true -> {
-                                // Fail closed: corrupt stored payload keeps input, Review, and feedback locked.
-                                if (delayedState?.corrupt == true && !uiState.corrupt) {
-                                    Text("Saved delayed transfer could not be read. Review stays locked.")
-                                }
-                            }
                             first == null -> {
                                 OutlinedTextField(
                                     value = draft.text,
                                     onValueChange = { edit ->
-                                        if (canUseRoute()) session.editDraft(edit)
+                                        if (currentPresentation() == PrivateDelayedPresentation.Original) session.editDraft(edit)
                                     },
                                     enabled = uiState.canEdit,
                                     label = { Text("Your first response") },
@@ -311,7 +439,7 @@ internal fun LearningPreview(
                                 Button(
                                     onClick = {
                                         localScope.launch {
-                                            if (!canUseRoute()) return@launch
+                                            if (currentPresentation() != PrivateDelayedPresentation.Original) return@launch
                                             when (session.submitFirstResponse(clock())) {
                                                 is DurablePrivateFirstResponse.SubmitOutcome.Committed -> {
                                                     status = R.string.private_preview_response_locked
@@ -353,7 +481,9 @@ internal fun LearningPreview(
                                     Text("Ҷавоби дигар ҳам метавонад дуруст бошад.")
                                 } else if (content.selfReview != null) {
                                     OutlinedButton(onClick = {
-                                        if (canUseRoute() && session.requestReview(content.selfReview)) {
+                                        if (currentPresentation() == PrivateDelayedPresentation.Original &&
+                                            session.requestReview(content.selfReview)
+                                        ) {
                                             status = R.string.private_preview_review_available
                                         }
                                     }) { Text("Намунаро барои худсанҷӣ бинед") }
