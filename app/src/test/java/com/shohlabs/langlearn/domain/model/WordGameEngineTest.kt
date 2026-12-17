@@ -96,6 +96,32 @@ class WordGameEngineTest {
     }
 
     @Test
+    fun core07TypedClozeSyntheticAcceptance() {
+        // Synthetic CORE-07 fixture blob de21c30af2d5a83608a7c4087b13124bf3b6b452.
+        val primary = "mava"
+        val alternates = listOf("zeti mu'ra")
+        assertEquals(
+            "configured-alternate-normalizes",
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("  ZETI   MU’RA  ", primary, alternates),
+        )
+        assertEquals(
+            "unconfigured-alternate-is-not-exact",
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("zeti mu'ra", primary, emptyList()),
+        )
+        assertFalse(
+            "near-miss-is-not-exact",
+            WordGameEngine.checkTypedAnswer("zeti mu'va", primary, alternates) == AnswerCheckResult.Exact,
+        )
+        assertEquals(
+            "blank-is-not-exact",
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("  ", primary, alternates),
+        )
+    }
+
+    @Test
     fun buildsClozeAndComputesStreaksAndBadges() {
         assertEquals("____, дӯстам!", WordGameEngine.makeClozeSentence("Салом, дӯстам!", "салом"))
 
