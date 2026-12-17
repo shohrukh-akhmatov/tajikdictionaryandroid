@@ -268,7 +268,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         firstAttempt: String,
         nowMs: Long,
         maxUtf16Units: Int = 2_000,
-        persistenceHook: suspend (suspend () -> Unit) -> Unit = { persist -> persist() },
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
     ): FirstResponseCommitResult {
         if (firstAttempt.isBlank() || firstAttempt.length > maxUtf16Units) {
             return FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.INVALID_RESPONSE)
@@ -279,7 +279,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
 
         var writeOutcome: FirstResponseCommitResult? = null
-        suspend fun performWrite() {
+        val performWrite: suspend () -> Unit = {
             store.edit { prefs ->
                 val slot = when (val check = checkCommitEligibility(prefs, token, key)) {
                     is CommitCheck.Stop -> {
@@ -302,7 +302,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
 
         try {
-            persistenceHook(::performWrite)
+            if (persistenceHook != null) {
+                persistenceHook(performWrite)
+            } else {
+                performWrite()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
