@@ -7,6 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
 import com.shohlabs.langlearn.core.text.TextNormalizer
+import com.shohlabs.langlearn.data.settings.InMemoryPreferences
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FavoriteEntity
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.HistoryEntity
@@ -22,6 +24,8 @@ import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.domain.model.WordProgressSnapshot
 import com.shohlabs.langlearn.ui.settings.formatDictionaryStatsSummary
 import com.shohlabs.langlearn.ui.settings.parseDictionaryStats
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -371,8 +375,46 @@ class BundledDictionarySearchTest {
         val obTg = exact(listOf(TextNormalizer.searchKey("об")), setOf(Language.TAJIK), DictionaryMode.TJ_EN, 3)
             .first { it.headword == "об" && it.language == Language.TAJIK }
 
-        val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(3, DictionaryMode.TJ_EN)
-        val args = DictionaryRepository.learningCandidatesForEntryIdsArgs(listOf(waterEn.id, waterRu.id, obTg.id), DictionaryMode.TJ_EN)
+        val resolved = queryCanonicalSavedCandidates(listOf(waterEn.id, waterRu.id, obTg.id), DictionaryMode.TJ_EN)
+        assertEquals(1, resolved.size)
+        assertEquals(obTg.id, resolved.first().entryId)
+        assertEquals("об", resolved.first().headword)
+        assertTrue(resolved.first().partnerRank != null)
+    }
+
+    @Test
+    fun freshBundledSaveYieldsPracticeWithLocalTajikEnglishSettings() = runBlocking<Unit> {
+        val settings = SettingsRepository(InMemoryPreferences())
+        assertTrue(settings.syncCode.first().isEmpty())
+        assertTrue(settings.linkedBuddyCode.first().isEmpty())
+        val mode = DictionaryMode.TJ_EN
+        settings.setMode(mode)
+        assertEquals(mode, settings.mode.first())
+        settings.setStudyMode(mode)
+        val hit = exact(listOf(TextNormalizer.searchKey("об")), setOf(Language.TAJIK), mode, 3)
+            .first { it.language == Language.TAJIK && it.headword == "об" }
+        val saved = FavoriteEntity(hit.id, hit.language.code, hit.headword, hit.preview, addedAt = 1_000L)
+        val deck = queryCanonicalSavedCandidates(listOf(saved.entryId), settings.studyMode.first())
+        val selected = WordGameEngine.buildRoundQueue(
+            candidates = deck, progressById = emptyMap(), nowMs = 2_000L, roundSize = 1,
+        )
+        val item = WordGameEngine.makeRoundItems(
+            selected = selected,
+            allPool = deck,
+            fallbackDistractors = listOf("pencil", "school", "book"),
+            progressById = emptyMap(),
+            studyMode = settings.studyMode.first(),
+        ).single()
+        assertEquals(saved.entryId, item.card.entryId)
+        assertEquals(saved.headword, item.card.headword)
+        assertEquals(AnswerCheckResult.Exact, WordGameEngine.checkTypedAnswer("water", item.targetAnswer, item.acceptedAnswers))
+        assertEquals(AnswerCheckResult.Wrong, WordGameEngine.checkTypedAnswer("pencil", item.targetAnswer, item.acceptedAnswers))
+        assertTrue(settings.syncCode.first().isEmpty())
+    }
+
+    private fun queryCanonicalSavedCandidates(ids: List<Long>, mode: DictionaryMode): List<WordCardCandidate> {
+        val sql = DictionaryRepository.learningCandidatesForEntryIdsSql(ids.size, mode)
+        val args = DictionaryRepository.learningCandidatesForEntryIdsArgs(ids, mode)
         val seen = HashSet<Long>()
         val resolved = ArrayList<WordCardCandidate>()
         conn.prepareStatement(sql).use { st ->
@@ -397,10 +439,7 @@ class BundledDictionarySearchTest {
                 }
             }
         }
-        assertEquals(1, resolved.size)
-        assertEquals(obTg.id, resolved.first().entryId)
-        assertEquals("об", resolved.first().headword)
-        assertTrue(resolved.first().partnerRank != null)
+        return resolved
     }
 
     @Test
