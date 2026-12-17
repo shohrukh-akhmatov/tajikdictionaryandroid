@@ -51,6 +51,16 @@ class DictionaryRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
+    internal interface RawSqlRunner {
+        fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T
+    }
+
+    internal interface RawRow {
+        fun long(index: Int): Long
+        fun int(index: Int): Int
+        fun stringOrNull(index: Int): String?
+    }
+
     private val hasV4Schema: Boolean by lazy {
         runCatching {
             db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
@@ -1727,16 +1737,6 @@ class DictionaryRepository(
                 add(Language.RUSSIAN.code)
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
-
-        internal interface RawSqlRunner {
-            fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T
-        }
-
-        internal interface RawRow {
-            fun long(index: Int): Long
-            fun int(index: Int): Int
-            fun stringOrNull(index: Int): String?
-        }
 
         internal const val SENSES_FOR_ENTRY_SQL =
             "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC"
