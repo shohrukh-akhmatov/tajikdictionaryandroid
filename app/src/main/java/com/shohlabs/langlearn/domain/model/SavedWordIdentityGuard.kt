@@ -11,7 +11,10 @@ data class ProfileActivationToken(
     val storeInstanceId: String,
     val profileId: String,
     val generation: Long,
-)
+    val previewToken: Any? = null,
+) {
+    val activationGeneration: Long get() = generation
+}
 
 /**
  * Preserved spaced-repetition progress associated with a saved word so an unresolved snapshot can

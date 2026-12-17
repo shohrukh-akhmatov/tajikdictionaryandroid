@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,11 +23,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.user.FavoritesBackup
 import com.shohlabs.langlearn.domain.model.CefrLevel
+import com.shohlabs.langlearn.domain.model.DelayedTransfer
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.domain.model.LookupToUseRouteGuard
+import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.hasTransferText
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -47,6 +53,21 @@ private val Context.settingsStore by preferencesDataStore(name = "settings")
 class SettingsRepository(private val store: DataStore<Preferences>) {
 
     constructor(context: Context) : this(context.settingsStore)
+
+    internal val privatePreviewActivation = PrivatePreviewActivation.forStore(store)
+    private val activationEpoch = StoreActivationEpoch.forStore(store)
+
+    val storeInstanceId: String get() = activationEpoch.storeInstanceId
+
+    /** The variant fence is an in-memory Debug guard and a stateless no-op in Release. */
+    private suspend fun editProfiles(transform: suspend (MutablePreferences) -> Unit): Preferences =
+        privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+            try {
+                store.edit(transform)
+            } finally {
+                incrementGenerationLocked()
+            }
+        }
 
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val studyModeKey = stringPreferencesKey("study_mode")
@@ -164,16 +185,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val senderTagMutex = Mutex()
     private val profileMutationMutex = Mutex()
 
-    val storeInstanceId: String = UUID.randomUUID().toString()
-    private val activationGenerationAtomic = AtomicLong(0L)
-    private val _profileActivationGeneration = MutableStateFlow(0L)
+    private val _profileActivationGeneration = MutableStateFlow(activationEpoch.currentGeneration())
     val profileActivationGeneration: StateFlow<Long> = _profileActivationGeneration.asStateFlow()
 
     @Volatile
     private var cachedActiveProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
 
     private fun incrementGenerationLocked(): Long {
-        val next = activationGenerationAtomic.incrementAndGet()
+        val next = activationEpoch.advance()
         _profileActivationGeneration.value = next
         return next
     }
@@ -206,6 +225,566 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         incrementGenerationLocked()
     }
 
+    /** Explicit slot status read; preserves corrupt records and distinguishes inactive profiles. */
+    private fun readSlotStatus(prefs: Preferences, key: LearningSlotKey): SlotLoadResult {
+        if (resolveActiveProfile(prefs).id != key.profileId) return SlotLoadResult.InactiveProfile
+        val raw = prefs.asMap()[stringPreferencesKey(TodayLearningSlotCodec.name(key))]
+            ?: return SlotLoadResult.Ready(TodayLearningSlot(key))
+        val decoded = (raw as? String)?.let { TodayLearningSlotCodec.decode(key, it) }
+            ?: return SlotLoadResult.Corrupt
+        return SlotLoadResult.Ready(decoded)
+    }
+
+    /** Only a missing value can start a new slot. Preserve unreadable records for recovery. */
+    private fun readSlot(prefs: Preferences, key: LearningSlotKey): TodayLearningSlot? =
+        (readSlotStatus(prefs, key) as? SlotLoadResult.Ready)?.slot
+
+    internal suspend fun loadSlot(key: LearningSlotKey): TodayLearningSlot =
+        readSlot(store.data.first(), key) ?: TodayLearningSlot(key)
+
+    internal suspend fun loadSlotStatus(key: LearningSlotKey): SlotLoadResult =
+        readSlotStatus(store.data.first(), key)
+
+    /** Captures a live Debug adult activation token bound to `(storeInstanceId, profileId, generation)`. */
+    internal suspend fun capturePrivatePreviewToken(): ProfileActivationToken? {
+        val previewToken = privatePreviewActivation.currentTokenOrNull() ?: return null
+        val gen = profileActivationGeneration.value
+        val prefs = store.data.first()
+        val active = resolveActiveProfile(prefs)
+        if (active.isChild) return null
+        val token = ProfileActivationToken(storeInstanceId, active.id, gen, previewToken)
+        return token.takeIf(::isActivationTokenLive)
+    }
+
+    internal fun isActivationTokenLive(token: ProfileActivationToken): Boolean =
+        token.storeInstanceId == storeInstanceId &&
+            token.profileId.isNotBlank() &&
+            token.activationGeneration > 0L &&
+            token.activationGeneration == activationEpoch.currentGeneration() &&
+            privatePreviewActivation.matches(token.previewToken)
+
+    private sealed interface CommitCheck {
+        data class Ready(val slot: TodayLearningSlot) : CommitCheck
+        data class Stop(val result: FirstResponseCommitResult) : CommitCheck
+    }
+
+    private fun checkCommitEligibility(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        key: LearningSlotKey,
+    ): CommitCheck {
+        if (key.profileId != token.profileId || !isActivationTokenLive(token)) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+        }
+        val active = resolveActiveProfile(prefs)
+        if (active.id != token.profileId) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+        }
+        if (active.isChild) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.INELIGIBLE_PROFILE),
+            )
+        }
+        return when (val status = readSlotStatus(prefs, key)) {
+            SlotLoadResult.Corrupt -> CommitCheck.Stop(FirstResponseCommitResult.CorruptPayload)
+            SlotLoadResult.InactiveProfile -> CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+            is SlotLoadResult.Ready -> {
+                val existing = status.slot.submission
+                if (existing != null) CommitCheck.Stop(FirstResponseCommitResult.AlreadyCommitted(existing))
+                else CommitCheck.Ready(status.slot)
+            }
+        }
+    }
+
+    /**
+     * Durable commit-before-reveal barrier for the first unaided response (`LU-03`).
+     *
+     * Performs pre-write validation, writes atomically to DataStore via [persistenceHook],
+     * and re-verifies [isActivationTokenLive] + active adult profile immediately after write.
+     * If post-write authorization recheck fails, refuses success while preserving the committed
+     * record on disk so retries see the immutable original and grant no fresh success.
+     */
+    internal suspend fun commitFirstResponse(
+        token: ProfileActivationToken,
+        key: LearningSlotKey,
+        firstAttempt: String,
+        nowMs: Long,
+        maxUtf16Units: Int = 2_000,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): FirstResponseCommitResult {
+        if (firstAttempt.isBlank() || firstAttempt.length > maxUtf16Units) {
+            return FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.INVALID_RESPONSE)
+        }
+        when (val preCheck = checkCommitEligibility(store.data.first(), token, key)) {
+            is CommitCheck.Stop -> return preCheck.result
+            is CommitCheck.Ready -> Unit
+        }
+
+        var writeOutcome: FirstResponseCommitResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                val slot = when (val check = checkCommitEligibility(prefs, token, key)) {
+                    is CommitCheck.Stop -> {
+                        writeOutcome = check.result
+                        return@edit
+                    }
+                    is CommitCheck.Ready -> check.slot
+                }
+                val updated = slot.edit(firstAttempt).submitFirst(nowMs)
+                val committed = updated.submission ?: run {
+                    writeOutcome = FirstResponseCommitResult.Rejected(
+                        FirstResponseCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(TodayLearningSlotCodec.name(key))] =
+                    TodayLearningSlotCodec.encode(updated)
+                writeOutcome = FirstResponseCommitResult.Committed(committed)
+            }
+        }
+
+        try {
+            if (persistenceHook != null) {
+                persistenceHook(performWrite)
+            } else {
+                performWrite()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return FirstResponseCommitResult.WriteFailed(failure)
+        }
+
+        val outcome = writeOutcome ?: return FirstResponseCommitResult.WriteFailed(
+            IllegalStateException("Persistence hook did not complete write"),
+        )
+        if (outcome !is FirstResponseCommitResult.Committed) {
+            return outcome
+        }
+
+        // Post-write authorization recheck: verify token and active adult profile are still live.
+        if (!isActivationTokenLive(token)) {
+            return FirstResponseCommitResult.StaleAfterWrite
+        }
+        val postPrefs = store.data.first()
+        val postActive = resolveActiveProfile(postPrefs)
+        if (!isActivationTokenLive(token) || postActive.id != token.profileId || postActive.isChild) {
+            return FirstResponseCommitResult.StaleAfterWrite
+        }
+        return outcome
+    }
+
+    private fun readDelayedTransferStatus(
+        prefs: Preferences,
+        scope: DelayedTransfer.Scope,
+    ): DelayedTransferLoadResult {
+        if (!scope.valid()) return DelayedTransferLoadResult.Corrupt
+        if (resolveActiveProfile(prefs).id != scope.profileId) {
+            return DelayedTransferLoadResult.InactiveProfile
+        }
+        val raw = prefs.asMap()[stringPreferencesKey(DelayedTransferCodec.name(scope))]
+            ?: return DelayedTransferLoadResult.Absent
+        val decoded = (raw as? String)?.let { DelayedTransferCodec.decode(scope, it) }
+            ?: return DelayedTransferLoadResult.Corrupt
+        val transfer = DelayedTransfer.fromRecord(decoded)
+            ?: return DelayedTransferLoadResult.Corrupt
+        return DelayedTransferLoadResult.Ready(transfer)
+    }
+
+    internal suspend fun loadDelayedTransferStatus(scope: DelayedTransfer.Scope): DelayedTransferLoadResult =
+        readDelayedTransferStatus(store.data.first(), scope)
+
+    private enum class AuthBlock { STALE_TOKEN, INELIGIBLE_PROFILE }
+
+    private fun checkTokenAuthorization(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        profileId: String,
+    ): AuthBlock? {
+        if (profileId != token.profileId || !isActivationTokenLive(token)) return AuthBlock.STALE_TOKEN
+        val active = resolveActiveProfile(prefs)
+        return when {
+            active.id != token.profileId -> AuthBlock.STALE_TOKEN
+            active.isChild -> AuthBlock.INELIGIBLE_PROFILE
+            else -> null
+        }
+    }
+
+    private suspend fun verifyPostWriteToken(token: ProfileActivationToken): Boolean {
+        if (!isActivationTokenLive(token)) return false
+        val postPrefs = store.data.first()
+        return checkTokenAuthorization(postPrefs, token, token.profileId) == null
+    }
+
+    private suspend fun <R> runFencedTransferHook(
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)?,
+        performWrite: suspend () -> Unit,
+        readOutcome: () -> R?,
+        onFailure: (Throwable) -> R,
+        missingMessage: String,
+    ): R {
+        try {
+            if (persistenceHook != null) persistenceHook(performWrite) else performWrite()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return onFailure(failure)
+        }
+        return readOutcome() ?: onFailure(IllegalStateException(missingMessage))
+    }
+
+    /**
+     * Deduplicated D7 schedule creation (`LU-04`). Persists only to the independent D7 record key,
+     * never writes original evidence, XP, FSRS, streak, mastery, or audio credit, and never
+     * overwrites an existing schedule's initial qualifying timestamp or 7-day deadline.
+     */
+    internal suspend fun scheduleDelayedTransfer(
+        token: ProfileActivationToken,
+        first: DelayedTransfer.VettedFirst,
+        probe: DelayedTransfer.VettedProbe,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferScheduleResult {
+        val candidate = DelayedTransfer.schedule(first, probe)
+            ?: return DelayedTransferScheduleResult.Rejected(
+                DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+            )
+        return scheduleTransferInternal(
+            token = token,
+            scope = first.scope,
+            buildCandidate = { candidate },
+            persistenceHook = persistenceHook,
+        )
+    }
+
+    /**
+     * Schedules an independent D7 record from Packet 2's committed [TodayLearningSlot.Submission],
+     * deduplicated per scope so retries retain the original qualifying timestamp and deadline.
+     */
+    internal suspend fun scheduleDelayedTransferFromSlot(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        originalContextId: String,
+        probe: DelayedTransfer.VettedProbe,
+        attemptId: String? = null,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferScheduleResult {
+        if (!scope.valid() || scope != probe.scope || !originalContextId.hasTransferText()) {
+            return DelayedTransferScheduleResult.Rejected(
+                DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+            )
+        }
+        return scheduleTransferInternal(
+            token = token,
+            scope = scope,
+            buildCandidate = { prefs ->
+                when (val slotStatus = readSlotStatus(prefs, scope.toLearningSlotKey())) {
+                    SlotLoadResult.Corrupt -> throw CorruptSlotSignal()
+                    SlotLoadResult.InactiveProfile -> null
+                    is SlotLoadResult.Ready -> {
+                        val submission = slotStatus.slot.submission ?: return@scheduleTransferInternal null
+                        val resolvedAttemptId = attemptId
+                            ?: DelayedTransfer.VettedFirst.defaultAttemptId(scope, submission)
+                        val vettedFirst = DelayedTransfer.VettedFirst.fromSubmission(
+                            scope = scope,
+                            submission = submission,
+                            originalContextId = originalContextId,
+                            attemptId = resolvedAttemptId,
+                        ) ?: return@scheduleTransferInternal null
+                        DelayedTransfer.schedule(vettedFirst, probe)
+                    }
+                }
+            },
+            persistenceHook = persistenceHook,
+        )
+    }
+
+    private class CorruptSlotSignal : Exception()
+
+    private suspend fun scheduleTransferInternal(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        buildCandidate: (Preferences) -> DelayedTransfer?,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)?,
+    ): DelayedTransferScheduleResult {
+        fun checkPreOrTx(prefs: Preferences): DelayedTransferScheduleResult? {
+            checkTokenAuthorization(prefs, token, scope.profileId)?.let { block ->
+                val reason = when (block) {
+                    AuthBlock.STALE_TOKEN -> DelayedTransferScheduleResult.RejectionReason.STALE_TOKEN
+                    AuthBlock.INELIGIBLE_PROFILE -> DelayedTransferScheduleResult.RejectionReason.INELIGIBLE_PROFILE
+                }
+                return DelayedTransferScheduleResult.Rejected(reason)
+            }
+            return when (val status = readDelayedTransferStatus(prefs, scope)) {
+                DelayedTransferLoadResult.Corrupt -> DelayedTransferScheduleResult.CorruptPayload
+                DelayedTransferLoadResult.InactiveProfile -> DelayedTransferScheduleResult.Rejected(
+                    DelayedTransferScheduleResult.RejectionReason.STALE_TOKEN,
+                )
+                is DelayedTransferLoadResult.Ready ->
+                    DelayedTransferScheduleResult.AlreadyScheduled(status.transfer)
+                DelayedTransferLoadResult.Absent -> null
+            }
+        }
+
+        val initialPrefs = store.data.first()
+        checkPreOrTx(initialPrefs)?.let { return it }
+        try {
+            if (buildCandidate(initialPrefs) == null) {
+                return DelayedTransferScheduleResult.Rejected(
+                    DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+                )
+            }
+        } catch (_: CorruptSlotSignal) {
+            return DelayedTransferScheduleResult.CorruptPayload
+        }
+
+        var writeOutcome: DelayedTransferScheduleResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                checkPreOrTx(prefs)?.let { stop ->
+                    writeOutcome = stop
+                    return@edit
+                }
+                val created = try {
+                    buildCandidate(prefs)
+                } catch (_: CorruptSlotSignal) {
+                    writeOutcome = DelayedTransferScheduleResult.CorruptPayload
+                    return@edit
+                }
+                if (created == null) {
+                    writeOutcome = DelayedTransferScheduleResult.Rejected(
+                        DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(created.toRecord())
+                writeOutcome = DelayedTransferScheduleResult.Scheduled(created)
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferScheduleResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 schedule write",
+        )
+        if (outcome !is DelayedTransferScheduleResult.Scheduled) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferScheduleResult.StaleAfterWrite
+    }
+
+    private fun checkDueTransfer(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        nowMs: Long,
+        onError: (DelayedTransferCommitResult.RejectionReason) -> Unit,
+        onCorrupt: () -> Unit,
+        onAlreadyCommitted: (DelayedTransfer.Evidence) -> Boolean,
+    ): DelayedTransfer? {
+        checkTokenAuthorization(prefs, token, scope.profileId)?.let { block ->
+            val reason = when (block) {
+                AuthBlock.STALE_TOKEN -> DelayedTransferCommitResult.RejectionReason.STALE_TOKEN
+                AuthBlock.INELIGIBLE_PROFILE -> DelayedTransferCommitResult.RejectionReason.INELIGIBLE_PROFILE
+            }
+            onError(reason)
+            return null
+        }
+        return when (val status = readDelayedTransferStatus(prefs, scope)) {
+            DelayedTransferLoadResult.Corrupt -> {
+                onCorrupt()
+                null
+            }
+            DelayedTransferLoadResult.InactiveProfile -> {
+                onError(DelayedTransferCommitResult.RejectionReason.STALE_TOKEN)
+                null
+            }
+            DelayedTransferLoadResult.Absent -> {
+                onError(DelayedTransferCommitResult.RejectionReason.NOT_SCHEDULED)
+                null
+            }
+            is DelayedTransferLoadResult.Ready -> {
+                val existing = status.transfer.committed(scope)
+                when {
+                    existing != null && onAlreadyCommitted(existing) -> null
+                    nowMs < status.transfer.dueAtEpochMs -> {
+                        onError(DelayedTransferCommitResult.RejectionReason.NOT_DUE)
+                        null
+                    }
+                    else -> status.transfer
+                }
+            }
+        }
+    }
+
+    /**
+     * Durable commit-before-reveal barrier for an independent unaided D7 transfer response (`LU-04`).
+     * Guided attempts (`wasUnaided = false`) are rejected from creating independent evidence.
+     * Never modifies original `TodayLearningSlot`, XP, FSRS, streak, mastery, or audio credit.
+     */
+    internal suspend fun commitDelayedTransfer(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        response: String,
+        nowMs: Long,
+        wasUnaided: Boolean = true,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferCommitResult {
+        if (!wasUnaided) {
+            return DelayedTransferCommitResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.GUIDED_NOT_INDEPENDENT,
+            )
+        }
+        if (!response.hasTransferText() || response.length > DelayedTransfer.MAX_RESPONSE_UTF16_UNITS) {
+            return DelayedTransferCommitResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+            )
+        }
+
+        fun checkReady(prefs: Preferences): Pair<DelayedTransfer?, DelayedTransferCommitResult?> {
+            var stop: DelayedTransferCommitResult? = null
+            val transfer = checkDueTransfer(
+                prefs = prefs,
+                token = token,
+                scope = scope,
+                nowMs = nowMs,
+                onError = { stop = DelayedTransferCommitResult.Rejected(it) },
+                onCorrupt = { stop = DelayedTransferCommitResult.CorruptPayload },
+                onAlreadyCommitted = { existing ->
+                    stop = DelayedTransferCommitResult.AlreadyCommitted(existing)
+                    true
+                },
+            )
+            return transfer to stop
+        }
+
+        checkReady(store.data.first()).second?.let { return it }
+
+        var writeOutcome: DelayedTransferCommitResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                val (current, stop) = checkReady(prefs)
+                if (stop != null || current == null) {
+                    writeOutcome = stop
+                    return@edit
+                }
+                val updated = current.submit(scope, nowMs, response, wasUnaided = true)
+                val evidence = updated.committed(scope) ?: run {
+                    writeOutcome = DelayedTransferCommitResult.Rejected(
+                        DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(updated.toRecord())
+                writeOutcome = DelayedTransferCommitResult.Committed(
+                    evidence = evidence,
+                    executedSideEffects = emptySet(),
+                )
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferCommitResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 commit",
+        )
+        if (outcome !is DelayedTransferCommitResult.Committed) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferCommitResult.StaleAfterWrite
+    }
+
+    /**
+     * Records a guided replay separately from independent unaided delayed transfer evidence.
+     * Leaves [DelayedTransfer.committed] unchanged.
+     */
+    internal suspend fun recordGuidedDelayedTransferReplay(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        response: String,
+        nowMs: Long,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferGuidedReplayResult {
+        if (!response.hasTransferText() || response.length > DelayedTransfer.MAX_RESPONSE_UTF16_UNITS) {
+            return DelayedTransferGuidedReplayResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+            )
+        }
+
+        fun checkReady(prefs: Preferences): Pair<DelayedTransfer?, DelayedTransferGuidedReplayResult?> {
+            var stop: DelayedTransferGuidedReplayResult? = null
+            val transfer = checkDueTransfer(
+                prefs = prefs,
+                token = token,
+                scope = scope,
+                nowMs = nowMs,
+                onError = { stop = DelayedTransferGuidedReplayResult.Rejected(it) },
+                onCorrupt = { stop = DelayedTransferGuidedReplayResult.CorruptPayload },
+                onAlreadyCommitted = { false },
+            )
+            return transfer to stop
+        }
+
+        checkReady(store.data.first()).second?.let { return it }
+
+        var writeOutcome: DelayedTransferGuidedReplayResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                val (current, stop) = checkReady(prefs)
+                if (stop != null || current == null) {
+                    writeOutcome = stop
+                    return@edit
+                }
+                val updated = current.recordGuidedReplay(scope, nowMs, response)
+                if (updated === current) {
+                    writeOutcome = DelayedTransferGuidedReplayResult.Rejected(
+                        DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(updated.toRecord())
+                writeOutcome = DelayedTransferGuidedReplayResult.Recorded(updated)
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferGuidedReplayResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 guided replay write",
+        )
+        if (outcome !is DelayedTransferGuidedReplayResult.Recorded) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferGuidedReplayResult.StaleAfterWrite
+    }
+
+    /** Apply domain edits atomically. Ignore stale events after a profile switch. */
+    internal suspend fun updateSlot(
+        key: LearningSlotKey,
+        editSlot: (TodayLearningSlot) -> TodayLearningSlot,
+    ): Boolean {
+        var saved = false
+        store.edit { prefs ->
+            val current = readSlot(prefs, key) ?: return@edit
+            val next = editSlot(current)
+            require(next.key == key)
+            require(current.submission == null || next.submission == current.submission)
+            require(current.score == null || next.score == current.score)
+            require(current.probeResponse == null || next.probeResponse == current.probeResponse)
+            prefs[stringPreferencesKey(TodayLearningSlotCodec.name(key))] = TodayLearningSlotCodec.encode(next)
+            saved = true
+        }
+        return saved
+    }
+
     private fun resolveActiveProfile(prefs: Preferences): LearnerProfile {
         val list = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
         val activeId = prefs[activeProfileIdKey]
@@ -223,6 +802,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     val activeProfileId: Flow<String> = activeProfile.map { it.id }
+
+    internal val activeProfileScope: Flow<LookupToUseRouteGuard.ProfileScope> = store.data.map { prefs ->
+        LookupToUseRouteGuard.ProfileScope(
+            profileId = resolveActiveProfile(prefs).id,
+            activationGeneration = activationEpoch.currentGeneration(),
+        )
+    }
 
     val profileStats: Flow<Map<String, ProfileStatsSnapshot>> = store.data.map { prefs ->
         FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey])
@@ -947,34 +1533,36 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         var created: LearnerProfile? = null
         profileMutationMutex.withLock {
-            val updatedPrefs = store.edit { prefs ->
-                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-                if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
-                var uniqueName = cleanName
-                var suffix = 2
-                while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
-                    uniqueName = (cleanName.take(20) + " $suffix").take(24)
-                    suffix++
+            val updatedPrefs = privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+                store.edit { prefs ->
+                    val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                    if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+                    var uniqueName = cleanName
+                    var suffix = 2
+                    while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
+                        uniqueName = (cleanName.take(20) + " $suffix").take(24)
+                        suffix++
+                    }
+                    val newId = "p_" + UUID.randomUUID().toString().replace("-", "").take(12)
+                    val profile = LearnerProfile(
+                        id = newId,
+                        name = uniqueName,
+                        avatar = cleanAvatar,
+                        colorHex = cleanColor,
+                        kind = kind,
+                        createdAtMs = nowMs,
+                    )
+                    val updated = current + profile
+                    prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+                    prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
+                    val defaultStudyMode = parseMode(prefs[modeKey]) ?: DictionaryMode.TJ_EN
+                    prefs[studyModeKeyFor(newId)] = defaultStudyMode.name
+                    if (switchToNew) {
+                        prefs[activeProfileIdKey] = newId
+                        prefs[lastProfileSwitchMsKey] = nowMs
+                    }
+                    created = profile
                 }
-                val newId = "p_" + UUID.randomUUID().toString().replace("-", "").take(12)
-                val profile = LearnerProfile(
-                    id = newId,
-                    name = uniqueName,
-                    avatar = cleanAvatar,
-                    colorHex = cleanColor,
-                    kind = kind,
-                    createdAtMs = nowMs,
-                )
-                val updated = current + profile
-                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
-                prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
-                val defaultStudyMode = parseMode(prefs[modeKey]) ?: DictionaryMode.TJ_EN
-                prefs[studyModeKeyFor(newId)] = defaultStudyMode.name
-                if (switchToNew) {
-                    prefs[activeProfileIdKey] = newId
-                    prefs[lastProfileSwitchMsKey] = nowMs
-                }
-                created = profile
             }
             if (created != null) {
                 resolveActiveProfile(updatedPrefs)
@@ -994,23 +1582,25 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
         profileMutationMutex.withLock {
             var mutated = false
-            val updatedPrefs = store.edit { prefs ->
-                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-                if (current.none { it.id == id }) return@edit
-                mutated = true
-                val updated = current.map { existing ->
-                    if (existing.id == id) {
-                        existing.copy(
-                            name = cleanName,
-                            avatar = avatar.ifBlank { existing.avatar },
-                            colorHex = colorHex.ifBlank { existing.colorHex },
-                            kind = kind,
-                        )
-                    } else {
-                        existing
+            val updatedPrefs = privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+                store.edit { prefs ->
+                    val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                    if (current.none { it.id == id }) return@edit
+                    mutated = true
+                    val updated = current.map { existing ->
+                        if (existing.id == id) {
+                            existing.copy(
+                                name = cleanName,
+                                avatar = avatar.ifBlank { existing.avatar },
+                                colorHex = colorHex.ifBlank { existing.colorHex },
+                                kind = kind,
+                            )
+                        } else {
+                            existing
+                        }
                     }
+                    prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
                 }
-                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
             }
             if (mutated) {
                 resolveActiveProfile(updatedPrefs)
@@ -1022,13 +1612,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
         profileMutationMutex.withLock {
             var switched = false
-            val updatedPrefs = store.edit { prefs ->
-                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-                val exists = current.any { it.id == id }
-                if (exists) {
-                    prefs[activeProfileIdKey] = id
-                    prefs[lastProfileSwitchMsKey] = nowMs
-                    switched = true
+            val updatedPrefs = privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+                store.edit { prefs ->
+                    val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                    val exists = current.any { it.id == id }
+                    if (exists) {
+                        prefs[activeProfileIdKey] = id
+                        prefs[lastProfileSwitchMsKey] = nowMs
+                        switched = true
+                    }
                 }
             }
             if (switched) {
@@ -1045,29 +1637,31 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         var deleted = false
         profileMutationMutex.withLock {
-            val updatedPrefs = store.edit { prefs ->
-                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-                if (current.size <= 1 || current.none { it.id == id }) return@edit
-                val remaining = current.filterNot { it.id == id }
-                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
-                clearScopedKeys(prefs, id)
-                if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                    prefs.remove(modeKey)
-                    prefs.remove(studyModeKey)
-                    prefs.remove(dailyGoalKey)
-                    prefs.remove(placementLevelKey)
-                    prefs.remove(placementCeilingFreqKey)
-                    prefs.remove(placementBaselineWordsKey)
-                    prefs.remove(hasCompletedPlacementKey)
+            val updatedPrefs = privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+                store.edit { prefs ->
+                    val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                    if (current.size <= 1 || current.none { it.id == id }) return@edit
+                    val remaining = current.filterNot { it.id == id }
+                    prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
+                    clearScopedKeys(prefs, id)
+                    if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                        prefs.remove(modeKey)
+                        prefs.remove(studyModeKey)
+                        prefs.remove(dailyGoalKey)
+                        prefs.remove(placementLevelKey)
+                        prefs.remove(placementCeilingFreqKey)
+                        prefs.remove(placementBaselineWordsKey)
+                        prefs.remove(hasCompletedPlacementKey)
+                    }
+                    val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
+                    stats.remove(id)
+                    prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
+                    if (prefs[activeProfileIdKey] == id || remaining.none { it.id == prefs[activeProfileIdKey] }) {
+                        prefs[activeProfileIdKey] = remaining.first().id
+                        prefs[lastProfileSwitchMsKey] = nowMs
+                    }
+                    deleted = true
                 }
-                val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
-                stats.remove(id)
-                prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
-                if (prefs[activeProfileIdKey] == id || remaining.none { it.id == prefs[activeProfileIdKey] }) {
-                    prefs[activeProfileIdKey] = remaining.first().id
-                    prefs[lastProfileSwitchMsKey] = nowMs
-                }
-                deleted = true
             }
             if (deleted) {
                 resolveActiveProfile(updatedPrefs)
@@ -1144,25 +1738,26 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     ): LearnerProfile? {
         var resolved: LearnerProfile? = null
         profileMutationMutex.withLock {
-            val updatedPrefs = store.edit { prefs ->
-                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
-                val matchIndex = current.indexOfFirst { it.id == incoming.id }
-                val target: LearnerProfile = if (matchIndex >= 0) {
-                    val existing = current[matchIndex]
-                    val merged = existing.copy(
-                        name = incoming.name.ifBlank { existing.name },
-                        avatar = incoming.avatar.ifBlank { existing.avatar },
-                        colorHex = incoming.colorHex.ifBlank { existing.colorHex },
-                        kind = incoming.kind,
-                    )
-                    current[matchIndex] = merged
-                    merged
-                } else if (current.size < LearnerProfile.MAX_PROFILES) {
-                    current += incoming
-                    incoming
-                } else {
-                    return@edit
-                }
+            val updatedPrefs = privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+                store.edit { prefs ->
+                    val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
+                    val matchIndex = current.indexOfFirst { it.id == incoming.id }
+                    val target: LearnerProfile = if (matchIndex >= 0) {
+                        val existing = current[matchIndex]
+                        val merged = existing.copy(
+                            name = incoming.name.ifBlank { existing.name },
+                            avatar = incoming.avatar.ifBlank { existing.avatar },
+                            colorHex = incoming.colorHex.ifBlank { existing.colorHex },
+                            kind = incoming.kind,
+                        )
+                        current[matchIndex] = merged
+                        merged
+                    } else if (current.size < LearnerProfile.MAX_PROFILES) {
+                        current += incoming
+                        incoming
+                    } else {
+                        return@edit
+                    }
                 prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
                 val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
                 prefs[studyModeKeyFor(target.id)] = studyMode.name
@@ -1273,6 +1868,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(sprinterExamTagKeyFor(profileId))
         prefs.remove(sprinterTargetEpochDayKeyFor(profileId))
         prefs.remove(recurringMistakesJsonKeyFor(profileId))
+        val prefix = TodayLearningSlotCodec.prefix(profileId)
+        prefs.asMap().keys.filter { it.name.startsWith(prefix) }.forEach { prefs.remove(it) }
+        val transferPrefix = DelayedTransferCodec.prefix(profileId)
+        prefs.asMap().keys.filter { it.name.startsWith(transferPrefix) }.forEach { prefs.remove(it) }
     }
 
     internal companion object {

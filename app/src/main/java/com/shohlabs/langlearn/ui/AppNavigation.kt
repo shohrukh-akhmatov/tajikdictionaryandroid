@@ -22,6 +22,7 @@ import com.shohlabs.langlearn.ui.mywords.MyWordsScreen
 import com.shohlabs.langlearn.ui.reader.ReaderScreen
 import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
 import com.shohlabs.langlearn.ui.today.TodayDashboardSection
+import com.shohlabs.langlearn.ui.search.PrivateLookupLesson
 import com.shohlabs.langlearn.ui.wallet.PlusPaywallSheet
 import com.shohlabs.langlearn.ui.wallet.ReferralScreen
 import com.shohlabs.langlearn.ui.wallet.WalletScreen
@@ -412,6 +413,15 @@ fun TajikDictionaryRoot(
                     },
                     initialSegment = pendingDictionarySegment,
                     onInitialSegmentConsumed = { pendingDictionarySegment = null },
+                    privateLookupLesson = { query, mode, showToday ->
+                        PrivateLookupLesson(
+                            settings = container.settings,
+                            query = query,
+                            mode = mode,
+                            readLookup = { vm.query.value to vm.mode.value },
+                            showToday = showToday,
+                        )
+                    },
                     headerActions = {
                         HeaderProfileActions(
                             userData = container.userData,

@@ -1,0 +1,7 @@
+<resources>
+    <string name="private_preview_response_locked">Ҷавоби аввал сабт шуд ва дигар тағйир намеёбад.</string>
+    <string name="private_preview_review_available">Намуна барои худсанҷӣ дастрас аст.</string>
+    <string name="private_preview_first_response">Ҷавоби аввал</string>
+    <string name="private_preview_save_failed">Ҷавоб сабт нашуд. То сабти боэътимод намуна кушода намешавад.</string>
+    <string name="private_preview_corrupt_slot">Маълумоти сабтшуда хонда нашуд. Намуна қулф мемонад.</string>
+</resources>
