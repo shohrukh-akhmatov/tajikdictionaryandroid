@@ -1,11 +1,17 @@
 package com.shohlabs.langlearn.data.settings
 
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -17,6 +23,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrivatePreviewActivationTest {
+    @Test fun sameIdBackupMergeRevokesOldOfferButPreservesFirstResponse() = runBlocking {
+        val backing = InMemoryPreferences()
+        val settings = SettingsRepository(backing)
+        val importingSettings = SettingsRepository(backing)
+        val adult = checkNotNull(settings.addProfile("Adult", "A", "#1E6F9F", ProfileKind.ADULT))
+        settings.setMode(DictionaryMode.TJ_EN)
+        val fence = settings.privatePreviewActivation
+        val modeFence = settings.privatePreviewDictionaryModeActivation
+        val modeToken = checkNotNull(modeFence.currentTokenOrNull())
+        val oldToken = checkNotNull(settings.capturePrivatePreviewToken())
+            .copy(previewDictionaryModeToken = modeToken)
+        val oldOffer = checkNotNull(oldToken.previewToken)
+        val key = LearningSlotKey.forCandidate(adult.id, "request-01", "r1")
+        val persistedKey = stringPreferencesKey(TodayLearningSlotCodec.name(key))
+        val original = settings.commitFirstResponse(oldToken, key, "I would like a book.", 1_700_000_000_000L)
+            as FirstResponseCommitResult.Committed
+        val originalBytes = checkNotNull(backing.data.first()[persistedKey])
+        assertTrue(fence.isCurrent(oldOffer))
+
+        val merged = importingSettings.upsertImportedProfile(
+            incoming = adult.copy(name = "Restored adult"),
+            settingsBackup = FavoritesBackup.ProfileSettingsBackup(dailyGoal = 12),
+            makeActive = false,
+        )
+        assertEquals(adult.id, merged?.id)
+        assertEquals("Restored adult", settings.activeProfile.first().name)
+        assertEquals(adult.id, settings.activeProfileId.first())
+        assertEquals(ProfileKind.ADULT, settings.activeProfile.first().kind)
+        assertEquals(12, settings.dailyGoal.first())
+        assertEquals(DictionaryMode.TJ_EN, settings.mode.first())
+        assertTrue(modeFence.isCurrent(modeToken))
+
+        var oldActionInvoked = false
+        assertFalse(fence.whileCurrent(oldOffer) { oldActionInvoked = true })
+        assertFalse(oldActionInvoked)
+        assertFalse(settings.isActivationTokenLive(oldToken))
+        assertEquals(SlotLoadResult.InactiveProfile, settings.loadSlotStatus(key, oldToken))
+        val freshToken = checkNotNull(settings.capturePrivatePreviewToken())
+            .copy(previewDictionaryModeToken = modeToken)
+        assertTrue(settings.isActivationTokenLive(freshToken))
+        assertEquals(original.submission, (settings.loadSlotStatus(key, freshToken) as SlotLoadResult.Ready).slot.submission)
+        assertEquals(originalBytes, backing.data.first()[persistedKey])
+    }
+
     @Test fun sameClockOrRollbackABARejectsOldOfferPendingStartAndEphemeralEdits() {
         val store = Any()
         val fence = PrivatePreviewActivation.forStore(store)
