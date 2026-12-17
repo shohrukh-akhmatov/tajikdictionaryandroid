@@ -83,7 +83,7 @@ internal class DurablePrivateFirstResponse private constructor(
             _state.value = _state.value.copy(loaded = false, rejectedStale = true)
             return SlotLoadResult.InactiveProfile
         }
-        val status = settings.loadSlotStatus(slotKey)
+        val status = settings.loadSlotStatus(slotKey, capturedToken)
         if (!settings.isActivationTokenLive(capturedToken)) {
             _state.value = _state.value.copy(loaded = false, rejectedStale = true)
             return SlotLoadResult.InactiveProfile

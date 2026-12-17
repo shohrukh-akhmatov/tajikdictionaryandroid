@@ -65,6 +65,9 @@ internal fun PrivateLookupLesson(
     val fence = settings.privatePreviewActivation
     val observedToken by fence.tokens.collectAsStateWithLifecycle()
     val token = observedToken?.takeIf(fence::isCurrent) ?: return
+    val modeFence = settings.privatePreviewDictionaryModeActivation
+    val observedModeToken by modeFence.tokens.collectAsStateWithLifecycle()
+    val modeToken = observedModeToken?.takeIf(modeFence::isCurrent) ?: return
     val localScope = rememberCoroutineScope()
     val currentRead by rememberUpdatedState(readLookup)
     val currentShowToday by rememberUpdatedState(showToday)
@@ -72,29 +75,35 @@ internal fun PrivateLookupLesson(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         onClick = {
             localScope.launch {
-                if (!fence.isCurrent(token)) return@launch
+                if (!fence.isCurrent(token) || !modeFence.isCurrent(modeToken)) return@launch
+                val freshMode = try { settings.mode.first() } catch (_: IOException) { return@launch }
+                if (freshMode != DictionaryMode.TJ_EN || !modeFence.isCurrent(modeToken)) return@launch
                 val fresh = settings.activeProfile.first()
                 val observed = observedProfile
                 if (!isActive || fresh.isChild || fresh.id != adult.id ||
                     observed == null || observed.isChild || observed.id != adult.id
                 ) return@launch
                 fence.whileCurrent(token) {
-                    val (currentQuery, currentMode) = currentRead()
-                    if (lookup === approved && approved.matches(currentQuery, currentMode)) {
-                        currentShowToday(PrivateLookupFocus { focus ->
-                            var focused = false
-                            fence.whileCurrent(token) {
-                                val active = observedProfile
-                                val (_, modeAtFocus) = currentRead()
-                                if (active != null && !active.isChild && active.id == adult.id &&
-                                    lookup === approved && modeAtFocus == DictionaryMode.TJ_EN
-                                ) {
-                                    focus()
-                                    focused = true
+                    modeFence.whileCurrent(modeToken) {
+                        val (currentQuery, currentMode) = currentRead()
+                        if (lookup === approved && approved.matches(currentQuery, currentMode)) {
+                            currentShowToday(PrivateLookupFocus { focus ->
+                                var focused = false
+                                fence.whileCurrent(token) {
+                                    modeFence.whileCurrent(modeToken) {
+                                        val active = observedProfile
+                                        val (_, modeAtFocus) = currentRead()
+                                        if (active != null && !active.isChild && active.id == adult.id &&
+                                            lookup === approved && modeAtFocus == DictionaryMode.TJ_EN
+                                        ) {
+                                            focus()
+                                            focused = true
+                                        }
+                                    }
                                 }
-                            }
-                            focused
-                        })
+                                focused
+                            })
+                        }
                     }
                 }
             }

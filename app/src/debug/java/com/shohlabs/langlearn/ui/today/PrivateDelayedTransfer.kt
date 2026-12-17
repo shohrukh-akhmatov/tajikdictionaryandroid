@@ -203,7 +203,7 @@ internal class PrivateDelayedTransfer private constructor(
             _state.value = _state.value.copy(loaded = false, rejectedStale = true, promptView = null)
             return false
         }
-        val status = settings.loadDelayedTransferStatus(scope)
+        val status = settings.loadDelayedTransferStatus(scope, capturedToken)
         if (!settings.isActivationTokenLive(capturedToken)) {
             _state.value = _state.value.copy(loaded = false, rejectedStale = true, promptView = null)
             return false
@@ -350,7 +350,7 @@ internal class PrivateDelayedTransfer private constructor(
                 }
                 is DelayedTransferCommitResult.AlreadyCommitted -> {
                     val reloaded = if (settings.isActivationTokenLive(capturedToken)) {
-                        settings.loadDelayedTransferStatus(scope)
+                        settings.loadDelayedTransferStatus(scope, capturedToken)
                     } else {
                         DelayedTransferLoadResult.InactiveProfile
                     }

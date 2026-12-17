@@ -34,6 +34,8 @@ internal data class ProfileActivationToken(
     val profileId: String,
     val activationGeneration: Long,
     val previewToken: Any?,
+    /** Present only for the private lookup-to-use route; never binds generic learning or profile state. */
+    val previewDictionaryModeToken: Any? = null,
 )
 
 /** Explicit status for loading a profile-scoped learning slot without hiding corruption. */

@@ -20,6 +20,7 @@ import com.shohlabs.langlearn.domain.model.DelayedTransfer.Availability
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.Scope
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.VettedFirst
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.VettedProbe
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.ui.today.PrivateDelayedTransfer.SubmitOutcome
@@ -301,6 +302,78 @@ class PrivateDelayedTransferTest {
         assertNotEquals(oldRaw, replacement)
         assertEquals(SubmitOutcome.Corrupt, old.submitTransfer(dueAtMs))
         assertEquals(replacement, backing.data.first()[key])
+    }
+
+    @Test
+    fun dictionaryModeRoundTripFencesRetainedPrivateActionsWithoutResettingLearning() = runBlocking {
+        val backing = InMemoryPreferences()
+        val settings = SettingsRepository(backing)
+        val secondFacade = SettingsRepository(backing)
+        settings.setMode(DictionaryMode.TJ_EN)
+        settings.setStudyMode(DictionaryMode.TJ_EN)
+        val activation = checkNotNull(settings.capturePrivatePreviewToken())
+        val memory = PrivateDelayedDeadlineMemory()
+        val scope = Scope(activation.profileId, candidateId, revision)
+        val deadline = memory.forRoute(activation, scope)
+        deadline.observeUnattestedDueAt(dueAtMs, dueAtMs)
+        val fence = settings.privatePreviewDictionaryModeActivation
+        val oldMode = checkNotNull(fence.currentTokenOrNull())
+        var invoked = false
+        val retainedAction = { fence.whileCurrent(oldMode) { invoked = true } }
+
+        secondFacade.setMode(DictionaryMode.TJ_RU)
+        assertEquals(DictionaryMode.TJ_RU, settings.mode.first())
+        assertFalse(retainedAction())
+        secondFacade.setMode(DictionaryMode.TJ_EN)
+        assertEquals(DictionaryMode.TJ_EN, settings.mode.first())
+        assertFalse(retainedAction())
+        assertFalse(invoked)
+
+        val current = checkNotNull(fence.currentTokenOrNull())
+        assertNotEquals(oldMode, current)
+        assertTrue(fence.whileCurrent(current) { invoked = true })
+        assertTrue(invoked)
+        assertTrue(settings.isActivationTokenLive(activation))
+        assertEquals(DictionaryMode.TJ_EN, settings.studyMode.first())
+        assertTrue(deadline === memory.forRoute(activation, scope))
+        assertTrue(deadline.observeUnattestedDueAt(dueAtMs, dueAtMs - 1))
+    }
+
+    @Test
+    fun inFlightPrivateFirstWriteCannotCrossDictionaryModeRoundTrip() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        settings.setMode(DictionaryMode.TJ_EN)
+        val profile = checkNotNull(settings.capturePrivatePreviewToken())
+        val fence = settings.privatePreviewDictionaryModeActivation
+        fun proof() = profile.copy(previewDictionaryModeToken = checkNotNull(fence.currentTokenOrNull()))
+        val oldProof = proof()
+        val key = Scope(profile.profileId, candidateId, revision).toLearningSlotKey()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var result: FirstResponseCommitResult? = null
+        val staleWrite = launch(start = CoroutineStart.UNDISPATCHED) {
+            result = settings.commitFirstResponse(oldProof, key, "Previous mode answer", initialAtMs) { persist ->
+                entered.complete(Unit)
+                release.await()
+                persist()
+            }
+        }
+        entered.await()
+        settings.setMode(DictionaryMode.TJ_RU)
+        assertEquals(
+            FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            settings.commitFirstResponse(proof(), key, "Wrong current mode", initialAtMs),
+        )
+        settings.setMode(DictionaryMode.TJ_EN)
+        release.complete(Unit)
+        staleWrite.join()
+        assertEquals(
+            FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            result,
+        )
+        assertNull((settings.loadSlotStatus(key) as SlotLoadResult.Ready).slot.submission)
+        assertTrue(settings.commitFirstResponse(proof(), key, "Fresh retry", initialAtMs) is FirstResponseCommitResult.Committed)
+        assertTrue(settings.isActivationTokenLive(profile))
     }
 
     @Test

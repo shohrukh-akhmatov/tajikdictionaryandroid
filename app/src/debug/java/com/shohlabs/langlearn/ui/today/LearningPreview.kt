@@ -28,6 +28,7 @@ import com.shohlabs.langlearn.data.settings.DelayedTransferLoadResult
 import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DelayedTransfer
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot.Next
@@ -101,11 +102,22 @@ internal fun LearningPreview(
     // An approved owner-local candidate wins over the optional normal offer. While an authoritative
     // mutation is in flight the preview shows no action; every prior callback loses its token.
     val token = observedToken?.takeIf(activation::isCurrent) ?: return true
+    val modeFence = settings.privatePreviewDictionaryModeActivation
+    val observedModeToken by modeFence.tokens.collectAsStateWithLifecycle()
+    val modeToken = observedModeToken?.takeIf(modeFence::isCurrent) ?: return false
+    var freshRouteMode by remember(settings, token, modeToken) { mutableStateOf<DictionaryMode?>(null) }
+    LaunchedEffect(settings, token, modeToken) {
+        val current = try {
+            settings.mode.first()
+        } catch (_: IOException) { null }
+        if (activation.isCurrent(token) && modeFence.isCurrent(modeToken)) freshRouteMode = current
+    }
+    if (freshRouteMode != DictionaryMode.TJ_EN || !modeFence.isCurrent(modeToken)) return false
     val generation = settings.profileActivationGeneration
     val storeId = settings.storeInstanceId
     val owner = LocalPrivatePreviewCommitMemory.current ?: return true
     val deadlineMemory = LocalPrivateDelayedDeadlineMemory.current ?: return true
-    key(owner, adult.id, token, generation, available.lessonId, available.revision) {
+    key(owner, adult.id, token, generation, modeToken, available.lessonId, available.revision) {
         val localScope = rememberCoroutineScope()
         var choices by remember { mutableStateOf(LookupToUseTodayChoices<PrivateTodayRoute>()) }
         var activeSession by remember { mutableStateOf<DurablePrivateFirstResponse?>(null) }
@@ -115,18 +127,28 @@ internal fun LearningPreview(
             else -> null
         }
         val route = PrivateTodayRoute(adult.id, available.revision, token)
-        val capturedToken = remember(storeId, adult.id, generation, token) {
+        val capturedProfileToken = remember(storeId, adult.id, generation, token) {
             ProfileActivationToken(storeId, adult.id, generation, token)
+        }
+        val capturedToken = remember(capturedProfileToken, modeToken) {
+            capturedProfileToken.copy(previewDictionaryModeToken = modeToken)
         }
         val delayedScope = remember(adult.id, available.lessonId, available.revision) {
             DelayedTransfer.Scope(adult.id, available.lessonId, available.revision)
         }
-        val deadlineLatch = remember(deadlineMemory, capturedToken, delayedScope) {
-            deadlineMemory.forRoute(capturedToken, delayedScope)
+        val deadlineLatch = remember(deadlineMemory, capturedProfileToken, delayedScope) {
+            deadlineMemory.forRoute(capturedProfileToken, delayedScope)
         }
         DisposableEffect(owner, route, item) {
             owner.attach(route, item)
             onDispose { owner.detach(item) }
+        }
+        fun canUseRoute(): Boolean {
+            val observed = profile
+            return modeFence.isCurrent(modeToken) &&
+                owner.isCurrent(route, item) &&
+                settings.isActivationTokenLive(capturedToken) &&
+                route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
         }
         SideEffect { choices = choices.observe(route) }
         TodayRecommendationChoices(
@@ -134,10 +156,10 @@ internal fun LearningPreview(
             rationale = stringResource(R.string.lookup_next_private_debug),
             onStart = {
                 localScope.launch {
-                    if (!settings.isActivationTokenLive(capturedToken)) return@launch
+                    if (!canUseRoute()) return@launch
                     val fresh = settings.activeProfile.first()
                     val observed = profile
-                    if (isActive && activeSession == null && choices.canStart(route) &&
+                    if (isActive && canUseRoute() && activeSession == null && choices.canStart(route) &&
                         route.permits(fresh.id, fresh.isChild, currentRevision()) &&
                         route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
                     ) {
@@ -147,8 +169,7 @@ internal fun LearningPreview(
                             revision = available.revision,
                             expectedToken = capturedToken,
                         )
-                        if (opened != null && isActive && settings.isActivationTokenLive(capturedToken) &&
-                            owner.isCurrent(route, item) && activeSession == null
+                        if (opened != null && isActive && canUseRoute() && activeSession == null
                         ) {
                             activeSession = opened
                         }
@@ -156,20 +177,13 @@ internal fun LearningPreview(
                 }
             },
             onChoice = { choice ->
-                val observed = profile
-                if (route.permits(observed?.id, observed?.isChild ?: true, currentRevision())) {
-                    activation.whileCurrent(token) {
-                        if (owner.isCurrent(route, item)) choices = choices.choose(route, choice)
+                activation.whileCurrent(token) {
+                    modeFence.whileCurrent(modeToken) {
+                        if (canUseRoute()) choices = choices.choose(route, choice)
                     }
                 }
             },
         )
-        fun canUseRoute(): Boolean {
-            val observed = profile
-            return owner.isCurrent(route, item) &&
-                settings.isActivationTokenLive(capturedToken) &&
-                route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
-        }
         activeSession?.takeIf { canUseRoute() }?.let { session ->
             val uiState by session.state.collectAsStateWithLifecycle()
             if (uiState.rejectedStale) return@let
@@ -190,7 +204,7 @@ internal fun LearningPreview(
             LaunchedEffect(session.session, first != null, noD7Approval) {
                 if (!noD7Approval || first == null || !canUseRoute()) return@LaunchedEffect
                 val result = try {
-                    when (val stored = settings.loadDelayedTransferStatus(delayedScope)) {
+                    when (val stored = settings.loadDelayedTransferStatus(delayedScope, capturedToken)) {
                         DelayedTransferLoadResult.Absent -> UnattestedD7Read()
                         is DelayedTransferLoadResult.Ready -> UnattestedD7Read(
                             storedDueAt = stored.transfer.dueAtEpochMs,

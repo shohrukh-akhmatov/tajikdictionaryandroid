@@ -49,6 +49,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     constructor(context: Context) : this(context.settingsStore)
 
     internal val privatePreviewActivation = PrivatePreviewActivation.forStore(store)
+    internal val privatePreviewDictionaryModeActivation = PrivatePreviewActivation.forDictionaryModeStore(store)
     private val activationEpoch = StoreActivationEpoch.forStore(store)
 
     internal val storeInstanceId: String get() = activationEpoch.storeInstanceId
@@ -196,8 +197,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     internal suspend fun loadSlot(key: LearningSlotKey): TodayLearningSlot =
         readSlot(store.data.first(), key) ?: TodayLearningSlot(key)
 
-    internal suspend fun loadSlotStatus(key: LearningSlotKey): SlotLoadResult =
-        readSlotStatus(store.data.first(), key)
+    internal suspend fun loadSlotStatus(
+        key: LearningSlotKey,
+        token: ProfileActivationToken? = null,
+    ): SlotLoadResult {
+        val prefs = store.data.first()
+        return if (token != null && checkTokenAuthorization(prefs, token, key.profileId) != null) {
+            SlotLoadResult.InactiveProfile
+        } else readSlotStatus(prefs, key)
+    }
 
     /** Captures a live Debug adult activation token bound to `(storeInstanceId, profileId, generation)`. */
     internal suspend fun capturePrivatePreviewToken(): ProfileActivationToken? {
@@ -215,7 +223,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             token.profileId.isNotBlank() &&
             token.activationGeneration > 0L &&
             token.activationGeneration == profileActivationGeneration &&
-            privatePreviewActivation.matches(token.previewToken)
+            privatePreviewActivation.matches(token.previewToken) &&
+            (token.previewDictionaryModeToken == null ||
+                privatePreviewDictionaryModeActivation.matches(token.previewDictionaryModeToken))
+
+    private fun hasRequiredPreviewDictionaryMode(prefs: Preferences, token: ProfileActivationToken): Boolean =
+        token.previewDictionaryModeToken == null || prefs[modeKey] == DictionaryMode.TJ_EN.name
 
     private sealed interface CommitCheck {
         data class Ready(val slot: TodayLearningSlot) : CommitCheck
@@ -227,7 +240,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         token: ProfileActivationToken,
         key: LearningSlotKey,
     ): CommitCheck {
-        if (key.profileId != token.profileId || !isActivationTokenLive(token)) {
+        if (key.profileId != token.profileId || !isActivationTokenLive(token) ||
+            !hasRequiredPreviewDictionaryMode(prefs, token)
+        ) {
             return CommitCheck.Stop(
                 FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
             )
@@ -328,7 +343,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
         val postPrefs = store.data.first()
         val postActive = resolveActiveProfile(postPrefs)
-        if (!isActivationTokenLive(token) || postActive.id != token.profileId || postActive.isChild) {
+        if (!isActivationTokenLive(token) || !hasRequiredPreviewDictionaryMode(postPrefs, token) ||
+            postActive.id != token.profileId || postActive.isChild
+        ) {
             return FirstResponseCommitResult.StaleAfterWrite
         }
         return outcome
@@ -351,8 +368,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         return DelayedTransferLoadResult.Ready(transfer)
     }
 
-    internal suspend fun loadDelayedTransferStatus(scope: DelayedTransfer.Scope): DelayedTransferLoadResult =
-        readDelayedTransferStatus(store.data.first(), scope)
+    internal suspend fun loadDelayedTransferStatus(
+        scope: DelayedTransfer.Scope,
+        token: ProfileActivationToken? = null,
+    ): DelayedTransferLoadResult {
+        val prefs = store.data.first()
+        return if (token != null && checkTokenAuthorization(prefs, token, scope.profileId) != null) {
+            DelayedTransferLoadResult.InactiveProfile
+        } else readDelayedTransferStatus(prefs, scope)
+    }
 
     private enum class AuthBlock { STALE_TOKEN, INELIGIBLE_PROFILE }
 
@@ -361,7 +385,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         token: ProfileActivationToken,
         profileId: String,
     ): AuthBlock? {
-        if (profileId != token.profileId || !isActivationTokenLive(token)) return AuthBlock.STALE_TOKEN
+        if (profileId != token.profileId || !isActivationTokenLive(token) ||
+            !hasRequiredPreviewDictionaryMode(prefs, token)
+        ) return AuthBlock.STALE_TOKEN
         val active = resolveActiveProfile(prefs)
         return when {
             active.id != token.profileId -> AuthBlock.STALE_TOKEN
@@ -1313,7 +1339,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     suspend fun setMode(mode: DictionaryMode) {
-        store.edit { it[modeKey] = mode.name }
+        privatePreviewDictionaryModeActivation.aroundMutation(drain = { store.edit {} }) {
+            store.edit { it[modeKey] = mode.name }
+        }
     }
 
     suspend fun setStudyMode(mode: DictionaryMode) {

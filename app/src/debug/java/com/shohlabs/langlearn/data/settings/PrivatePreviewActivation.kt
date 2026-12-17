@@ -74,12 +74,21 @@ internal class PrivatePreviewActivation private constructor() {
 
     companion object {
         private val registry = mutableListOf<Pair<WeakReference<Any>, PrivatePreviewActivation>>()
+        private val dictionaryModeRegistry = mutableListOf<Pair<WeakReference<Any>, PrivatePreviewActivation>>()
 
         /** Independent SettingsRepository facades over the same authoritative store share one fence. */
-        fun forStore(store: Any): PrivatePreviewActivation = synchronized(registry) {
-            registry.removeAll { it.first.get() == null }
-            registry.firstOrNull { it.first.get() === store }?.second
-                ?: PrivatePreviewActivation().also { registry += WeakReference(store) to it }
+        fun forStore(store: Any): PrivatePreviewActivation = forRegistry(store, registry)
+
+        /** Mode ownership never invalidates the separate profile or learning-state fence. */
+        fun forDictionaryModeStore(store: Any): PrivatePreviewActivation = forRegistry(store, dictionaryModeRegistry)
+
+        private fun forRegistry(
+            store: Any,
+            entries: MutableList<Pair<WeakReference<Any>, PrivatePreviewActivation>>,
+        ): PrivatePreviewActivation = synchronized(entries) {
+            entries.removeAll { it.first.get() == null }
+            entries.firstOrNull { it.first.get() === store }?.second
+                ?: PrivatePreviewActivation().also { entries += WeakReference(store) to it }
         }
     }
 }
