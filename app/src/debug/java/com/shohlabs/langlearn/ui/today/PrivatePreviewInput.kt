@@ -30,6 +30,79 @@ internal data class PrivatePreviewDraft(val text: String = "", val overLimit: Bo
         else copy(overLimit = true)
 }
 
+/** One dialog lifetime; never durable or shared with the synthetic or release learning flow. */
+internal class PrivatePreviewAttempt private constructor(
+    val session: Any,
+    val draft: PrivatePreviewDraft,
+    val response: PrivateFirstResponse,
+) {
+    fun edit(text: String): PrivatePreviewAttempt =
+        if (response.submitted == null) PrivatePreviewAttempt(session, draft.edit(text), response) else this
+
+    fun submit(): PrivatePreviewAttempt {
+        if (draft.overLimit) return this
+        val next = response.submit(draft.text)
+        return if (next === response) this else PrivatePreviewAttempt(session, PrivatePreviewDraft(), next)
+    }
+
+    fun <T : Any> requestReview(review: T?): PrivatePreviewAttempt {
+        val next = response.requestReview(review)
+        return if (next === response) this else PrivatePreviewAttempt(session, draft, next)
+    }
+
+    companion object {
+        fun open(retainedCommit: String? = null) = PrivatePreviewAttempt(
+            Any(), PrivatePreviewDraft(), PrivateFirstResponse.empty().submit(retainedCommit.orEmpty()),
+        )
+
+        // The transform must execute against the current live attempt, not a rendered snapshot.
+        fun update(
+            current: PrivatePreviewAttempt?,
+            expectedSession: Any,
+            transform: (PrivatePreviewAttempt) -> PrivatePreviewAttempt?,
+        ): PrivatePreviewAttempt? =
+            if (current != null && current.session === expectedSession) transform(current) else current
+    }
+}
+
+/** The Explore owner outlives its lazy item, but never the current Debug activation. */
+internal class PrivatePreviewCommitMemory {
+    private var closed = false
+    private var route: PrivateTodayRoute? = null
+    private var item: Any? = null
+    private var committed: String? = null
+
+    fun attach(route: PrivateTodayRoute, item: Any) {
+        if (closed) return
+        if (this.route != route) committed = null
+        this.route = route
+        this.item = item
+    }
+
+    fun detach(item: Any) {
+        if (this.item === item) this.item = null
+    }
+
+    fun isCurrent(route: PrivateTodayRoute, item: Any): Boolean =
+        !closed && this.route == route && this.item === item
+
+    fun first(route: PrivateTodayRoute, item: Any): String? =
+        if (isCurrent(route, item)) committed else null
+
+    fun commit(route: PrivateTodayRoute, item: Any, original: String): Boolean {
+        if (!isCurrent(route, item) || committed != null || !PrivateFirstResponse.canSubmit(original)) return false
+        committed = original
+        return true
+    }
+
+    fun clearAndClose() {
+        closed = true
+        route = null
+        item = null
+        committed = null
+    }
+}
+
 internal fun InputStream.readPrivatePreviewVerified(maxBytes: Int, sha256: String): ByteArray? {
     val result = ByteArrayOutputStream()
     val buffer = ByteArray(8192)

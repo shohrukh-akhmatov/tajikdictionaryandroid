@@ -1,0 +1,5 @@
+<resources>
+    <string name="private_preview_response_locked">Первый ответ зафиксирован.</string>
+    <string name="private_preview_review_available">Пример для самопроверки теперь доступен.</string>
+    <string name="private_preview_first_response">Первый ответ</string>
+</resources>

@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.search
 
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.ui.today.PrivatePreviewMemoryOwner
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import android.app.Activity
@@ -128,6 +130,7 @@ internal fun interface PrivateLookupFocus {
 @Composable
 internal fun SearchScreen(
     viewModel: SearchViewModel,
+    settings: SettingsRepository,
     userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
     onPracticeSaved: () -> Unit,
@@ -329,7 +332,7 @@ internal fun SearchScreen(
                         }
 
                         when (activeSegment) {
-                            DictionarySegment.EXPLORE -> {
+                            DictionarySegment.EXPLORE -> PrivatePreviewMemoryOwner(settings) {
                                 val exploreState = rememberLazyListState()
                                 androidx.compose.runtime.LaunchedEffect(revealLocalToday, todayDashboard != null) {
                                     val request = revealLocalToday

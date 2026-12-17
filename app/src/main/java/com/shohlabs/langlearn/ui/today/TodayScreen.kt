@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -230,7 +233,7 @@ internal fun TodayDashboardSection(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                        stringResource(R.string.comeback_sub),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(
@@ -336,7 +339,7 @@ internal fun TodayDashboardSection(
                     Text(
                         stringResource(R.string.weekly_streak_paused),
                         style = MaterialTheme.typography.labelSmall,
-                        color = LocalExtendedColors.current.success,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
@@ -843,7 +846,7 @@ fun TodayScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                                stringResource(R.string.comeback_sub),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
@@ -953,7 +956,7 @@ fun TodayScreen(
                             Text(
                                 stringResource(R.string.weekly_streak_paused),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LocalExtendedColors.current.success,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
@@ -1193,25 +1196,51 @@ internal fun TodayRecommendationChoices(
 ) {
     when (display) {
         LookupToUseTodayChoices.Display.Ready -> AppCard {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(rationale)
-                Button(onClick = onStart) { Text(stringResource(R.string.lookup_next_start)) }
-                TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.Later) }) {
-                    Text(stringResource(R.string.lookup_next_later))
-                }
-                TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.Skip) }) {
-                    Text(stringResource(R.string.lookup_next_skip))
+            TodayActionArea(Modifier.fillMaxWidth().padding(16.dp)) { actionModifier ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(rationale)
+                    Button(onClick = onStart, modifier = actionModifier) {
+                        MaterialText(stringResource(R.string.lookup_next_start))
+                    }
+                    TextButton(
+                        onClick = { onChoice(LookupToUseTodayChoices.Choice.Later) },
+                        modifier = actionModifier,
+                    ) {
+                        MaterialText(stringResource(R.string.lookup_next_later))
+                    }
+                    TextButton(
+                        onClick = { onChoice(LookupToUseTodayChoices.Choice.Skip) },
+                        modifier = actionModifier,
+                    ) {
+                        MaterialText(stringResource(R.string.lookup_next_skip))
+                    }
                 }
             }
         }
         LookupToUseTodayChoices.Display.Later -> {
-            TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.ShowAgain) }) {
-                Text(stringResource(R.string.lookup_next_show_again))
+            TodayActionArea(Modifier.fillMaxWidth()) { actionModifier ->
+                TextButton(
+                    onClick = { onChoice(LookupToUseTodayChoices.Choice.ShowAgain) },
+                    modifier = actionModifier,
+                ) {
+                    MaterialText(stringResource(R.string.lookup_next_show_again))
+                }
             }
         }
         LookupToUseTodayChoices.Display.Skipped, null -> Unit
+    }
+}
+
+
+/** Use allocated content width, not the screen width (Today can be embedded). */
+@Composable
+private fun TodayActionArea(modifier: Modifier, content: @Composable (Modifier) -> Unit) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier) {
+        val actionModifier =
+            if (todayActionsUseFullWidth(maxWidth.value, fontScale)) Modifier.fillMaxWidth() else Modifier
+        // The responsive button wrappers enforce a 48dp minimum. MaterialText keeps the
+        // requested font size and wraps instead of enabling the responsive label shrink.
+        content(actionModifier)
     }
 }

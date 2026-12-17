@@ -453,8 +453,8 @@
     <string name="weekly_goal_days">%1$d из %2$d дней учёбы на этой неделе</string>
     <string name="weekly_streak_weeks">Серия недель: %1$d нед.</string>
     <string name="weekly_streak_paused">На паузе — можно вернуться в любой день</string>
-    <string name="comeback_title">С возвращением! Прогресс сохранён.</string>
-    <string name="comeback_sub">Вы всё ещё помните ~%1$d%% слов. Начнём с 5 лёгких побед.</string>
+    <string name="comeback_title">С возвращением!</string>
+    <string name="comeback_sub">Продолжите с короткого упражнения.</string>
     <string name="recommended_reason_lookups">Рекомендовано, так как вы недавно искали %1$d сл.</string>
     <string name="recommended_reason_due">Рекомендовано, так как %1$d слов готовы к повторению</string>
     <string name="milestone_greetings">Приветствия и вывески</string>
