@@ -3,4 +3,8 @@
     <string name="lookup_next_recall">Bu soʻzni eslash vaqti keldi.</string>
     <string name="lookup_next_authentic">Soʻzni matnda ishlating.</string>
     <string name="lookup_next_starter">Boshlash uchun tekshirilgan mashq tayyor.</string>
+    <string name="lookup_next_start">Boshlash</string>
+    <string name="lookup_next_later">Keyinroq</string>
+    <string name="lookup_next_skip">Oʻtkazib yuborish</string>
+    <string name="lookup_next_show_again">Tavsiyani qayta koʻrsatish</string>
 </resources>

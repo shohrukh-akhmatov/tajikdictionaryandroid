@@ -3,4 +3,8 @@
     <string name="lookup_next_recall">Вақти ба ёд овардани калима расид.</string>
     <string name="lookup_next_authentic">Калимаро дар матн истифода баред.</string>
     <string name="lookup_next_starter">Маводи санҷидашуда барои оғоз омода аст.</string>
+    <string name="lookup_next_start">Оғоз</string>
+    <string name="lookup_next_later">Баъдтар</string>
+    <string name="lookup_next_skip">Гузаронидан</string>
+    <string name="lookup_next_show_again">Пешниҳодро боз нишон диҳед</string>
 </resources>

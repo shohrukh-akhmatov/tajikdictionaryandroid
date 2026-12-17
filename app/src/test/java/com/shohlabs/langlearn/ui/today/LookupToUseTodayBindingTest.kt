@@ -4,6 +4,8 @@ import com.shohlabs.langlearn.domain.model.LookupToUseNextStep as Selector
 import com.shohlabs.langlearn.domain.model.LookupToUseRouteGuard as Guard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LookupToUseTodayBindingTest {
@@ -46,5 +48,16 @@ class LookupToUseTodayBindingTest {
         binding.open(displayed, scope.profileId, false)
         assertEquals(listOf(route), dispatched)
         assertEquals(4, reads)
+    }
+    @Test fun sessionChoiceRequiresFreshOfferButDoesNotDispatch() {
+        var fresh: Guard.Snapshot? = rendered
+        val binding = LookupToUseTodayBinding(rendered, { fresh }) { error("session choice must not dispatch") }
+        val displayed = checkNotNull(binding.offer(scope.profileId, false))
+        assertTrue(binding.isCurrent(displayed, scope.profileId, false))
+        assertFalse(binding.isCurrent(displayed, scope.profileId, true))
+        fresh = rendered.copy(route = route.copy(routeKey = "replacement"))
+        assertFalse(binding.isCurrent(displayed, scope.profileId, false))
+        fresh = null
+        assertFalse(binding.isCurrent(displayed, scope.profileId, false))
     }
 }

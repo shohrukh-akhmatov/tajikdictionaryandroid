@@ -37,12 +37,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -173,6 +176,7 @@ internal fun TodayDashboardSection(
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
 
     val approxMinutes = ((selectedCardsCount * 18 + 59) / 60).coerceAtLeast(1)
+    var lookupChoices by remember { mutableStateOf(LookupToUseTodayChoices()) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -181,28 +185,54 @@ internal fun TodayDashboardSection(
         LearningPreview(settings)
         lookupToUse?.let { binding ->
             binding.offer(lookupProfile?.id, lookupProfile?.isChild ?: true)?.let { offer ->
-                val rationale = when (offer.binding.action) {
-                    Action.DELAYED_RECALL -> R.string.lookup_next_delayed
-                    Action.RECALL -> R.string.lookup_next_recall
-                    Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
-                    Action.REVIEWED_STARTER -> R.string.lookup_next_starter
-                    Action.NONE -> null
+                val identity = offer.binding
+                fun choose(choice: LookupToUseTodayChoices.Choice) {
+                    val current = lookupProfile
+                    if (binding.isCurrent(offer, current?.id, current?.isChild ?: true)) {
+                        lookupChoices = lookupChoices.choose(identity, choice)
+                    }
                 }
-                if (rationale != null) {
-                    AppCard {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(stringResource(rationale))
-                            Button(onClick = {
-                                val current = lookupProfile
-                                binding.open(offer, current?.id, current?.isChild ?: true)
-                            }) {
-                                Text(stringResource(R.string.continue_learning))
+                SideEffect { lookupChoices = lookupChoices.observe(identity) }
+                when (lookupChoices.presentation(identity)) {
+                    LookupToUseTodayChoices.Display.Ready -> {
+                        val rationale = when (identity.action) {
+                            Action.DELAYED_RECALL -> R.string.lookup_next_delayed
+                            Action.RECALL -> R.string.lookup_next_recall
+                            Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
+                            Action.REVIEWED_STARTER -> R.string.lookup_next_starter
+                            Action.NONE -> null
+                        }
+                        if (rationale != null) {
+                            AppCard {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(stringResource(rationale))
+                                    Button(onClick = {
+                                        val current = lookupProfile
+                                        if (lookupChoices.canStart(identity)) {
+                                            binding.open(offer, current?.id, current?.isChild ?: true)
+                                        }
+                                    }) {
+                                        Text(stringResource(R.string.lookup_next_start))
+                                    }
+                                    TextButton(onClick = {
+                                        choose(LookupToUseTodayChoices.Choice.Later)
+                                    }) { Text(stringResource(R.string.lookup_next_later)) }
+                                    TextButton(onClick = {
+                                        choose(LookupToUseTodayChoices.Choice.Skip)
+                                    }) { Text(stringResource(R.string.lookup_next_skip)) }
+                                }
                             }
                         }
                     }
+                    LookupToUseTodayChoices.Display.Later -> {
+                        TextButton(onClick = {
+                            choose(LookupToUseTodayChoices.Choice.ShowAgain)
+                        }) { Text(stringResource(R.string.lookup_next_show_again)) }
+                    }
+                    LookupToUseTodayChoices.Display.Skipped, null -> Unit
                 }
             }
         }

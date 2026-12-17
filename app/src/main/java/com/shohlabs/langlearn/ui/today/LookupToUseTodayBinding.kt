@@ -14,9 +14,19 @@ internal class LookupToUseTodayBinding(
     fun offer(profileId: String?, isChild: Boolean) =
         LookupToUseRouteGuard.offer(rendered)?.takeIf { permits(it, profileId, isChild) }
 
+    fun isCurrent(displayed: LookupToUseRouteGuard.Offer, profileId: String?, isChild: Boolean): Boolean =
+        currentRoute(displayed, profileId, isChild) != null
+
     fun open(displayed: LookupToUseRouteGuard.Offer, profileId: String?, isChild: Boolean) {
-        if (!permits(displayed, profileId, isChild)) return
-        val fresh = readCurrent() ?: return
-        LookupToUseRouteGuard.authorize(displayed, fresh)?.let(dispatch)
+        currentRoute(displayed, profileId, isChild)?.let(dispatch)
+    }
+
+    private fun currentRoute(
+        displayed: LookupToUseRouteGuard.Offer,
+        profileId: String?,
+        isChild: Boolean,
+    ): LookupToUseRouteGuard.RouteBinding? {
+        if (!permits(displayed, profileId, isChild)) return null
+        return LookupToUseRouteGuard.authorize(displayed, readCurrent() ?: return null)
     }
 }
