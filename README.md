@@ -37,3 +37,40 @@ The CSVs, deterministic SQLite builder, spec, and pre-built `dist/dictionary.sql
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
+
+### Optional Today Debug packaging check
+
+Default builds do not require a lesson candidate. For a private, local packaging
+test, use an isolated checkout with the normal pinned `shared` submodule. Set
+`TODAY_PREVIEW_FILE` to the absolute path of a separately verified, inactive
+candidate. Never place it in `shared/dist` or `src/main`: those feed Release.
+Only the [Debug asset source set](https://developer.android.com/build/build-variants#sourcesets)
+should receive it. Run this from the repository root:
+
+```bash
+(
+  set -euo pipefail
+  asset=app/src/debug/assets/today_a2.v1.json
+  test -f "${TODAY_PREVIEW_FILE:?Set the verified candidate path}"
+  test -d shared/dist
+  for common in shared/dist app/src/main/assets app/src/release/assets; do
+    forbidden="$common/today_a2.v1.json"
+    test ! -e "$forbidden" && test ! -L "$forbidden" || exit 1
+  done
+  test ! -e "$asset" && test ! -L "$asset" || exit 1
+  mkdir -p app/src/debug/assets
+  git check-ignore -q -- "$asset"
+  umask 077
+  set -C
+  : > "$asset"
+  trap 'rm -f -- "$asset"' EXIT
+  cat -- "$TODAY_PREVIEW_FILE" >| "$asset"
+  ./gradlew assembleDebug
+  unzip -p app/build/outputs/apk/debug/app-debug.apk assets/today_a2.v1.json |
+    cmp - "$TODAY_PREVIEW_FILE"
+)
+```
+
+The Debug APK and build cache may contain private content; keep them local.
+This does not enable the lesson UI. Separately check that no candidate appears
+anywhere in the actual Release APK or AAB before distributing it.
