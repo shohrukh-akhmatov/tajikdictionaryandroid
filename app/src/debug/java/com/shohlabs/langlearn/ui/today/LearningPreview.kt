@@ -38,6 +38,8 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
             Button(onClick = { privateOpen = available }) { Text("A2 reading and writing · Private Debug preview") }
         }
         privateOpen?.let { content ->
+            var response by remember(adult.id, content.revision) { mutableStateOf(PrivateFirstResponse.empty()) }
+            var draft by remember(adult.id, content.revision) { mutableStateOf("") }
             Dialog(onDismissRequest = { privateOpen = null }) {
                 Surface(shape = MaterialTheme.shapes.large) {
                     Column(
@@ -46,11 +48,32 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                     ) {
                         TextButton(onClick = { privateOpen = null }) { Text("Close") }
                         Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                        Text("Text only · Read-only preview. No progress or audio credit.")
+                        Text("Text only · Your response is not saved when you close this preview. No grade, progress or audio credit.")
                         Text(content.prompts.reader)
                         Text(content.passage)
                         Text(content.prompts.writePrompt)
                         Text(content.prompts.supportTg)
+                        val first = response.submitted
+                        if (first == null) {
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = { if (it.length <= PrivateFirstResponse.MAX_UTF16_UNITS) draft = it },
+                                label = { Text("Your first response") },
+                            )
+                            Button(
+                                onClick = {
+                                    val active = profile
+                                    if (active != null && !active.isChild && active.id == adult.id) {
+                                        response = response.submit(draft)
+                                        if (response.submitted != null) draft = ""
+                                    }
+                                },
+                                enabled = PrivateFirstResponse.canSubmit(draft),
+                            ) { Text("Submit first response") }
+                        } else {
+                            Text("First response")
+                            Text(first)
+                        }
                     }
                 }
             }

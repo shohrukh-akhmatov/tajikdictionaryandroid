@@ -68,6 +68,15 @@ class TodayCandidateDecoderTest {
         reject("""["x","y"]""", """["x","x"]""")
     }
 
+    @Test fun permitsOptionalNestedTajikTextWithoutExposingItAsAnOpeningHint() {
+        val localized = valid
+            .replace("\"conditions\":\"alone\"", "\"conditions\":\"alone\",\"prompt_tg\":\"later text\"")
+            .replaceFirst("\"feedback\":\"x\"", "\"feedback\":\"x\",\"feedback_tg\":\"review text\"")
+        assertEquals(TodayCandidateDecoder.decode(valid, source), TodayCandidateDecoder.decode(localized, source))
+        assertNull(TodayCandidateDecoder.decode(localized.replace("\"later text\"", "false"), source))
+        assertNull(TodayCandidateDecoder.decode(localized.replace("\"review text\"", "\" \""), source))
+    }
+
     @Test fun checksTaskAndReviewBounds() {
         for (value in listOf("6", "8", "7.0", "4294967303")) reject(":7,", ":$value,")
         reject("alone", " ")

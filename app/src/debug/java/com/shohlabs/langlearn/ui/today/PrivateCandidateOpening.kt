@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.security.MessageDigest
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
@@ -17,6 +18,7 @@ internal data class PrivateCandidateOpening(
     val title: String,
     val passage: String,
     val prompts: CandidateOpeningPrompts,
+    val revision: String,
 )
 
 private const val LESSON_ID = "zt07.en.a2.request.v1"
@@ -51,7 +53,9 @@ internal suspend fun loadPrivateCandidateOpening(context: Context): PrivateCandi
             val candidate = TodayCandidateDecoder.decode(json, CandidateSource(
                 LESSON_ID, story.id, grammar.id, story.questions.map { it.id },
             )) ?: return@withContext null
-            PrivateCandidateOpening(story.title, story.text, candidate.opening)
+            val revision = MessageDigest.getInstance("SHA-256").digest(json.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            PrivateCandidateOpening(story.title, story.text, candidate.opening, revision)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: IOException) {

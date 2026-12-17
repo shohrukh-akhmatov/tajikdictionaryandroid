@@ -68,6 +68,7 @@ internal object TodayCandidateDecoder {
         val probe = MiniJson.asObj(root["probe"])
         require(probe["delay_days"] == 7L)
         probe.checkText("prompt", "conditions")
+        if ("prompt_tg" in probe) probe.text("prompt_tg")
 
         val actions = listOf("guided", "retry", "continue")
         val recipe = MiniJson.asObj(root["recipe"])
@@ -78,6 +79,7 @@ internal object TodayCandidateDecoder {
             val row = MiniJson.asObj(value)
             require(row["score"] == index.toLong() && row["next"] == actions[index])
             row.checkText("criterion", "example", "feedback")
+            if ("feedback_tg" in row) row.text("feedback_tg")
             if (index == 2 || "alternative" in row) row.text("alternative")
         }
         return TodayCandidate(source.lessonId, source.storyId, source.grammarItemId, questions,
