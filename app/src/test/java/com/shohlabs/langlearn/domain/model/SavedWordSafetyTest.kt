@@ -204,7 +204,7 @@ class SavedWordSafetyTest {
         )
 
         val serializedBackup = FavoritesBackup.encodeProfiles(
-            entries = listOf(
+            profiles = listOf(
                 FavoritesBackup.ProfileEntryBackup(
                     profile = profile,
                     settings = FavoritesBackup.ProfileSettingsBackup(studyMode = DictionaryMode.TJ_EN.name),
