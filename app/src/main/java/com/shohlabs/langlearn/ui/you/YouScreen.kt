@@ -381,7 +381,7 @@ fun YouScreen(
                         modifier = Modifier.clickable { guardAdultAction(onOpenReferral) },
                         leadingContent = { Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         headlineContent = { Text(stringResource(R.string.referral_title)) },
-                        supportingContent = { Text("Share & earn after first 5 prompts") },
+                        supportingContent = { Text(stringResource(R.string.referral_you_subtitle)) },
                         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
                     )
                     HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))

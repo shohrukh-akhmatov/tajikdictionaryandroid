@@ -629,6 +629,7 @@ fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
+                    onOpenReferral = { navController.navigate("referral") },
                 )
             }
             composable("referral") {
