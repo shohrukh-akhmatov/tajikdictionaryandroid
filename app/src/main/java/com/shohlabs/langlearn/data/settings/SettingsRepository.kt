@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.user.FavoritesBackup
 import com.shohlabs.langlearn.domain.model.CefrLevel
+import com.shohlabs.langlearn.domain.model.DelayedTransfer
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
@@ -28,6 +29,7 @@ import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.hasTransferText
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -330,6 +332,392 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             return FirstResponseCommitResult.StaleAfterWrite
         }
         return outcome
+    }
+
+    private fun readDelayedTransferStatus(
+        prefs: Preferences,
+        scope: DelayedTransfer.Scope,
+    ): DelayedTransferLoadResult {
+        if (!scope.valid()) return DelayedTransferLoadResult.Corrupt
+        if (resolveActiveProfile(prefs).id != scope.profileId) {
+            return DelayedTransferLoadResult.InactiveProfile
+        }
+        val raw = prefs.asMap()[stringPreferencesKey(DelayedTransferCodec.name(scope))]
+            ?: return DelayedTransferLoadResult.Absent
+        val decoded = (raw as? String)?.let { DelayedTransferCodec.decode(scope, it) }
+            ?: return DelayedTransferLoadResult.Corrupt
+        val transfer = DelayedTransfer.fromRecord(decoded)
+            ?: return DelayedTransferLoadResult.Corrupt
+        return DelayedTransferLoadResult.Ready(transfer)
+    }
+
+    internal suspend fun loadDelayedTransferStatus(scope: DelayedTransfer.Scope): DelayedTransferLoadResult =
+        readDelayedTransferStatus(store.data.first(), scope)
+
+    private enum class AuthBlock { STALE_TOKEN, INELIGIBLE_PROFILE }
+
+    private fun checkTokenAuthorization(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        profileId: String,
+    ): AuthBlock? {
+        if (profileId != token.profileId || !isActivationTokenLive(token)) return AuthBlock.STALE_TOKEN
+        val active = resolveActiveProfile(prefs)
+        return when {
+            active.id != token.profileId -> AuthBlock.STALE_TOKEN
+            active.isChild -> AuthBlock.INELIGIBLE_PROFILE
+            else -> null
+        }
+    }
+
+    private suspend fun verifyPostWriteToken(token: ProfileActivationToken): Boolean {
+        if (!isActivationTokenLive(token)) return false
+        val postPrefs = store.data.first()
+        return checkTokenAuthorization(postPrefs, token, token.profileId) == null
+    }
+
+    private suspend fun <R> runFencedTransferHook(
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)?,
+        performWrite: suspend () -> Unit,
+        readOutcome: () -> R?,
+        onFailure: (Throwable) -> R,
+        missingMessage: String,
+    ): R {
+        try {
+            if (persistenceHook != null) persistenceHook(performWrite) else performWrite()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return onFailure(failure)
+        }
+        return readOutcome() ?: onFailure(IllegalStateException(missingMessage))
+    }
+
+    /**
+     * Deduplicated D7 schedule creation (`LU-04`). Persists only to the independent D7 record key,
+     * never writes original evidence, XP, FSRS, streak, mastery, or audio credit, and never
+     * overwrites an existing schedule's initial qualifying timestamp or 7-day deadline.
+     */
+    internal suspend fun scheduleDelayedTransfer(
+        token: ProfileActivationToken,
+        first: DelayedTransfer.VettedFirst,
+        probe: DelayedTransfer.VettedProbe,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferScheduleResult {
+        val candidate = DelayedTransfer.schedule(first, probe)
+            ?: return DelayedTransferScheduleResult.Rejected(
+                DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+            )
+        return scheduleTransferInternal(
+            token = token,
+            scope = first.scope,
+            buildCandidate = { candidate },
+            persistenceHook = persistenceHook,
+        )
+    }
+
+    /**
+     * Schedules an independent D7 record from Packet 2's committed [TodayLearningSlot.Submission],
+     * deduplicated per scope so retries retain the original qualifying timestamp and deadline.
+     */
+    internal suspend fun scheduleDelayedTransferFromSlot(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        originalContextId: String,
+        probe: DelayedTransfer.VettedProbe,
+        attemptId: String? = null,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferScheduleResult {
+        if (!scope.valid() || scope != probe.scope || !originalContextId.hasTransferText()) {
+            return DelayedTransferScheduleResult.Rejected(
+                DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+            )
+        }
+        return scheduleTransferInternal(
+            token = token,
+            scope = scope,
+            buildCandidate = { prefs ->
+                when (val slotStatus = readSlotStatus(prefs, scope.toLearningSlotKey())) {
+                    SlotLoadResult.Corrupt -> throw CorruptSlotSignal()
+                    SlotLoadResult.InactiveProfile -> null
+                    is SlotLoadResult.Ready -> {
+                        val submission = slotStatus.slot.submission ?: return@scheduleTransferInternal null
+                        val resolvedAttemptId = attemptId
+                            ?: DelayedTransfer.VettedFirst.defaultAttemptId(scope, submission)
+                        val vettedFirst = DelayedTransfer.VettedFirst.fromSubmission(
+                            scope = scope,
+                            submission = submission,
+                            originalContextId = originalContextId,
+                            attemptId = resolvedAttemptId,
+                        ) ?: return@scheduleTransferInternal null
+                        DelayedTransfer.schedule(vettedFirst, probe)
+                    }
+                }
+            },
+            persistenceHook = persistenceHook,
+        )
+    }
+
+    private class CorruptSlotSignal : Exception()
+
+    private suspend fun scheduleTransferInternal(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        buildCandidate: (Preferences) -> DelayedTransfer?,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)?,
+    ): DelayedTransferScheduleResult {
+        fun checkPreOrTx(prefs: Preferences): DelayedTransferScheduleResult? {
+            checkTokenAuthorization(prefs, token, scope.profileId)?.let { block ->
+                val reason = when (block) {
+                    AuthBlock.STALE_TOKEN -> DelayedTransferScheduleResult.RejectionReason.STALE_TOKEN
+                    AuthBlock.INELIGIBLE_PROFILE -> DelayedTransferScheduleResult.RejectionReason.INELIGIBLE_PROFILE
+                }
+                return DelayedTransferScheduleResult.Rejected(reason)
+            }
+            return when (val status = readDelayedTransferStatus(prefs, scope)) {
+                DelayedTransferLoadResult.Corrupt -> DelayedTransferScheduleResult.CorruptPayload
+                DelayedTransferLoadResult.InactiveProfile -> DelayedTransferScheduleResult.Rejected(
+                    DelayedTransferScheduleResult.RejectionReason.STALE_TOKEN,
+                )
+                is DelayedTransferLoadResult.Ready ->
+                    DelayedTransferScheduleResult.AlreadyScheduled(status.transfer)
+                DelayedTransferLoadResult.Absent -> null
+            }
+        }
+
+        val initialPrefs = store.data.first()
+        checkPreOrTx(initialPrefs)?.let { return it }
+        try {
+            if (buildCandidate(initialPrefs) == null) {
+                return DelayedTransferScheduleResult.Rejected(
+                    DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+                )
+            }
+        } catch (_: CorruptSlotSignal) {
+            return DelayedTransferScheduleResult.CorruptPayload
+        }
+
+        var writeOutcome: DelayedTransferScheduleResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                checkPreOrTx(prefs)?.let { stop ->
+                    writeOutcome = stop
+                    return@edit
+                }
+                val created = try {
+                    buildCandidate(prefs)
+                } catch (_: CorruptSlotSignal) {
+                    writeOutcome = DelayedTransferScheduleResult.CorruptPayload
+                    return@edit
+                }
+                if (created == null) {
+                    writeOutcome = DelayedTransferScheduleResult.Rejected(
+                        DelayedTransferScheduleResult.RejectionReason.INVALID_EVIDENCE_OR_PROBE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(created.toRecord())
+                writeOutcome = DelayedTransferScheduleResult.Scheduled(created)
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferScheduleResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 schedule write",
+        )
+        if (outcome !is DelayedTransferScheduleResult.Scheduled) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferScheduleResult.StaleAfterWrite
+    }
+
+    private fun checkDueTransfer(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        nowMs: Long,
+        onError: (DelayedTransferCommitResult.RejectionReason) -> Unit,
+        onCorrupt: () -> Unit,
+        onAlreadyCommitted: (DelayedTransfer.Evidence) -> Boolean,
+    ): DelayedTransfer? {
+        checkTokenAuthorization(prefs, token, scope.profileId)?.let { block ->
+            val reason = when (block) {
+                AuthBlock.STALE_TOKEN -> DelayedTransferCommitResult.RejectionReason.STALE_TOKEN
+                AuthBlock.INELIGIBLE_PROFILE -> DelayedTransferCommitResult.RejectionReason.INELIGIBLE_PROFILE
+            }
+            onError(reason)
+            return null
+        }
+        return when (val status = readDelayedTransferStatus(prefs, scope)) {
+            DelayedTransferLoadResult.Corrupt -> {
+                onCorrupt()
+                null
+            }
+            DelayedTransferLoadResult.InactiveProfile -> {
+                onError(DelayedTransferCommitResult.RejectionReason.STALE_TOKEN)
+                null
+            }
+            DelayedTransferLoadResult.Absent -> {
+                onError(DelayedTransferCommitResult.RejectionReason.NOT_SCHEDULED)
+                null
+            }
+            is DelayedTransferLoadResult.Ready -> {
+                val existing = status.transfer.committed(scope)
+                when {
+                    existing != null && onAlreadyCommitted(existing) -> null
+                    nowMs < status.transfer.dueAtEpochMs -> {
+                        onError(DelayedTransferCommitResult.RejectionReason.NOT_DUE)
+                        null
+                    }
+                    else -> status.transfer
+                }
+            }
+        }
+    }
+
+    /**
+     * Durable commit-before-reveal barrier for an independent unaided D7 transfer response (`LU-04`).
+     * Guided attempts (`wasUnaided = false`) are rejected from creating independent evidence.
+     * Never modifies original `TodayLearningSlot`, XP, FSRS, streak, mastery, or audio credit.
+     */
+    internal suspend fun commitDelayedTransfer(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        response: String,
+        nowMs: Long,
+        wasUnaided: Boolean = true,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferCommitResult {
+        if (!wasUnaided) {
+            return DelayedTransferCommitResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.GUIDED_NOT_INDEPENDENT,
+            )
+        }
+        if (!response.hasTransferText() || response.length > DelayedTransfer.MAX_RESPONSE_UTF16_UNITS) {
+            return DelayedTransferCommitResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+            )
+        }
+
+        fun checkReady(prefs: Preferences): Pair<DelayedTransfer?, DelayedTransferCommitResult?> {
+            var stop: DelayedTransferCommitResult? = null
+            val transfer = checkDueTransfer(
+                prefs = prefs,
+                token = token,
+                scope = scope,
+                nowMs = nowMs,
+                onError = { stop = DelayedTransferCommitResult.Rejected(it) },
+                onCorrupt = { stop = DelayedTransferCommitResult.CorruptPayload },
+                onAlreadyCommitted = { existing ->
+                    stop = DelayedTransferCommitResult.AlreadyCommitted(existing)
+                    true
+                },
+            )
+            return transfer to stop
+        }
+
+        checkReady(store.data.first()).second?.let { return it }
+
+        var writeOutcome: DelayedTransferCommitResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                val (current, stop) = checkReady(prefs)
+                if (stop != null || current == null) {
+                    writeOutcome = stop
+                    return@edit
+                }
+                val updated = current.submit(scope, nowMs, response, wasUnaided = true)
+                val evidence = updated.committed(scope) ?: run {
+                    writeOutcome = DelayedTransferCommitResult.Rejected(
+                        DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(updated.toRecord())
+                writeOutcome = DelayedTransferCommitResult.Committed(
+                    evidence = evidence,
+                    executedSideEffects = emptySet(),
+                )
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferCommitResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 commit",
+        )
+        if (outcome !is DelayedTransferCommitResult.Committed) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferCommitResult.StaleAfterWrite
+    }
+
+    /**
+     * Records a guided replay separately from independent unaided delayed transfer evidence.
+     * Leaves [DelayedTransfer.committed] unchanged.
+     */
+    internal suspend fun recordGuidedDelayedTransferReplay(
+        token: ProfileActivationToken,
+        scope: DelayedTransfer.Scope,
+        response: String,
+        nowMs: Long,
+        persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
+    ): DelayedTransferGuidedReplayResult {
+        if (!response.hasTransferText() || response.length > DelayedTransfer.MAX_RESPONSE_UTF16_UNITS) {
+            return DelayedTransferGuidedReplayResult.Rejected(
+                DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+            )
+        }
+
+        fun checkReady(prefs: Preferences): Pair<DelayedTransfer?, DelayedTransferGuidedReplayResult?> {
+            var stop: DelayedTransferGuidedReplayResult? = null
+            val transfer = checkDueTransfer(
+                prefs = prefs,
+                token = token,
+                scope = scope,
+                nowMs = nowMs,
+                onError = { stop = DelayedTransferGuidedReplayResult.Rejected(it) },
+                onCorrupt = { stop = DelayedTransferGuidedReplayResult.CorruptPayload },
+                onAlreadyCommitted = { false },
+            )
+            return transfer to stop
+        }
+
+        checkReady(store.data.first()).second?.let { return it }
+
+        var writeOutcome: DelayedTransferGuidedReplayResult? = null
+        val performWrite: suspend () -> Unit = {
+            store.edit { prefs ->
+                val (current, stop) = checkReady(prefs)
+                if (stop != null || current == null) {
+                    writeOutcome = stop
+                    return@edit
+                }
+                val updated = current.recordGuidedReplay(scope, nowMs, response)
+                if (updated === current) {
+                    writeOutcome = DelayedTransferGuidedReplayResult.Rejected(
+                        DelayedTransferCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(DelayedTransferCodec.name(scope))] =
+                    DelayedTransferCodec.encode(updated.toRecord())
+                writeOutcome = DelayedTransferGuidedReplayResult.Recorded(updated)
+            }
+        }
+
+        val outcome = runFencedTransferHook(
+            persistenceHook = persistenceHook,
+            performWrite = performWrite,
+            readOutcome = { writeOutcome },
+            onFailure = { DelayedTransferGuidedReplayResult.WriteFailed(it) },
+            missingMessage = "Persistence hook did not complete D7 guided replay write",
+        )
+        if (outcome !is DelayedTransferGuidedReplayResult.Recorded) return outcome
+        return if (verifyPostWriteToken(token)) outcome else DelayedTransferGuidedReplayResult.StaleAfterWrite
     }
 
     /** Apply domain edits atomically. Ignore stale events after a profile switch. */
@@ -1390,6 +1778,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(recurringMistakesJsonKeyFor(profileId))
         val prefix = TodayLearningSlotCodec.prefix(profileId)
         prefs.asMap().keys.filter { it.name.startsWith(prefix) }.forEach { prefs.remove(it) }
+        val transferPrefix = DelayedTransferCodec.prefix(profileId)
+        prefs.asMap().keys.filter { it.name.startsWith(transferPrefix) }.forEach { prefs.remove(it) }
     }
 
     internal companion object {

@@ -26,6 +26,13 @@ internal data class CandidateOpeningPrompts(val reader: String, val writePrompt:
 /** Authored feedback describes this example, never the learner’s response. */
 internal data class CandidateSelfReview(val example: String, val exampleFeedbackTg: String)
 
+/** Vetted D7 delayed transfer prompt metadata decoded from the staged candidate asset. */
+internal data class CandidateDelayedProbe(
+    val delayDays: Long,
+    val prompt: String,
+    val conditions: String,
+)
+
 internal object TodayCandidateDecoder {
     // Future caller supplies assets.open(ASSET_NAME) and references from the same bundle.
     const val ASSET_NAME = "today_a2.v1.json"
@@ -38,6 +45,28 @@ internal object TodayCandidateDecoder {
             scanner.skipWhitespace()
             require(scanner.peek() == -1)
             validate(root, source)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
+    /** Decodes the vetted 7-day transfer probe only when the full candidate envelope validates. */
+    fun decodeDelayedProbe(json: String?, source: CandidateSource): CandidateDelayedProbe? {
+        if (json == null) return null
+        return try {
+            val scanner = MiniJson.Scanner(StringReader(json), strict = true)
+            val root = MiniJson.asObj(scanner.parseValue())
+            scanner.skipWhitespace()
+            require(scanner.peek() == -1)
+            validate(root, source)
+            val probe = MiniJson.asObj(root["probe"])
+            CandidateDelayedProbe(
+                delayDays = probe["delay_days"] as Long,
+                prompt = probe.text("prompt"),
+                conditions = probe.text("conditions"),
+            )
         } catch (_: IllegalArgumentException) {
             null
         } catch (_: IllegalStateException) {

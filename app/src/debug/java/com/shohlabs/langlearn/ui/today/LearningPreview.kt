@@ -18,9 +18,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.DelayedTransfer
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot.Next
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.delay
@@ -150,8 +153,51 @@ internal fun LearningPreview(
             var status by remember(session.session) { mutableStateOf<Int?>(null) }
             val draft = uiState.draft
             val response = uiState.response
+            val first = response.submitted
+            var delayedSession by remember(session.session) { mutableStateOf<PrivateDelayedTransfer?>(null) }
+            val delayedProbeSpec = content.delayedProbe
+            LaunchedEffect(session.session, first != null, delayedProbeSpec) {
+                if (first == null || delayedProbeSpec == null || !canUseRoute()) return@LaunchedEffect
+                val d7Scope = DelayedTransfer.Scope(adult.id, content.lessonId, content.revision)
+                val probe = DelayedTransfer.VettedProbe(
+                    scope = d7Scope,
+                    unseenContextId = "${content.lessonId}:probe:d7",
+                    prompt = delayedProbeSpec.prompt,
+                    sameSkillAndUnseenReviewed = true,
+                )
+                val opened = PrivateDelayedTransfer.open(
+                    settings = settings,
+                    candidateId = content.lessonId,
+                    revision = content.revision,
+                    originalContextId = content.lessonId,
+                    probe = probe,
+                    nowMs = clock(),
+                    expectedToken = capturedToken,
+                )
+                if (opened != null && isActive && canUseRoute()) {
+                    delayedSession = opened
+                }
+            }
+            val delayedStateFlow: StateFlow<PrivateDelayedTransfer.State?> = remember(delayedSession) {
+                delayedSession?.state ?: MutableStateFlow(null)
+            }
+            val delayedState by delayedStateFlow.collectAsStateWithLifecycle()
+            if (delayedState?.rejectedStale == true) return@let
+            LaunchedEffect(delayedSession, delayedState?.dueAtEpochMs, delayedState?.isCompleted) {
+                val coordinator = delayedSession ?: return@LaunchedEffect
+                val dueAt = delayedState?.dueAtEpochMs ?: return@LaunchedEffect
+                if (delayedState?.isCompleted == true || delayedState?.corrupt == true) return@LaunchedEffect
+                var now = clock()
+                coordinator.refreshClock(now)
+                while (now < dueAt && isActive) {
+                    delay((dueAt - now).coerceIn(1L, 60_000L))
+                    now = clock()
+                    coordinator.refreshClock(now)
+                }
+            }
+            val savingAny = uiState.submitting || (delayedState?.submitting == true)
             fun close() {
-                if (!uiState.submitting) {
+                if (!savingAny) {
                     activation.whileCurrent(token) {
                         if (activeSession === session) activeSession = null
                     }
@@ -163,10 +209,63 @@ internal fun LearningPreview(
                         Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(10.dp),
                     ) {
-                        TextButton(onClick = { close() }, enabled = !uiState.submitting) {
-                            Text(if (uiState.submitting) "Saving…" else "Close")
+                        TextButton(onClick = { close() }, enabled = !savingAny) {
+                            Text(if (savingAny) "Saving…" else "Close")
                         }
                         Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        val coordinator = delayedSession
+                        val eligibleD7 = delayedState?.takeIf { it.isEligible }
+                        val d7Prompt = eligibleD7?.promptView
+                        if (d7Prompt != null && coordinator != null) {
+                            // D7-04 barrier: hide original answer, hints, model, and feedback while transfer is due.
+                            Text("Seven-day recall · Debug preview", Modifier.semantics { heading() })
+                            if (d7Prompt.isOverdue) {
+                                Text("Still available · No penalty")
+                            }
+                            if (eligibleD7.saveFailed) {
+                                Text(
+                                    "Could not save your transfer response. Try again.",
+                                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
+                            Text(d7Prompt.prompt)
+                            val d7Draft = eligibleD7.draft
+                            OutlinedTextField(
+                                value = d7Draft.text,
+                                onValueChange = { edit ->
+                                    if (canUseRoute()) coordinator.editDraft(edit)
+                                },
+                                enabled = eligibleD7.canEdit,
+                                label = { Text("Your transfer response") },
+                                isError = d7Draft.overLimit,
+                                supportingText = {
+                                    if (d7Draft.overLimit) {
+                                        Text(
+                                            "Edit exceeds the 2,000-unit limit. Your previous draft was kept.",
+                                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                        )
+                                    } else {
+                                        Text("${d7Draft.text.length} / 2,000 UTF-16 units")
+                                    }
+                                },
+                            )
+                            Button(
+                                onClick = {
+                                    localScope.launch {
+                                        if (!canUseRoute()) return@launch
+                                        when (coordinator.submitTransfer(clock(), wasUnaided = true)) {
+                                            PrivateDelayedTransfer.SubmitOutcome.Stale,
+                                            PrivateDelayedTransfer.SubmitOutcome.StaleAfterWrite -> {
+                                                if (activeSession === session) activeSession = null
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
+                                },
+                                enabled = eligibleD7.canSubmit,
+                            ) { Text(if (eligibleD7.submitting) "Saving…" else "Submit delayed transfer") }
+                            return@Column
+                        }
                         Text("Text only · Your first response is saved locally for this profile. No grade, progress or audio credit.")
                         val statusTextId = when {
                             uiState.corrupt -> R.string.private_preview_corrupt_slot
@@ -181,11 +280,13 @@ internal fun LearningPreview(
                         Text(content.passage)
                         Text(content.prompts.writePrompt)
                         Text(content.prompts.supportTg)
-                        val first = response.submitted
                         when {
                             !uiState.loaded -> Text("Loading…")
-                            uiState.corrupt -> {
+                            uiState.corrupt || delayedState?.corrupt == true -> {
                                 // Fail closed: corrupt stored payload keeps input, Review, and feedback locked.
+                                if (delayedState?.corrupt == true && !uiState.corrupt) {
+                                    Text("Saved delayed transfer could not be read. Review stays locked.")
+                                }
                             }
                             first == null -> {
                                 OutlinedTextField(
@@ -239,6 +340,10 @@ internal fun LearningPreview(
                             else -> {
                                 Text(stringResource(R.string.private_preview_first_response), Modifier.semantics { heading() })
                                 Text(first)
+                                delayedState?.committedEvidence?.let { evidence ->
+                                    Text("Seven-day recall saved", Modifier.semantics { heading() })
+                                    Text(evidence.originalResponse)
+                                }
                                 val review = uiState.visibleReview(content.selfReview)
                                 if (review != null) {
                                     Text("Худсанҷӣ: намуна", Modifier.semantics { heading() })

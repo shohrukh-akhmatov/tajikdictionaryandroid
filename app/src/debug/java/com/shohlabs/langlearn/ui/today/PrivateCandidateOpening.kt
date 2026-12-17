@@ -3,6 +3,7 @@ package com.shohlabs.langlearn.ui.today
 import android.content.Context
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.reader.GradedReadersRepository
+import com.shohlabs.langlearn.data.today.CandidateDelayedProbe
 import com.shohlabs.langlearn.data.today.CandidateOpeningPrompts
 import com.shohlabs.langlearn.data.today.CandidateSelfReview
 import com.shohlabs.langlearn.data.today.CandidateSource
@@ -20,6 +21,7 @@ internal data class PrivateCandidateOpening(
     val prompts: CandidateOpeningPrompts,
     val revision: String,
     val selfReview: CandidateSelfReview?,
+    val delayedProbe: CandidateDelayedProbe? = null,
 )
 
 private const val LESSON_ID = "zt07.en.a2.request.v1"
@@ -52,10 +54,20 @@ internal suspend fun loadPrivateCandidateOpening(context: Context): PrivateCandi
                 ?: return@withContext null
             val grammar = unit.topics.flatMap { it.practice }.flatMap { it.items }
                 .singleOrNull { it.id == GRAMMAR_ITEM } ?: return@withContext null
-            val candidate = TodayCandidateDecoder.decode(json, CandidateSource(
+            val source = CandidateSource(
                 LESSON_ID, story.id, grammar.id, story.questions.map { it.id },
-            )) ?: return@withContext null
-            PrivateCandidateOpening(candidate.lessonId, story.title, story.text, candidate.opening, CANDIDATE_SHA256, candidate.selfReview)
+            )
+            val candidate = TodayCandidateDecoder.decode(json, source) ?: return@withContext null
+            val delayedProbe = TodayCandidateDecoder.decodeDelayedProbe(json, source)
+            PrivateCandidateOpening(
+                candidate.lessonId,
+                story.title,
+                story.text,
+                candidate.opening,
+                CANDIDATE_SHA256,
+                candidate.selfReview,
+                delayedProbe,
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: IOException) {
