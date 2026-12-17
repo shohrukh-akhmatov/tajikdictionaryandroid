@@ -39,22 +39,27 @@ class SenseOrderRegressionTest {
         tempDbFile.delete()
     }
 
-    private fun jdbcRunner(connection: Connection) = DictionaryRepository.RawSqlRunner { sql, args, map ->
-        connection.prepareStatement(sql).use { st ->
-            args.forEachIndexed { idx, value -> st.setString(idx + 1, value) }
-            st.executeQuery().use { rs ->
-                val row = object : DictionaryRepository.RawRow {
-                    override fun long(index: Int): Long = rs.getLong(index + 1)
-                    override fun int(index: Int): Int = rs.getInt(index + 1)
-                    override fun stringOrNull(index: Int): String? = rs.getString(index + 1)
+    private fun jdbcRunner(connection: Connection): DictionaryRepository.RawSqlRunner =
+        object : DictionaryRepository.RawSqlRunner {
+            override fun <T> query(
+                sql: String,
+                args: Array<String>,
+                map: (Sequence<DictionaryRepository.RawRow>) -> T,
+            ): T = connection.prepareStatement(sql).use { st ->
+                args.forEachIndexed { idx, value -> st.setString(idx + 1, value) }
+                st.executeQuery().use { rs ->
+                    val row = object : DictionaryRepository.RawRow {
+                        override fun long(index: Int): Long = rs.getLong(index + 1)
+                        override fun int(index: Int): Int = rs.getInt(index + 1)
+                        override fun stringOrNull(index: Int): String? = rs.getString(index + 1)
+                    }
+                    val rows = sequence {
+                        while (rs.next()) yield(row)
+                    }
+                    map(rows)
                 }
-                val rows = sequence {
-                    while (rs.next()) yield(row)
-                }
-                map(rows)
             }
         }
-    }
 
     @Test
     fun entrySensesAreReturnedStrictlyInOrderSeqAndIsolatedFromOtherEntries() {

@@ -694,19 +694,21 @@ class DictionaryRepository(
         )
     }
 
-    private fun sqliteRunner(database: android.database.sqlite.SQLiteDatabase) = RawSqlRunner { sql, args, map ->
-        database.rawQuery(sql, args).use { c ->
-            val seq = sequence {
-                val row = object : RawRow {
-                    override fun long(index: Int) = c.getLong(index)
-                    override fun int(index: Int) = c.getInt(index)
-                    override fun stringOrNull(index: Int) = c.stringOrNull(index)
+    private fun sqliteRunner(database: android.database.sqlite.SQLiteDatabase): RawSqlRunner =
+        object : RawSqlRunner {
+            override fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T =
+                database.rawQuery(sql, args).use { c ->
+                    val row = object : RawRow {
+                        override fun long(index: Int) = c.getLong(index)
+                        override fun int(index: Int) = c.getInt(index)
+                        override fun stringOrNull(index: Int) = c.stringOrNull(index)
+                    }
+                    val seq = sequence {
+                        while (c.moveToNext()) yield(row)
+                    }
+                    map(seq)
                 }
-                while (c.moveToNext()) yield(row)
-            }
-            map(seq)
         }
-    }
 
     private fun fetchLearnerDetail(entryId: Long, baseLang: Language): LearnerDetail? {
         if (!hasV5Schema) return null
@@ -1726,7 +1728,7 @@ class DictionaryRepository(
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
 
-        internal fun interface RawSqlRunner {
+        internal interface RawSqlRunner {
             fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T
         }
 
