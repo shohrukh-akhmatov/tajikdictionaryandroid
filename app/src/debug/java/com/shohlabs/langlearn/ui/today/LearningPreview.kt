@@ -7,6 +7,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.shohlabs.langlearn.R
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -21,27 +26,90 @@ import kotlinx.coroutines.delay
 import java.io.IOException
 
 @Composable
-internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = System::currentTimeMillis) {
+internal fun LearningPreview(
+    settings: SettingsRepository,
+    normalOfferPresent: Boolean,
+    clock: () -> Long = System::currentTimeMillis,
+): Boolean {
     val profile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
-    val adult = profile?.takeUnless { it.isChild } ?: return
+    val adult = profile?.takeUnless { it.isChild } ?: return false
     val context = LocalContext.current.applicationContext
-    key(settings, adult.id) {
-        val load by produceState<PrivatePreviewLoad<PrivateCandidateOpening>>(PrivatePreviewLoad.Loading, context) {
-            value = PrivatePreviewLoad.resolved(loadPrivateCandidateOpening(context))
-        }
-        var privateOpen by remember { mutableStateOf<PrivateCandidateOpening?>(null) }
-        var syntheticOpen by remember { mutableStateOf(false) }
-        when (val currentLoad = load) {
-            PrivatePreviewLoad.Loading -> Text(
+    val activation = settings.privatePreviewActivation
+    val observedToken by activation.tokens.collectAsStateWithLifecycle()
+    val load by produceState<PrivatePreviewLoad<PrivateCandidateOpening>>(PrivatePreviewLoad.Loading, context) {
+        value = PrivatePreviewLoad.resolved(loadPrivateCandidateOpening(context))
+    }
+    val available = when (val current = load) {
+        PrivatePreviewLoad.Loading -> {
+            if (!normalOfferPresent) Text(
                 "Checking local Debug preview…",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
-            PrivatePreviewLoad.Absent ->
-                Button(onClick = { syntheticOpen = true }) { Text("Offline writing · Debug preview") }
-            is PrivatePreviewLoad.Available ->
-                Button(onClick = { privateOpen = currentLoad.candidate }) { Text("A2 reading and writing · Private Debug preview") }
+            return false
         }
-        privateOpen?.let { content ->
+        PrivatePreviewLoad.Absent -> {
+            if (!normalOfferPresent) key(settings, adult.id) {
+                var syntheticOpen by remember { mutableStateOf(false) }
+                Button(onClick = {
+                    val observed = profile
+                    if (load == PrivatePreviewLoad.Absent && observed != null &&
+                        !observed.isChild && observed.id == adult.id
+                    ) syntheticOpen = true
+                }) { Text("Offline writing · Debug preview") }
+                if (syntheticOpen) {
+                    PreviewSession(settings, LearningSlotKey(adult.id, "debug-picnic-v1"), clock) {
+                        syntheticOpen = false
+                    }
+                }
+            }
+            return false
+        }
+        is PrivatePreviewLoad.Available -> current.candidate
+    }
+
+    // An approved owner-local candidate wins over the optional normal offer. While an authoritative
+    // mutation is in flight the preview shows no action; every prior callback loses its token.
+    val token = observedToken?.takeIf(activation::isCurrent) ?: return true
+    key(settings, adult.id, token) {
+        val localScope = rememberCoroutineScope()
+        var choices by remember { mutableStateOf(LookupToUseTodayChoices<PrivateTodayRoute>()) }
+        var privateOpen by remember { mutableStateOf<PrivateCandidateOpening?>(null) }
+        fun currentRevision() = when (val current = load) {
+            is PrivatePreviewLoad.Available -> current.candidate.revision
+            else -> null
+        }
+        val route = PrivateTodayRoute(adult.id, available.revision, token)
+        SideEffect { choices = choices.observe(route) }
+        TodayRecommendationChoices(
+            display = choices.presentation(route),
+            rationale = stringResource(R.string.lookup_next_private_debug),
+            onStart = {
+                localScope.launch {
+                    if (!activation.isCurrent(token)) return@launch
+                    val fresh = settings.activeProfile.first()
+                    val observed = profile
+                    if (isActive && privateOpen == null && choices.canStart(route) &&
+                        route.permits(fresh.id, fresh.isChild, currentRevision()) &&
+                        route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
+                    ) {
+                        activation.whileCurrent(token) { privateOpen = available }
+                    }
+                }
+            },
+            onChoice = { choice ->
+                val observed = profile
+                if (route.permits(observed?.id, observed?.isChild ?: true, currentRevision())) {
+                    activation.whileCurrent(token) { choices = choices.choose(route, choice) }
+                }
+            },
+        )
+        privateOpen?.takeIf { opened ->
+            val observed = profile
+            activation.isCurrent(token) && PrivateTodayRoute(adult.id, opened.revision, token).permits(
+                observed?.id, observed?.isChild ?: true,
+                currentRevision(),
+            )
+        }?.let { content ->
             var response by remember(adult.id, content.revision) { mutableStateOf(PrivateFirstResponse.empty()) }
             var draft by remember(adult.id, content.revision) { mutableStateOf(PrivatePreviewDraft()) }
             Dialog(onDismissRequest = { privateOpen = null }) {
@@ -61,7 +129,7 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                         if (first == null) {
                             OutlinedTextField(
                                 value = draft.text,
-                                onValueChange = { draft = draft.edit(it) },
+                                onValueChange = { edit -> activation.whileCurrent(token) { draft = draft.edit(edit) } },
                                 label = { Text("Your first response") },
                                 isError = draft.overLimit,
                                 supportingText = {
@@ -79,8 +147,10 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                                 onClick = {
                                     val active = profile
                                     if (active != null && !active.isChild && active.id == adult.id) {
-                                        response = response.submit(draft.text)
-                                        if (response.submitted != null) draft = PrivatePreviewDraft()
+                                        activation.whileCurrent(token) {
+                                            response = response.submit(draft.text)
+                                            if (response.submitted != null) draft = PrivatePreviewDraft()
+                                        }
                                     }
                                 },
                                 enabled = !draft.overLimit && PrivateFirstResponse.canSubmit(draft.text),
@@ -99,7 +169,9 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                                 OutlinedButton(onClick = {
                                     val active = profile
                                     if (active != null && !active.isChild && active.id == adult.id) {
-                                        response = response.requestReview(content.selfReview)
+                                        activation.whileCurrent(token) {
+                                            response = response.requestReview(content.selfReview)
+                                        }
                                     }
                                 }) { Text("Намунаро барои худсанҷӣ бинед") }
                             }
@@ -108,10 +180,9 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                 }
             }
         }
-        if (syntheticOpen) {
-            PreviewSession(settings, LearningSlotKey(adult.id, "debug-picnic-v1"), clock) { syntheticOpen = false }
-        }
+
     }
+    return true
 }
 
 @Composable

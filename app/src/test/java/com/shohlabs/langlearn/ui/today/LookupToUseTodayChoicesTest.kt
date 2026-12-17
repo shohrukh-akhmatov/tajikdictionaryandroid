@@ -16,7 +16,7 @@ class LookupToUseTodayChoicesTest {
     private val route = RouteBinding(ProfileScope("adult", 1), Action.RECALL, "saved:entry", "recall-route")
 
     @Test fun laterCanBeShownAgainWithoutDispatchOrPersistence() {
-        val initial = LookupToUseTodayChoices().observe(route)
+        val initial = LookupToUseTodayChoices<RouteBinding>().observe(route)
         assertEquals(Display.Ready, initial.presentation(route))
         val later = initial.choose(route, Choice.Later)
         assertEquals(Display.Later, later.presentation(route))
@@ -26,7 +26,7 @@ class LookupToUseTodayChoicesTest {
     }
 
     @Test fun skipCannotRestoreTheSameOfferAndDoesNotSurviveAnotherIdentity() {
-        val skipped = LookupToUseTodayChoices().observe(route).choose(route, Choice.Skip)
+        val skipped = LookupToUseTodayChoices<RouteBinding>().observe(route).choose(route, Choice.Skip)
         assertEquals(Display.Skipped, skipped.observe(null).presentation(route))
         assertSame(skipped, skipped.choose(route, Choice.ShowAgain))
         for (newOffer in listOf(
@@ -44,8 +44,8 @@ class LookupToUseTodayChoicesTest {
     }
     @Test fun startRequiresObservedReadyOfferAndStaleActionsCannotReplaceChoice() {
         val newOffer = route.copy(routeKey = "new")
-        val fresh = LookupToUseTodayChoices().observe(newOffer)
-        assertFalse(LookupToUseTodayChoices().canStart(newOffer))
+        val fresh = LookupToUseTodayChoices<RouteBinding>().observe(newOffer)
+        assertFalse(LookupToUseTodayChoices<RouteBinding>().canStart(newOffer))
         assertFalse(fresh.canStart(route))
         assertTrue(fresh.canStart(newOffer))
         val later = fresh.choose(newOffer, Choice.Later)

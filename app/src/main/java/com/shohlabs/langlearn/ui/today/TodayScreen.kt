@@ -74,6 +74,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.ErrorEventSnapshot
 import com.shohlabs.langlearn.domain.model.LookupToUseNextStep.Action
+import com.shohlabs.langlearn.domain.model.LookupToUseRouteGuard.RouteBinding
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
@@ -176,63 +177,42 @@ internal fun TodayDashboardSection(
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
 
     val approxMinutes = ((selectedCardsCount * 18 + 59) / 60).coerceAtLeast(1)
-    var lookupChoices by remember { mutableStateOf(LookupToUseTodayChoices()) }
+    var lookupChoices by remember { mutableStateOf(LookupToUseTodayChoices<RouteBinding>()) }
+    val authorized = lookupToUse?.offer(lookupProfile?.id, lookupProfile?.isChild ?: true)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        LearningPreview(settings)
-        lookupToUse?.let { binding ->
-            binding.offer(lookupProfile?.id, lookupProfile?.isChild ?: true)?.let { offer ->
-                val identity = offer.binding
-                fun choose(choice: LookupToUseTodayChoices.Choice) {
-                    val current = lookupProfile
-                    if (binding.isCurrent(offer, current?.id, current?.isChild ?: true)) {
-                        lookupChoices = lookupChoices.choose(identity, choice)
-                    }
+        val privatePreviewClaimsSlot = LearningPreview(settings, normalOfferPresent = authorized != null)
+        if (!privatePreviewClaimsSlot && authorized != null) {
+            lookupToUse?.let { binding ->
+                val identity = authorized.binding
+                val rationale = when (identity.action) {
+                    Action.DELAYED_RECALL -> R.string.lookup_next_delayed
+                    Action.RECALL -> R.string.lookup_next_recall
+                    Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
+                    Action.REVIEWED_STARTER -> R.string.lookup_next_starter
+                    Action.NONE -> null
                 }
-                SideEffect { lookupChoices = lookupChoices.observe(identity) }
-                when (lookupChoices.presentation(identity)) {
-                    LookupToUseTodayChoices.Display.Ready -> {
-                        val rationale = when (identity.action) {
-                            Action.DELAYED_RECALL -> R.string.lookup_next_delayed
-                            Action.RECALL -> R.string.lookup_next_recall
-                            Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
-                            Action.REVIEWED_STARTER -> R.string.lookup_next_starter
-                            Action.NONE -> null
-                        }
-                        if (rationale != null) {
-                            AppCard {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(stringResource(rationale))
-                                    Button(onClick = {
-                                        val current = lookupProfile
-                                        if (lookupChoices.canStart(identity)) {
-                                            binding.open(offer, current?.id, current?.isChild ?: true)
-                                        }
-                                    }) {
-                                        Text(stringResource(R.string.lookup_next_start))
-                                    }
-                                    TextButton(onClick = {
-                                        choose(LookupToUseTodayChoices.Choice.Later)
-                                    }) { Text(stringResource(R.string.lookup_next_later)) }
-                                    TextButton(onClick = {
-                                        choose(LookupToUseTodayChoices.Choice.Skip)
-                                    }) { Text(stringResource(R.string.lookup_next_skip)) }
-                                }
+                if (rationale != null) {
+                    SideEffect { lookupChoices = lookupChoices.observe(identity) }
+                    TodayRecommendationChoices(
+                        display = lookupChoices.presentation(identity),
+                        rationale = stringResource(rationale),
+                        onStart = {
+                            val current = lookupProfile
+                            if (lookupChoices.canStart(identity)) {
+                                binding.open(authorized, current?.id, current?.isChild ?: true)
                             }
-                        }
-                    }
-                    LookupToUseTodayChoices.Display.Later -> {
-                        TextButton(onClick = {
-                            choose(LookupToUseTodayChoices.Choice.ShowAgain)
-                        }) { Text(stringResource(R.string.lookup_next_show_again)) }
-                    }
-                    LookupToUseTodayChoices.Display.Skipped, null -> Unit
+                        },
+                        onChoice = { choice ->
+                            val current = lookupProfile
+                            if (binding.isCurrent(authorized, current?.id, current?.isChild ?: true)) {
+                                lookupChoices = lookupChoices.choose(identity, choice)
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -1199,5 +1179,39 @@ fun TodayScreen(
                 }
             }
         }
+    }
+}
+
+
+/** The same Today controls render a guarded offer without choosing or starting it themselves. */
+@Composable
+internal fun TodayRecommendationChoices(
+    display: LookupToUseTodayChoices.Display?,
+    rationale: String,
+    onStart: () -> Unit,
+    onChoice: (LookupToUseTodayChoices.Choice) -> Unit,
+) {
+    when (display) {
+        LookupToUseTodayChoices.Display.Ready -> AppCard {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(rationale)
+                Button(onClick = onStart) { Text(stringResource(R.string.lookup_next_start)) }
+                TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.Later) }) {
+                    Text(stringResource(R.string.lookup_next_later))
+                }
+                TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.Skip) }) {
+                    Text(stringResource(R.string.lookup_next_skip))
+                }
+            }
+        }
+        LookupToUseTodayChoices.Display.Later -> {
+            TextButton(onClick = { onChoice(LookupToUseTodayChoices.Choice.ShowAgain) }) {
+                Text(stringResource(R.string.lookup_next_show_again))
+            }
+        }
+        LookupToUseTodayChoices.Display.Skipped, null -> Unit
     }
 }

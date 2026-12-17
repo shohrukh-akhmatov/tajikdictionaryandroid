@@ -44,6 +44,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     constructor(context: Context) : this(context.settingsStore)
 
+    internal val privatePreviewActivation = PrivatePreviewActivation.forStore(store)
+
+    /** The variant fence is an in-memory Debug guard and a stateless no-op in Release. */
+    private suspend fun editProfiles(transform: suspend (MutablePreferences) -> Unit): Preferences =
+        privatePreviewActivation.aroundMutation(drain = { store.edit {} }) { store.edit(transform) }
+
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val studyModeKey = stringPreferencesKey("study_mode")
     private val themeKey = stringPreferencesKey("theme")
@@ -927,9 +933,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val cleanAvatar = avatar.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         var created: LearnerProfile? = null
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+            if (current.size >= LearnerProfile.MAX_PROFILES) return@editProfiles
             var uniqueName = cleanName
             var suffix = 2
             while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
@@ -967,7 +973,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         kind: ProfileKind,
     ) {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val updated = current.map { existing ->
                 if (existing.id == id) {
@@ -986,7 +992,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val exists = current.any { it.id == id }
             if (exists) {
@@ -1002,9 +1008,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
      */
     suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         var deleted = false
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size <= 1 || current.none { it.id == id }) return@edit
+            if (current.size <= 1 || current.none { it.id == id }) return@editProfiles
             val remaining = current.filterNot { it.id == id }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
             clearScopedKeys(prefs, id)
@@ -1095,7 +1101,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         makeActive: Boolean = false,
     ): LearnerProfile? {
         var resolved: LearnerProfile? = null
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
             val matchIndex = current.indexOfFirst { it.id == incoming.id }
             val target: LearnerProfile = if (matchIndex >= 0) {
@@ -1112,7 +1118,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 current += incoming
                 incoming
             } else {
-                return@edit
+                return@editProfiles
             }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
             val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN

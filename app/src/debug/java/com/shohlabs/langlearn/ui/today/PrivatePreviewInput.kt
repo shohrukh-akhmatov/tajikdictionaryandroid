@@ -16,6 +16,13 @@ internal sealed interface PrivatePreviewLoad<out T> {
     }
 }
 
+/** Uses the Debug-only token; this is not a persistent authorization. */
+internal data class PrivateTodayRoute(val profileId: String, val revision: String, val activationToken: Any) {
+    fun permits(activeProfileId: String?, isChild: Boolean, loadedRevision: String?): Boolean =
+        !isChild && activeProfileId == profileId && loadedRevision == revision &&
+            profileId.isNotBlank() && revision.isNotBlank()
+}
+
 /** Rejected edits do not silently truncate or overwrite the last valid draft. */
 internal data class PrivatePreviewDraft(val text: String = "", val overLimit: Boolean = false) {
     fun edit(candidate: String): PrivatePreviewDraft =
