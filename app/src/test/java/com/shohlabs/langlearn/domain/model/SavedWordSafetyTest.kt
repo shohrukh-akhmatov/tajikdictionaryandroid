@@ -216,8 +216,10 @@ class SavedWordSafetyTest {
             activeProfileId = profile.id,
         )
 
-        // Simulate app restart with a fresh SettingsRepository over persisted preferences + reloaded entities.
-        val settingsAfterRestart = SettingsRepository(sharedPrefs)
+        // Simulate app restart with a fresh DataStore instance over the persisted preferences snapshot.
+        val persistedPrefs = sharedPrefs.data.first()
+        val restartedPrefs = InMemoryPreferences().apply { updateData { persistedPrefs } }
+        val settingsAfterRestart = SettingsRepository(restartedPrefs)
         assertNotEquals(settingsBeforeRestart.storeInstanceId, settingsAfterRestart.storeInstanceId)
         assertFalse(settingsAfterRestart.isTokenLive(preRestartToken))
 
