@@ -52,6 +52,39 @@ class BundledDictionarySearchTest {
         fun close() = conn.close()
     }
 
+    @Test
+    fun learnerSenseRowsAreOrderedAndScopedToTheRequestedEntry() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { fixture ->
+            fixture.createStatement().use { statement ->
+                statement.executeUpdate(
+                    "CREATE TABLE senses (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL, " +
+                        "order_seq INTEGER NOT NULL, pos TEXT, cefr_level TEXT, def_en TEXT, grammar_pattern TEXT)",
+                )
+                statement.executeUpdate(
+                    "INSERT INTO senses VALUES (10, 1, 3, 'n', 'B1', 'third', 'p3'), " +
+                        "(30, 1, 1, 'v', 'A1', 'first', 'p1'), (20, 1, 2, 'adj', 'A2', 'second', 'p2'), " +
+                        "(40, 2, 1, 'n', 'C1', 'other entry', 'other')",
+                )
+            }
+            fixture.prepareStatement(LEARNER_SENSE_ROWS_SQL).use { statement ->
+                statement.setString(1, "1")
+                statement.executeQuery().use { result ->
+                    val rows = buildList {
+                        while (result.next()) add((1..6).map { result.getString(it) })
+                    }
+                    assertEquals(
+                        listOf(
+                            listOf("30", "1", "v", "A1", "first", "p1"),
+                            listOf("20", "2", "adj", "A2", "second", "p2"),
+                            listOf("10", "3", "n", "B1", "third", "p3"),
+                        ),
+                        rows,
+                    )
+                }
+            }
+        }
+    }
+
     private fun query(sql: String, args: Array<String>): List<SearchResult> =
         conn.prepareStatement(sql).use { st ->
             args.forEachIndexed { i, a -> st.setString(i + 1, a) }

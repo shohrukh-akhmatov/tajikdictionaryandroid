@@ -45,6 +45,8 @@ internal data class CurriculumMeta(
     val hasCloze: Boolean = false,
 )
 
+internal const val LEARNER_SENSE_ROWS_SQL = "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC"
+
 /** Read-only access to the bundled dictionary. SQL follows docs/DATA_AND_SEARCH.md §4. */
 class DictionaryRepository(
     private val db: DictionaryDatabase,
@@ -699,7 +701,7 @@ class DictionaryRepository(
         return runCatching {
             val database = db.get()
             val senses = database.rawQuery(
-                "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC",
+                LEARNER_SENSE_ROWS_SQL,
                 arrayOf(entryId.toString()),
             ).use { c ->
                 c.mapRows {
