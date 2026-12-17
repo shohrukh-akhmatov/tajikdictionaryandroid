@@ -30,8 +30,9 @@ class DelayedTransferTest {
         assertNull(VettedFirst.fromSubmission(scope, overLimitSubmission, "training-A"))
         val invalidTimeSubmission = TodayLearningSlot.Submission("first answer", 0L)
         assertNull(VettedFirst.fromSubmission(scope, invalidTimeSubmission, "training-A"))
-        val overflowTimeSubmission = TodayLearningSlot.Submission("first answer", Long.MAX_VALUE)
-        assertNull(VettedFirst.fromSubmission(scope, overflowTimeSubmission, "training-A"))
+        val overflowResult = runCatching { TodayLearningSlot.Submission("first answer", Long.MAX_VALUE) }
+        assertTrue(overflowResult.exceptionOrNull() is ArithmeticException)
+        assertNull(DelayedTransfer.schedule(VettedFirst(scope, "attempt-overflow", "training-A", Long.MAX_VALUE), probe))
 
         // First qualifying submission schedules D7 exactly 604,800,000 ms later.
         val qualifyingSubmission = TodayLearningSlot.Submission("Could you bring water?", initialAt)
