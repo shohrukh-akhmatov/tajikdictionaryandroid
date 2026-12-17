@@ -25,6 +25,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -34,6 +37,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.ScopedSavedWord
+import com.shohlabs.langlearn.data.user.toSavedWordSnapshot
+import com.shohlabs.langlearn.ui.mywords.SavedWordSnapshotDialog
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
@@ -43,12 +49,18 @@ import com.shohlabs.langlearn.ui.components.WordRow
 @Composable
 fun FavoritesScreen(
     userData: UserDataRepository,
-    onEntryClick: (Long) -> Unit,
     onStudyClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
+    val origin by remember(userData) { userData.observeSavedRowsOrigin() }.collectAsStateWithLifecycle(null)
+    val loaded by remember(userData) { userData.observeSavedRows() }.collectAsStateWithLifecycle(null)
+    val batch = loaded?.takeIf { it.origin == origin }
+    val favorites = batch?.favorites.orEmpty()
     val scope = rememberCoroutineScope()
+    var selectedWord by remember(origin) { mutableStateOf<ScopedSavedWord?>(null) }
+    selectedWord?.forOrigin(origin)?.let { snapshot ->
+        SavedWordSnapshotDialog(snapshot, onDismiss = { selectedWord = null })
+    }
 
     Scaffold(
         modifier = modifier,
@@ -73,7 +85,12 @@ fun FavoritesScreen(
                 actions = {
                     if (favorites.isNotEmpty()) {
                         FilledTonalButton(
-                            onClick = onStudyClick,
+                            onClick = {
+                                val captured = batch?.origin
+                                if (captured != null) scope.launch {
+                                    userData.withAuthorizedSavedRows(captured, onStudyClick)
+                                }
+                            },
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.padding(end = 8.dp),
@@ -103,13 +120,21 @@ fun FavoritesScreen(
                 item(key = "saved_card") {
                     AppCard {
                         favorites.forEachIndexed { idx, item ->
+                            val rowOrigin = batch?.origin ?: return@forEachIndexed
+                            val selection = ScopedSavedWord(rowOrigin, item.toSavedWordSnapshot())
                             WordRow(
                                 language = Language.fromCode(item.lang),
                                 headword = item.headword,
                                 preview = item.preview,
-                                onClick = { onEntryClick(item.entryId) },
+                                onClick = {
+                                    scope.launch {
+                                        userData.withAuthorizedSavedRows(selection.origin) { selectedWord = selection }
+                                    }
+                                },
                                 trailing = {
-                                    IconButton(onClick = { scope.launch { userData.removeFavorite(item.entryId) } }) {
+                                    IconButton(onClick = {
+                                        scope.launch { userData.removeFavoriteFromSavedRows(rowOrigin, item) }
+                                    }) {
                                         Icon(
                                             Icons.Filled.Star,
                                             contentDescription = stringResource(R.string.remove),

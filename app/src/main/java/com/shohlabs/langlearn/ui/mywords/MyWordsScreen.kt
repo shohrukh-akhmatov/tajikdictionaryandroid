@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextButton
 import com.shohlabs.langlearn.ui.responsive.FilledTonalButton
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +52,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.FavoriteEntity
+import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.SavedWordSnapshot
+import com.shohlabs.langlearn.data.user.ScopedSavedWord
+import com.shohlabs.langlearn.data.user.toSavedWordSnapshot
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -65,7 +72,10 @@ private data class MyWordRowItem(
     val preview: String,
     val badge: String? = null,
     val isSuspended: Boolean = false,
-    val hasCard: Boolean = false,
+    val savedWord: ScopedSavedWord? = null,
+    val lookupHistory: Boolean = false,
+    val favorite: FavoriteEntity? = null,
+    val flashcard: FlashcardEntity? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,19 +113,27 @@ fun SavedWordsPane(
     onPracticeSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val origin by remember(userData) { userData.observeSavedRowsOrigin() }.collectAsStateWithLifecycle(null)
+    val loaded by remember(userData) { userData.observeSavedRows() }.collectAsStateWithLifecycle(null)
+    val batch = loaded?.takeIf { it.origin == origin }
+    val favorites = batch?.favorites.orEmpty()
+    val flashcards = batch?.flashcards.orEmpty()
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    var selectedWord by remember(origin) { mutableStateOf<ScopedSavedWord?>(null) }
 
     var filter by remember { mutableStateOf(MyWordsFilter.SAVED) }
     var searchQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val items = remember(filter, searchQuery, favorites, flashcards, history) {
+    val items = remember(filter, searchQuery, batch, history) {
         val raw: List<MyWordRowItem> = when (filter) {
             MyWordsFilter.SAVED -> favorites.map {
-                MyWordRowItem(it.entryId, it.lang, it.headword, it.preview)
+                MyWordRowItem(
+                    it.entryId, it.lang, it.headword, it.preview,
+                    savedWord = batch?.origin?.let { origin -> ScopedSavedWord(origin, it.toSavedWordSnapshot()) },
+                    favorite = it,
+                )
             }
             MyWordsFilter.LEARNING -> flashcards
                 .filter { !it.isKnownSkipped && it.vocabState != VocabState.KNOWN.code }
@@ -128,7 +146,8 @@ fun SavedWordsPane(
                         preview = it.preview,
                         badge = if (it.isSuspended == 1) "Paused" else "${it.masteryStage}/4",
                         isSuspended = it.isSuspended == 1,
-                        hasCard = true,
+                        savedWord = batch?.origin?.let { origin -> ScopedSavedWord(origin, it.toSavedWordSnapshot()) },
+                        flashcard = it,
                     )
                 }
             MyWordsFilter.KNOWN -> flashcards
@@ -141,7 +160,8 @@ fun SavedWordsPane(
                         preview = it.preview,
                         badge = "Known",
                         isSuspended = it.isSuspended == 1,
-                        hasCard = true,
+                        savedWord = batch?.origin?.let { origin -> ScopedSavedWord(origin, it.toSavedWordSnapshot()) },
+                        flashcard = it,
                     )
                 }
             MyWordsFilter.LOOKED_UP -> history.map {
@@ -151,6 +171,7 @@ fun SavedWordsPane(
                     headword = it.headword,
                     preview = it.preview,
                     badge = if (it.lookupCount >= 2) "${it.lookupCount}×" else null,
+                    lookupHistory = true,
                 )
             }
         }
@@ -158,6 +179,10 @@ fun SavedWordsPane(
         if (q.isEmpty()) raw else raw.filter {
             it.headword.lowercase().contains(q) || it.preview.lowercase().contains(q)
         }
+    }
+
+    selectedWord?.forOrigin(origin)?.let { snapshot ->
+        SavedWordSnapshotDialog(snapshot, onDismiss = { selectedWord = null })
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -169,7 +194,12 @@ fun SavedWordsPane(
         ) {
             if (favorites.isNotEmpty() || flashcards.isNotEmpty()) {
                 FilledTonalButton(
-                    onClick = onPracticeSaved,
+                    onClick = {
+                        val captured = batch?.origin
+                        if (captured != null) scope.launch {
+                            userData.withAuthorizedSavedRows(captured, onPracticeSaved)
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -181,16 +211,23 @@ fun SavedWordsPane(
             Spacer(Modifier.weight(1f))
             if (items.isNotEmpty()) {
                 IconButton(onClick = {
-                    val csv = buildString {
-                        appendLine("headword\tmeaning\tlanguage\tstate")
-                        items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
+                    val captured = batch?.origin
+                    scope.launch {
+                        val shareRows = {
+                            val csv = buildString {
+                                appendLine("headword\tmeaning\tlanguage\tstate")
+                                items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
+                            }
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
+                                putExtra(Intent.EXTRA_TEXT, csv)
+                            }
+                            context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                        }
+                        if (filter == MyWordsFilter.LOOKED_UP) shareRows()
+                        else if (captured != null) userData.withAuthorizedSavedRows(captured, shareRows)
                     }
-                    val share = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
-                        putExtra(Intent.EXTRA_TEXT, csv)
-                    }
-                    context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
                 }) {
                     Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))
                 }
@@ -259,19 +296,33 @@ fun SavedWordsPane(
                                 language = Language.fromCode(row.langCode),
                                 headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
                                 preview = row.preview,
-                                onClick = { onEntryClick(row.entryId) },
+                                onClick = {
+                                    val selection = row.savedWord
+                                    if (selection != null) {
+                                        scope.launch {
+                                            userData.withAuthorizedSavedRows(selection.origin) { selectedWord = selection }
+                                        }
+                                    } else if (row.lookupHistory) {
+                                        onEntryClick(row.entryId)
+                                    }
+                                },
                                 trailing = {
-                                    if (filter == MyWordsFilter.SAVED) {
-                                        IconButton(onClick = { scope.launch { userData.removeFavorite(row.entryId) } }) {
+                                    val favorite = row.favorite
+                                    val card = row.flashcard
+                                    val rowOrigin = row.savedWord?.origin
+                                    if (favorite != null && rowOrigin != null) {
+                                        IconButton(onClick = {
+                                            scope.launch { userData.removeFavoriteFromSavedRows(rowOrigin, favorite) }
+                                        }) {
                                             Icon(
                                                 Icons.Filled.Star,
                                                 contentDescription = stringResource(R.string.remove),
                                                 tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
-                                    } else if (row.hasCard) {
+                                    } else if (card != null && rowOrigin != null) {
                                         IconButton(onClick = {
-                                            scope.launch { userData.setFlashcardSuspended(row.entryId, !row.isSuspended) }
+                                            scope.launch { userData.setSuspendedFromSavedRows(rowOrigin, card) }
                                         }) {
                                             Icon(
                                                 if (row.isSuspended) Icons.Filled.PlayCircleOutline else Icons.Filled.PauseCircleOutline,
@@ -295,4 +346,22 @@ fun SavedWordsPane(
             }
         }
     }
+}
+
+/** Local read-only view: no live dictionary navigation, history record, or learning mutation. */
+@Composable
+internal fun SavedWordSnapshotDialog(snapshot: SavedWordSnapshot, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(snapshot.headword) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.shohlabs.langlearn.ui.components.LanguageTag(Language.fromCode(snapshot.languageCode))
+                if (snapshot.preview.isNotBlank()) Text(snapshot.preview)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.sentence_sheet_close)) }
+        },
+    )
 }

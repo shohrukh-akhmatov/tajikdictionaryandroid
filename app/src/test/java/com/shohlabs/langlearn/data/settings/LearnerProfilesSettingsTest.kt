@@ -1,9 +1,14 @@
 package com.shohlabs.langlearn.data.settings
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,6 +30,81 @@ class LearnerProfilesSettingsTest {
         assertEquals(1, profiles.size)
         assertEquals(LearnerProfile.DEFAULT_PROFILE_ID, profiles.first().id)
         assertEquals(LearnerProfile.DEFAULT_PROFILE_ID, settings.activeProfileId.first())
+    }
+
+    @Test
+    fun savedRowsOriginRejectsReactivationEvenAtIdenticalWallTime() = runBlocking {
+        settings.switchProfile(LearnerProfile.DEFAULT_PROFILE_ID, nowMs = 42)
+        val first = settings.savedRowsOrigin.first()
+        val child = settings.addProfile(
+            name = "Zarina", avatar = "", colorHex = "", kind = ProfileKind.CHILD, nowMs = 42,
+        )!!
+        val second = settings.savedRowsOrigin.first()
+        assertEquals(child.id, second.profileId)
+        settings.switchProfile(first.profileId, nowMs = 42)
+        val returned = settings.savedRowsOrigin.first()
+        assertEquals(first.profileId, returned.profileId)
+        assertNotEquals(first, returned)
+        assertNotEquals(second, returned)
+    }
+
+    @Test
+    fun restoringTheSameProfileInvalidatesItsLoadedSavedRows() = runBlocking {
+        val first = settings.savedRowsOrigin.first()
+        val restored = settings.activeProfile.first()
+        val backup = settings.getProfileSettingsBackup(restored.id)
+        settings.upsertImportedProfile(restored, backup, makeActive = true)
+        val imported = settings.savedRowsOrigin.first()
+        assertEquals(first.profileId, imported.profileId)
+        assertNotEquals(first, imported)
+        settings.withSavedRowsRestore { }
+        assertNotEquals(imported, settings.savedRowsOrigin.first())
+    }
+
+    @Test
+    fun scopedActionHoldsTheTransitionFenceWhileRunning() = runBlocking {
+        val first = settings.savedRowsOrigin.first()
+        val inside = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val scoped = launch {
+            settings.withCurrentSavedRows(first) {
+                inside.complete(Unit)
+                release.await()
+            }
+        }
+        inside.await()
+        val contender = launch { settings.switchProfile(first.profileId, nowMs = 42) }
+        yield()
+        assertFalse(contender.isCompleted)
+        release.complete(Unit)
+        scoped.join()
+        contender.join()
+        assertNotEquals(first, settings.savedRowsOrigin.first())
+        var incorrectlyOpened = false
+        settings.withCurrentSavedRows(first) { incorrectlyOpened = true }
+        assertFalse(incorrectlyOpened)
+    }
+
+    @Test
+    fun canceledRestoreRevokesBothOuterAndInProgressOrigins() = runBlocking {
+        val first = settings.savedRowsOrigin.first()
+        val inside = CompletableDeferred<com.shohlabs.langlearn.data.user.SavedRowsOrigin>()
+        val restore = launch {
+            settings.withSavedRowsRestore {
+                inside.complete(settings.savedRowsOrigin.first())
+                CompletableDeferred<Unit>().await()
+            }
+        }
+        val during = inside.await()
+        restore.cancelAndJoin()
+        val after = settings.savedRowsOrigin.first()
+        assertNotEquals(first, during)
+        assertNotEquals(during, after)
+        assertNotEquals(first, after)
+        var incorrectlyOpened = false
+        settings.withCurrentSavedRows(first) { incorrectlyOpened = true }
+        settings.withCurrentSavedRows(during) { incorrectlyOpened = true }
+        assertFalse(incorrectlyOpened)
     }
 
     @Test
