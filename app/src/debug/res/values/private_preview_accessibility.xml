@@ -2,4 +2,6 @@
     <string name="private_preview_response_locked">First response locked.</string>
     <string name="private_preview_review_available">Self-review example is now available.</string>
     <string name="private_preview_first_response">First response</string>
+    <string name="private_preview_save_failed">Could not save your response. Review stays locked until saved.</string>
+    <string name="private_preview_corrupt_slot">Saved response could not be read. Review stays locked.</string>
 </resources>

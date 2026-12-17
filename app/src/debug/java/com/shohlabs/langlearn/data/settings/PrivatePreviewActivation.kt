@@ -59,7 +59,11 @@ internal class PrivatePreviewActivation private constructor() {
         }
     }
 
+    fun currentTokenOrNull(): Any? = synchronized(lock) { state.value }
+
     fun isCurrent(token: Any): Boolean = synchronized(lock) { state.value === token }
+
+    fun matches(token: Any?): Boolean = token != null && isCurrent(token)
 
     /** Use only for bounded synchronous changes to ephemeral UI state. Never suspend here. */
     fun whileCurrent(token: Any, change: () -> Unit): Boolean = synchronized(lock) {

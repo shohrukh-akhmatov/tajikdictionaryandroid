@@ -2,4 +2,6 @@
     <string name="private_preview_response_locked">Первый ответ зафиксирован.</string>
     <string name="private_preview_review_available">Пример для самопроверки теперь доступен.</string>
     <string name="private_preview_first_response">Первый ответ</string>
+    <string name="private_preview_save_failed">Не удалось сохранить ответ. Пример для самопроверки закрыт до сохранения.</string>
+    <string name="private_preview_corrupt_slot">Не удалось прочитать сохранённый ответ. Пример остаётся закрытым.</string>
 </resources>

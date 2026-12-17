@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot
@@ -80,17 +81,22 @@ internal fun LearningPreview(
     // An approved owner-local candidate wins over the optional normal offer. While an authoritative
     // mutation is in flight the preview shows no action; every prior callback loses its token.
     val token = observedToken?.takeIf(activation::isCurrent) ?: return true
+    val generation = settings.profileActivationGeneration
+    val storeId = settings.storeInstanceId
     val owner = LocalPrivatePreviewCommitMemory.current ?: return true
-    key(owner, adult.id, token, available.revision) {
+    key(owner, adult.id, token, generation, available.lessonId, available.revision) {
         val localScope = rememberCoroutineScope()
         var choices by remember { mutableStateOf(LookupToUseTodayChoices<PrivateTodayRoute>()) }
-        var attempt by remember { mutableStateOf<PrivatePreviewAttempt?>(null) }
+        var activeSession by remember { mutableStateOf<DurablePrivateFirstResponse?>(null) }
         val item = remember { Any() }
         fun currentRevision() = when (val current = load) {
             is PrivatePreviewLoad.Available -> current.candidate.revision
             else -> null
         }
         val route = PrivateTodayRoute(adult.id, available.revision, token)
+        val capturedToken = remember(storeId, adult.id, generation, token) {
+            ProfileActivationToken(storeId, adult.id, generation, token)
+        }
         DisposableEffect(owner, route, item) {
             owner.attach(route, item)
             onDispose { owner.detach(item) }
@@ -101,17 +107,23 @@ internal fun LearningPreview(
             rationale = stringResource(R.string.lookup_next_private_debug),
             onStart = {
                 localScope.launch {
-                    if (!activation.isCurrent(token)) return@launch
+                    if (!settings.isActivationTokenLive(capturedToken)) return@launch
                     val fresh = settings.activeProfile.first()
                     val observed = profile
-                    if (isActive && attempt == null && choices.canStart(route) &&
+                    if (isActive && activeSession == null && choices.canStart(route) &&
                         route.permits(fresh.id, fresh.isChild, currentRevision()) &&
                         route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
                     ) {
-                        activation.whileCurrent(token) {
-                            if (attempt == null && owner.isCurrent(route, item)) {
-                                attempt = PrivatePreviewAttempt.open(owner.first(route, item))
-                            }
+                        val opened = DurablePrivateFirstResponse.open(
+                            settings = settings,
+                            candidateId = available.lessonId,
+                            revision = available.revision,
+                            expectedToken = capturedToken,
+                        )
+                        if (opened != null && isActive && settings.isActivationTokenLive(capturedToken) &&
+                            owner.isCurrent(route, item) && activeSession == null
+                        ) {
+                            activeSession = opened
                         }
                     }
                 }
@@ -128,31 +140,39 @@ internal fun LearningPreview(
         fun canUseRoute(): Boolean {
             val observed = profile
             return owner.isCurrent(route, item) &&
+                settings.isActivationTokenLive(capturedToken) &&
                 route.permits(observed?.id, observed?.isChild ?: true, currentRevision())
         }
-        attempt?.takeIf { activation.isCurrent(token) && canUseRoute() }?.let { rendered ->
+        activeSession?.takeIf { canUseRoute() }?.let { session ->
+            val uiState by session.state.collectAsStateWithLifecycle()
+            if (uiState.rejectedStale) return@let
             val content = available
-            var status by remember(rendered.session) { mutableStateOf<Int?>(null) }
-            val draft = rendered.draft
-            val response = rendered.response
-            fun update(transform: (PrivatePreviewAttempt) -> PrivatePreviewAttempt?) {
-                activation.whileCurrent(token) {
-                    if (canUseRoute()) {
-                        attempt = PrivatePreviewAttempt.update(attempt, rendered.session, transform)
+            var status by remember(session.session) { mutableStateOf<Int?>(null) }
+            val draft = uiState.draft
+            val response = uiState.response
+            fun close() {
+                if (!uiState.submitting) {
+                    activation.whileCurrent(token) {
+                        if (activeSession === session) activeSession = null
                     }
                 }
             }
-            fun close() = update { null }
             Dialog(onDismissRequest = { close() }) {
                 Surface(shape = MaterialTheme.shapes.large) {
                     Column(
                         Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(10.dp),
                     ) {
-                        TextButton(onClick = { close() }) { Text("Close") }
+                        TextButton(onClick = { close() }, enabled = !uiState.submitting) {
+                            Text(if (uiState.submitting) "Saving…" else "Close")
+                        }
                         Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                        Text("Text only · Your first response is kept only while this Today screen stays open. No grade, progress or audio credit.")
-                        val statusTextId = status
+                        Text("Text only · Your first response is saved locally for this profile. No grade, progress or audio credit.")
+                        val statusTextId = when {
+                            uiState.corrupt -> R.string.private_preview_corrupt_slot
+                            uiState.saveFailed -> R.string.private_preview_save_failed
+                            else -> status
+                        }
                         Text(
                             if (statusTextId != null) stringResource(statusTextId) else "",
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -162,60 +182,77 @@ internal fun LearningPreview(
                         Text(content.prompts.writePrompt)
                         Text(content.prompts.supportTg)
                         val first = response.submitted
-                        if (first == null) {
-                            OutlinedTextField(
-                                value = draft.text,
-                                onValueChange = { edit -> update { it.edit(edit) } },
-                                label = { Text("Your first response") },
-                                isError = draft.overLimit,
-                                supportingText = {
-                                    if (draft.overLimit) {
-                                        Text(
-                                            "Edit exceeds the 2,000-unit limit. Your previous draft was kept.",
-                                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                        )
-                                    } else {
-                                        Text("${draft.text.length} / 2,000 UTF-16 units")
-                                    }
-                                },
-                            )
-                            Button(
-                                onClick = {
-                                    update { current ->
-                                        val next = current.submit()
-                                        val firstAnswer = next.response.submitted
-                                        if (next !== current && firstAnswer != null &&
-                                            owner.commit(route, item, firstAnswer)
-                                        ) {
-                                            status = R.string.private_preview_response_locked
-                                            next
+                        when {
+                            !uiState.loaded -> Text("Loading…")
+                            uiState.corrupt -> {
+                                // Fail closed: corrupt stored payload keeps input, Review, and feedback locked.
+                            }
+                            first == null -> {
+                                OutlinedTextField(
+                                    value = draft.text,
+                                    onValueChange = { edit ->
+                                        if (canUseRoute()) session.editDraft(edit)
+                                    },
+                                    enabled = uiState.canEdit,
+                                    label = { Text("Your first response") },
+                                    isError = draft.overLimit,
+                                    supportingText = {
+                                        if (draft.overLimit) {
+                                            Text(
+                                                "Edit exceeds the 2,000-unit limit. Your previous draft was kept.",
+                                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                            )
                                         } else {
-                                            current
+                                            Text("${draft.text.length} / 2,000 UTF-16 units")
                                         }
-                                    }
-                                },
-                                enabled = !draft.overLimit && PrivateFirstResponse.canSubmit(draft.text),
-                            ) { Text("Submit first response") }
-                        } else {
-                            Text(stringResource(R.string.private_preview_first_response), Modifier.semantics { heading() })
-                            Text(first)
-                            val review = response.visibleReview(content.selfReview)
-                            if (review != null) {
-                                Text("Худсанҷӣ: намуна", Modifier.semantics { heading() })
-                                Text(review.example)
-                                Text("Шарҳи ин намуна аст, на баҳои ҷавоби шумо:")
-                                Text(review.exampleFeedbackTg)
-                                Text("Ҷавоби дигар ҳам метавонад дуруст бошад.")
-                            } else if (content.selfReview != null) {
-                                OutlinedButton(onClick = {
-                                    update { current ->
-                                        current.requestReview(content.selfReview).also { reviewed ->
-                                            if (reviewed !== current) {
-                                                status = R.string.private_preview_review_available
+                                    },
+                                )
+                                Button(
+                                    onClick = {
+                                        localScope.launch {
+                                            if (!canUseRoute()) return@launch
+                                            when (session.submitFirstResponse(clock())) {
+                                                is DurablePrivateFirstResponse.SubmitOutcome.Committed -> {
+                                                    status = R.string.private_preview_response_locked
+                                                }
+                                                is DurablePrivateFirstResponse.SubmitOutcome.AlreadyCommitted -> {
+                                                    status = R.string.private_preview_response_locked
+                                                }
+                                                DurablePrivateFirstResponse.SubmitOutcome.Corrupt -> {
+                                                    status = R.string.private_preview_corrupt_slot
+                                                }
+                                                is DurablePrivateFirstResponse.SubmitOutcome.Failed -> {
+                                                    status = R.string.private_preview_save_failed
+                                                }
+                                                DurablePrivateFirstResponse.SubmitOutcome.Stale,
+                                                DurablePrivateFirstResponse.SubmitOutcome.StaleAfterWrite -> {
+                                                    if (activeSession === session) activeSession = null
+                                                }
+                                                DurablePrivateFirstResponse.SubmitOutcome.DuplicateIgnored,
+                                                DurablePrivateFirstResponse.SubmitOutcome.Rejected -> Unit
                                             }
                                         }
-                                    }
-                                }) { Text("Намунаро барои худсанҷӣ бинед") }
+                                    },
+                                    enabled = uiState.canSubmit,
+                                ) { Text(if (uiState.submitting) "Saving…" else "Submit first response") }
+                            }
+                            else -> {
+                                Text(stringResource(R.string.private_preview_first_response), Modifier.semantics { heading() })
+                                Text(first)
+                                val review = uiState.visibleReview(content.selfReview)
+                                if (review != null) {
+                                    Text("Худсанҷӣ: намуна", Modifier.semantics { heading() })
+                                    Text(review.example)
+                                    Text("Шарҳи ин намуна аст, на баҳои ҷавоби шумо:")
+                                    Text(review.exampleFeedbackTg)
+                                    Text("Ҷавоби дигар ҳам метавонад дуруст бошад.")
+                                } else if (content.selfReview != null) {
+                                    OutlinedButton(onClick = {
+                                        if (canUseRoute() && session.requestReview(content.selfReview)) {
+                                            status = R.string.private_preview_review_available
+                                        }
+                                    }) { Text("Намунаро барои худсанҷӣ бинед") }
+                                }
                             }
                         }
                     }

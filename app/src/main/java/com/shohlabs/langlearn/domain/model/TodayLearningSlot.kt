@@ -5,6 +5,14 @@ data class LearningSlotKey(val profileId: String, val fixtureId: String) {
     init {
         require(profileId.isNotBlank() && fixtureId.isNotBlank())
     }
+
+    companion object {
+        /** Unambiguous key scoped by `(profileId, candidateId, revision)`. */
+        fun forCandidate(profileId: String, candidateId: String, revision: String): LearningSlotKey {
+            require(candidateId.isNotBlank() && revision.isNotBlank())
+            return LearningSlotKey(profileId, "${candidateId.length}:$candidateId:${revision.length}:$revision")
+        }
+    }
 }
 
 /** One offline text slot. All times are epoch milliseconds supplied by the caller. */

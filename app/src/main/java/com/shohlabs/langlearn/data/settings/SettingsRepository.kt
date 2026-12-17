@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -22,6 +23,7 @@ import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.domain.model.LookupToUseRouteGuard
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
@@ -45,10 +47,20 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     constructor(context: Context) : this(context.settingsStore)
 
     internal val privatePreviewActivation = PrivatePreviewActivation.forStore(store)
+    private val activationEpoch = StoreActivationEpoch.forStore(store)
+
+    internal val storeInstanceId: String get() = activationEpoch.storeInstanceId
+    internal val profileActivationGeneration: Long get() = activationEpoch.currentGeneration()
 
     /** The variant fence is an in-memory Debug guard and a stateless no-op in Release. */
     private suspend fun editProfiles(transform: suspend (MutablePreferences) -> Unit): Preferences =
-        privatePreviewActivation.aroundMutation(drain = { store.edit {} }) { store.edit(transform) }
+        privatePreviewActivation.aroundMutation(drain = { store.edit {} }) {
+            try {
+                store.edit(transform)
+            } finally {
+                activationEpoch.advance()
+            }
+        }
 
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val studyModeKey = stringPreferencesKey("study_mode")
@@ -165,16 +177,156 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     private val senderTagMutex = Mutex()
 
-    /** Only a missing value can start a new slot. Preserve unreadable records for recovery. */
-    private fun readSlot(prefs: Preferences, key: LearningSlotKey): TodayLearningSlot? {
-        if (resolveActiveProfile(prefs).id != key.profileId) return null
+    /** Explicit slot status read; preserves corrupt records and distinguishes inactive profiles. */
+    private fun readSlotStatus(prefs: Preferences, key: LearningSlotKey): SlotLoadResult {
+        if (resolveActiveProfile(prefs).id != key.profileId) return SlotLoadResult.InactiveProfile
         val raw = prefs.asMap()[stringPreferencesKey(TodayLearningSlotCodec.name(key))]
-            ?: return TodayLearningSlot(key)
-        return TodayLearningSlotCodec.decode(key, raw as? String ?: return null)
+            ?: return SlotLoadResult.Ready(TodayLearningSlot(key))
+        val decoded = (raw as? String)?.let { TodayLearningSlotCodec.decode(key, it) }
+            ?: return SlotLoadResult.Corrupt
+        return SlotLoadResult.Ready(decoded)
     }
+
+    /** Only a missing value can start a new slot. Preserve unreadable records for recovery. */
+    private fun readSlot(prefs: Preferences, key: LearningSlotKey): TodayLearningSlot? =
+        (readSlotStatus(prefs, key) as? SlotLoadResult.Ready)?.slot
 
     internal suspend fun loadSlot(key: LearningSlotKey): TodayLearningSlot =
         readSlot(store.data.first(), key) ?: TodayLearningSlot(key)
+
+    internal suspend fun loadSlotStatus(key: LearningSlotKey): SlotLoadResult =
+        readSlotStatus(store.data.first(), key)
+
+    /** Captures a live Debug adult activation token bound to `(storeInstanceId, profileId, generation)`. */
+    internal suspend fun capturePrivatePreviewToken(): ProfileActivationToken? {
+        val previewToken = privatePreviewActivation.currentTokenOrNull() ?: return null
+        val gen = profileActivationGeneration
+        val prefs = store.data.first()
+        val active = resolveActiveProfile(prefs)
+        if (active.isChild) return null
+        val token = ProfileActivationToken(storeInstanceId, active.id, gen, previewToken)
+        return token.takeIf(::isActivationTokenLive)
+    }
+
+    internal fun isActivationTokenLive(token: ProfileActivationToken): Boolean =
+        token.storeInstanceId == storeInstanceId &&
+            token.profileId.isNotBlank() &&
+            token.activationGeneration > 0L &&
+            token.activationGeneration == profileActivationGeneration &&
+            privatePreviewActivation.matches(token.previewToken)
+
+    private sealed interface CommitCheck {
+        data class Ready(val slot: TodayLearningSlot) : CommitCheck
+        data class Stop(val result: FirstResponseCommitResult) : CommitCheck
+    }
+
+    private fun checkCommitEligibility(
+        prefs: Preferences,
+        token: ProfileActivationToken,
+        key: LearningSlotKey,
+    ): CommitCheck {
+        if (key.profileId != token.profileId || !isActivationTokenLive(token)) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+        }
+        val active = resolveActiveProfile(prefs)
+        if (active.id != token.profileId) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+        }
+        if (active.isChild) {
+            return CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.INELIGIBLE_PROFILE),
+            )
+        }
+        return when (val status = readSlotStatus(prefs, key)) {
+            SlotLoadResult.Corrupt -> CommitCheck.Stop(FirstResponseCommitResult.CorruptPayload)
+            SlotLoadResult.InactiveProfile -> CommitCheck.Stop(
+                FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.STALE_TOKEN),
+            )
+            is SlotLoadResult.Ready -> {
+                val existing = status.slot.submission
+                if (existing != null) CommitCheck.Stop(FirstResponseCommitResult.AlreadyCommitted(existing))
+                else CommitCheck.Ready(status.slot)
+            }
+        }
+    }
+
+    /**
+     * Durable commit-before-reveal barrier for the first unaided response (`LU-03`).
+     *
+     * Performs pre-write validation, writes atomically to DataStore via [persistenceHook],
+     * and re-verifies [isActivationTokenLive] + active adult profile immediately after write.
+     * If post-write authorization recheck fails, refuses success while preserving the committed
+     * record on disk so retries see the immutable original and grant no fresh success.
+     */
+    internal suspend fun commitFirstResponse(
+        token: ProfileActivationToken,
+        key: LearningSlotKey,
+        firstAttempt: String,
+        nowMs: Long,
+        maxUtf16Units: Int = 2_000,
+        persistenceHook: suspend (suspend () -> Unit) -> Unit = { persist -> persist() },
+    ): FirstResponseCommitResult {
+        if (firstAttempt.isBlank() || firstAttempt.length > maxUtf16Units) {
+            return FirstResponseCommitResult.Rejected(FirstResponseCommitResult.RejectionReason.INVALID_RESPONSE)
+        }
+        when (val preCheck = checkCommitEligibility(store.data.first(), token, key)) {
+            is CommitCheck.Stop -> return preCheck.result
+            is CommitCheck.Ready -> Unit
+        }
+
+        var writeOutcome: FirstResponseCommitResult? = null
+        suspend fun performWrite() {
+            store.edit { prefs ->
+                val slot = when (val check = checkCommitEligibility(prefs, token, key)) {
+                    is CommitCheck.Stop -> {
+                        writeOutcome = check.result
+                        return@edit
+                    }
+                    is CommitCheck.Ready -> check.slot
+                }
+                val updated = slot.edit(firstAttempt).submitFirst(nowMs)
+                val committed = updated.submission ?: run {
+                    writeOutcome = FirstResponseCommitResult.Rejected(
+                        FirstResponseCommitResult.RejectionReason.INVALID_RESPONSE,
+                    )
+                    return@edit
+                }
+                prefs[stringPreferencesKey(TodayLearningSlotCodec.name(key))] =
+                    TodayLearningSlotCodec.encode(updated)
+                writeOutcome = FirstResponseCommitResult.Committed(committed)
+            }
+        }
+
+        try {
+            persistenceHook(::performWrite)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return FirstResponseCommitResult.WriteFailed(failure)
+        }
+
+        val outcome = writeOutcome ?: return FirstResponseCommitResult.WriteFailed(
+            IllegalStateException("Persistence hook did not complete write"),
+        )
+        if (outcome !is FirstResponseCommitResult.Committed) {
+            return outcome
+        }
+
+        // Post-write authorization recheck: verify token and active adult profile are still live.
+        if (!isActivationTokenLive(token)) {
+            return FirstResponseCommitResult.StaleAfterWrite
+        }
+        val postPrefs = store.data.first()
+        val postActive = resolveActiveProfile(postPrefs)
+        if (!isActivationTokenLive(token) || postActive.id != token.profileId || postActive.isChild) {
+            return FirstResponseCommitResult.StaleAfterWrite
+        }
+        return outcome
+    }
 
     /** Apply domain edits atomically. Ignore stale events after a profile switch. */
     internal suspend fun updateSlot(
@@ -210,6 +362,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     val activeProfileId: Flow<String> = activeProfile.map { it.id }
+
+    internal val activeProfileScope: Flow<LookupToUseRouteGuard.ProfileScope> = store.data.map { prefs ->
+        LookupToUseRouteGuard.ProfileScope(
+            profileId = resolveActiveProfile(prefs).id,
+            activationGeneration = activationEpoch.currentGeneration(),
+        )
+    }
 
     val profileStats: Flow<Map<String, ProfileStatsSnapshot>> = store.data.map { prefs ->
         FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey])
