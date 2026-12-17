@@ -72,7 +72,8 @@ fun FluencySprintScreen(
     // Strictly draw only fluent/well-stabilized words — never NEW or RELEARNING.
     val fluentPool: List<FlashcardEntity> = remember(flashcards) {
         flashcards.filter { card ->
-            card.vocabState != VocabState.NEW.code &&
+            card.isSuspended == 0 &&
+                card.vocabState != VocabState.NEW.code &&
                 card.vocabState != VocabState.RELEARNING.code &&
                 card.preview.isNotBlank() &&
                 (card.stabilityDays >= 7.0 || card.isKnownSkipped || card.vocabState == VocabState.KNOWN.code)

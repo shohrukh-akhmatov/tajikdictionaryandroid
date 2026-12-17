@@ -80,6 +80,8 @@ fun WritingStudioScreen(
     var promptOffset by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf("") }
     var analysis by remember { mutableStateOf<WritingAnalysisResult?>(null) }
+    var rewardedCheck by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var reviewedIdsRaw by rememberSaveable(sessionId) { mutableStateOf("") }
 
     val promptsForTrack = remember(selectedTrack) {
         WritingAnalyzer.PROMPTS.filter { it.track == selectedTrack }
@@ -92,7 +94,7 @@ fun WritingStudioScreen(
         if (selectedTrack != WritingTrack.DUE_WORDS) emptyList()
         else {
             val englishEligible = flashcards.filter {
-                !it.isKnownSkipped && (it.lang == Language.ENGLISH.code || it.preview.any { ch -> ch in 'a'..'z' })
+                !it.isKnownSkipped && it.isSuspended == 0 && (it.lang == Language.ENGLISH.code || it.preview.any { ch -> ch in 'a'..'z' })
             }
             val prioritized = englishEligible.sortedWith(
                 compareBy<com.shohlabs.langlearn.data.user.FlashcardEntity> { it.nextReviewAt }
@@ -281,14 +283,22 @@ fun WritingStudioScreen(
                     )
                     analysis = res
                     scope.launch {
-                        // Advance FSRS productionReps on verified target cards
-                        dueCards.forEach { entity ->
+                        val now = System.currentTimeMillis()
+                        val alreadyReviewed = reviewedIdsRaw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+                        val dueNow = dueCards.filter {
+                            !it.isKnownSkipped && it.isSuspended == 0 &&
+                                it.nextReviewAt <= now && it.entryId !in alreadyReviewed
+                        }
+                        val newlyReviewed = ArrayList<Long>()
+                        // Advance FSRS productionReps only on cards that are actually due, once per session.
+                        dueNow.forEach { entity ->
                             val targetWord = if (entity.lang == Language.ENGLISH.code) entity.headword else entity.preview.substringBefore(',').trim()
                             if (targetWord in res.usedTargetWords) {
+                                val lang = Language.entries.firstOrNull { it.code == entity.lang } ?: Language.TAJIK
                                 userData.recordGameReview(
                                     card = WordCardCandidate(
                                         entryId = entity.entryId,
-                                        language = Language.fromCode(entity.lang),
+                                        language = lang,
                                         headword = entity.headword,
                                         preview = entity.preview,
                                         pos = null,
@@ -303,7 +313,11 @@ fun WritingStudioScreen(
                                     wasRetriedInRound = false,
                                     skill = LearningSkill.PRODUCTION,
                                 )
+                                newlyReviewed += entity.entryId
                             }
+                        }
+                        if (newlyReviewed.isNotEmpty()) {
+                            reviewedIdsRaw = (alreadyReviewed + newlyReviewed).joinToString(",")
                         }
                         // Log detected grammar issues for closed error loop
                         res.issues.forEach { issue ->
@@ -316,7 +330,8 @@ fun WritingStudioScreen(
                                 actualText = issue.original,
                             )
                         }
-                        if (res.wordCount >= activePrompt.minWords) {
+                        if (res.wordCount >= activePrompt.minWords && !rewardedCheck) {
+                            rewardedCheck = true
                             userData.recordRoundCompleted(bonusXp = 20)
                             Toast.makeText(context, context.getString(R.string.writing_studio_checked_toast), Toast.LENGTH_SHORT).show()
                         }

@@ -179,10 +179,21 @@ fun DuelMatchScreen(
     val topicFilter = activeMatch?.topicFilter ?: config.topicFilter
     val targetLanguageObj = if (duelLanguage == "ru") Language.RUSSIAN else Language.ENGLISH
     val glossMode = remember(duelLanguage, studyMode) {
-        if (duelLanguage == "ru") {
-            if (Language.TAJIK in studyMode.languages) DictionaryMode.TJ_RU else DictionaryMode.RU_EN
+        val target = targetLanguageObj
+        val base = studyMode.base
+        if (base == target) {
+            // Same language as the duel target: fall back to a pairing that still yields a gloss.
+            if (target == Language.RUSSIAN) DictionaryMode.RU_EN else DictionaryMode.TJ_EN
         } else {
-            if (Language.RUSSIAN in studyMode.languages) DictionaryMode.RU_EN else DictionaryMode.TJ_EN
+            DictionaryMode.entries.firstOrNull { it.base == base && it.partner == target }
+                ?: when (target) {
+                    Language.RUSSIAN -> if (base == Language.UZBEK) DictionaryMode.UZ_RU else DictionaryMode.TJ_RU
+                    else -> when (base) {
+                        Language.RUSSIAN -> DictionaryMode.RU_EN
+                        Language.UZBEK -> DictionaryMode.UZ_EN
+                        else -> DictionaryMode.TJ_EN
+                    }
+                }
         }
     }
 

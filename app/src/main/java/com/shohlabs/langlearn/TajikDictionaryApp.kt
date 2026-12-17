@@ -47,6 +47,7 @@ class AppContainer(context: Context) {
 
     init {
         userData.attachSettings(settings)
+        userData.attachDictionary(dictionary)
         appScope.launch {
             settings.activeProfileId.collectLatest { profileId ->
                 userData.switchProfile(profileId)

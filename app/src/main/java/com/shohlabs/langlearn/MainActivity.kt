@@ -72,7 +72,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        launchRequest.value = extractLaunchRequest(intent, seq = 1L)
+        launchRequest.value = extractLaunchRequest(
+            intent,
+            seq = if (savedInstanceState == null) 1L else 0L,
+        )
 
         setContent {
             val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
@@ -104,6 +107,7 @@ class MainActivity : AppCompatActivity() {
             else -> ""
         }
         var referralCode = ""
+        var challengeCode = ""
         var duelInviteCode = ""
         var grammarTargetId = ""
         var watchLessonId = ""
@@ -127,8 +131,23 @@ class MainActivity : AppCompatActivity() {
                     if (pathFirst == "duel") {
                         duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
                     }
-                    if (pathFirst == "r") {
+                    if (pathFirst == "r" || pathFirst == "invite") {
                         referralCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                    }
+                    if (pathFirst == "c") {
+                        challengeCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
+                    }
+                    if (pathFirst == "lookup") {
+                        openSearch = true
+                        val q = data.getQueryParameter("q")?.trim().orEmpty()
+                        if (q.isNotEmpty()) query = q
+                    }
+                }
+                "shohrukh-akhmatov.github.io" -> {
+                    val path = data.path.orEmpty()
+                    if (path.startsWith("/tajikdictionary/download")) {
+                        val c = data.getQueryParameter("c")?.trim().orEmpty()
+                        if (c.isNotEmpty()) challengeCode = c
                     }
                 }
                 "lookup", "search" -> {
@@ -142,6 +161,9 @@ class MainActivity : AppCompatActivity() {
                     if (id != null && id > 0L) widgetEntryId = id
                 }
                 "c" -> {
+                    challengeCode = segments.firstOrNull()?.trim().orEmpty()
+                }
+                "r", "invite" -> {
                     referralCode = segments.firstOrNull()?.trim().orEmpty()
                 }
                 "duel" -> {
@@ -149,12 +171,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (referralCode.isNotEmpty() && !com.shohlabs.langlearn.core.AppLinks.isValidReferralCode(referralCode)) {
+            referralCode = ""
+        }
         return LaunchRequest(
             query = query,
             entryId = widgetEntryId,
             openPractice = openPractice,
             openSearch = openSearch,
             referralCode = referralCode,
+            challengeCode = challengeCode,
             duelInviteCode = duelInviteCode,
             grammarTargetId = grammarTargetId,
             watchLessonId = watchLessonId,

@@ -185,7 +185,15 @@ fun ReaderScreen(
                         if (isEpub) {
                             EpubTextExtractor.extract(stream)
                         } else {
-                            stream.bufferedReader(Charsets.UTF_8).readText().take(300_000)
+                            val reader = stream.bufferedReader(Charsets.UTF_8)
+                            val buf = CharArray(300_000)
+                            var total = 0
+                            while (total < buf.size) {
+                                val n = reader.read(buf, total, buf.size - total)
+                                if (n < 0) break
+                                total += n
+                            }
+                            String(buf, 0, total)
                         }
                     }.orEmpty()
                 }
@@ -197,7 +205,7 @@ fun ReaderScreen(
                     val docTokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
                     val knownHits = docTokens.count { tok ->
                         val k = TextNormalizer.searchKey(tok)
-                        k.length <= 2 || k in knownKeys
+                        k in knownKeys
                     }
                     val entity = ReaderDocumentEntity(
                         id = UUID.randomUUID().toString(),
@@ -229,7 +237,7 @@ fun ReaderScreen(
         if (tokens.isEmpty()) 0 else {
             val hits = tokens.count { tok ->
                 val clean = TextNormalizer.searchKey(tok)
-                clean.length <= 2 || clean in knownKeys
+                clean in knownKeys
             }
             ((hits * 100f) / tokens.size).toInt().coerceIn(0, 100)
         }
@@ -298,6 +306,7 @@ fun ReaderScreen(
                 dictionary = dictionary,
                 userData = userData,
                 speaker = speaker,
+                alreadyCompleted = progressByStory[currentStory.id]?.completed == true,
                 onOpenLookup = { lookupDetail = it },
                 onExplainSentence = { explainSentence = it },
                 padding = padding,
@@ -679,6 +688,7 @@ private fun GradedStoryDetailView(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     speaker: com.shohlabs.langlearn.ui.components.TtsSpeaker,
+    alreadyCompleted: Boolean = false,
     onOpenLookup: (EntryDetail) -> Unit,
     onExplainSentence: (String) -> Unit,
     padding: PaddingValues = PaddingValues(0.dp),
@@ -924,7 +934,9 @@ private fun GradedStoryDetailView(
                             quizSubmitted = true
                             scope.launch {
                                 userData.saveGradedStoryProgress(story.id, completed = true, comprehensionScore = pct)
-                                userData.recordRoundCompleted(bonusXp = 10)
+                                if (!alreadyCompleted) {
+                                    userData.recordRoundCompleted(bonusXp = 10)
+                                }
                             }
                         },
                         enabled = selectedAnswers.size == story.questions.size,

@@ -87,6 +87,12 @@ fun OnboardingScreen(
             onFinish(false)
         }
     }
+    val finishWithPlacement: () -> Unit = {
+        if (!finished) {
+            finished = true
+            onFinish(true)
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage >= STEP_COUNT) {
@@ -227,6 +233,8 @@ fun OnboardingScreen(
                                     description = stringResource(R.string.onboarding_slide3_desc),
                                     actionLabel = stringResource(R.string.onboarding_get_started),
                                     onAction = finishOnboarding,
+                                    secondaryActionLabel = stringResource(R.string.onboarding_take_placement),
+                                    onSecondaryAction = finishWithPlacement,
                                 )
                             }
                         }
@@ -247,6 +255,8 @@ private fun ColumnScope.IntroSlide(
     description: String,
     actionLabel: String,
     onAction: () -> Unit,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -301,6 +311,11 @@ private fun ColumnScope.IntroSlide(
         shape = RoundedCornerShape(14.dp),
     ) {
         Text(actionLabel, style = MaterialTheme.typography.titleMedium)
+    }
+    if (secondaryActionLabel != null && onSecondaryAction != null) {
+        TextButton(onClick = onSecondaryAction, modifier = Modifier.fillMaxWidth()) {
+            Text(secondaryActionLabel, style = MaterialTheme.typography.titleSmall)
+        }
     }
     Spacer(Modifier.height(8.dp))
 }

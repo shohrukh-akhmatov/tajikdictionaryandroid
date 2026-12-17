@@ -1,4 +1,10 @@
-# Room entities/DAOs are kept by Room's generated code; nothing extra needed for the MVP.
+# Room entities/DAOs are kept by Room's generated code; keep reflection metadata too.
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-keep class androidx.room.** { *; }
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    public <init>(...);
+}
 # Keep line numbers for readable crash reports.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

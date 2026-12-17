@@ -196,7 +196,7 @@
     <string name="placement_cta_check">Сатҳи худро санҷед (тести 1-дақиқагӣ)</string>
     <string name="placement_cta_retake">Аз нав санҷидани сатҳ</string>
     <string name="analytics_title">Омори омӯзиш</string>
-    <string name="analytics_words_known">Калимаҳои маълум</string>
+    <string name="analytics_words_known">Луғати тахминӣ</string>
     <string name="analytics_time_studied">Вақти омӯзиш</string>
     <string name="analytics_active_days">Рӯзҳои фаъол</string>
     <string name="analytics_reviews_count">%1$d такрор</string>
@@ -709,4 +709,12 @@
     <string name="sentence_sheet_key_words">Калимаҳо ва ибораҳои калидӣ</string>
     <string name="sentence_sheet_tap_hint">Ба калимаҳои матн зер кунед, то дар луғат ёбед.</string>
     <string name="sentence_sheet_close">Пӯшидан</string>
+    <string name="ambient_channel_desc">Кортҳои ихтиёрии 3-сониягии микро-дарс</string>
+    <string name="ambient_notif_remember">Маънои онро дар ёд доред?</string>
+    <string name="trial_channel_name">Хотиррасонии озмоиши Plus</string>
+    <string name="trial_channel_desc">Хотиррасонӣ пеш аз анҷоми давраи озмоишии ройгон</string>
+    <string name="trial_reminder_title">%1$s Plus</string>
+    <string name="trial_reminder_body">Давраи озмоишии ройгон пас аз 2 рӯз тамдид мешавад — дар Play Store идора кунед.</string>
+    <string name="onboarding_take_placement">Тести кӯтоҳи сатҳро гузаред</string>
+    <string name="grammar_not_found">Ин дарси грамматика дастрас нест.</string>
 </resources>

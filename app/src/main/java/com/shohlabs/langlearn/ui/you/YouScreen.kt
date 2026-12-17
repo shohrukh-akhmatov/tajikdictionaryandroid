@@ -449,18 +449,36 @@ fun YouScreen(
                                             settings.setSyncCode(generated)
                                             generated
                                         }
+                                        var abortPush = false
+                                        var backupMessage = "Backed up anonymously"
                                         if (hadExistingCode) {
-                                            val remoteRaw = SupabaseSyncClient.pullSyncSnapshot(code)
-                                            if (remoteRaw != null) {
-                                                runCatching { userData.importProfilesBackup(remoteRaw, settings) }
+                                            when (val pulled = SupabaseSyncClient.pullSyncSnapshotResult(code)) {
+                                                is SupabaseSyncClient.PullSnapshotResult.Found -> {
+                                                    val imported = runCatching {
+                                                        userData.importProfilesBackup(pulled.payload, settings)
+                                                    }
+                                                    if (imported.isFailure) {
+                                                        abortPush = true
+                                                        backupMessage = "Could not restore remote backup — local backup not pushed"
+                                                    }
+                                                }
+                                                SupabaseSyncClient.PullSnapshotResult.NotFound -> Unit
+                                                SupabaseSyncClient.PullSnapshotResult.Failed -> {
+                                                    abortPush = true
+                                                    backupMessage = "Offline — backup not pushed to protect remote data"
+                                                }
                                             }
                                         }
-                                        val json = userData.exportAllProfiles(settings)
-                                        val ok = SupabaseSyncClient.pushSyncSnapshot(code, json)
+                                        var ok = false
+                                        if (!abortPush) {
+                                            val json = userData.exportAllProfiles(settings)
+                                            ok = SupabaseSyncClient.pushSyncSnapshot(code, json)
+                                            backupMessage = if (ok) "Backed up anonymously" else "Offline — backup will wait"
+                                        }
                                         syncBusy = false
                                         Toast.makeText(
                                             context,
-                                            if (ok) "Backed up anonymously" else "Offline — backup will wait",
+                                            backupMessage,
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     }
@@ -656,7 +674,7 @@ fun YouScreen(
                                 Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
                             }
                         }
-                        if (buddyStatus != null && buddyStatus!!.partnerInstallId.isNotBlank()) {
+                        if (buddyStatus != null && (buddyStatus!!.partnerCode.isNotBlank() || buddyStatus!!.partnerAlias.isNotBlank())) {
                             val b = buddyStatus!!
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -672,12 +690,12 @@ fun YouScreen(
                                     )
                                 }
                                 Button(
-                                    enabled = b.canNudgeToday,
+                                    enabled = b.canNudgeToday && b.partnerCode.isNotBlank(),
                                     onClick = {
                                         guardAdultAction {
                                             scope.launch {
                                                 val inst = settings.getOrCreateInstallId()
-                                                val ok = SupabaseSyncClient.sendBuddyNudge(inst, b.partnerInstallId)
+                                                val ok = SupabaseSyncClient.sendBuddyNudgeByCode(inst, b.partnerCode)
                                                 Toast.makeText(
                                                     context,
                                                     if (ok) "Encouraging nudge sent!" else "Already nudged today.",
@@ -815,19 +833,20 @@ fun YouScreen(
                         showRestoreDialog = false
                         syncBusy = true
                         scope.launch {
-                            val raw = SupabaseSyncClient.pullSyncSnapshot(code)
-                            val count = if (raw != null) {
-                                runCatching { userData.importProfilesBackup(raw, settings) }.getOrNull()
-                            } else {
-                                null
+                            val result = SupabaseSyncClient.pullSyncSnapshotResult(code)
+                            val count = when (result) {
+                                is SupabaseSyncClient.PullSnapshotResult.Found ->
+                                    runCatching { userData.importProfilesBackup(result.payload, settings) }.getOrNull()
+                                else -> null
                             }
                             if (count != null) settings.setSyncCode(code)
                             syncBusy = false
-                            Toast.makeText(
-                                context,
-                                if (count != null) "Restored $count words" else "Sync code not found",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            val message = when {
+                                count != null -> "Restored $count words"
+                                result is SupabaseSyncClient.PullSnapshotResult.Failed -> "Offline — could not reach sync service"
+                                else -> "Sync code not found"
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                         }
                     },
                 ) { Text("Restore") }

@@ -204,7 +204,7 @@ class DictionaryRepository(
             db.get().rawQuery(
                 """
                 SELECT p.base_entry_id, p.phrase, p.pos,
-                       COALESCE(NULLIF(p.def_en, ''), $glossCol, '') AS preview
+                       COALESCE(NULLIF($glossCol, ''), NULLIF(p.def_en, ''), '') AS preview
                 FROM phrasal_expressions p
                 WHERE p.search_key = ?
                    OR (length(?) >= 4 AND p.search_key LIKE ? || '%')
@@ -270,9 +270,19 @@ class DictionaryRepository(
                 val stemResults = exactMatches(stems, languages, mode, limit)
                 if (stemResults.isNotEmpty()) {
                     val stemIds = stemResults.map { it.id }.toHashSet()
-                    val combined = (stemResults + direct.filter { it.id !in stemIds }).take(limit)
+                    val directIds = direct.map { it.id }.toHashSet()
+                    val onlyLongPrefixHits = direct.isNotEmpty() && key.length >= 4 && direct.all {
+                        TextNormalizer.searchKey(it.headword).length >= key.length + 2
+                    }
+                    val combined = if (direct.isEmpty() || onlyLongPrefixHits) {
+                        (stemResults + direct.filter { it.id !in stemIds }).take(limit)
+                    } else {
+                        // Keep prefix hits ahead of stem hints; stem hits only fill remaining slots.
+                        (direct + stemResults.filter { it.id !in directIds }).take(limit)
+                    }
                     return@run SearchOutcome(
-                        rawQuery, combined, languages, null, SearchMatchType.STEM,
+                        rawQuery, combined, languages, null,
+                        if (direct.isEmpty()) SearchMatchType.STEM else SearchMatchType.DIRECT,
                     )
                 }
             }
@@ -468,24 +478,30 @@ class DictionaryRepository(
             .map { it.result }
     }
 
+    private fun topicBaseLanguage(mode: DictionaryMode): Language {
+        val base = mode.base
+        if (base == Language.TAJIK) return base
+        val count = db.get().rawQuery(
+            "SELECT COUNT(*) FROM entries WHERE lang = ? AND topic IS NOT NULL AND topic != ''",
+            arrayOf(base.code),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        return if (count > 0) base else Language.TAJIK
+    }
+
     suspend fun topics(mode: DictionaryMode = DictionaryMode.TJ_EN): List<TopicCount> = withContext(io) {
-        val list = db.get().rawQuery(
+        val lang = topicBaseLanguage(mode)
+        db.get().rawQuery(
             """
             SELECT topic, COUNT(*) AS cnt FROM entries
             WHERE lang = ? AND topic IS NOT NULL AND topic != ''
             GROUP BY topic ORDER BY cnt DESC, topic ASC
             """.trimIndent(),
-            arrayOf(mode.base.code),
+            arrayOf(lang.code),
         ).use { c -> c.mapRows { TopicCount(getString(0), getInt(1)) } }
-        if (list.isNotEmpty() || mode.base == Language.TAJIK) list else {
-            db.get().rawQuery(
-                "SELECT topic, COUNT(*) AS cnt FROM entries WHERE lang = 'tg' AND topic IS NOT NULL AND topic != '' GROUP BY topic ORDER BY cnt DESC, topic ASC",
-                null,
-            ).use { c -> c.mapRows { TopicCount(getString(0), getInt(1)) } }
-        }
     }
 
     suspend fun entriesByTopic(topic: String, mode: DictionaryMode): List<SearchResult> = withContext(io) {
+        val lang = topicBaseLanguage(mode)
         db.get().rawQuery(
             """
             SELECT e.id, e.lang, e.headword, e.pos,
@@ -495,7 +511,7 @@ class DictionaryRepository(
             ORDER BY e.frequency DESC, e.headword ASC
             LIMIT 500
             """.trimIndent(),
-            arrayOf(mode.partner.code, mode.base.code, topic),
+            arrayOf(mode.partner.code, lang.code, topic),
         ).use { c ->
             c.mapRows {
                 SearchResult(
@@ -1059,12 +1075,14 @@ class DictionaryRepository(
         """.trimIndent()
         db.get().rawQuery(sql, null).use { c ->
             if (c.moveToFirst()) {
+                val total = if (c.isNull(0)) 0 else c.getInt(0)
+                if (total <= 0) return@withContext LexiconStats.FALLBACK
                 LexiconStats(
-                    totalTajik = c.getInt(0),
-                    tier90Count = c.getInt(1),
-                    tier80Count = c.getInt(2),
-                    tier70Count = c.getInt(3),
-                    tierOtherCount = c.getInt(4),
+                    totalTajik = total,
+                    tier90Count = if (c.isNull(1)) 0 else c.getInt(1),
+                    tier80Count = if (c.isNull(2)) 0 else c.getInt(2),
+                    tier70Count = if (c.isNull(3)) 0 else c.getInt(3),
+                    tierOtherCount = if (c.isNull(4)) 0 else c.getInt(4),
                 )
             } else {
                 LexiconStats.FALLBACK
@@ -1190,7 +1208,33 @@ class DictionaryRepository(
             arrayOf(examTag, (limit * 2).toString()),
         ).use { c -> c.mapRows { getLong(0) } }
         if (taggedIds.isEmpty()) return@withContext emptyList()
-        learningCandidates(forEntryIds = taggedIds, mode = mode).take(limit)
+        learningCandidates(forEntryIds = taggedIds, mode = mode, canonicalizeToTajik = true).take(limit)
+    }
+
+    /**
+     * Resolves [entryId] to the primary base-language entry for [mode] (for example an English
+     * tagged exam word to its primary Tajik concept). Returns null when the entry cannot be resolved.
+     */
+    suspend fun canonicalBaseEntryId(entryId: Long, mode: DictionaryMode): Long? = withContext(io) {
+        val baseLang = mode.base.code
+        db.get().rawQuery(
+            """
+            SELECT CASE
+                WHEN req.lang = ? THEN req.id
+                ELSE (
+                    SELECT t.to_id FROM translations t
+                    JOIN entries pe ON pe.id = t.to_id
+                    WHERE t.from_id = req.id AND pe.lang = ?
+                    ORDER BY t.position ASC LIMIT 1
+                )
+            END AS base_id
+            FROM entries req
+            WHERE req.id = ?
+            """.trimIndent(),
+            arrayOf(baseLang, baseLang, entryId.toString()),
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
     }
 
     /**

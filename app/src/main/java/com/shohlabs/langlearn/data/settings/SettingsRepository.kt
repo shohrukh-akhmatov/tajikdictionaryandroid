@@ -126,6 +126,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun diagWeakGrammarKeyFor(profileId: String, mode: DictionaryMode) = stringPreferencesKey("diag_weak_${profileId}_${mode.name}")
     private fun diagVocabFloorKeyFor(profileId: String, mode: DictionaryMode) = intPreferencesKey("diag_floor_${profileId}_${mode.name}")
 
+    // Per-profile learner preference keys (H-16 isolation).
+    private fun weeklyGoalDaysKeyFor(profileId: String) = intPreferencesKey("weekly_goal_days_v2_$profileId")
+    private fun learnerGoalTagKeyFor(profileId: String) = stringPreferencesKey("learner_goal_tag_v2_$profileId")
+    private fun ifThenPlanKeyFor(profileId: String) = stringPreferencesKey("if_then_plan_v2_$profileId")
+    private fun immersionLevelKeyFor(profileId: String) = stringPreferencesKey("immersion_level_v2_$profileId")
+    private fun sprinterExamTagKeyFor(profileId: String) = stringPreferencesKey("sprinter_exam_tag_v2_$profileId")
+    private fun sprinterTargetEpochDayKeyFor(profileId: String) = longPreferencesKey("sprinter_target_epoch_day_v2_$profileId")
+    private fun recurringMistakesJsonKeyFor(profileId: String) = stringPreferencesKey("recurring_mistakes_v2_$profileId")
+
     private fun resolveStudyMode(prefs: Preferences, profile: LearnerProfile): DictionaryMode {
         val scoped = prefs[studyModeKeyFor(profile.id)]
         val raw = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
@@ -192,7 +201,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     val installTimestampMs: Flow<Long> = store.data.map { prefs -> prefs[installTimestampMsKey] ?: 0L }
-    val weeklyGoalDays: Flow<Int> = store.data.map { prefs -> (prefs[weeklyGoalDaysKey] ?: 3).coerceIn(1, 7) }
+    val weeklyGoalDays: Flow<Int> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[weeklyGoalDaysKeyFor(profile.id)]
+        val raw = scoped ?: if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] else null
+        (raw ?: 3).coerceIn(1, 7)
+    }
     val routineAnchor: Flow<String> = store.data.map { prefs -> prefs[routineAnchorKey] ?: "evening" }
     val notificationsEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[notificationsEnabledKey] ?: false }
     val notificationCadence: Flow<String> = store.data.map { prefs -> prefs[notificationCadenceKey] ?: "daily" }
@@ -200,7 +214,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val lockScreenPrivate: Flow<Boolean> = store.data.map { prefs -> prefs[lockScreenPrivateKey] ?: true }
     val autoLearnAllLookups: Flow<Boolean> = store.data.map { prefs -> prefs[autoLearnAllLookupsKey] ?: false }
     val aiMemoryEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[aiMemoryEnabledKey] ?: true }
-    val learnerGoalTag: Flow<String> = store.data.map { prefs -> prefs[learnerGoalTagKey] ?: "" }
+    val learnerGoalTag: Flow<String> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[learnerGoalTagKeyFor(profile.id)]
+        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[learnerGoalTagKey] else null
+        scoped ?: fallback ?: ""
+    }
     val plusActive: Flow<Boolean> = store.data.map { prefs -> prefs[plusActiveKey] ?: false }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
     val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
@@ -221,18 +240,47 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val referralPromptCount: Flow<Int> = store.data.map { prefs -> prefs[referralPromptCountKey] ?: 0 }
     val syncCode: Flow<String> = store.data.map { prefs -> prefs[syncCodeKey].orEmpty() }
     val linkedBuddyCode: Flow<String> = store.data.map { prefs -> prefs[linkedBuddyCodeKey].orEmpty() }
-    val sprinterExamTag: Flow<String> = store.data.map { prefs -> prefs[sprinterExamTagKey].orEmpty() }
-    val sprinterTargetEpochDay: Flow<Long> = store.data.map { prefs -> prefs[sprinterTargetEpochDayKey] ?: 0L }
+    val sprinterExamTag: Flow<String> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[sprinterExamTagKeyFor(profile.id)]
+        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[sprinterExamTagKey] else null
+        scoped ?: fallback ?: ""
+    }
+    val sprinterTargetEpochDay: Flow<Long> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[sprinterTargetEpochDayKeyFor(profile.id)]
+        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[sprinterTargetEpochDayKey] else null
+        scoped ?: fallback ?: 0L
+    }
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
     val trialStartEpochMs: Flow<Long> = store.data.map { prefs -> prefs[trialStartEpochMsKey] ?: 0L }
-    val ifThenPlan: Flow<String> = store.data.map { prefs -> prefs[ifThenPlanKey].orEmpty() }
+    val ifThenPlan: Flow<String> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[ifThenPlanKeyFor(profile.id)]
+        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[ifThenPlanKey] else null
+        scoped ?: fallback ?: ""
+    }
     
     // WS-10 Immersion Mode & Today Recipe properties
     private val immersionLevelKey = stringPreferencesKey("immersion_level_v2")
-    val immersionLevel: Flow<String> = store.data.map { prefs -> prefs[immersionLevelKey] ?: "SUPPORT" }
-    suspend fun setImmersionLevel(level: String) { store.edit { it[immersionLevelKey] = level } }
+    val immersionLevel: Flow<String> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        val scoped = prefs[immersionLevelKeyFor(profile.id)]
+        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[immersionLevelKey] else null
+        scoped ?: fallback ?: "SUPPORT"
+    }
+    suspend fun setImmersionLevel(level: String) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs[immersionLevelKeyFor(profile.id)] = level
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[immersionLevelKey] = level
+        }
+    }
     val recurringMistakes: Flow<Map<String, Int>> = store.data.map { prefs ->
-        decodeMistakeCounts(prefs[recurringMistakesJsonKey])
+        val profile = resolveActiveProfile(prefs)
+        val raw = prefs[recurringMistakesJsonKeyFor(profile.id)]
+            ?: if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[recurringMistakesJsonKey] else null
+        decodeMistakeCounts(raw)
     }
     val duelLeagueOptOut: Flow<Boolean> = store.data.map { prefs -> prefs[duelLeagueOptOutKey] ?: false }
 
@@ -270,7 +318,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { it[lastSyncedBuddySigKey] = sig }
     }
 
-    suspend fun setWeeklyGoalDays(days: Int) { store.edit { it[weeklyGoalDaysKey] = days.coerceIn(1, 7) } }
+    suspend fun setWeeklyGoalDays(days: Int) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val clamped = days.coerceIn(1, 7)
+            prefs[weeklyGoalDaysKeyFor(profile.id)] = clamped
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] = clamped
+        }
+    }
     suspend fun setRoutineAnchor(anchor: String) { store.edit { it[routineAnchorKey] = anchor } }
     suspend fun setNotificationsEnabled(enabled: Boolean) { store.edit { it[notificationsEnabledKey] = enabled } }
     suspend fun setNotificationCadence(cadence: String, ignoredCount: Int) {
@@ -282,7 +337,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun setLockScreenPrivate(priv: Boolean) { store.edit { it[lockScreenPrivateKey] = priv } }
     suspend fun setAutoLearnAllLookups(all: Boolean) { store.edit { it[autoLearnAllLookupsKey] = all } }
     suspend fun setAiMemoryEnabled(enabled: Boolean) { store.edit { it[aiMemoryEnabledKey] = enabled } }
-    suspend fun setLearnerGoalTag(goal: String) { store.edit { it[learnerGoalTagKey] = goal } }
+    suspend fun setLearnerGoalTag(goal: String) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs[learnerGoalTagKeyFor(profile.id)] = goal
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[learnerGoalTagKey] = goal
+        }
+    }
     suspend fun setPlusEntitlement(plus: Boolean, adsRemoved: Boolean) {
         store.edit {
             it[plusActiveKey] = plus
@@ -308,15 +369,25 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun setSyncCode(code: String) { store.edit { it[syncCodeKey] = code } }
     suspend fun setLinkedBuddyCode(code: String) { store.edit { it[linkedBuddyCodeKey] = code } }
     suspend fun setSprinterPlan(examTag: String, targetEpochDay: Long) {
-        store.edit {
-            it[sprinterExamTagKey] = examTag
-            it[sprinterTargetEpochDayKey] = targetEpochDay
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs[sprinterExamTagKeyFor(profile.id)] = examTag
+            prefs[sprinterTargetEpochDayKeyFor(profile.id)] = targetEpochDay
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                prefs[sprinterExamTagKey] = examTag
+                prefs[sprinterTargetEpochDayKey] = targetEpochDay
+            }
         }
     }
     suspend fun clearSprinterPlan() {
-        store.edit {
-            it.remove(sprinterExamTagKey)
-            it.remove(sprinterTargetEpochDayKey)
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs.remove(sprinterExamTagKeyFor(profile.id))
+            prefs.remove(sprinterTargetEpochDayKeyFor(profile.id))
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                prefs.remove(sprinterExamTagKey)
+                prefs.remove(sprinterTargetEpochDayKey)
+            }
         }
     }
     suspend fun setAnalyticsOptIn(optIn: Boolean) { store.edit { it[analyticsOptInKey] = optIn } }
@@ -334,8 +405,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setIfThenPlan(plan: String) {
         val clean = plan.trim().take(120)
-        store.edit {
-            if (clean.isEmpty()) it.remove(ifThenPlanKey) else it[ifThenPlanKey] = clean
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val key = ifThenPlanKeyFor(profile.id)
+            if (clean.isEmpty()) prefs.remove(key) else prefs[key] = clean
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                if (clean.isEmpty()) prefs.remove(ifThenPlanKey) else prefs[ifThenPlanKey] = clean
+            }
         }
     }
 
@@ -343,59 +419,83 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val word = headword.trim().take(80)
         if (word.isEmpty()) return
         store.edit { prefs ->
-            val current = decodeMistakeCounts(prefs[recurringMistakesJsonKey]).toMutableMap()
+            val profile = resolveActiveProfile(prefs)
+            val key = recurringMistakesJsonKeyFor(profile.id)
+            val current = decodeMistakeCounts(prefs[key]).toMutableMap()
             current[word] = (current[word] ?: 0) + 1
             val trimmed = current.entries
                 .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
                 .take(40)
                 .associate { it.key to it.value }
-            prefs[recurringMistakesJsonKey] = encodeMistakeCounts(trimmed)
+            prefs[key] = encodeMistakeCounts(trimmed)
         }
     }
 
     suspend fun clearRecurringMistakes() {
-        store.edit { it.remove(recurringMistakesJsonKey) }
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs.remove(recurringMistakesJsonKeyFor(profile.id))
+            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs.remove(recurringMistakesJsonKey)
+        }
     }
 
-    suspend fun getDeletedFavoriteIds(profileId: String): Set<Long> {
-        val raw = store.data.first()[deletedFavoriteIdsKeyFor(profileId)] ?: return emptySet()
-        return raw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+    private fun parseTombstones(raw: String?): Map<Long, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split(',').mapNotNull { part ->
+            val pieces = part.trim().split(':')
+            val id = pieces.getOrNull(0)?.trim()?.toLongOrNull() ?: return@mapNotNull null
+            val ts = pieces.getOrNull(1)?.trim()?.toLongOrNull() ?: Long.MAX_VALUE
+            id to ts
+        }.toMap()
     }
 
-    suspend fun recordDeletedFavoriteId(profileId: String, entryId: Long) {
+    private fun encodeTombstones(map: Map<Long, Long>): String {
+        val capped = map.entries.sortedBy { it.value }.takeLast(500)
+        return capped.joinToString(",") { "${it.key}:${it.value}" }
+    }
+
+    suspend fun getDeletedFavoriteIds(profileId: String): Set<Long> =
+        getDeletedFavoriteTombstones(profileId).keys
+
+    suspend fun getDeletedFavoriteTombstones(profileId: String): Map<Long, Long> {
+        val raw = store.data.first()[deletedFavoriteIdsKeyFor(profileId)] ?: return emptyMap()
+        return parseTombstones(raw)
+    }
+
+    suspend fun recordDeletedFavoriteId(profileId: String, entryId: Long, nowMs: Long = System.currentTimeMillis()) {
         store.edit { prefs ->
             val key = deletedFavoriteIdsKeyFor(profileId)
-            val list = prefs[key]?.split(',')?.mapNotNull { it.trim().toLongOrNull() }?.toMutableList()
-                ?: mutableListOf()
-            list.remove(entryId)
-            list.add(entryId)
-            val capped = if (list.size > 500) list.takeLast(500) else list
-            prefs[key] = capped.joinToString(",")
+            val map = parseTombstones(prefs[key]).toMutableMap()
+            map[entryId] = nowMs
+            prefs[key] = encodeTombstones(map)
         }
     }
 
     suspend fun clearDeletedFavoriteId(profileId: String, entryId: Long) {
         store.edit { prefs ->
             val key = deletedFavoriteIdsKeyFor(profileId)
-            val current = prefs[key] ?: return@edit
-            val filtered = current.split(',').mapNotNull { it.trim().toLongOrNull() }.filter { it != entryId }
-            if (filtered.isEmpty()) prefs.remove(key) else prefs[key] = filtered.joinToString(",")
+            val map = parseTombstones(prefs[key]).toMutableMap()
+            if (map.remove(entryId) != null) {
+                if (map.isEmpty()) prefs.remove(key) else prefs[key] = encodeTombstones(map)
+            }
         }
     }
 
-    suspend fun mergeDeletedFavoriteIds(profileId: String, ids: Collection<Long>): Set<Long> {
-        var mergedSet: Set<Long> = emptySet()
+    suspend fun mergeDeletedFavoriteIds(profileId: String, ids: Collection<Long>): Set<Long> =
+        mergeDeletedFavoriteTombstones(profileId, ids.associateWith { Long.MAX_VALUE }).keys
+
+    suspend fun mergeDeletedFavoriteTombstones(profileId: String, incoming: Map<Long, Long>): Map<Long, Long> {
+        var merged: Map<Long, Long> = emptyMap()
         store.edit { prefs ->
             val key = deletedFavoriteIdsKeyFor(profileId)
-            val existing = prefs[key]?.split(',')?.mapNotNull { it.trim().toLongOrNull() }.orEmpty()
-            val combined = LinkedHashSet<Long>(existing.size + ids.size)
-            combined.addAll(existing)
-            combined.addAll(ids)
-            val capped = combined.toList().let { if (it.size > 500) it.takeLast(500) else it }
-            if (capped.isEmpty()) prefs.remove(key) else prefs[key] = capped.joinToString(",")
-            mergedSet = capped.toSet()
+            val combined = parseTombstones(prefs[key]).toMutableMap()
+            for ((id, ts) in incoming) {
+                combined[id] = maxOf(combined[id] ?: 0L, ts)
+            }
+            if (combined.isEmpty()) prefs.remove(key) else prefs[key] = encodeTombstones(combined)
+            merged = combined
         }
-        return mergedSet
+        return merged
     }
 
     val mode: Flow<DictionaryMode> = store.data.map { prefs ->
@@ -445,9 +545,49 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         if (goal > 0) goal else profile.kind.defaultDailyGoal
     }
 
+
+    private fun englishPracticeResultKey(profileId: String, mode: DictionaryMode) =
+        stringPreferencesKey("english_practice_result_v1_${profileId}_${mode.name}")
+
+    fun englishPracticeResult(profileId: String, mode: DictionaryMode): Flow<String?> =
+        store.data.map { prefs -> prefs[englishPracticeResultKey(profileId, mode)] }
+
+    private fun englishPracticeDraftKey(profileId: String, mode: DictionaryMode) =
+        stringPreferencesKey("english_practice_draft_v1_${profileId}_${mode.name}")
+
+    fun englishPracticeDraft(profileId: String, mode: DictionaryMode): Flow<String?> =
+        store.data.map { it[englishPracticeDraftKey(profileId, mode)] }
+
+    suspend fun saveEnglishPracticeDraft(profileId: String, mode: DictionaryMode, value: String) {
+        store.edit { prefs ->
+            if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH &&
+                resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
+                prefs[englishPracticeDraftKey(profileId, mode)] = value
+            }
+        }
+    }
+
+    suspend fun saveEnglishPracticeResult(profileId: String, mode: DictionaryMode, value: String): Boolean {
+        var saved = false
+        store.edit { prefs ->
+            if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH &&
+                resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
+                prefs[englishPracticeResultKey(profileId, mode)] = value
+                prefs.remove(englishPracticeDraftKey(profileId, mode))
+                saved = true
+            }
+        }
+        return saved
+    }
+
+    // Keep legacy data readable for backups, but don't reuse identified diagnostic scores in training.
+    private fun hasLegacyDiagnostic(prefs: Preferences, id: String, mode: DictionaryMode): Boolean =
+        prefs[diagGrammarLevelKeyFor(id, mode)] != null
+
     val placementLevel: Flow<CefrLevel?> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val activeStudyMode = resolveStudyMode(prefs, profile)
+        if (hasLegacyDiagnostic(prefs, profile.id, activeStudyMode)) return@map null
         val modeScoped = prefs[placementLevelKeyFor(profile.id, activeStudyMode)]
         val raw = when {
             modeScoped != null -> modeScoped
@@ -461,6 +601,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val placementCeilingFreq: Flow<Int> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val activeStudyMode = resolveStudyMode(prefs, profile)
+        if (hasLegacyDiagnostic(prefs, profile.id, activeStudyMode)) return@map 100
         val modeScoped = prefs[placementCeilingFreqKeyFor(profile.id, activeStudyMode)]
         val ceiling = when {
             modeScoped != null -> modeScoped
@@ -475,6 +616,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val placementBaselineWords: Flow<Int> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val activeStudyMode = resolveStudyMode(prefs, profile)
+        if (hasLegacyDiagnostic(prefs, profile.id, activeStudyMode)) return@map 0
         val modeScoped = prefs[placementBaselineWordsKeyFor(profile.id, activeStudyMode)]
         when {
             modeScoped != null -> modeScoped
@@ -488,6 +630,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val hasCompletedPlacement: Flow<Boolean> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val activeStudyMode = resolveStudyMode(prefs, profile)
+        if (prefs[englishPracticeResultKey(profile.id, activeStudyMode)] != null) return@map true
+        if (hasLegacyDiagnostic(prefs, profile.id, activeStudyMode)) return@map false
         val modeScoped = prefs[hasCompletedPlacementKeyFor(profile.id, activeStudyMode)]
         when {
             modeScoped != null -> modeScoped
@@ -498,25 +642,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
-    val diagnosticReport: Flow<com.shohlabs.langlearn.domain.model.DiagnosticReport?> = store.data.map { prefs ->
-        val profile = resolveActiveProfile(prefs)
-        val activeStudyMode = resolveStudyMode(prefs, profile)
-        val grammarLvl = prefs[diagGrammarLevelKeyFor(profile.id, activeStudyMode)] ?: return@map null
-        val vocabLvl = prefs[diagVocabLevelKeyFor(profile.id, activeStudyMode)] ?: return@map null
-        
-        com.shohlabs.langlearn.domain.model.DiagnosticReport(
-            grammarLevel = CefrLevel.valueOf(grammarLvl),
-            vocabLevel = CefrLevel.valueOf(vocabLvl),
-            listeningLevel = prefs[diagListeningLevelKeyFor(profile.id, activeStudyMode)]?.let { CefrLevel.valueOf(it) },
-            listeningSkipped = false,
-            ieltsHigh = prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] ?: false,
-            highCeilingReached = prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] ?: false,
-            fieldAssessments = emptyList(),
-            weakFields = emptyList(),
-            weakGrammarUnitIds = prefs[diagWeakGrammarKeyFor(profile.id, activeStudyMode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
-            testedOutGrammarUnitIds = prefs[diagTestedOutKeyFor(profile.id, activeStudyMode)]?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
-            vocabFloorRank = prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] ?: 0,
-        )
+    val diagnosticReport: Flow<com.shohlabs.langlearn.domain.model.DiagnosticReport?> =
+        kotlinx.coroutines.flow.flowOf(null)
+
+    private fun safeCefr(raw: String?): CefrLevel? {
+        if (raw.isNullOrBlank()) return null
+        return CefrLevel.entries.firstOrNull {
+            it.code.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+        }
     }
 
     val recentGrammarFsrsItemIds: Flow<List<String>> = store.data.map { prefs ->
@@ -688,10 +821,32 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 prefs = prefs,
                 profileId = profile.id,
                 level = report.grammarLevel,
-                ceilingFreq = report.vocabFloorRank.coerceAtLeast(100),
-                baselineWords = 0,
+                ceilingFreq = report.grammarLevel.recommendedCeilingFrequency,
+                baselineWords = report.vocabLevel.baselineKnownWords,
                 studyMode = activeStudyMode
             )
+        }
+    }
+
+    suspend fun applyDiagnosticBackup(diag: FavoritesBackup.DiagnosticBackup) {
+        val grammar = safeCefr(diag.grammarLevel)
+        val vocab = safeCefr(diag.vocabLevel)
+        val listening = safeCefr(diag.listeningLevel)
+        if (grammar == null && vocab == null && listening == null) return
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            val activeStudyMode = resolveStudyMode(prefs, profile)
+            if (grammar != null) prefs[diagGrammarLevelKeyFor(profile.id, activeStudyMode)] = grammar.name
+            if (vocab != null) prefs[diagVocabLevelKeyFor(profile.id, activeStudyMode)] = vocab.name
+            if (listening != null) {
+                prefs[diagListeningLevelKeyFor(profile.id, activeStudyMode)] = listening.name
+            } else {
+                prefs.remove(diagListeningLevelKeyFor(profile.id, activeStudyMode))
+            }
+            prefs[diagIeltsHighKeyFor(profile.id, activeStudyMode)] = diag.ieltsHigh
+            prefs[diagTestedOutKeyFor(profile.id, activeStudyMode)] = diag.testedOutGrammarUnitIds.joinToString(",")
+            prefs[diagWeakGrammarKeyFor(profile.id, activeStudyMode)] = diag.weakGrammarUnitIds.joinToString(",")
+            prefs[diagVocabFloorKeyFor(profile.id, activeStudyMode)] = diag.vocabFloorRank.coerceAtLeast(0)
         }
     }
 
@@ -743,10 +898,16 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+            var uniqueName = cleanName
+            var suffix = 2
+            while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
+                uniqueName = (cleanName.take(20) + " $suffix").take(24)
+                suffix++
+            }
             val newId = "p_" + UUID.randomUUID().toString().replace("-", "").take(12)
             val profile = LearnerProfile(
                 id = newId,
-                name = cleanName,
+                name = uniqueName,
                 avatar = cleanAvatar,
                 colorHex = cleanColor,
                 kind = kind,
@@ -795,7 +956,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.any { it.id == id }) {
+            val exists = current.any { it.id == id }
+            if (exists) {
                 prefs[activeProfileIdKey] = id
                 prefs[lastProfileSwitchMsKey] = nowMs
             }
@@ -814,6 +976,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             val remaining = current.filterNot { it.id == id }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
             clearScopedKeys(prefs, id)
+            if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                prefs.remove(modeKey)
+                prefs.remove(studyModeKey)
+                prefs.remove(dailyGoalKey)
+                prefs.remove(placementLevelKey)
+                prefs.remove(placementCeilingFreqKey)
+                prefs.remove(placementBaselineWordsKey)
+                prefs.remove(hasCompletedPlacementKey)
+            }
             val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
             stats.remove(id)
             prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
@@ -844,18 +1015,23 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val goal = prefs[dailyGoalKeyFor(profileId)]
             ?: (if (isDef) prefs[dailyGoalKey] else null)
             ?: profile.kind.defaultDailyGoal
-        val hasPlacement = prefs[hasCompletedPlacementKeyFor(profileId)]
+        val modeHasPlacement = prefs[hasCompletedPlacementKeyFor(profileId, mode)]
+        val legacyHasPlacement = prefs[hasCompletedPlacementKeyFor(profileId)]
             ?: (if (isDef) prefs[hasCompletedPlacementKey] else null)
-            ?: false
+        val hasPlacement = modeHasPlacement ?: legacyHasPlacement ?: false
         val levelRaw = if (hasPlacement) {
-            prefs[placementLevelKeyFor(profileId)] ?: if (isDef) prefs[placementLevelKey] else null
+            prefs[placementLevelKeyFor(profileId, mode)]
+                ?: prefs[placementLevelKeyFor(profileId)]
+                ?: (if (isDef) prefs[placementLevelKey] else null)
         } else {
             null
         }
-        val ceiling = prefs[placementCeilingFreqKeyFor(profileId)]
+        val ceiling = prefs[placementCeilingFreqKeyFor(profileId, mode)]
+            ?: prefs[placementCeilingFreqKeyFor(profileId)]
             ?: (if (isDef) prefs[placementCeilingFreqKey] else null)
             ?: 100
-        val baseline = prefs[placementBaselineWordsKeyFor(profileId)]
+        val baseline = prefs[placementBaselineWordsKeyFor(profileId, mode)]
+            ?: prefs[placementBaselineWordsKeyFor(profileId)]
             ?: (if (isDef) prefs[placementBaselineWordsKey] else null)
             ?: 0
         
@@ -889,9 +1065,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         var resolved: LearnerProfile? = null
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
-            val matchIndex = current.indexOfFirst {
-                it.id == incoming.id || it.name.equals(incoming.name, ignoreCase = true)
-            }
+            val matchIndex = current.indexOfFirst { it.id == incoming.id }
             val target: LearnerProfile = if (matchIndex >= 0) {
                 val existing = current[matchIndex]
                 val merged = existing.copy(
@@ -920,9 +1094,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 prefs[dailyGoalKey] = goal
             }
             settingsBackup.placementLevel?.let { code ->
-                val level = CefrLevel.entries.firstOrNull {
-                    it.code.equals(code, ignoreCase = true) || it.name.equals(code, ignoreCase = true)
-                }
+                val level = safeCefr(code)
                 if (level != null) {
                     writePlacementForProfile(
                         prefs = prefs,
@@ -930,18 +1102,26 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                         level = level,
                         ceilingFreq = settingsBackup.placementCeilingFreq,
                         baselineWords = settingsBackup.placementBaselineWords,
+                        studyMode = studyMode,
                     )
                 }
             }
-            settingsBackup.diagnosticGrammarLevel?.let { grammarLvl ->
-                val m = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
-                prefs[diagGrammarLevelKeyFor(target.id, m)] = grammarLvl
-                settingsBackup.diagnosticVocabLevel?.let { prefs[diagVocabLevelKeyFor(target.id, m)] = it }
-                settingsBackup.diagnosticListeningLevel?.let { prefs[diagListeningLevelKeyFor(target.id, m)] = it }
+            val diagGrammar = safeCefr(settingsBackup.diagnosticGrammarLevel)
+            val diagVocab = safeCefr(settingsBackup.diagnosticVocabLevel)
+            val diagListening = safeCefr(settingsBackup.diagnosticListeningLevel)
+            if (diagGrammar != null || diagVocab != null || diagListening != null) {
+                val m = studyMode
+                if (diagGrammar != null) prefs[diagGrammarLevelKeyFor(target.id, m)] = diagGrammar.name
+                if (diagVocab != null) prefs[diagVocabLevelKeyFor(target.id, m)] = diagVocab.name
+                if (diagListening != null) {
+                    prefs[diagListeningLevelKeyFor(target.id, m)] = diagListening.name
+                } else {
+                    prefs.remove(diagListeningLevelKeyFor(target.id, m))
+                }
                 prefs[diagIeltsHighKeyFor(target.id, m)] = settingsBackup.diagnosticIeltsHigh
                 prefs[diagTestedOutKeyFor(target.id, m)] = settingsBackup.diagnosticTestedOutGrammarUnitIds.joinToString(",")
                 prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
-                prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank
+                prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank.coerceAtLeast(0)
             }
             if (makeActive) {
                 prefs[activeProfileIdKey] = target.id
@@ -987,12 +1167,26 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             prefs.remove(placementCeilingFreqKeyFor(profileId, m))
             prefs.remove(placementBaselineWordsKeyFor(profileId, m))
             prefs.remove(hasCompletedPlacementKeyFor(profileId, m))
+            prefs.remove(diagGrammarLevelKeyFor(profileId, m))
+            prefs.remove(diagVocabLevelKeyFor(profileId, m))
+            prefs.remove(diagListeningLevelKeyFor(profileId, m))
+            prefs.remove(diagIeltsHighKeyFor(profileId, m))
+            prefs.remove(diagTestedOutKeyFor(profileId, m))
+            prefs.remove(diagWeakGrammarKeyFor(profileId, m))
+            prefs.remove(diagVocabFloorKeyFor(profileId, m))
         }
         prefs.remove(senderTagKeyFor(profileId))
         prefs.remove(showNameOnShareCardsKeyFor(profileId))
         prefs.remove(streakShieldsKeyFor(profileId))
         prefs.remove(deletedFavoriteIdsKeyFor(profileId))
         prefs.remove(recentGrammarFsrsItemsKeyFor(profileId))
+        prefs.remove(weeklyGoalDaysKeyFor(profileId))
+        prefs.remove(learnerGoalTagKeyFor(profileId))
+        prefs.remove(ifThenPlanKeyFor(profileId))
+        prefs.remove(immersionLevelKeyFor(profileId))
+        prefs.remove(sprinterExamTagKeyFor(profileId))
+        prefs.remove(sprinterTargetEpochDayKeyFor(profileId))
+        prefs.remove(recurringMistakesJsonKeyFor(profileId))
     }
 
     internal companion object {
@@ -1012,8 +1206,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         fun parseMode(raw: String?): DictionaryMode? = raw?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() }
 
         /** Saved study mode, else TJ_EN. */
-        fun resolveStudyMode(studyRaw: String?, dictionaryRaw: String?): DictionaryMode =
-            parseMode(studyRaw) ?: DictionaryMode.TJ_EN
+        fun resolveStudyMode(studyRaw: String?, dictionaryRaw: String?): DictionaryMode {
+            return parseMode(studyRaw) ?: DictionaryMode.TJ_EN
+        }
 
         fun recurringFocusWords(
             counts: Map<String, Int>,

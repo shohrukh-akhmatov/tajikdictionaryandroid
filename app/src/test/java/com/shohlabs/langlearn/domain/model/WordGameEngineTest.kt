@@ -460,7 +460,7 @@ class WordGameEngineTest {
         assertEquals("neighbor", uzEnItem.targetAnswer)
         assertEquals("Bizning qoʻshnimiz qishki yomgʻirdan oldin singan derazani tuzatdi.", uzEnItem.clozePrompt?.translationUz)
         assertEquals("Наш сосед починил сломанное окно до зимнего дождя.", uzEnItem.clozePrompt?.translationRu)
-        assertEquals("сосед", uzEnItem.clozePrompt?.translationRuHighlight)
+        assertEquals(null, uzEnItem.clozePrompt?.translationRuHighlight)
 
         val uzRuItem = WordGameEngine.makeRoundItems(
             selected = listOf(sharedA),

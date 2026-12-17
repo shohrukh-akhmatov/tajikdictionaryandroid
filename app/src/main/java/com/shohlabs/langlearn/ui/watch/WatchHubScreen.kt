@@ -420,16 +420,18 @@ fun WatchHubScreen(
                     }
                 }
             },
-            onSaveProgress = { scorePct ->
+            onSaveProgress = { scorePct, lastPositionMs, blindListenDone ->
                 scope.launch {
+                    val existing = progressByLesson[lesson.id]
                     userData.saveMediaLessonProgress(
                         MediaLessonProgressEntity(
                             lessonId = lesson.id,
                             seriesId = lesson.seriesId,
-                            lastPositionMs = 0L,
-                            blindListenDone = true,
-                            comprehensionScorePct = scorePct,
+                            lastPositionMs = lastPositionMs,
+                            blindListenDone = (existing?.blindListenDone ?: false) || blindListenDone,
+                            comprehensionScorePct = maxOf(existing?.comprehensionScorePct ?: 0, scorePct),
                             completed = true,
+                            downloadedBytes = existing?.downloadedBytes ?: 0L,
                             updatedAtMs = System.currentTimeMillis(),
                         ),
                     )
@@ -452,7 +454,7 @@ fun WatchHubScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                val transList = detail.translations[mode.partner].orEmpty()
+                val transList = detail.translations[mode.translationTarget(detail.entry.language)].orEmpty()
                 if (transList.isNotEmpty()) {
                     Text(
                         text = transList.joinToString(", ") { it.headword },
@@ -503,7 +505,7 @@ private fun MediaLessonPlayerSheet(
     initialShowCaptions: Boolean,
     onDismiss: () -> Unit,
     onTapToken: (entryId: Long, word: String) -> Unit,
-    onSaveProgress: (scorePct: Int) -> Unit,
+    onSaveProgress: (scorePct: Int, lastPositionMs: Long, blindListenDone: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var activeCueIndex by remember(lesson.id) { mutableIntStateOf(0) }
@@ -807,7 +809,10 @@ private fun MediaLessonPlayerSheet(
                                 selectedAnswers[q.id].equals(q.answer, ignoreCase = true)
                             }
                             val pct = ((correctCount * 100) / lesson.questions.size.coerceAtLeast(1)).coerceIn(0, 100)
-                            onSaveProgress(pct)
+                            val lastPositionMs = runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull()
+                                ?: lesson.cues.getOrNull(activeCueIndex)?.startMs
+                                ?: 0L
+                            onSaveProgress(pct, lastPositionMs, !initialShowCaptions)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

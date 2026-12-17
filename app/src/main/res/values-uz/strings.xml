@@ -196,7 +196,7 @@
     <string name="placement_cta_check">Darajangizni aniqlang (1 daqiqalik test)</string>
     <string name="placement_cta_retake">Daraja aniqlash testini qayta topshirish</string>
     <string name="analytics_title">Oʻrganish statistikasi</string>
-    <string name="analytics_words_known">Maʼlum soʻzlar</string>
+    <string name="analytics_words_known">Taxminiy soʻz boyligi</string>
     <string name="analytics_time_studied">Oʻqishga sarflangan vaqt</string>
     <string name="analytics_active_days">Faol kunlar</string>
     <string name="analytics_reviews_count">%1$d takror</string>
@@ -709,4 +709,12 @@
     <string name="sentence_sheet_key_words">Asosiy so\'z va iboralar</string>
     <string name="sentence_sheet_tap_hint">Matndagi so\'zlarga bosib, lug\'atdan toping.</string>
     <string name="sentence_sheet_close">Yopish</string>
+    <string name="ambient_channel_desc">Ixtiyoriy 3 soniyalik mikro-dars kartalari</string>
+    <string name="ambient_notif_remember">Ma\'nosini eslaysizmi?</string>
+    <string name="trial_channel_name">Plus sinov eslatmasi</string>
+    <string name="trial_channel_desc">Bepul sinov muddati tugashidan oldin eslatma</string>
+    <string name="trial_reminder_title">%1$s Plus</string>
+    <string name="trial_reminder_body">Bepul sinov muddati 2 kundan so\'ng yangilanadi — Play Store\'da istalgan vaqtda boshqaring.</string>
+    <string name="onboarding_take_placement">Qisqa daraja testidan o\'ting</string>
+    <string name="grammar_not_found">Bu grammatika darsi mavjud emas.</string>
 </resources>

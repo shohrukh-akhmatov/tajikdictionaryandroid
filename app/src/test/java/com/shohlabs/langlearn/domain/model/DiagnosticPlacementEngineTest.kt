@@ -129,4 +129,21 @@ class DiagnosticPlacementEngineTest {
             full.submitResponse(item, DiagnosticRecordedResponse(item.id))
         }
     }
+
+    @Test
+    fun fullPracticeOffersAtLeastThreeDifferentListeningItemsEvenWithNoAnswers() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        DiagnosticAnchor.entries.forEach { anchor ->
+            val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.FULL, anchor)
+            val listening = mutableSetOf<String>()
+            while (true) {
+                val item = session.nextItem() ?: break
+                if (item is DiagnosticListeningItem) listening.add(item.id)
+                session.submitResponse(item, DiagnosticRecordedResponse(item.id))
+            }
+            assertTrue("$anchor produced only ${listening.size} listening items", listening.size >= 3)
+        }
+        assertFalse(DiagnosticAnswerGrader.gradeBlank("later", bank.vocabById.getValue("VP-01").accepted, false))
+        assertFalse(DiagnosticAnswerGrader.gradeBlank("departs", bank.vocabById.getValue("VP-05").accepted, false))
+    }
 }

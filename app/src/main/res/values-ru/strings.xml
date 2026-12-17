@@ -196,7 +196,7 @@
     <string name="placement_cta_check">Узнать свой уровень (тест за 1 мин)</string>
     <string name="placement_cta_retake">Пройти тест уровня заново</string>
     <string name="analytics_title">Аналитика обучения</string>
-    <string name="analytics_words_known">Известно слов</string>
+    <string name="analytics_words_known">Примерный словарный запас</string>
     <string name="analytics_time_studied">Время учёбы</string>
     <string name="analytics_active_days">Активных дней</string>
     <string name="analytics_reviews_count">%1$d повторов</string>
@@ -709,4 +709,12 @@
     <string name="sentence_sheet_key_words">Ключевые слова и выражения</string>
     <string name="sentence_sheet_tap_hint">Нажимайте на слова в тексте, чтобы найти их в словаре.</string>
     <string name="sentence_sheet_close">Закрыть</string>
+    <string name="ambient_channel_desc">Необязательные 3-секундные микроуроки</string>
+    <string name="ambient_notif_remember">Помните ли вы значение?</string>
+    <string name="trial_channel_name">Напоминание о пробном периоде Plus</string>
+    <string name="trial_channel_desc">Напоминание перед окончанием бесплатного пробного периода</string>
+    <string name="trial_reminder_title">%1$s Plus</string>
+    <string name="trial_reminder_body">Бесплатный пробный период продлится через 2 дня — управляйте подпиской в Play Store.</string>
+    <string name="onboarding_take_placement">Пройти короткий тест на уровень</string>
+    <string name="grammar_not_found">Этот урок грамматики недоступен.</string>
 </resources>

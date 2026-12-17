@@ -446,7 +446,7 @@ interface CoinLedgerDao {
     @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE status != 'reversed' AND status != 'rejected'")
     suspend fun getBalance(): Int
 
-    @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE amount > 0 AND createdAtMs >= :sinceMs AND kind LIKE 'earn_%'")
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM coin_ledger WHERE amount > 0 AND createdAtMs >= :sinceMs AND kind LIKE 'earn_learning%' AND status IN ('pending','credited')")
     suspend fun earnedSince(sinceMs: Long): Int
 
     @Query("SELECT * FROM coin_ledger WHERE id = :id")
@@ -454,6 +454,9 @@ interface CoinLedgerDao {
 
     @Query("SELECT * FROM coin_ledger WHERE synced = 0 ORDER BY createdAtMs ASC")
     suspend fun getUnsynced(): List<CoinLedgerEntity>
+
+    @Query("SELECT * FROM coin_ledger ORDER BY createdAtMs DESC")
+    suspend fun getAll(): List<CoinLedgerEntity>
 
     @Query("UPDATE coin_ledger SET status = :status, synced = 1 WHERE id = :id")
     suspend fun markSyncResult(id: String, status: String)
@@ -472,6 +475,9 @@ interface WeeklyHabitDao {
 
     @Query("SELECT * FROM weekly_habit_state WHERE weekKey = :weekKey")
     suspend fun get(weekKey: String): WeeklyHabitEntity?
+
+    @Query("SELECT * FROM weekly_habit_state ORDER BY weekKey DESC")
+    suspend fun getAll(): List<WeeklyHabitEntity>
 
     @Upsert
     suspend fun upsert(item: WeeklyHabitEntity)

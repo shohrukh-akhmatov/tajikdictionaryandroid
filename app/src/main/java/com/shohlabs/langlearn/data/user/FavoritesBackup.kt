@@ -1,6 +1,8 @@
 package com.shohlabs.langlearn.data.user
 
+import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
@@ -13,6 +15,7 @@ object FavoritesBackup {
     const val CURRENT_VERSION = 2
     const val PROFILE_BACKUP_FORMAT = "tajikdictionary.profile-backup"
     const val PROFILE_BACKUP_VERSION = 1
+    private val PROFILE_ID_RE = Regex("[A-Za-z0-9_-]{1,64}")
 
     data class PlacementBackup(
         val cefrLevel: String,
@@ -66,6 +69,17 @@ object FavoritesBackup {
         /** Track 2A A0-C2 grammar progress & test attempts (additive v3 fields). */
         val grammarTopicProgress: List<GrammarTopicProgressEntity> = emptyList(),
         val grammarTestAttempts: List<GrammarTestAttemptEntity> = emptyList(),
+        /** Additional v2 learner tables (additive fields; older backups decode as empty). */
+        val history: List<HistoryEntity> = emptyList(),
+        val chunkCards: List<ChunkCardEntity> = emptyList(),
+        val readerDocuments: List<ReaderDocumentEntity> = emptyList(),
+        val gradedStoryProgress: List<GradedStoryProgressEntity> = emptyList(),
+        val mediaLessonProgress: List<MediaLessonProgressEntity> = emptyList(),
+        val errorEvents: List<ErrorEventEntity> = emptyList(),
+        val coinLedger: List<CoinLedgerEntity> = emptyList(),
+        val weeklyHabit: List<WeeklyHabitEntity> = emptyList(),
+        /** Timestamped deletion tombstones so a newer re-add on another device is not discarded. */
+        val deletedFavoriteTombstones: Map<Long, Long> = emptyMap(),
     )
 
     data class MultiProfileBackupData(
@@ -122,7 +136,11 @@ object FavoritesBackup {
             sb.append("      \"productionReps\": ").append(c.productionReps).append(",\n")
             sb.append("      \"contextReps\": ").append(c.contextReps).append(",\n")
             sb.append("      \"listeningReps\": ").append(c.listeningReps).append(",\n")
-            sb.append("      \"isSuspended\": ").append(c.isSuspended).append("\n")
+            sb.append("      \"isSuspended\": ").append(c.isSuspended).append(",\n")
+            sb.append("      \"formReps\": ").append(c.formReps).append(",\n")
+            sb.append("      \"collocationReps\": ").append(c.collocationReps).append(",\n")
+            sb.append("      \"calibratedGuesses\": ").append(c.calibratedGuesses).append(",\n")
+            sb.append("      \"overconfidentErrors\": ").append(c.overconfidentErrors).append("\n")
             sb.append("    }")
             if (idx + 1 < flashcards.size) sb.append(',')
             sb.append('\n')
@@ -262,7 +280,12 @@ object FavoritesBackup {
                 sb.append("          \"recognitionReps\": ").append(c.recognitionReps).append(",\n")
                 sb.append("          \"productionReps\": ").append(c.productionReps).append(",\n")
                 sb.append("          \"contextReps\": ").append(c.contextReps).append(",\n")
-                sb.append("          \"listeningReps\": ").append(c.listeningReps).append("\n")
+                sb.append("          \"listeningReps\": ").append(c.listeningReps).append(",\n")
+                sb.append("          \"isSuspended\": ").append(c.isSuspended).append(",\n")
+                sb.append("          \"formReps\": ").append(c.formReps).append(",\n")
+                sb.append("          \"collocationReps\": ").append(c.collocationReps).append(",\n")
+                sb.append("          \"calibratedGuesses\": ").append(c.calibratedGuesses).append(",\n")
+                sb.append("          \"overconfidentErrors\": ").append(c.overconfidentErrors).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.flashcards.size) sb.append(',')
                 sb.append('\n')
@@ -353,7 +376,147 @@ object FavoritesBackup {
                 if (idx + 1 < entry.grammarTestAttempts.size) sb.append(',')
                 sb.append('\n')
             }
-            sb.append(if (entry.grammarTestAttempts.isNotEmpty()) "      ]\n" else "]\n")
+            sb.append(if (entry.grammarTestAttempts.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"history\": [")
+            if (entry.history.isNotEmpty()) sb.append('\n')
+            entry.history.forEachIndexed { idx, h ->
+                sb.append("        {\n")
+                sb.append("          \"entryId\": ").append(h.entryId).append(",\n")
+                sb.append("          \"lang\": \"").append(escapeJson(h.lang)).append("\",\n")
+                sb.append("          \"headword\": \"").append(escapeJson(h.headword)).append("\",\n")
+                sb.append("          \"preview\": \"").append(escapeJson(h.preview)).append("\",\n")
+                sb.append("          \"viewedAt\": ").append(h.viewedAt).append(",\n")
+                sb.append("          \"lookupCount\": ").append(h.lookupCount).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.history.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.history.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"chunkCards\": [")
+            if (entry.chunkCards.isNotEmpty()) sb.append('\n')
+            entry.chunkCards.forEachIndexed { idx, c ->
+                sb.append("        {\n")
+                sb.append("          \"id\": \"").append(escapeJson(c.id)).append("\",\n")
+                sb.append("          \"phrase\": \"").append(escapeJson(c.phrase)).append("\",\n")
+                sb.append("          \"normalizedKey\": \"").append(escapeJson(c.normalizedKey)).append("\",\n")
+                sb.append("          \"baseEntryId\": ").append(c.baseEntryId ?: "null").append(",\n")
+                sb.append("          \"contextSentence\": \"").append(escapeJson(c.contextSentence)).append("\",\n")
+                sb.append("          \"translationL1\": \"").append(escapeJson(c.translationL1)).append("\",\n")
+                sb.append("          \"sourceType\": \"").append(escapeJson(c.sourceType)).append("\",\n")
+                sb.append("          \"sourceId\": \"").append(escapeJson(c.sourceId)).append("\",\n")
+                sb.append("          \"vocabState\": \"").append(escapeJson(c.vocabState)).append("\",\n")
+                sb.append("          \"stabilityDays\": ").append(c.stabilityDays).append(",\n")
+                sb.append("          \"difficulty\": ").append(c.difficulty).append(",\n")
+                sb.append("          \"dueEpochMs\": ").append(c.dueEpochMs).append(",\n")
+                sb.append("          \"reps\": ").append(c.reps).append(",\n")
+                sb.append("          \"lapses\": ").append(c.lapses).append(",\n")
+                sb.append("          \"lastReviewEpochMs\": ").append(c.lastReviewEpochMs ?: "null").append(",\n")
+                sb.append("          \"createdAtMs\": ").append(c.createdAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.chunkCards.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.chunkCards.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"readerDocuments\": [")
+            if (entry.readerDocuments.isNotEmpty()) sb.append('\n')
+            entry.readerDocuments.forEachIndexed { idx, d ->
+                sb.append("        {\n")
+                sb.append("          \"id\": \"").append(escapeJson(d.id)).append("\",\n")
+                sb.append("          \"title\": \"").append(escapeJson(d.title)).append("\",\n")
+                sb.append("          \"format\": \"").append(escapeJson(d.format)).append("\",\n")
+                sb.append("          \"bodyText\": \"").append(escapeJson(d.bodyText)).append("\",\n")
+                sb.append("          \"scrollOffset\": ").append(d.scrollOffset).append(",\n")
+                sb.append("          \"totalTokens\": ").append(d.totalTokens).append(",\n")
+                sb.append("          \"knownTokens\": ").append(d.knownTokens).append(",\n")
+                sb.append("          \"updatedAtMs\": ").append(d.updatedAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.readerDocuments.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.readerDocuments.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"gradedStoryProgress\": [")
+            if (entry.gradedStoryProgress.isNotEmpty()) sb.append('\n')
+            entry.gradedStoryProgress.forEachIndexed { idx, g ->
+                sb.append("        {\n")
+                sb.append("          \"storyId\": \"").append(escapeJson(g.storyId)).append("\",\n")
+                sb.append("          \"completed\": ").append(g.completed).append(",\n")
+                sb.append("          \"comprehensionScore\": ").append(g.comprehensionScore).append(",\n")
+                sb.append("          \"lastReadEpochMs\": ").append(g.lastReadEpochMs).append(",\n")
+                sb.append("          \"audioDownloaded\": ").append(g.audioDownloaded).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.gradedStoryProgress.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.gradedStoryProgress.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"mediaLessonProgress\": [")
+            if (entry.mediaLessonProgress.isNotEmpty()) sb.append('\n')
+            entry.mediaLessonProgress.forEachIndexed { idx, m ->
+                sb.append("        {\n")
+                sb.append("          \"lessonId\": \"").append(escapeJson(m.lessonId)).append("\",\n")
+                sb.append("          \"seriesId\": \"").append(escapeJson(m.seriesId)).append("\",\n")
+                sb.append("          \"lastPositionMs\": ").append(m.lastPositionMs).append(",\n")
+                sb.append("          \"blindListenDone\": ").append(m.blindListenDone).append(",\n")
+                sb.append("          \"comprehensionScorePct\": ").append(m.comprehensionScorePct).append(",\n")
+                sb.append("          \"completed\": ").append(m.completed).append(",\n")
+                sb.append("          \"downloadedBytes\": ").append(m.downloadedBytes).append(",\n")
+                sb.append("          \"updatedAtMs\": ").append(m.updatedAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.mediaLessonProgress.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.mediaLessonProgress.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"errorEvents\": [")
+            if (entry.errorEvents.isNotEmpty()) sb.append('\n')
+            entry.errorEvents.forEachIndexed { idx, e ->
+                sb.append("        {\n")
+                sb.append("          \"id\": \"").append(escapeJson(e.id)).append("\",\n")
+                sb.append("          \"category\": \"").append(escapeJson(e.category)).append("\",\n")
+                sb.append("          \"source\": \"").append(escapeJson(e.source)).append("\",\n")
+                sb.append("          \"itemId\": \"").append(escapeJson(e.itemId)).append("\",\n")
+                sb.append("          \"sessionId\": \"").append(escapeJson(e.sessionId)).append("\",\n")
+                sb.append("          \"expectedText\": \"").append(escapeJson(e.expectedText)).append("\",\n")
+                sb.append("          \"actualText\": \"").append(escapeJson(e.actualText)).append("\",\n")
+                sb.append("          \"createdAtMs\": ").append(e.createdAtMs).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.errorEvents.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.errorEvents.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"coinLedger\": [")
+            if (entry.coinLedger.isNotEmpty()) sb.append('\n')
+            entry.coinLedger.forEachIndexed { idx, c ->
+                sb.append("        {\n")
+                sb.append("          \"id\": \"").append(escapeJson(c.id)).append("\",\n")
+                sb.append("          \"amount\": ").append(c.amount).append(",\n")
+                sb.append("          \"kind\": \"").append(escapeJson(c.kind)).append("\",\n")
+                sb.append("          \"reason\": \"").append(escapeJson(c.reason)).append("\",\n")
+                sb.append("          \"status\": \"").append(escapeJson(c.status)).append("\",\n")
+                sb.append("          \"createdAtMs\": ").append(c.createdAtMs).append(",\n")
+                sb.append("          \"synced\": ").append(c.synced).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.coinLedger.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.coinLedger.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"weeklyHabit\": [")
+            if (entry.weeklyHabit.isNotEmpty()) sb.append('\n')
+            entry.weeklyHabit.forEachIndexed { idx, w ->
+                sb.append("        {\n")
+                sb.append("          \"weekKey\": \"").append(escapeJson(w.weekKey)).append("\",\n")
+                sb.append("          \"goalDays\": ").append(w.goalDays).append(",\n")
+                sb.append("          \"completedDays\": ").append(w.completedDays).append(",\n")
+                sb.append("          \"pausedRestUsed\": ").append(w.pausedRestUsed).append("\n")
+                sb.append("        }")
+                if (idx + 1 < entry.weeklyHabit.size) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append(if (entry.weeklyHabit.isNotEmpty()) "      ],\n" else "],\n")
+            sb.append("      \"deletedFavoriteTombstones\": {")
+            entry.deletedFavoriteTombstones.entries.forEachIndexed { idx, (id, ts) ->
+                if (idx > 0) sb.append(", ")
+                sb.append("\"").append(id).append("\": ").append(ts)
+            }
+            sb.append("}\n")
             sb.append("    }")
             if (pIdx + 1 < profiles.size) sb.append(',')
             sb.append('\n')
@@ -366,6 +529,18 @@ object FavoritesBackup {
     fun decodeProfiles(json: String): MultiProfileBackupData {
         val parsed = JsonReader(json).parseValue()
         if (parsed is Map<*, *> && parsed["profiles"] is List<*>) {
+            parsed["format"]?.let { rawFormat ->
+                if (rawFormat !is String || rawFormat != PROFILE_BACKUP_FORMAT) {
+                    throw IllegalArgumentException("Unsupported backup format: $rawFormat")
+                }
+            }
+            parsed["version"]?.let { rawVersion ->
+                val version = (rawVersion as? Number)?.toInt()
+                    ?: throw IllegalArgumentException("Invalid backup version: $rawVersion")
+                if (version !in 1..PROFILE_BACKUP_VERSION) {
+                    throw IllegalArgumentException("Unsupported backup version: $version")
+                }
+            }
             @Suppress("UNCHECKED_CAST")
             val rawProfiles = parsed["profiles"] as List<Any?>
             val exportedAt = (parsed["exportedAt"] as? Number)?.toLong() ?: System.currentTimeMillis()
@@ -376,18 +551,18 @@ object FavoritesBackup {
                 val profile = parseLearnerProfile(profMap) ?: return@mapNotNull null
                 val settingsMap = obj["settings"] as? Map<*, *>
                 val settings = ProfileSettingsBackup(
-                    studyMode = (settingsMap?.get("studyMode") as? String) ?: DictionaryMode.TJ_EN.name,
-                    dailyGoal = (settingsMap?.get("dailyGoal") as? Number)?.toInt() ?: profile.kind.defaultDailyGoal,
-                    placementLevel = settingsMap?.get("placementLevel") as? String,
-                    placementCeilingFreq = (settingsMap?.get("placementCeilingFreq") as? Number)?.toInt() ?: 100,
-                    placementBaselineWords = (settingsMap?.get("placementBaselineWords") as? Number)?.toInt() ?: 0,
-                    diagnosticGrammarLevel = settingsMap?.get("diagnosticGrammarLevel") as? String,
-                    diagnosticVocabLevel = settingsMap?.get("diagnosticVocabLevel") as? String,
-                    diagnosticListeningLevel = settingsMap?.get("diagnosticListeningLevel") as? String,
+                    studyMode = parseModeOrNull(settingsMap?.get("studyMode") as? String)?.name ?: DictionaryMode.TJ_EN.name,
+                    dailyGoal = ((settingsMap?.get("dailyGoal") as? Number)?.toInt() ?: profile.kind.defaultDailyGoal).coerceIn(1, 500),
+                    placementLevel = validCefrOrNull(settingsMap?.get("placementLevel") as? String),
+                    placementCeilingFreq = ((settingsMap?.get("placementCeilingFreq") as? Number)?.toInt() ?: 100).coerceIn(40, 100),
+                    placementBaselineWords = ((settingsMap?.get("placementBaselineWords") as? Number)?.toInt() ?: 0).coerceAtLeast(0),
+                    diagnosticGrammarLevel = validCefrOrNull(settingsMap?.get("diagnosticGrammarLevel") as? String),
+                    diagnosticVocabLevel = validCefrOrNull(settingsMap?.get("diagnosticVocabLevel") as? String),
+                    diagnosticListeningLevel = validCefrOrNull(settingsMap?.get("diagnosticListeningLevel") as? String),
                     diagnosticIeltsHigh = (settingsMap?.get("diagnosticIeltsHigh") as? Boolean) ?: false,
                     diagnosticTestedOutGrammarUnitIds = (settingsMap?.get("diagnosticTestedOutGrammarUnitIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
                     diagnosticWeakGrammarUnitIds = (settingsMap?.get("diagnosticWeakGrammarUnitIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
-                    diagnosticVocabFloorRank = (settingsMap?.get("diagnosticVocabFloorRank") as? Number)?.toInt() ?: 0,
+                    diagnosticVocabFloorRank = ((settingsMap?.get("diagnosticVocabFloorRank") as? Number)?.toInt() ?: 0).coerceAtLeast(0),
                 )
                 @Suppress("UNCHECKED_CAST")
                 val favList = (obj["favorites"] as? List<Any?>).orEmpty()
@@ -405,6 +580,29 @@ object FavoritesBackup {
                 val grammarProgList = (obj["grammarTopicProgress"] as? List<Any?>).orEmpty()
                 @Suppress("UNCHECKED_CAST")
                 val grammarAttemptList = (obj["grammarTestAttempts"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val historyList = (obj["history"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val chunkList = (obj["chunkCards"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val readerList = (obj["readerDocuments"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val storyList = (obj["gradedStoryProgress"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val mediaList = (obj["mediaLessonProgress"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val errorList = (obj["errorEvents"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val coinList = (obj["coinLedger"] as? List<Any?>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val habitList = (obj["weeklyHabit"] as? List<Any?>).orEmpty()
+                val tombstoneMap = buildMap<Long, Long> {
+                    (obj["deletedFavoriteTombstones"] as? Map<*, *>)?.forEach { (k, v) ->
+                        val id = longOf(k) ?: return@forEach
+                        val ts = longOf(v) ?: 0L
+                        put(id, ts)
+                    }
+                }
                 ProfileEntryBackup(
                     profile = profile,
                     settings = settings,
@@ -415,6 +613,15 @@ object FavoritesBackup {
                     deletedFavoriteIds = deletedFavs,
                     grammarTopicProgress = parseGrammarTopicProgress(grammarProgList),
                     grammarTestAttempts = parseGrammarTestAttempts(grammarAttemptList),
+                    history = parseHistory(historyList),
+                    chunkCards = parseChunkCards(chunkList),
+                    readerDocuments = parseReaderDocuments(readerList),
+                    gradedStoryProgress = parseGradedStoryProgress(storyList),
+                    mediaLessonProgress = parseMediaLessonProgress(mediaList),
+                    errorEvents = parseErrorEvents(errorList),
+                    coinLedger = parseCoinLedger(coinList),
+                    weeklyHabit = parseWeeklyHabit(habitList),
+                    deletedFavoriteTombstones = tombstoneMap,
                 )
             }
             val resolvedActive = activeId?.takeIf { id -> entries.any { it.profile.id == id } }
@@ -432,9 +639,16 @@ object FavoritesBackup {
         val settings = ProfileSettingsBackup(
             studyMode = DictionaryMode.TJ_EN.name,
             dailyGoal = 10,
-            placementLevel = legacy.placement?.cefrLevel,
+            placementLevel = legacy.placement?.cefrLevel?.let(::validCefrOrNull),
             placementCeilingFreq = legacy.placement?.ceilingFreq ?: 100,
             placementBaselineWords = legacy.placement?.baselineWords ?: 0,
+            diagnosticGrammarLevel = legacy.diagnosticPlacement?.grammarLevel?.let(::validCefrOrNull),
+            diagnosticVocabLevel = legacy.diagnosticPlacement?.vocabLevel?.let(::validCefrOrNull),
+            diagnosticListeningLevel = legacy.diagnosticPlacement?.listeningLevel?.let(::validCefrOrNull),
+            diagnosticIeltsHigh = legacy.diagnosticPlacement?.ieltsHigh ?: false,
+            diagnosticTestedOutGrammarUnitIds = legacy.diagnosticPlacement?.testedOutGrammarUnitIds ?: emptyList(),
+            diagnosticWeakGrammarUnitIds = legacy.diagnosticPlacement?.weakGrammarUnitIds ?: emptyList(),
+            diagnosticVocabFloorRank = legacy.diagnosticPlacement?.vocabFloorRank ?: 0,
         )
         return MultiProfileBackupData(
             exportedAtMs = System.currentTimeMillis(),
@@ -449,6 +663,16 @@ object FavoritesBackup {
                 ),
             ),
         )
+    }
+
+    private fun parseModeOrNull(raw: String?): DictionaryMode? =
+        raw?.let { runCatching { DictionaryMode.valueOf(it) }.getOrNull() }
+
+    private fun validCefrOrNull(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return CefrLevel.entries.firstOrNull {
+            it.code.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+        }?.name
     }
 
     fun encodeProfileList(profiles: List<LearnerProfile>): String {
@@ -529,7 +753,8 @@ object FavoritesBackup {
     private fun parseLearnerProfile(obj: Map<*, *>?): LearnerProfile? {
         if (obj == null) return null
         val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val name = (obj["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: LearnerProfile.DEFAULT_NAME
+        if (!PROFILE_ID_RE.matches(id)) return null
+        val name = (obj["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(24) ?: LearnerProfile.DEFAULT_NAME
         val avatar = (obj["avatar"] as? String)?.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val color = ((obj["color"] ?: obj["colorHex"]) as? String)?.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         val kind = ProfileKind.fromCode(obj["kind"] as? String)
@@ -552,6 +777,13 @@ object FavoritesBackup {
             return FullBackupData(parseFavorites(parsed), emptyList(), emptyList(), null)
         }
         val obj = parsed as? Map<*, *> ?: throw IllegalArgumentException("Expected JSON object or array")
+        obj["version"]?.let { rawVersion ->
+            val version = (rawVersion as? Number)?.toInt()
+                ?: throw IllegalArgumentException("Invalid backup version: $rawVersion")
+            if (version !in 1..CURRENT_VERSION) {
+                throw IllegalArgumentException("Unsupported backup version: $version")
+            }
+        }
         if (obj["profiles"] is List<*>) {
             val multi = decodeProfiles(json)
             val entry = multi.profiles.firstOrNull { it.profile.id == multi.activeProfileId }
@@ -613,7 +845,7 @@ object FavoritesBackup {
         val entryId = (obj["entryId"] as? Number)?.toLong() ?: return@mapNotNull null
         val lang = obj["lang"] as? String ?: return@mapNotNull null
         val headword = obj["headword"] as? String ?: return@mapNotNull null
-        if (lang.isBlank() || headword.isBlank()) return@mapNotNull null
+        if (!isValidLanguage(lang) || headword.isBlank()) return@mapNotNull null
         val preview = obj["preview"] as? String ?: ""
         val addedAt = (obj["addedAt"] as? Number)?.toLong() ?: System.currentTimeMillis()
         FavoriteEntity(entryId, lang, headword, preview, addedAt)
@@ -624,7 +856,7 @@ object FavoritesBackup {
         val entryId = (obj["entryId"] as? Number)?.toLong() ?: return@mapNotNull null
         val lang = obj["lang"] as? String ?: return@mapNotNull null
         val headword = obj["headword"] as? String ?: return@mapNotNull null
-        if (lang.isBlank() || headword.isBlank()) return@mapNotNull null
+        if (!isValidLanguage(lang) || headword.isBlank()) return@mapNotNull null
         FlashcardEntity(
             entryId = entryId,
             lang = lang,
@@ -646,6 +878,139 @@ object FavoritesBackup {
             contextReps = intOf(obj["contextReps"]) ?: 0,
             listeningReps = intOf(obj["listeningReps"]) ?: 0,
             isSuspended = intOf(obj["isSuspended"]) ?: 0,
+            formReps = intOf(obj["formReps"]) ?: 0,
+            collocationReps = intOf(obj["collocationReps"]) ?: 0,
+            calibratedGuesses = intOf(obj["calibratedGuesses"]) ?: 0,
+            overconfidentErrors = intOf(obj["overconfidentErrors"]) ?: 0,
+        )
+    }
+
+    private fun isValidLanguage(code: String): Boolean =
+        Language.entries.any { it.code == code }
+
+    private fun parseHistory(array: List<Any?>): List<HistoryEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val entryId = longOf(obj["entryId"]) ?: return@mapNotNull null
+        val lang = obj["lang"] as? String ?: return@mapNotNull null
+        val headword = obj["headword"] as? String ?: return@mapNotNull null
+        if (!isValidLanguage(lang) || headword.isBlank()) return@mapNotNull null
+        HistoryEntity(
+            entryId = entryId,
+            lang = lang,
+            headword = headword,
+            preview = obj["preview"] as? String ?: "",
+            viewedAt = longOf(obj["viewedAt"]) ?: 0L,
+            lookupCount = intOf(obj["lookupCount"]) ?: 1,
+        )
+    }
+
+    private fun parseChunkCards(array: List<Any?>): List<ChunkCardEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val phrase = obj["phrase"] as? String ?: return@mapNotNull null
+        if (phrase.isBlank()) return@mapNotNull null
+        ChunkCardEntity(
+            id = id,
+            phrase = phrase,
+            normalizedKey = (obj["normalizedKey"] as? String) ?: phrase.lowercase(),
+            baseEntryId = longOf(obj["baseEntryId"]),
+            contextSentence = obj["contextSentence"] as? String ?: "",
+            translationL1 = obj["translationL1"] as? String ?: "",
+            sourceType = obj["sourceType"] as? String ?: "graded_reader",
+            sourceId = obj["sourceId"] as? String ?: "",
+            vocabState = obj["vocabState"] as? String ?: "LEARNING",
+            stabilityDays = (obj["stabilityDays"] as? Number)?.toDouble() ?: 0.0,
+            difficulty = (obj["difficulty"] as? Number)?.toDouble() ?: 5.0,
+            dueEpochMs = longOf(obj["dueEpochMs"]) ?: 0L,
+            reps = intOf(obj["reps"]) ?: 0,
+            lapses = intOf(obj["lapses"]) ?: 0,
+            lastReviewEpochMs = longOf(obj["lastReviewEpochMs"]),
+            createdAtMs = longOf(obj["createdAtMs"]) ?: 0L,
+        )
+    }
+
+    private fun parseReaderDocuments(array: List<Any?>): List<ReaderDocumentEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val title = obj["title"] as? String ?: return@mapNotNull null
+        val format = obj["format"] as? String ?: return@mapNotNull null
+        val body = obj["bodyText"] as? String ?: return@mapNotNull null
+        ReaderDocumentEntity(
+            id = id,
+            title = title,
+            format = format,
+            bodyText = body,
+            scrollOffset = intOf(obj["scrollOffset"]) ?: 0,
+            totalTokens = intOf(obj["totalTokens"]) ?: 0,
+            knownTokens = intOf(obj["knownTokens"]) ?: 0,
+            updatedAtMs = longOf(obj["updatedAtMs"]) ?: 0L,
+        )
+    }
+
+    private fun parseGradedStoryProgress(array: List<Any?>): List<GradedStoryProgressEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val storyId = (obj["storyId"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        GradedStoryProgressEntity(
+            storyId = storyId,
+            completed = flagOf(obj["completed"]) ?: false,
+            comprehensionScore = intOf(obj["comprehensionScore"]) ?: 0,
+            lastReadEpochMs = longOf(obj["lastReadEpochMs"]) ?: 0L,
+            audioDownloaded = flagOf(obj["audioDownloaded"]) ?: false,
+        )
+    }
+
+    private fun parseMediaLessonProgress(array: List<Any?>): List<MediaLessonProgressEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val lessonId = (obj["lessonId"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        MediaLessonProgressEntity(
+            lessonId = lessonId,
+            seriesId = obj["seriesId"] as? String ?: "",
+            lastPositionMs = longOf(obj["lastPositionMs"]) ?: 0L,
+            blindListenDone = flagOf(obj["blindListenDone"]) ?: false,
+            comprehensionScorePct = intOf(obj["comprehensionScorePct"]) ?: 0,
+            completed = flagOf(obj["completed"]) ?: false,
+            downloadedBytes = longOf(obj["downloadedBytes"]) ?: 0L,
+            updatedAtMs = longOf(obj["updatedAtMs"]) ?: 0L,
+        )
+    }
+
+    private fun parseErrorEvents(array: List<Any?>): List<ErrorEventEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        ErrorEventEntity(
+            id = id,
+            category = obj["category"] as? String ?: "",
+            source = obj["source"] as? String ?: "",
+            itemId = obj["itemId"] as? String ?: "",
+            sessionId = obj["sessionId"] as? String ?: "",
+            expectedText = obj["expectedText"] as? String ?: "",
+            actualText = obj["actualText"] as? String ?: "",
+            createdAtMs = longOf(obj["createdAtMs"]) ?: 0L,
+        )
+    }
+
+    private fun parseCoinLedger(array: List<Any?>): List<CoinLedgerEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val id = (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        CoinLedgerEntity(
+            id = id,
+            amount = intOf(obj["amount"]) ?: 0,
+            kind = obj["kind"] as? String ?: "",
+            reason = obj["reason"] as? String ?: "",
+            status = obj["status"] as? String ?: "pending",
+            createdAtMs = longOf(obj["createdAtMs"]) ?: 0L,
+            synced = intOf(obj["synced"]) ?: 0,
+        )
+    }
+
+    private fun parseWeeklyHabit(array: List<Any?>): List<WeeklyHabitEntity> = array.mapNotNull { raw ->
+        val obj = raw as? Map<*, *> ?: return@mapNotNull null
+        val weekKey = (obj["weekKey"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        WeeklyHabitEntity(
+            weekKey = weekKey,
+            goalDays = intOf(obj["goalDays"]) ?: 0,
+            completedDays = intOf(obj["completedDays"]) ?: 0,
+            pausedRestUsed = intOf(obj["pausedRestUsed"]) ?: 0,
         )
     }
 
@@ -771,6 +1136,13 @@ object FavoritesBackup {
 
     private class JsonReader(private val text: String) {
         private var pos = 0
+        private var depth = 0
+
+        init {
+            if (text.length > MAX_JSON_CHARS) {
+                throw IllegalArgumentException("Backup JSON is too large (${text.length} chars)")
+            }
+        }
 
         fun parseValue(): Any? {
             skipWhitespace()
@@ -788,50 +1160,60 @@ object FavoritesBackup {
         }
 
         private fun parseObject(): Map<String, Any?> {
-            pos++ // '{'
-            skipWhitespace()
-            val map = linkedMapOf<String, Any?>()
-            if (pos < text.length && text[pos] == '}') {
-                pos++
-                return map
-            }
-            while (true) {
+            if (++depth > MAX_JSON_DEPTH) throw IllegalArgumentException("Backup JSON is too deeply nested")
+            try {
+                pos++ // '{'
                 skipWhitespace()
-                val key = parseString()
-                skipWhitespace()
-                expect(':')
-                val value = parseValue()
-                map[key] = value
-                skipWhitespace()
-                if (pos < text.length && text[pos] == ',') {
+                val map = linkedMapOf<String, Any?>()
+                if (pos < text.length && text[pos] == '}') {
                     pos++
-                } else {
-                    expect('}')
-                    break
+                    return map
                 }
+                while (true) {
+                    skipWhitespace()
+                    val key = parseString()
+                    skipWhitespace()
+                    expect(':')
+                    val value = parseValue()
+                    map[key] = value
+                    skipWhitespace()
+                    if (pos < text.length && text[pos] == ',') {
+                        pos++
+                    } else {
+                        expect('}')
+                        break
+                    }
+                }
+                return map
+            } finally {
+                depth--
             }
-            return map
         }
 
         private fun parseArray(): List<Any?> {
-            pos++ // '['
-            skipWhitespace()
-            val list = mutableListOf<Any?>()
-            if (pos < text.length && text[pos] == ']') {
-                pos++
-                return list
-            }
-            while (true) {
-                list += parseValue()
+            if (++depth > MAX_JSON_DEPTH) throw IllegalArgumentException("Backup JSON is too deeply nested")
+            try {
+                pos++ // '['
                 skipWhitespace()
-                if (pos < text.length && text[pos] == ',') {
+                val list = mutableListOf<Any?>()
+                if (pos < text.length && text[pos] == ']') {
                     pos++
-                } else {
-                    expect(']')
-                    break
+                    return list
                 }
+                while (true) {
+                    list += parseValue()
+                    skipWhitespace()
+                    if (pos < text.length && text[pos] == ',') {
+                        pos++
+                    } else {
+                        expect(']')
+                        break
+                    }
+                }
+                return list
+            } finally {
+                depth--
             }
-            return list
         }
 
         private fun parseString(): String {
@@ -901,6 +1283,11 @@ object FavoritesBackup {
 
         private fun skipWhitespace() {
             while (pos < text.length && text[pos].isWhitespace()) pos++
+        }
+
+        private companion object {
+            const val MAX_JSON_CHARS = 5_000_000
+            const val MAX_JSON_DEPTH = 64
         }
     }
 }

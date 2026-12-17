@@ -3,6 +3,7 @@ package com.shohlabs.langlearn.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -34,8 +35,17 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
-        if (action !in listOf(ACTION_REVEAL, ACTION_KNOW, ACTION_NEXT)) return
-        val pending = goAsync()
+        if (action in listOf(ACTION_REVEAL, ACTION_KNOW, ACTION_NEXT)) {
+            // Custom widget actions are delivered to the non-exported WidgetActionReceiver.
+            return
+        }
+    }
+
+    internal fun handleWidgetAction(
+        context: Context,
+        action: String,
+        pending: BroadcastReceiver.PendingResult?,
+    ) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as TajikDictionaryApp
@@ -47,7 +57,16 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
                     ACTION_KNOW -> {
                         val mode = app.container.settings.studyMode.first()
                         val idx = prefs.getInt(KEY_OFFSET, 0)
-                        val cands = app.container.dictionary.learningCandidates(mode = mode, limit = 25)
+                        val progress = app.container.userData.flashcards.first()
+                        val excluded = progress
+                            .filter { it.isKnownSkipped || it.isSuspended != 0 }
+                            .map { it.entryId }
+                            .toSet()
+                        val cands = app.container.dictionary.learningCandidates(
+                            mode = mode,
+                            limit = 25,
+                            excludingIds = excluded,
+                        )
                         cands.getOrNull(idx % cands.size.coerceAtLeast(1))?.let { card ->
                             app.container.userData.recordAmbientReview(
                                 entryId = card.entryId,
@@ -63,7 +82,7 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
                     ACTION_NEXT -> renderWidgets(context, mgr, ids, offsetDelta = 1, forceReveal = false)
                 }
             } finally {
-                pending.finish()
+                pending?.finish()
             }
         }
     }
@@ -82,7 +101,16 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
         val nextOffset = (prefs.getInt(KEY_OFFSET, 0) + offsetDelta).coerceAtLeast(0)
         prefs.edit().putInt(KEY_OFFSET, nextOffset).apply()
 
-        val cands = app.container.dictionary.learningCandidates(mode = mode, limit = 25)
+        val progress = app.container.userData.flashcards.first()
+        val excluded = progress
+            .filter { it.isKnownSkipped || it.isSuspended != 0 }
+            .map { it.entryId }
+            .toSet()
+        val cands = app.container.dictionary.learningCandidates(
+            mode = mode,
+            limit = 25,
+            excludingIds = excluded,
+        )
         val card = cands.getOrNull(if (cands.isEmpty()) 0 else nextOffset % cands.size)
 
         for (id in widgetIds) {
@@ -113,7 +141,7 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
     }
 
     private fun broadcastPi(context: Context, action: String, reqCode: Int): PendingIntent {
-        val intent = Intent(context, InteractiveFlashcardWidget::class.java).apply { this.action = action }
+        val intent = Intent(context, WidgetActionReceiver::class.java).apply { this.action = action }
         return PendingIntent.getBroadcast(
             context,
             reqCode,
@@ -128,5 +156,19 @@ class InteractiveFlashcardWidget : AppWidgetProvider() {
         const val ACTION_NEXT = "com.shohlabs.langlearn.widget.ACTION_NEXT"
         private const val PREFS_NAME = "interactive_widget_state"
         private const val KEY_OFFSET = "card_offset"
+    }
+}
+
+/** Non-exported receiver for interactive widget button actions. */
+class WidgetActionReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action !in setOf(
+                InteractiveFlashcardWidget.ACTION_REVEAL,
+                InteractiveFlashcardWidget.ACTION_KNOW,
+                InteractiveFlashcardWidget.ACTION_NEXT,
+            )
+        ) return
+        InteractiveFlashcardWidget().handleWidgetAction(context, action, goAsync())
     }
 }

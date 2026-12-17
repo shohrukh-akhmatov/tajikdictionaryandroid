@@ -119,8 +119,8 @@ fun StudyScreen(
     val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
     val progress by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary) {
-        value = dictionary.topics()
+    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, mode) {
+        value = dictionary.topics(mode)
     }
 
     var selectedDeck by remember(initialTopic) {
@@ -130,12 +130,14 @@ fun StudyScreen(
     var currentIndex by remember { mutableIntStateOf(0) }
     var flipped by remember { mutableStateOf(false) }
     var reviewedCount by remember { mutableIntStateOf(0) }
+    var gradingCard by remember { mutableStateOf(false) }
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(selectedDeck, favorites, mode, hasCompletedPlacement, placementBaselineWords) {
+    LaunchedEffect(selectedDeck, favorites, mode, hasCompletedPlacement, placementBaselineWords, progress) {
         val now = System.currentTimeMillis()
         val dueMap = progress.associateBy { it.entryId }
+        val previousEntryId = cards.getOrNull(currentIndex)?.entryId
         val raw: List<StudyCard> = when (val deck = selectedDeck) {
             StudyDeck.Frequency -> {
                 val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
@@ -205,7 +207,7 @@ fun StudyScreen(
                     if (fav.entryId in seen || resolvedById[fav.entryId] != null) continue
                     val freshPreview = dictionary.preview(fav.entryId, mode).ifBlank { fav.preview }
                     if (freshPreview.isNotBlank() && seen.add(fav.entryId)) {
-                        val lang = Language.fromCode(fav.lang)
+                        val lang = Language.entries.firstOrNull { it.code == fav.lang } ?: continue
                         list += StudyCard(
                             fav.entryId,
                             lang,
@@ -220,17 +222,28 @@ fun StudyScreen(
         }
         // Preserve frequency-list order among cards that are equally due (or not yet studied).
         val indexed = raw.mapIndexed { index, card -> index to card }
-        val dueOnly = indexed.filter { (_, card) ->
+        val activeIndexed = indexed.filter { (_, card) ->
             val item = dueMap[card.entryId]
-            item?.isKnownSkipped != true && (item?.nextReviewAt ?: 0L) <= now
+            item?.isKnownSkipped != true && item?.isSuspended != 1
         }
-        val chosen = if (dueOnly.isEmpty()) indexed else dueOnly
-        cards = chosen
+        val dueOnly = activeIndexed.filter { (_, card) ->
+            val item = dueMap[card.entryId]
+            (item?.nextReviewAt ?: 0L) <= now
+        }
+        val chosen = if (dueOnly.isEmpty()) activeIndexed else dueOnly
+        val newCards = chosen
             .sortedWith(compareBy({ dueMap[it.second.entryId]?.nextReviewAt ?: 0L }, { it.first }))
             .map { it.second }
-        currentIndex = 0
-        flipped = false
-        reviewedCount = 0
+        cards = newCards
+        val preservedIndex = if (previousEntryId != null) newCards.indexOfFirst { it.entryId == previousEntryId } else -1
+        if (preservedIndex >= 0) {
+            currentIndex = preservedIndex
+        } else {
+            currentIndex = 0
+            flipped = false
+            reviewedCount = 0
+        }
+        gradingCard = false
         cardPresentedAtMs = System.currentTimeMillis()
     }
 
@@ -374,21 +387,25 @@ fun StudyScreen(
                     // Same path as the buttons: progress, XP and the daily log all update.
                     // Works on every card, including the last one (it then shows "Session complete").
                     val grade: (ReviewRating) -> Unit = { rating ->
-                        val elapsedMs = max(500L, System.currentTimeMillis() - cardPresentedAtMs)
-                        scope.launch {
-                            userData.reviewFlashcard(
-                                card.entryId,
-                                card.language,
-                                card.headword,
-                                card.preview,
-                                rating,
-                                elapsedMs,
-                            )
+                        if (!gradingCard) {
+                            gradingCard = true
+                            val elapsedMs = max(500L, System.currentTimeMillis() - cardPresentedAtMs)
+                            scope.launch {
+                                userData.reviewFlashcard(
+                                    card.entryId,
+                                    card.language,
+                                    card.headword,
+                                    card.preview,
+                                    rating,
+                                    elapsedMs,
+                                )
+                                reviewedCount += 1
+                                currentIndex += 1
+                                flipped = false
+                                gradingCard = false
+                                cardPresentedAtMs = System.currentTimeMillis()
+                            }
                         }
-                        reviewedCount += 1
-                        currentIndex += 1
-                        flipped = false
-                        cardPresentedAtMs = System.currentTimeMillis()
                     }
 
                     val density = LocalDensity.current

@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
@@ -119,7 +120,12 @@ fun TodayDashboardSection(
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
 
     var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
-    val nowMs = remember { System.currentTimeMillis() }
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000L)
+            value = System.currentTimeMillis()
+        }
+    }
 
     val cardSnapshots = remember(flashcards) { flashcards.map { it.toSnapshot() } }
     val logSnapshots = remember(dailyStats) { dailyStats.map { it.toSnapshot() } }
@@ -131,7 +137,11 @@ fun TodayDashboardSection(
         ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
     }
     val cappedDue = remember(cardSnapshots, nowMs) {
-        ZeroWillpowerEngine.capVisibleDueQueue(cardSnapshots, nowMs)
+        ZeroWillpowerEngine.capVisibleDueQueue(
+            cardSnapshots,
+            nowMs,
+            cap = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.dailyDueCap.coerceAtLeast(1),
+        )
     }
     val dueGrammarTopics = remember(grammarProgress, nowMs) {
         grammarProgress
@@ -157,11 +167,7 @@ fun TodayDashboardSection(
     val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
 
-    val approxMinutes = when (selectedCardsCount) {
-        1 -> 1
-        10 -> 3
-        else -> 1
-    }
+    val approxMinutes = ((selectedCardsCount * 18 + 59) / 60).coerceAtLeast(1)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -548,7 +554,12 @@ fun TodayScreen(
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
 
     var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
-    val nowMs = remember { System.currentTimeMillis() }
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000L)
+            value = System.currentTimeMillis()
+        }
+    }
 
     val cardSnapshots = remember(flashcards) { flashcards.map { it.toSnapshot() } }
     val logSnapshots = remember(dailyStats) { dailyStats.map { it.toSnapshot() } }
@@ -560,7 +571,11 @@ fun TodayScreen(
         ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
     }
     val cappedDue = remember(cardSnapshots, nowMs) {
-        ZeroWillpowerEngine.capVisibleDueQueue(cardSnapshots, nowMs)
+        ZeroWillpowerEngine.capVisibleDueQueue(
+            cardSnapshots,
+            nowMs,
+            cap = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.dailyDueCap.coerceAtLeast(1),
+        )
     }
     val dueGrammarTopics = remember(grammarProgress, nowMs) {
         grammarProgress
@@ -594,11 +609,7 @@ fun TodayScreen(
         value = TodayWordOfTheDay(entry = entry, preview = preview, imageKey = imageKey)
     }
 
-    val approxMinutes = when (selectedCardsCount) {
-        1 -> 1
-        10 -> 3
-        else -> 1
-    }
+    val approxMinutes = ((selectedCardsCount * 18 + 59) / 60).coerceAtLeast(1)
 
     Scaffold(
         modifier = modifier,

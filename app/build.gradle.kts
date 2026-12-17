@@ -39,6 +39,20 @@ val admobAppId = adSetting("ADMOB_APP_ID")
 val admobUnits = adUnitKinds.associateWith { adSetting("ADMOB_${it}_ID") }
 val yandexUnits = adUnitKinds.associateWith { adSetting("YANDEX_${it}_ID") }
 val admobTestDeviceIds = adSetting("ADMOB_TEST_DEVICE_IDS")
+// Optional release signing material (gitignored keystore.properties or env vars).
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+fun signingValue(key: String, env: String): String? =
+    keystoreProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(env)?.trim()?.takeIf { it.isNotEmpty() }
+val releaseStoreFile = signingValue("storeFile", "RELEASE_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
+    releaseKeyAlias != null && releaseKeyPassword != null
 // A release with at least one network configured enables ads (Yandex -> Google waterfall).
 val hasGoogleProd = admobAppId.isNotBlank() && admobUnits.values.any(String::isNotBlank)
 val hasYandexProd = yandexUnits.values.any(String::isNotBlank)
@@ -57,6 +71,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             manifestPlaceholders["admobAppId"] = googleTestAppId
@@ -69,16 +94,19 @@ android {
             }
         }
         release {
-            if (productionAdsConfigured && admobAppId.isBlank()) {
-                throw GradleException("Release build has ads enabled but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
+            if (hasGoogleProd && admobAppId.isBlank()) {
+                throw GradleException("Release build has AdMob configured but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
             }
-            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { "ca-app-pub-0000000000000000~0000000000" }
+            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { googleTestAppId }
             buildConfigField("boolean", "ADS_ENABLED", productionAdsConfigured.toString())
             buildConfigField("String", "ADMOB_APP_ID", quoted(admobAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(""))
             for (kind in adUnitKinds) {
                 buildConfigField("String", "ADMOB_${kind}_ID", quoted(admobUnits.getValue(kind)))
                 buildConfigField("String", "YANDEX_${kind}_ID", quoted(yandexUnits.getValue(kind)))
+            }
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = true
             isShrinkResources = true

@@ -125,6 +125,7 @@ import kotlin.math.roundToInt
 
 sealed interface GameDeckSource {
     data object SmartMix : GameDeckSource
+    data object WeeklySprint : GameDeckSource
     data object DueReviews : GameDeckSource
     data object WeakWords : GameDeckSource
     data object Saved : GameDeckSource
@@ -218,7 +219,7 @@ fun WordGameScreen(
     var pendingMcGuessWindow by remember { mutableStateOf(false) }
     var showSentenceTranslation by remember { mutableStateOf(false) }
     val roundSessionId = remember { java.util.UUID.randomUUID().toString() }
-    var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId, cardPhase) {
+    var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId) {
         mutableStateOf<UserDataRepository.Confidence?>(null)
     }
 
@@ -254,6 +255,7 @@ fun WordGameScreen(
         mistakeAiLoading = false
         pendingMcGuessWindow = false
         showSentenceTranslation = false
+        selectedConfidence = null
     }
 
     LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
@@ -294,7 +296,7 @@ fun WordGameScreen(
             dictionary.learningCandidates(forEntryIds = priorityCardIds, mode = mode)
         } else {
             when (source) {
-                GameDeckSource.SmartMix -> {
+                GameDeckSource.SmartMix, GameDeckSource.WeeklySprint -> {
                 val studiedOrSkippedIds = progressEntities
                     .filter { it.isKnownSkipped || it.lastReviewedAt != null }
                     .map { it.entryId }
@@ -359,7 +361,12 @@ fun WordGameScreen(
         val selected = when {
             priorityCardIds.isNotEmpty() -> {
                 val byId = pool.associateBy { it.entryId }
-                priorityCardIds.mapNotNull { byId[it] }.ifEmpty { pool.take(resolvedRoundSize) }
+                priorityCardIds.mapNotNull { byId[it] }
+                    .filter { candidate ->
+                        val p = progressMap[candidate.entryId]
+                        p?.isSuspended != true && p?.isKnownSkipped != true
+                    }
+                    .ifEmpty { pool.take(resolvedRoundSize) }
             }
             source == GameDeckSource.DueReviews -> WordGameEngine.buildDueRoundQueue(
                 candidates = pool,
@@ -379,7 +386,7 @@ fun WordGameScreen(
                 roundSize = resolvedRoundSize,
                 targetMaxFrequency = null,
                 preferStarterCloze = preferStarter,
-                preferClozeCards = (source == GameDeckSource.SmartMix || source is GameDeckSource.Topic || source is GameDeckSource.ExamPack),
+                preferClozeCards = (source == GameDeckSource.SmartMix || source == GameDeckSource.WeeklySprint || source is GameDeckSource.Topic || source is GameDeckSource.ExamPack),
                 priorityHeadwords = focusHeadwords,
             )
         }
@@ -426,12 +433,54 @@ fun WordGameScreen(
             scope.launch {
                 sessionXp += 20
                 userData.recordRoundCompleted(20)
+                if (source == GameDeckSource.WeeklySprint) {
+                    val week = com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine.weekForLocalDate(java.util.Date())
+                    val exactCount = firstTryCorrectCount.coerceIn(0, initialCount)
+                    val results = buildList {
+                        repeat(exactCount) {
+                            add(com.shohlabs.langlearn.domain.model.WeeklyWordResult(
+                                com.shohlabs.langlearn.domain.model.WeeklyWordResult.Outcome.EXACT,
+                                5_000L,
+                            ))
+                        }
+                        repeat((initialCount - exactCount).coerceAtLeast(0)) {
+                            add(com.shohlabs.langlearn.domain.model.WeeklyWordResult(
+                                com.shohlabs.langlearn.domain.model.WeeklyWordResult.Outcome.WRONG,
+                                5_000L,
+                            ))
+                        }
+                    }
+                    val weeklyScore = com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine.scoreWords(
+                        results = results,
+                        isKid = activeProfile.isChild,
+                    )
+                    val todayKey = WordGameEngine.dateKey(System.currentTimeMillis())
+                    val streakDays = userData.dailyStats.first()
+                        .filter { it.wordsReviewed > 0 }
+                        .map { it.dateKey }
+                        .distinct()
+                        .size
+                    userData.recordWeeklyAttempt(
+                        weekKey = week.key,
+                        score = weeklyScore.score,
+                        accuracy = weeklyScore.accuracy,
+                        streakDays = streakDays,
+                        weeklyXp = sessionXp,
+                    )
+                    if (userData.claimWeeklyQuest(
+                            weekKey = week.key,
+                            quest = com.shohlabs.langlearn.domain.model.WeeklyQuest.SPRINT,
+                        )
+                    ) {
+                        userData.addBonusXp(20)
+                    }
+                }
                 val todayKey = WordGameEngine.dateKey(System.currentTimeMillis())
                 val granted = userData.grantLearningCoins(
                     amount = 5,
                     kind = "earn_learning_round",
                     reason = "Completed practice round",
-                    idempotencyKey = "round_${todayKey}_${System.currentTimeMillis() / 15000L}",
+                    idempotencyKey = "round_${todayKey}_$roundSessionId",
                 )
                 if (granted) coinsEarnedInRound += 5
                 val totalPrompts = settings.incrementReferralPromptCount(initialCount.coerceAtLeast(1))
@@ -490,6 +539,7 @@ fun WordGameScreen(
                 responseMs = elapsed,
                 wasRetriedInRound = item.hadMistakeInRound,
                 skill = skillForItem(item),
+                assessment = selectedConfidence,
             )
         }
         if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
@@ -586,6 +636,7 @@ fun WordGameScreen(
                 wasRetriedInRound = item.hadMistakeInRound,
                 skill = skillForItem(item),
                 explicitRatingOverride = ratingOverride,
+                assessment = selectedConfidence,
             )
             sessionXp += xp
             if (newly) newlyLearnedInRound += 1
@@ -623,6 +674,7 @@ fun WordGameScreen(
                         responseMs = elapsed,
                         wasRetriedInRound = item.hadMistakeInRound,
                         skill = skillForItem(item),
+                        assessment = selectedConfidence,
                     )
                     sessionXp += xp
                     if (newly) newlyLearnedInRound += 1
@@ -707,6 +759,7 @@ fun WordGameScreen(
 
     val title = when (source) {
         GameDeckSource.SmartMix -> stringResource(R.string.game_smart_mix)
+        GameDeckSource.WeeklySprint -> stringResource(R.string.weekly_challenge_title)
         GameDeckSource.DueReviews -> stringResource(R.string.game_due_reviews_title)
         GameDeckSource.WeakWords -> stringResource(R.string.game_weak_words)
         GameDeckSource.Saved -> stringResource(R.string.tab_saved)
@@ -1353,6 +1406,13 @@ fun WordGameScreen(
                         }
                     }
 
+                    if (cardPhase == CardPhase.Answering) {
+                        ConfidenceSelector(
+                            selected = selectedConfidence,
+                            onSelect = { selectedConfidence = it },
+                        )
+                    }
+
                     if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             item.choices.forEach { choice ->
@@ -1419,47 +1479,6 @@ fun WordGameScreen(
                                     )
                                 },
                             ) { Text("Why was this wrong?") }
-                            
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "How confident were you?",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            AdaptiveChipRow(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            ) {
-                                listOf(
-                                    UserDataRepository.Confidence.GUESSED to "Guessed",
-                                    UserDataRepository.Confidence.UNSURE to "Unsure",
-                                    UserDataRepository.Confidence.CERTAIN to "Certain",
-                                ).forEach { (conf, label) ->
-                                    FilterChip(
-                                        selected = selectedConfidence == conf,
-                                        onClick = {
-                                            if (selectedConfidence == null) {
-                                                selectedConfidence = conf
-                                                scope.launch {
-                                                    userData.recordConfidenceCalibration(
-                                                        entryId = item.card.entryId,
-                                                        wasCorrect = false,
-                                                        confidence = conf,
-                                                    )
-                                                }
-                                                if (conf == UserDataRepository.Confidence.CERTAIN) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Noted — we'll bring this card back sooner",
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }
-                                            }
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
                             if (mistakeExplanation != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -1606,6 +1625,12 @@ fun WordGameScreen(
                             } else {
                                 stringResource(R.string.game_type_missing_word)
                             }
+                            if (cardPhase == CardPhase.Answering) {
+                                ConfidenceSelector(
+                                    selected = selectedConfidence,
+                                    onSelect = { selectedConfidence = it },
+                                )
+                            }
                             OutlinedTextField(
                                 value = typedField,
                                 onValueChange = { typedField = it },
@@ -1684,7 +1709,8 @@ fun WordGameScreen(
                                         enabled = progressiveHintTier >= 2 || coinBalance >= 5,
                                         onClick = {
                                             scope.launch {
-                                                if (progressiveHintTier >= 2 || userData.spendCoins(5, "spend_hint_2", "Context hint")) {
+                                                val hintCost = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.hintCostCoins.coerceAtLeast(0)
+                                                if (progressiveHintTier >= 2 || userData.spendCoins(hintCost, "spend_hint_2", "Context hint")) {
                                                     usedHint = true
                                                     if (progressiveHintTier < 2) hintsUsedOnCard++
                                                     progressiveHintTier = maxOf(progressiveHintTier, 2)
@@ -1706,7 +1732,8 @@ fun WordGameScreen(
                                         enabled = progressiveHintTier >= 3 || coinBalance >= 5,
                                         onClick = {
                                             scope.launch {
-                                                if (progressiveHintTier >= 3 || userData.spendCoins(5, "spend_hint_3", "Letter hint")) {
+                                                val hintCost = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.hintCostCoins.coerceAtLeast(0)
+                                                if (progressiveHintTier >= 3 || userData.spendCoins(hintCost, "spend_hint_3", "Letter hint")) {
                                                     usedHint = true
                                                     if (progressiveHintTier < 3) hintsUsedOnCard++
                                                     progressiveHintTier = maxOf(progressiveHintTier, 3)
@@ -1801,12 +1828,8 @@ fun WordGameScreen(
                                                     .put("typed", appealedInput)
                                                     .put("expected", item.buildTarget),
                                             )
-                                            userData.recordGameReview(
+                                            userData.recordAppealCorrection(
                                                 card = item.card,
-                                                isCorrect = true,
-                                                usedHintOrNearMiss = false,
-                                                responseMs = 2000L,
-                                                wasRetriedInRound = false,
                                                 skill = skillForItem(item),
                                             )
                                         }
@@ -1999,6 +2022,36 @@ internal fun SummaryStatTile(value: String, label: String, modifier: Modifier = 
         ) {
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ConfidenceSelector(
+    selected: UserDataRepository.Confidence?,
+    onSelect: (UserDataRepository.Confidence) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "How confident are you?",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        AdaptiveChipRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            listOf(
+                UserDataRepository.Confidence.GUESSED to "Guessed",
+                UserDataRepository.Confidence.UNSURE to "Unsure",
+                UserDataRepository.Confidence.CERTAIN to "Certain",
+            ).forEach { (conf, label) ->
+                FilterChip(
+                    selected = selected == conf,
+                    onClick = { onSelect(conf) },
+                    label = { Text(label) },
+                )
+            }
         }
     }
 }

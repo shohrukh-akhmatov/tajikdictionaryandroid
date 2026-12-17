@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,12 +104,14 @@ fun ListeningSessionScreen(
         value = cards
     }
 
-    var currentIndex by remember { mutableIntStateOf(0) }
+    val currentIndexState = remember { mutableIntStateOf(0) }
+    var currentIndex by currentIndexState
     var isPlaying by remember { mutableStateOf(true) }
     var slowMode by remember { mutableStateOf(false) }
     var showMeaning by remember { mutableStateOf(false) }
 
     val cards = deck.orEmpty()
+    val latestCards by rememberUpdatedState(cards)
     val card = cards.getOrNull(currentIndex)
 
     val mediaSession = remember(context) {
@@ -120,8 +123,12 @@ fun ListeningSessionScreen(
         mediaSession.setCallback(object : MediaSession.Callback() {
             override fun onPlay() { isPlaying = true }
             override fun onPause() { isPlaying = false }
-            override fun onSkipToNext() { if (currentIndex < cards.lastIndex) currentIndex += 1 }
-            override fun onSkipToPrevious() { if (currentIndex > 0) currentIndex -= 1 }
+            override fun onSkipToNext() {
+                if (currentIndexState.intValue < latestCards.lastIndex) currentIndexState.intValue += 1
+            }
+            override fun onSkipToPrevious() {
+                if (currentIndexState.intValue > 0) currentIndexState.intValue -= 1
+            }
         })
         onDispose {
             mediaSession.isActive = false
@@ -224,16 +231,23 @@ fun ListeningSessionScreen(
                     studyMode = studyMode,
                     audioCatalog = audioCatalog,
                     installId = installId,
-                    onAnswerEvaluated = { isCorrect ->
+                    onAnswerEvaluated = { isCorrect, isAppeal ->
                         scope.launch {
-                            userData.recordGameReview(
-                                card = card,
-                                isCorrect = isCorrect,
-                                usedHintOrNearMiss = false,
-                                responseMs = 2000L,
-                                wasRetriedInRound = false,
-                                skill = LearningSkill.LISTENING,
-                            )
+                            if (isAppeal) {
+                                userData.recordAppealCorrection(
+                                    card = card,
+                                    skill = LearningSkill.LISTENING,
+                                )
+                            } else {
+                                userData.recordGameReview(
+                                    card = card,
+                                    isCorrect = isCorrect,
+                                    usedHintOrNearMiss = false,
+                                    responseMs = 2000L,
+                                    wasRetriedInRound = false,
+                                    skill = LearningSkill.LISTENING,
+                                )
+                            }
                         }
                     },
                     onNext = {

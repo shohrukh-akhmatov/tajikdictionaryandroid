@@ -183,6 +183,7 @@ object SupabaseSyncClient {
         val reachable: Boolean,
         val ok: Boolean,
         val reason: String? = null,
+        val retryable: Boolean = false,
     )
 
     suspend fun recordCoinTransactionDetailed(
@@ -199,15 +200,26 @@ object SupabaseSyncClient {
                 .put("p_kind", kind)
                 .put("p_reason", reason)
                 .put("p_idempotency_key", idempotencyKey)
-            val raw = post("/rest/v1/rpc/record_coin_transaction", body.toString())
-                ?: return@runCatching CoinRpcResult(reachable = false, ok = false)
-            val obj = JSONObject(raw)
+            val response = postResponse("/rest/v1/rpc/record_coin_transaction", body.toString())
+            val status = response.status
+            if (status == null) return@runCatching CoinRpcResult(reachable = false, ok = false, retryable = true)
+            if (status !in 200..299) {
+                val retryable = status == 401 || status == 403 || status == 408 || status == 429 || status >= 500
+                return@runCatching CoinRpcResult(
+                    reachable = true,
+                    ok = false,
+                    reason = "HTTP $status",
+                    retryable = retryable,
+                )
+            }
+            val obj = JSONObject(response.body.orEmpty())
             CoinRpcResult(
                 reachable = true,
                 ok = obj.optBoolean("ok", false),
                 reason = obj.optString("reason").takeIf { it.isNotBlank() },
+                retryable = false,
             )
-        }.getOrElse { CoinRpcResult(reachable = false, ok = false) }
+        }.getOrElse { CoinRpcResult(reachable = false, ok = false, retryable = true) }
     }
 
     suspend fun recordCoinTransaction(
@@ -286,14 +298,30 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun pullSyncSnapshot(syncCode: String): String? = withContext(Dispatchers.IO) {
+    sealed interface PullSnapshotResult {
+        data class Found(val payload: String) : PullSnapshotResult
+        data object NotFound : PullSnapshotResult
+        data object Failed : PullSnapshotResult
+    }
+
+    suspend fun pullSyncSnapshotResult(syncCode: String): PullSnapshotResult = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject().put("p_sync_code_hash", sha256Hex(syncCode))
-            val raw = post("/rest/v1/rpc/pull_sync_snapshot", body.toString()) ?: return@runCatching null
-            val obj = JSONObject(raw)
-            if (obj.optBoolean("found", false)) obj.optJSONObject("payload")?.toString() else null
-        }.getOrNull()
+            val response = postResponse("/rest/v1/rpc/pull_sync_snapshot", body.toString())
+            val status = response.status
+            if (status == null || status !in 200..299) return@runCatching PullSnapshotResult.Failed
+            val obj = JSONObject(response.body.orEmpty())
+            if (obj.optBoolean("found", false)) {
+                val payload = obj.optJSONObject("payload")?.toString()
+                if (payload != null) PullSnapshotResult.Found(payload) else PullSnapshotResult.NotFound
+            } else {
+                PullSnapshotResult.NotFound
+            }
+        }.getOrElse { PullSnapshotResult.Failed }
     }
+
+    suspend fun pullSyncSnapshot(syncCode: String): String? =
+        (pullSyncSnapshotResult(syncCode) as? PullSnapshotResult.Found)?.payload
 
     suspend fun askAiAssistant(
         action: String,
@@ -375,7 +403,8 @@ object SupabaseSyncClient {
                     displayAlias = "",
                     weeklyActiveDays = 0,
                     weeklyGoalDays = 3,
-                    partnerInstallId = o.optString("partner_install_id"),
+                    // Never expose the partner's install identity as a client credential.
+                    partnerInstallId = "",
                     partnerCode = o.optString("partner_code"),
                     partnerAlias = o.optString("partner_alias", "Buddy"),
                     partnerActiveDays = o.optInt("partner_active_days"),
@@ -394,6 +423,18 @@ object SupabaseSyncClient {
                     .put("p_to_install_id", toInstallId)
                     .put("p_note", note)
                 val raw = post("/rest/v1/rpc/send_buddy_nudge", body.toString()) ?: return@runCatching false
+                JSONObject(raw).optBoolean("sent", false)
+            }.getOrDefault(false)
+        }
+
+    suspend fun sendBuddyNudgeByCode(fromInstallId: String, partnerBuddyCode: String, note: String = "Keep going — 1 card today!"): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("p_from_install_id", fromInstallId)
+                    .put("p_partner_buddy_code", partnerBuddyCode)
+                    .put("p_note", note)
+                val raw = post("/rest/v1/rpc/send_buddy_nudge_by_code", body.toString()) ?: return@runCatching false
                 JSONObject(raw).optBoolean("sent", false)
             }.getOrDefault(false)
         }
@@ -875,7 +916,11 @@ object SupabaseSyncClient {
         }
     }
 
-    private fun post(path: String, jsonBody: String): String? {
+    private data class HttpResponse(val status: Int?, val body: String?)
+
+    private fun post(path: String, jsonBody: String): String? = postResponse(path, jsonBody).body
+
+    private fun postResponse(path: String, jsonBody: String): HttpResponse {
         val conn = (URL(SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -887,7 +932,11 @@ object SupabaseSyncClient {
         }
         return try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
-            if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().readText() else null
+            val status = conn.responseCode
+            val body = if (status in 200..299) conn.inputStream.bufferedReader().readText() else null
+            HttpResponse(status, body)
+        } catch (_: Throwable) {
+            HttpResponse(null, null)
         } finally {
             conn.disconnect()
         }

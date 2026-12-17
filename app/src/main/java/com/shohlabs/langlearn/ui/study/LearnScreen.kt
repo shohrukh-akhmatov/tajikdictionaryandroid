@@ -114,7 +114,6 @@ fun LearnScreen(
     onOpenProgress: () -> Unit,
     onOpenListening: () -> Unit = {},
     onOpenReader: () -> Unit = {},
-    onOpenGrammarRoadmap: () -> Unit = {},
     onOpenWritingStudio: () -> Unit = {},
     onOpenPronunciationLab: () -> Unit = {},
     onOpenFluencySprint: () -> Unit = {},
@@ -167,8 +166,8 @@ fun LearnScreen(
         }
     }
 
-    LaunchedEffect(profiles.size, askWhoIsLearning, lastProfileSwitchMs) {
-        if (!whoIsLearningChecked && profiles.size >= 2) {
+    LaunchedEffect(profiles.size, askWhoIsLearning, lastProfileSwitchMs, activeProfile.isChild) {
+        if (!whoIsLearningChecked && profiles.size >= 2 && !activeProfile.isChild) {
             whoIsLearningChecked = true
             val elapsed = System.currentTimeMillis() - lastProfileSwitchMs
             if (askWhoIsLearning && elapsed > LearnerProfile.WHO_IS_LEARNING_COOLDOWN_MS) {
@@ -700,8 +699,10 @@ fun LearnScreen(
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
-                showProfileSwitcher = false
-                scope.launch { settings.switchProfile(targetId) }
+                guardAdultAction {
+                    showProfileSwitcher = false
+                    scope.launch { settings.switchProfile(targetId) }
+                }
             },
             onAddProfileClick = {
                 showProfileSwitcher = false

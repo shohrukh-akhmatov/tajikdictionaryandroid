@@ -19,7 +19,6 @@ import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.ChallengeCodeData
 import com.shohlabs.langlearn.domain.model.ChallengeCodePlatform
 import com.shohlabs.langlearn.domain.model.DailyStudySnapshot
-import com.shohlabs.langlearn.domain.model.FlashcardScheduler
 import com.shohlabs.langlearn.domain.model.FlashcardState
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
@@ -63,9 +62,15 @@ class UserDataRepository(
     private var activeProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
     @Volatile
     private var settingsRef: SettingsRepository? = null
+    @Volatile
+    private var dictionaryRef: DictionaryRepository? = null
 
     fun attachSettings(settings: SettingsRepository) {
         settingsRef = settings
+    }
+
+    fun attachDictionary(dictionary: DictionaryRepository) {
+        dictionaryRef = dictionary
     }
 
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
@@ -108,7 +113,8 @@ class UserDataRepository(
             contextSentence = contextSentence.ifBlank { existing.contextSentence },
             translationL1 = translationL1.ifBlank { existing.translationL1 },
             baseEntryId = baseEntryId ?: existing.baseEntryId,
-            dueEpochMs = minOf(existing.dueEpochMs, now),
+            sourceType = sourceType.ifBlank { existing.sourceType },
+            sourceId = sourceId.ifBlank { existing.sourceId },
         ) ?: ChunkCardEntity(
             id = java.util.UUID.randomUUID().toString(),
             phrase = clean,
@@ -165,7 +171,27 @@ class UserDataRepository(
 
     /** All A0-C2 grammar topic progress rows for the active profile. */
     val grammarProgress: Flow<List<GrammarTopicProgressEntity>> =
-        activeDbFlow.flatMapLatest { it.grammarTopicProgress().observeAll() }
+        activeDbFlow.flatMapLatest { profileDb ->
+            kotlinx.coroutines.flow.combine(
+                profileDb.grammarTopicProgress().observeAll(),
+                profileDb.grammarTestAttempts().observeAll(),
+            ) { progress, attempts ->
+                val earned = attempts.asSequence().filter { it.scope == "topic" && it.totalCount > 0 }
+                    .groupBy { it.targetId }
+                progress.map { row ->
+                    if (!row.testedOut) row else {
+                        val tests = earned[row.topicId].orEmpty()
+                        val passed = tests.any { it.passed }
+                        row.copy(
+                            testedOut = false,
+                            passed = passed,
+                            bestScorePct = tests.maxOfOrNull { it.scorePct } ?: 0,
+                            nextReviewAtMs = if (!passed && row.repetitions == 0) 0 else row.nextReviewAtMs,
+                        )
+                    }
+                }
+            }
+        }
 
     /** All grammar test attempts for the active profile, newest first. */
     val grammarTestAttempts: Flow<List<GrammarTestAttemptEntity>> =
@@ -188,6 +214,10 @@ class UserDataRepository(
     }
 
     suspend fun switchProfile(profileId: String) = writeMutex.withLock {
+        switchProfileLocked(profileId)
+    }
+
+    private suspend fun switchProfileLocked(profileId: String) {
         activeProfileId = profileId
         val target = databaseForProfile(profileId)
         if (activeDbFlow.value !== target) {
@@ -198,25 +228,27 @@ class UserDataRepository(
     suspend fun deleteProfileData(context: Context?, profileId: String) = writeMutex.withLock {
         if (profileId == LearnerProfile.DEFAULT_PROFILE_ID) {
             val defaultDb = databaseForProfile(LearnerProfile.DEFAULT_PROFILE_ID)
-            defaultDb.favorites().clearAll()
-            defaultDb.history().clear()
-            defaultDb.flashcards().clearAll()
-            defaultDb.dailyStats().clearAll()
-            defaultDb.weeklyChallenges().clearAll()
-            defaultDb.leaderboardPeers().clearAll()
-            defaultDb.coinLedger().clearAll()
-            defaultDb.weeklyHabit().clearAll()
-            defaultDb.grammarTopicProgress().clearAll()
-            defaultDb.grammarTestAttempts().clearAll()
-            defaultDb.errorEvents().clearAll()
-            defaultDb.readerDocuments().clearAll()
-            defaultDb.mediaLessonProgress().clearAll()
-            defaultDb.chunkCards().clearAll()
-            defaultDb.gradedStoryProgress().clearAll()
+            defaultDb.withTransaction {
+                defaultDb.favorites().clearAll()
+                defaultDb.history().clear()
+                defaultDb.flashcards().clearAll()
+                defaultDb.dailyStats().clearAll()
+                defaultDb.weeklyChallenges().clearAll()
+                defaultDb.leaderboardPeers().clearAll()
+                defaultDb.coinLedger().clearAll()
+                defaultDb.weeklyHabit().clearAll()
+                defaultDb.grammarTopicProgress().clearAll()
+                defaultDb.grammarTestAttempts().clearAll()
+                defaultDb.errorEvents().clearAll()
+                defaultDb.readerDocuments().clearAll()
+                defaultDb.mediaLessonProgress().clearAll()
+                defaultDb.chunkCards().clearAll()
+                defaultDb.gradedStoryProgress().clearAll()
+            }
         } else {
             if (activeProfileId == profileId) {
                 // Must not close the active DB while it's active. Switch first (to default profile).
-                switchProfile(LearnerProfile.DEFAULT_PROFILE_ID)
+                switchProfileLocked(LearnerProfile.DEFAULT_PROFILE_ID)
             }
             val removed = synchronized(dbsByProfile) { dbsByProfile.remove(profileId) }
             removed?.close()
@@ -226,47 +258,58 @@ class UserDataRepository(
         }
     }
 
-    suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) {
-        if (favorite) {
-            db.favorites().upsert(FavoriteEntity(entryId, language.code, headword, preview, System.currentTimeMillis()))
-            settingsRef?.clearDeletedFavoriteId(activeProfileId, entryId)
-        } else {
-            db.favorites().delete(entryId)
-            settingsRef?.recordDeletedFavoriteId(activeProfileId, entryId)
+    suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) =
+        writeMutex.withLock {
+            if (favorite) {
+                db.favorites().upsert(FavoriteEntity(entryId, language.code, headword, preview, System.currentTimeMillis()))
+                settingsRef?.clearDeletedFavoriteId(activeProfileId, entryId)
+            } else {
+                db.favorites().delete(entryId)
+                settingsRef?.recordDeletedFavoriteId(activeProfileId, entryId)
+            }
         }
-    }
 
-    suspend fun removeFavorite(entryId: Long) {
+    suspend fun removeFavorite(entryId: Long) = writeMutex.withLock {
         db.favorites().delete(entryId)
         settingsRef?.recordDeletedFavoriteId(activeProfileId, entryId)
     }
 
     /** Upserts imported favorites; returns number of records written. */
-    suspend fun importFavorites(items: List<FavoriteEntity>): Int {
-        items.forEach { db.favorites().upsert(it) }
-        return items.size
+    suspend fun importFavorites(items: List<FavoriteEntity>): Int = writeMutex.withLock {
+        db.withTransaction {
+            items.forEach { db.favorites().upsert(it) }
+        }
+        items.size
     }
 
     /** Records a viewed entry; re-viewing moves it to the top and increments lookupCount for auto-capture. */
-    suspend fun recordView(entryId: Long, language: Language, headword: String, preview: String) {
-        val existing = db.history().get(entryId)
-        val count = (existing?.lookupCount ?: 0) + 1
-        db.history().upsert(
-            HistoryEntity(
-                entryId = entryId,
-                language.code,
-                headword,
-                preview,
-                System.currentTimeMillis(),
-                lookupCount = count,
-            ),
-        )
-        db.history().trim()
+    suspend fun recordView(
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+        increment: Int = 1,
+    ) = writeMutex.withLock {
+        db.withTransaction {
+            val existing = db.history().get(entryId)
+            val count = (existing?.lookupCount ?: 0) + increment.coerceAtLeast(1)
+            db.history().upsert(
+                HistoryEntity(
+                    entryId = entryId,
+                    language.code,
+                    headword,
+                    preview,
+                    System.currentTimeMillis(),
+                    lookupCount = count,
+                ),
+            )
+            db.history().trim()
+        }
     }
 
-    suspend fun removeFromHistory(entryId: Long) = db.history().delete(entryId)
+    suspend fun removeFromHistory(entryId: Long) = writeMutex.withLock { db.history().delete(entryId) }
 
-    suspend fun clearHistory() = db.history().clear()
+    suspend fun clearHistory() = writeMutex.withLock { db.history().clear() }
 
     suspend fun reviewFlashcard(
         entryId: Long,
@@ -353,6 +396,7 @@ class UserDataRepository(
         skill: LearningSkill = LearningSkill.RECOGNITION,
         explicitRatingOverride: FsrsRating? = null,
         assessment: Confidence? = null,
+        countDailyActivity: Boolean = true,
     ): Pair<Int, Boolean> = writeMutex.withLock {
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(card.entryId)
@@ -394,6 +438,9 @@ class UserDataRepository(
             confidence = confidenceLevel,
         )
 
+        // Keep a brand-new card "unlearned" until its first correct answer so the later
+        // success still earns newly-learned credit (BUG-50 residual).
+        val reviewedAt = if (existing?.lastReviewedAt == null && !isCorrect) null else now
         db.flashcards().upsert(
             FlashcardEntity(
                 entryId = card.entryId,
@@ -407,7 +454,7 @@ class UserDataRepository(
                 masteryStage = eval.updated.masteryStage,
                 stabilityDays = fsrsResult.state.stabilityDays,
                 lapses = fsrsResult.state.lapses,
-                lastReviewedAt = now,
+                lastReviewedAt = reviewedAt,
                 isKnownSkipped = false,
                 difficulty = fsrsResult.state.difficulty,
                 vocabState = fsrsResult.state.vocabState.code,
@@ -423,16 +470,44 @@ class UserDataRepository(
             ),
         )
 
-        val activeSecs = min(60, max(1, ((responseMs + 500L) / 1000L).toInt()))
-        recordDailyActivityLocked(
-            nowMs = now,
-            wordsReviewedDelta = 1,
-            wordsLearnedDelta = if (eval.newlyLearned) 1 else 0,
-            xpDelta = eval.xpAwarded,
-            studySecondsDelta = activeSecs,
-            correctDelta = if (isCorrect) 1 else 0,
-        )
+        if (countDailyActivity) {
+            val activeSecs = min(60, max(1, ((responseMs + 500L) / 1000L).toInt()))
+            recordDailyActivityLocked(
+                nowMs = now,
+                wordsReviewedDelta = 1,
+                wordsLearnedDelta = if (eval.newlyLearned) 1 else 0,
+                xpDelta = eval.xpAwarded,
+                studySecondsDelta = activeSecs,
+                correctDelta = if (isCorrect) 1 else 0,
+            )
+        }
         eval.xpAwarded to eval.newlyLearned
+    }
+
+    /**
+     * Reverses the failed review recorded when an answer was revealed, after the learner appeals it
+     * as correct. Does not append a second review or double-count XP/FSRS/daily activity.
+     */
+    suspend fun recordAppealCorrection(
+        card: WordCardCandidate,
+        skill: LearningSkill = LearningSkill.RECOGNITION,
+    ) = writeMutex.withLock {
+        val existing = db.flashcards().get(card.entryId) ?: return@withLock
+        val now = System.currentTimeMillis()
+        val restoredLapses = max(0, existing.lapses - 1)
+        val restoredStability = max(1.0, existing.stabilityDays)
+        val restoredStage = min(4, existing.masteryStage + 1)
+        val nextDue = now + (restoredStability * FsrsScheduler.DAY_MS).toLong()
+        db.flashcards().upsert(
+            existing.copy(
+                masteryStage = restoredStage,
+                stabilityDays = restoredStability,
+                lapses = restoredLapses,
+                lastReviewedAt = now,
+                nextReviewAt = nextDue,
+                isKnownSkipped = false,
+            ),
+        )
     }
 
     /** Records an instant 3-second ambient review (notification or interactive widget) without opening a full round. */
@@ -444,8 +519,11 @@ class UserDataRepository(
         knewIt: Boolean,
         skill: LearningSkill = LearningSkill.RECOGNITION,
     ) = writeMutex.withLock {
+        val canonical = canonicalizeLocked(entryId, language, headword, preview)
+        val targetId = canonical.entryId
         val now = System.currentTimeMillis()
-        val existing = db.flashcards().get(entryId)
+        val existing = db.flashcards().get(targetId)
+        if (existing?.isSuspended == 1) return@withLock
         val currentFsrs = existing?.toFsrsState() ?: FsrsState()
         val elapsedDays = existing?.lastReviewedAt?.let {
             max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
@@ -457,26 +535,36 @@ class UserDataRepository(
             elapsedDays = elapsedDays,
             nowMs = now,
             skill = skill,
-            isCollocation = ' ' in headword.trim(),
+            isCollocation = ' ' in canonical.headword.trim(),
             isFormPrompt = skill == LearningSkill.PRODUCTION,
+        )
+        val wasKnown = existing?.isKnownSkipped == true || existing?.vocabState == VocabState.KNOWN.code
+        val nextVocabState = if (wasKnown && res.state.vocabState != VocabState.KNOWN) {
+            VocabState.KNOWN.code
+        } else {
+            res.state.vocabState.code
+        }
+        val nextMastery = max(
+            existing?.masteryStage ?: 0,
+            if (wasKnown) 4 else if (res.state.vocabState == VocabState.KNOWN) 4 else min(3, res.state.reps),
         )
         db.flashcards().upsert(
             FlashcardEntity(
-                entryId = entryId,
-                lang = language.code,
-                headword = headword,
-                preview = preview,
+                entryId = targetId,
+                lang = canonical.language.code,
+                headword = canonical.headword,
+                preview = canonical.preview,
                 repetitions = res.state.reps,
                 intervalDays = res.intervalDays,
                 easeFactor = existing?.easeFactor ?: 2.5,
                 nextReviewAt = res.nextReviewAtMs,
-                masteryStage = if (res.state.vocabState == VocabState.KNOWN) 4 else min(3, res.state.reps),
+                masteryStage = nextMastery,
                 stabilityDays = res.state.stabilityDays,
                 lapses = res.state.lapses,
                 lastReviewedAt = now,
-                isKnownSkipped = false,
+                isKnownSkipped = existing?.isKnownSkipped ?: false,
                 difficulty = res.state.difficulty,
-                vocabState = res.state.vocabState.code,
+                vocabState = nextVocabState,
                 recognitionReps = res.state.recognitionReps,
                 productionReps = res.state.productionReps,
                 contextReps = res.state.contextReps,
@@ -508,7 +596,9 @@ class UserDataRepository(
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
             val earnedToday = db.coinLedger().earnedSince(dayStart)
-            if (kind.startsWith("earn_learning") && earnedToday >= ZeroWillpowerEngine.DEFAULT_DAILY_COIN_CAP) {
+            val dailyCap = SupabaseSyncClient.cachedConfig.dailyCoinCap
+                .takeIf { it > 0 } ?: ZeroWillpowerEngine.DEFAULT_DAILY_COIN_CAP
+            if (kind.startsWith("earn_learning") && earnedToday >= dailyCap) {
                 return@withLock false
             }
             db.coinLedger().upsert(
@@ -525,9 +615,11 @@ class UserDataRepository(
             true
         }
 
-    suspend fun syncPendingCoinTransactions(installId: String): Int = writeMutex.withLock {
-        val pending = db.coinLedger().getUnsynced()
-        if (pending.isEmpty()) return@withLock 0
+    suspend fun syncPendingCoinTransactions(installId: String): Int {
+        val (targetDb, pending) = writeMutex.withLock {
+            db to db.coinLedger().getUnsynced()
+        }
+        if (pending.isEmpty()) return 0
         val batch = pending.map { tx ->
             SupabaseSyncClient.BatchCoinItem(
                 idempotencyKey = tx.id,
@@ -538,13 +630,15 @@ class UserDataRepository(
         }
         val batchResult = SupabaseSyncClient.recordCoinTransactionsBatch(installId, batch)
         if (batchResult != null) {
-            var settled = 0
-            for (tx in pending) {
-                val ok = batchResult[tx.id] ?: continue
-                db.coinLedger().markSyncResult(tx.id, if (ok) "credited" else "rejected")
-                settled += 1
+            return writeMutex.withLock {
+                var settled = 0
+                for (tx in pending) {
+                    val ok = batchResult[tx.id] ?: continue
+                    targetDb.coinLedger().markSyncResult(tx.id, if (ok) "credited" else "rejected")
+                    settled += 1
+                }
+                settled
             }
-            return@withLock settled
         }
         // Fallback for older backend before batch RPC is pushed
         var settled = 0
@@ -556,11 +650,13 @@ class UserDataRepository(
                 reason = tx.reason,
                 idempotencyKey = tx.id,
             )
-            if (!res.reachable) break
-            db.coinLedger().markSyncResult(tx.id, if (res.ok) "credited" else "rejected")
+            if (!res.reachable || res.retryable) break
+            writeMutex.withLock {
+                targetDb.coinLedger().markSyncResult(tx.id, if (res.ok) "credited" else "rejected")
+            }
             settled += 1
         }
-        settled
+        return settled
     }
 
     suspend fun spendCoins(amount: Int, kind: String, reason: String): Boolean =
@@ -570,7 +666,7 @@ class UserDataRepository(
             if (balance < amount) return@withLock false
             db.coinLedger().upsert(
                 CoinLedgerEntity(
-                    id = "spend_${System.currentTimeMillis()}_${kind}",
+                    id = "spend_${java.util.UUID.randomUUID()}_${kind}",
                     amount = -amount,
                     kind = kind,
                     reason = reason,
@@ -584,10 +680,16 @@ class UserDataRepository(
 
     suspend fun setFlashcardSuspended(entryId: Long, suspended: Boolean) = writeMutex.withLock {
         val existing = db.flashcards().get(entryId) ?: return@withLock
+        val restoredState = when {
+            existing.isKnownSkipped -> VocabState.KNOWN.code
+            existing.stabilityDays >= 21.0 && (existing.productionReps >= 1 || existing.contextReps >= 1) -> VocabState.KNOWN.code
+            existing.repetitions > 0 -> VocabState.REVIEW.code
+            else -> VocabState.LEARNING.code
+        }
         db.flashcards().upsert(
             existing.copy(
                 isSuspended = if (suspended) 1 else 0,
-                vocabState = if (suspended) VocabState.SUSPENDED.code else VocabState.REVIEW.code,
+                vocabState = if (suspended) VocabState.SUSPENDED.code else restoredState,
             ),
         )
     }
@@ -611,22 +713,28 @@ class UserDataRepository(
         headword: String,
         preview: String,
     ) = writeMutex.withLock {
+        val canonical = canonicalizeLocked(entryId, language, headword, preview)
+        val targetId = canonical.entryId
         val now = System.currentTimeMillis()
-        val existing = db.flashcards().get(entryId)
+        val existing = db.flashcards().get(targetId)
         val newCard = existing?.copy(
-            lang = language.code,
-            headword = headword,
-            preview = preview,
+            lang = canonical.language.code,
+            headword = canonical.headword,
+            preview = canonical.preview,
+            repetitions = 0,
             intervalDays = 0,
             nextReviewAt = now,
             masteryStage = 0,
             stabilityDays = 0.25,
+            lapses = 0,
             isKnownSkipped = false,
+            isSuspended = 0,
+            vocabState = VocabState.LEARNING.code,
         ) ?: FlashcardEntity(
-            entryId = entryId,
-            lang = language.code,
-            headword = headword,
-            preview = preview,
+            entryId = targetId,
+            lang = canonical.language.code,
+            headword = canonical.headword,
+            preview = canonical.preview,
             repetitions = 0,
             intervalDays = 0,
             easeFactor = 2.5,
@@ -636,6 +744,7 @@ class UserDataRepository(
             lapses = 0,
             lastReviewedAt = now,
             isKnownSkipped = false,
+            vocabState = VocabState.LEARNING.code,
         )
         db.flashcards().upsert(newCard)
     }
@@ -677,10 +786,9 @@ class UserDataRepository(
             bestWeeklyXp = 0,
             lastPlayedAtMs = nowMs,
         )
-        val better = score > base.bestScore || (score == base.bestScore && accuracy > base.bestAccuracy)
         val updated = base.copy(
             bestScore = max(base.bestScore, score),
-            bestAccuracy = if (better) accuracy else base.bestAccuracy,
+            bestAccuracy = max(base.bestAccuracy, accuracy),
             attempts = if (base.attempts < MAX_RANKED_ATTEMPTS) base.attempts + 1 else base.attempts,
             bestStreakDays = max(base.bestStreakDays, streakDays),
             bestWeeklyXp = max(base.bestWeeklyXp, weeklyXp),
@@ -777,22 +885,27 @@ class UserDataRepository(
             markEntryKnownLocked(card.entryId, card.language, card.headword, card.preview)
         }
         for (card in focusCards) {
-            val existing = db.flashcards().get(card.entryId)
+            val canonical = canonicalizeLocked(card.entryId, card.language, card.headword, card.preview)
+            val targetId = canonical.entryId
+            val existing = db.flashcards().get(targetId)
             val newCard = existing?.copy(
-                lang = card.language.code,
-                headword = card.headword,
-                preview = card.preview,
+                lang = canonical.language.code,
+                headword = canonical.headword,
+                preview = canonical.preview,
+                repetitions = 0,
                 intervalDays = 0,
                 nextReviewAt = now,
                 masteryStage = 0,
                 stabilityDays = 0.25,
                 lapses = existing.lapses + 1,
                 isKnownSkipped = false,
+                isSuspended = 0,
+                vocabState = VocabState.LEARNING.code,
             ) ?: FlashcardEntity(
-                entryId = card.entryId,
-                lang = card.language.code,
-                headword = card.headword,
-                preview = card.preview,
+                entryId = targetId,
+                lang = canonical.language.code,
+                headword = canonical.headword,
+                preview = canonical.preview,
                 repetitions = 0,
                 intervalDays = 0,
                 easeFactor = 2.3,
@@ -802,13 +915,26 @@ class UserDataRepository(
                 lapses = 1,
                 lastReviewedAt = now,
                 isKnownSkipped = false,
+                vocabState = VocabState.LEARNING.code,
             )
             db.flashcards().upsert(newCard)
         }
     }
 
-    suspend fun importFullBackup(backup: FavoritesBackup.FullBackupData): Int = writeMutex.withLock {
-        importIntoDbLocked(db, backup.favorites, backup.flashcards, backup.dailyLogs)
+    suspend fun importFullBackup(
+        backup: FavoritesBackup.FullBackupData,
+        settings: SettingsRepository? = null,
+    ): Int = writeMutex.withLock {
+        val count = importIntoDbLocked(db, backup.favorites, backup.flashcards, backup.dailyLogs)
+        if (settings != null) {
+            backup.placement?.let { p ->
+                settings.applyPlacementBackup(p.cefrLevel, p.ceilingFreq, p.baselineWords)
+            }
+            backup.diagnosticPlacement?.let { d ->
+                settings.applyDiagnosticBackup(d)
+            }
+        }
+        count
     }
 
     /**
@@ -821,6 +947,7 @@ class UserDataRepository(
         val entries = profileList.map { profile ->
             val targetDb = databaseForProfile(profile.id)
             val profileSettings = settings.getProfileSettingsBackup(profile.id)
+            val tombstones = settings.getDeletedFavoriteTombstones(profile.id)
             FavoritesBackup.ProfileEntryBackup(
                 profile = profile,
                 settings = profileSettings,
@@ -828,7 +955,18 @@ class UserDataRepository(
                 flashcards = targetDb.flashcards().getAll(),
                 dailyLogs = targetDb.dailyStats().getAll(),
                 weeklyChallenges = targetDb.weeklyChallenges().getAll(),
-                deletedFavoriteIds = settings.getDeletedFavoriteIds(profile.id).sorted(),
+                deletedFavoriteIds = tombstones.keys.sorted(),
+                grammarTopicProgress = targetDb.grammarTopicProgress().getAll(),
+                grammarTestAttempts = targetDb.grammarTestAttempts().getAll(),
+                history = targetDb.history().getAll(),
+                chunkCards = targetDb.chunkCards().getAll(),
+                readerDocuments = targetDb.readerDocuments().getAll(),
+                gradedStoryProgress = targetDb.gradedStoryProgress().getAll(),
+                mediaLessonProgress = targetDb.mediaLessonProgress().getAll(),
+                errorEvents = targetDb.errorEvents().getAll(),
+                coinLedger = targetDb.coinLedger().getAll(),
+                weeklyHabit = targetDb.weeklyHabit().getAll(),
+                deletedFavoriteTombstones = tombstones,
             )
         }
         FavoritesBackup.encodeProfiles(entries, activeProfileId = activeId)
@@ -850,6 +988,9 @@ class UserDataRepository(
             decoded.placement?.let { p ->
                 settings.applyPlacementBackup(p.cefrLevel, p.ceilingFreq, p.baselineWords)
             }
+            decoded.diagnosticPlacement?.let { d ->
+                settings.applyDiagnosticBackup(d)
+            }
             refreshProfileStatsLocked(settings.activeProfileId.first(), db, settings)
             return@withLock count
         }
@@ -864,20 +1005,48 @@ class UserDataRepository(
                 makeActive = shouldMakeActive,
             ) ?: continue
             val targetDb = databaseForProfile(targetProfile.id)
-            val tombstones = settings.mergeDeletedFavoriteIds(targetProfile.id, entry.deletedFavoriteIds)
-            val liveFavorites = entry.favorites.filterNot { it.entryId in tombstones }
-            for (deletedId in tombstones) targetDb.favorites().delete(deletedId)
+            val incomingTombstones = buildMap<Long, Long> {
+                entry.deletedFavoriteIds.forEach { id -> put(id, Long.MAX_VALUE) }
+                putAll(entry.deletedFavoriteTombstones)
+            }
+            val tombstones = settings.mergeDeletedFavoriteTombstones(targetProfile.id, incomingTombstones)
+            val localFavorites = targetDb.favorites().getAll()
+            for (fav in localFavorites) {
+                val deletedAt = tombstones[fav.entryId]
+                if (deletedAt != null && deletedAt > fav.addedAt) {
+                    targetDb.favorites().delete(fav.entryId)
+                }
+            }
+            val liveFavorites = entry.favorites.filter { fav ->
+                val deletedAt = tombstones[fav.entryId]
+                if (deletedAt != null && deletedAt > fav.addedAt) {
+                    false
+                } else {
+                    if (deletedAt != null) settings.clearDeletedFavoriteId(targetProfile.id, fav.entryId)
+                    true
+                }
+            }
             totalImported += importIntoDbLocked(
-                targetDb,
-                liveFavorites,
-                entry.flashcards,
-                entry.dailyLogs,
-                entry.weeklyChallenges,
+                targetDb = targetDb,
+                favorites = liveFavorites,
+                flashcards = entry.flashcards,
+                dailyLogs = entry.dailyLogs,
+                weeklyRecords = entry.weeklyChallenges,
+                grammarProgress = entry.grammarTopicProgress,
+                grammarAttempts = entry.grammarTestAttempts,
+                history = entry.history,
+                chunkCards = entry.chunkCards,
+                readerDocuments = entry.readerDocuments,
+                gradedStoryProgress = entry.gradedStoryProgress,
+                mediaLessonProgress = entry.mediaLessonProgress,
+                errorEvents = entry.errorEvents,
+                coinLedger = entry.coinLedger,
+                weeklyHabit = entry.weeklyHabit,
             )
             refreshProfileStatsLocked(targetProfile.id, targetDb, settings)
         }
         val activeId = settings.activeProfileId.first()
-        switchProfile(activeId)
+        switchProfileLocked(activeId)
         totalImported
     }
 
@@ -897,11 +1066,12 @@ class UserDataRepository(
         val placementLvl = cfg.placementLevel?.let { code ->
             CefrLevel.entries.firstOrNull { it.code.equals(code, ignoreCase = true) || it.name.equals(code, ignoreCase = true) }
         }
+        val lexicon = runCatching { dictionaryRef?.lexiconStats() }.getOrNull() ?: LexiconStats.FALLBACK
         val summary = WordGameEngine.computeSummary(
             progress = cards.map { it.toSnapshot() },
             logs = logs.map { it.toSnapshot() },
             dailyGoal = cfg.dailyGoal,
-            lexiconStats = LexiconStats.FALLBACK,
+            lexiconStats = lexicon,
             placementLevel = placementLvl,
             placementBaselineWords = cfg.placementBaselineWords,
         )
@@ -934,7 +1104,17 @@ class UserDataRepository(
         flashcards: List<FlashcardEntity>,
         dailyLogs: List<DailyStatsEntity>,
         weeklyRecords: List<WeeklyChallengeEntity> = emptyList(),
-    ): Int {
+        grammarProgress: List<GrammarTopicProgressEntity> = emptyList(),
+        grammarAttempts: List<GrammarTestAttemptEntity> = emptyList(),
+        history: List<HistoryEntity> = emptyList(),
+        chunkCards: List<ChunkCardEntity> = emptyList(),
+        readerDocuments: List<ReaderDocumentEntity> = emptyList(),
+        gradedStoryProgress: List<GradedStoryProgressEntity> = emptyList(),
+        mediaLessonProgress: List<MediaLessonProgressEntity> = emptyList(),
+        errorEvents: List<ErrorEventEntity> = emptyList(),
+        coinLedger: List<CoinLedgerEntity> = emptyList(),
+        weeklyHabit: List<WeeklyHabitEntity> = emptyList(),
+    ): Int = targetDb.withTransaction {
         for (fav in favorites) {
             val existing = targetDb.favorites().get(fav.entryId)
             targetDb.favorites().upsert(mergeFavorites(fav, existing))
@@ -965,7 +1145,78 @@ class UserDataRepository(
             val existing = targetDb.weeklyChallenges().get(record.weekKey)
             targetDb.weeklyChallenges().upsert(mergeWeeklyRecords(record, existing))
         }
-        return favorites.size + flashcards.size
+        for (g in grammarProgress) {
+            val existing = targetDb.grammarTopicProgress().get(g.topicId)
+            val merged = if (existing == null) g else {
+                val winner = if (g.updatedAtMs >= existing.updatedAtMs) g else existing
+                winner.copy(
+                    lessonStageMask = g.lessonStageMask or existing.lessonStageMask,
+                    bestScorePct = max(g.bestScorePct, existing.bestScorePct),
+                    passed = g.passed || existing.passed,
+                    testedOut = g.testedOut || existing.testedOut,
+                    receptiveMastery = max(g.receptiveMastery, existing.receptiveMastery),
+                    productiveMastery = max(g.productiveMastery, existing.productiveMastery),
+                    stabilityDays = max(g.stabilityDays, existing.stabilityDays),
+                    repetitions = max(g.repetitions, existing.repetitions),
+                    lapses = max(g.lapses, existing.lapses),
+                    updatedAtMs = max(g.updatedAtMs, existing.updatedAtMs),
+                )
+            }
+            targetDb.grammarTopicProgress().upsert(merged)
+        }
+        for (a in grammarAttempts) {
+            targetDb.grammarTestAttempts().upsert(a)
+        }
+        for (h in history) {
+            val existing = targetDb.history().get(h.entryId)
+            targetDb.history().upsert(mergeHistory(h, existing))
+        }
+        for (c in chunkCards) {
+            val existing = targetDb.chunkCards().get(c.id)
+            targetDb.chunkCards().upsert(if (existing == null) c else {
+                if ((c.lastReviewEpochMs ?: 0L) >= (existing.lastReviewEpochMs ?: 0L)) c else existing
+            })
+        }
+        for (d in readerDocuments) {
+            val existing = targetDb.readerDocuments().get(d.id)
+            if (existing == null || d.updatedAtMs >= existing.updatedAtMs) {
+                targetDb.readerDocuments().insert(d)
+            }
+        }
+        for (s in gradedStoryProgress) {
+            val existing = targetDb.gradedStoryProgress().get(s.storyId)
+            targetDb.gradedStoryProgress().upsert(
+                if (existing == null) s else s.copy(
+                    completed = s.completed || existing.completed,
+                    comprehensionScore = max(s.comprehensionScore, existing.comprehensionScore),
+                    lastReadEpochMs = max(s.lastReadEpochMs, existing.lastReadEpochMs),
+                    audioDownloaded = s.audioDownloaded || existing.audioDownloaded,
+                ),
+            )
+        }
+        for (m in mediaLessonProgress) {
+            val existing = targetDb.mediaLessonProgress().get(m.lessonId)
+            targetDb.mediaLessonProgress().upsert(
+                if (existing == null) m else if (m.updatedAtMs >= existing.updatedAtMs) m else existing,
+            )
+        }
+        for (e in errorEvents) {
+            targetDb.errorEvents().upsert(e)
+        }
+        for (c in coinLedger) {
+            targetDb.coinLedger().upsert(c)
+        }
+        for (w in weeklyHabit) {
+            val existing = targetDb.weeklyHabit().get(w.weekKey)
+            targetDb.weeklyHabit().upsert(
+                if (existing == null) w else w.copy(
+                    goalDays = max(w.goalDays, existing.goalDays),
+                    completedDays = max(w.completedDays, existing.completedDays),
+                    pausedRestUsed = max(w.pausedRestUsed, existing.pausedRestUsed),
+                ),
+            )
+        }
+        favorites.size + flashcards.size
     }
 
     /**
@@ -1056,6 +1307,20 @@ class UserDataRepository(
             }
         }
 
+        for (chunk in db.chunkCards().getAll()) {
+            val oldId = chunk.baseEntryId ?: continue
+            if (lookupEntry(oldId) != null) continue
+            val resolved = resolveId(Language.TAJIK.code, chunk.phrase, chunk.translationL1)
+                ?: resolveId(Language.ENGLISH.code, chunk.phrase, chunk.translationL1)
+                ?: resolveId(Language.RUSSIAN.code, chunk.phrase, chunk.translationL1)
+                ?: resolveId(Language.UZBEK.code, chunk.phrase, chunk.translationL1)
+                ?: continue
+            if (resolved != oldId) {
+                db.chunkCards().upsert(chunk.copy(baseEntryId = resolved))
+                relinkedCount++
+            }
+        }
+
         relinkedCount
     }
 
@@ -1084,6 +1349,7 @@ class UserDataRepository(
                 else -> existing
             }
             return winner.copy(
+                bestAccuracy = max(incoming.bestAccuracy, existing.bestAccuracy),
                 attempts = min(max(incoming.attempts, existing.attempts), MAX_RANKED_ATTEMPTS),
                 bestStreakDays = max(incoming.bestStreakDays, existing.bestStreakDays),
                 bestWeeklyXp = max(incoming.bestWeeklyXp, existing.bestWeeklyXp),
@@ -1129,6 +1395,11 @@ class UserDataRepository(
                 productionReps = maxProd,
                 contextReps = maxCtx,
                 listeningReps = maxLst,
+                formReps = max(incoming.formReps, existing.formReps),
+                collocationReps = max(incoming.collocationReps, existing.collocationReps),
+                calibratedGuesses = max(incoming.calibratedGuesses, existing.calibratedGuesses),
+                overconfidentErrors = max(incoming.overconfidentErrors, existing.overconfidentErrors),
+                isSuspended = max(incoming.isSuspended, existing.isSuspended),
                 vocabState = mergedVocabState,
             )
         }
@@ -1140,13 +1411,15 @@ class UserDataRepository(
         headword: String,
         preview: String,
     ) {
+        val canonical = canonicalizeLocked(entryId, language, headword, preview)
+        val targetId = canonical.entryId
         val now = System.currentTimeMillis()
         val future = now + 180L * WordGameEngine.DAY_MS
-        val existing = db.flashcards().get(entryId)
+        val existing = db.flashcards().get(targetId)
         val newCard = existing?.copy(
-            lang = language.code,
-            headword = headword,
-            preview = preview,
+            lang = canonical.language.code,
+            headword = canonical.headword,
+            preview = canonical.preview,
             repetitions = maxOf(1, existing.repetitions),
             intervalDays = 180,
             nextReviewAt = future,
@@ -1154,11 +1427,13 @@ class UserDataRepository(
             stabilityDays = 180.0,
             lastReviewedAt = now,
             isKnownSkipped = true,
+            isSuspended = 0,
+            vocabState = VocabState.KNOWN.code,
         ) ?: FlashcardEntity(
-            entryId = entryId,
-            lang = language.code,
-            headword = headword,
-            preview = preview,
+            entryId = targetId,
+            lang = canonical.language.code,
+            headword = canonical.headword,
+            preview = canonical.preview,
             repetitions = 1,
             intervalDays = 180,
             easeFactor = 2.5,
@@ -1168,8 +1443,35 @@ class UserDataRepository(
             lapses = 0,
             lastReviewedAt = now,
             isKnownSkipped = true,
+            vocabState = VocabState.KNOWN.code,
         )
         db.flashcards().upsert(newCard)
+    }
+
+    private data class CanonicalCard(
+        val entryId: Long,
+        val language: Language,
+        val headword: String,
+        val preview: String,
+    )
+
+    private suspend fun canonicalizeLocked(
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+    ): CanonicalCard {
+        val dict = dictionaryRef ?: return CanonicalCard(entryId, language, headword, preview)
+        val mode = runCatching { settingsRef?.studyMode?.first() }.getOrNull()
+            ?: return CanonicalCard(entryId, language, headword, preview)
+        val baseId = runCatching { dict.canonicalBaseEntryId(entryId, mode) }.getOrNull()
+            ?: return CanonicalCard(entryId, language, headword, preview)
+        if (baseId == entryId) return CanonicalCard(entryId, language, headword, preview)
+        val entry = runCatching { dict.entry(baseId) }.getOrNull()
+            ?: return CanonicalCard(entryId, language, headword, preview)
+        val newPreview = runCatching { dict.preview(baseId, mode) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: preview
+        return CanonicalCard(baseId, entry.language, entry.headword, newPreview)
     }
 
     suspend fun recordGrammarLessonStage(
@@ -1402,7 +1704,7 @@ class UserDataRepository(
             topicId = topicId,
             unitId = unitId,
             levelId = levelId,
-            passed = true,
+            passed = false,
         )
         val state = FsrsState(
             stabilityDays = cur.stabilityDays,
@@ -1605,6 +1907,8 @@ fun FlashcardEntity.toSnapshot() = WordProgressSnapshot(
     lastReviewedAtMs = lastReviewedAt,
     nextReviewAtMs = nextReviewAt,
     isKnownSkipped = isKnownSkipped,
+    isSuspended = isSuspended != 0,
+    vocabState = vocabState,
 )
 
 fun DailyStatsEntity.toSnapshot() = DailyStudySnapshot(

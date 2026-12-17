@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
@@ -50,6 +51,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/grammar" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/watch" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/duel" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/r" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/c" />
+                <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/lookup" />
+            </intent-filter>
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="shohrukh-akhmatov.github.io" android:pathPrefix="/tajikdictionary/download" />
             </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
@@ -98,6 +109,10 @@
         </receiver>
 
         <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".ambient.NotificationLessonReceiver"
             android:exported="true">
             <intent-filter>
@@ -106,6 +121,10 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".ambient.AmbientActionReceiver"
+            android:exported="false" />
 
         <!-- Serves rendered share-card PNGs to the share sheet. -->
         <provider

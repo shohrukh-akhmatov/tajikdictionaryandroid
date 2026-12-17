@@ -186,7 +186,7 @@ fun LearnProgressScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    summary.cefrLevel.code,
+                                    "Estimate",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -200,7 +200,7 @@ fun LearnProgressScreen(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                "${summary.cefrLevel.code} · ${cefrTitle(summary.cefrLevel)}",
+                                "Vocabulary practice estimate",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,

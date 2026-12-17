@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 enum class DiagnosticMode { QUICK, FULL }
 
 enum class DiagnosticAnchor(val label: String, val startBand: Int) {
-    STARTER("Just starting (A0)", 0),
+    STARTER("Just starting", 0),
     BASICS("Basics (A1–A2)", 1),
     INTERMEDIATE("Intermediate (B1–B2)", 3),
     ADVANCED("Advanced / IELTS 7+ (B2–C1)", 4),
@@ -674,14 +674,14 @@ object DiagnosticPlacementEngine {
             if (stepsTaken < 3) return false
             val grammarConverged = grammarCapped || (grammarIrt.observations >= 4 && grammarIrt.standardError() < 0.70)
             val vocabConverged = vocabCapped || (vocabBayes.observations >= 4 && vocabBayes.standardDeviation() < 0.70)
-            if (grammarConverged && vocabConverged && (mode == DiagnosticMode.QUICK || listeningSkipped || stepsTaken >= 14)) {
+            if (grammarConverged && vocabConverged && (mode == DiagnosticMode.QUICK || listeningSkipped || responses.count { it.itemId in payload.listeningById } >= 3)) {
                 return true
             }
             return false
         }
 
         fun nextItem(): DiagnosticItem? {
-            if (stepsTaken >= totalTargetItems || shouldStopEarly()) return null
+            if (stepsTaken >= totalTargetItems || listeningSkipped || shouldStopEarly()) return null
             val defaultWantVocab = if (mode == DiagnosticMode.QUICK) {
                 stepsTaken >= 4
             } else {
@@ -710,7 +710,9 @@ object DiagnosticPlacementEngine {
             }
             if (pool.isEmpty()) return null
 
-            return if (wantVocab) {
+            return if (stepsTaken == 0) {
+                pool.minByOrNull { abs(it.band - currentBand) }
+            } else if (wantVocab && !wantListening) {
                 // Bayesian: pick vocabulary item closest to posterior expected band
                 val targetBand = vocabBayes.expectedBand()
                 pool.minByOrNull { abs(it.band - targetBand) }
@@ -723,7 +725,7 @@ object DiagnosticPlacementEngine {
         }
 
         fun submitResponse(item: DiagnosticItem, response: DiagnosticRecordedResponse) {
-            answeredIds.add(item.id)
+            if (item.id != response.itemId || !answeredIds.add(item.id)) return
             responses.add(response)
             stepsTaken++
 
@@ -773,7 +775,7 @@ object DiagnosticPlacementEngine {
                     }
                 }
                 is DiagnosticListeningItem -> {
-                    val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, true)
+                    val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
                     if (ok) {
                         consecutiveWrongBlanks = 0
                     } else {

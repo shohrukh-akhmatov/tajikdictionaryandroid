@@ -196,7 +196,7 @@
     <string name="placement_cta_check">Check Your Level (1-min Test)</string>
     <string name="placement_cta_retake">Retake Level Placement Test</string>
     <string name="analytics_title">Study Analytics</string>
-    <string name="analytics_words_known">Words known</string>
+    <string name="analytics_words_known">Estimated words known</string>
     <string name="analytics_time_studied">Time studied</string>
     <string name="analytics_active_days">Active days</string>
     <string name="analytics_reviews_count">%1$d reviews</string>
@@ -709,4 +709,12 @@
     <string name="sentence_sheet_key_words">Key Words &amp; Expressions</string>
     <string name="sentence_sheet_tap_hint">Tap individual words in the text to look them up in the dictionary.</string>
     <string name="sentence_sheet_close">Close</string>
+    <string name="ambient_channel_desc">Optional 3-second micro-lesson cards</string>
+    <string name="ambient_notif_remember">Do you remember its meaning?</string>
+    <string name="trial_channel_name">Plus trial reminder</string>
+    <string name="trial_channel_desc">Reminder before a free trial converts to a paid subscription</string>
+    <string name="trial_reminder_title">%1$s Plus</string>
+    <string name="trial_reminder_body">Your free trial renews in 2 days — manage anytime in Play Store.</string>
+    <string name="onboarding_take_placement">Take a quick placement test</string>
+    <string name="grammar_not_found">This grammar lesson is not available.</string>
 </resources>

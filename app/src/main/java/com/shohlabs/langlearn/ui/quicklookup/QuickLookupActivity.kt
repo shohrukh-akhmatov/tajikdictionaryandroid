@@ -234,8 +234,7 @@ class QuickLookupActivity : AppCompatActivity() {
                                             ?: translationSummary
                                         container.userData.setFavorite(d.entry.id, d.entry.language, d.entry.headword, preview, true)
                                         // 2x lookup triggers auto-capture readiness & queues for Smart Mix.
-                                        container.userData.recordView(d.entry.id, d.entry.language, d.entry.headword, preview)
-                                        container.userData.recordView(d.entry.id, d.entry.language, d.entry.headword, preview)
+                                        container.userData.recordView(d.entry.id, d.entry.language, d.entry.headword, preview, increment = 2)
                                         container.userData.queueWordForPractice(d.entry.id, d.entry.language, d.entry.headword, preview)
                                         Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
                                     }

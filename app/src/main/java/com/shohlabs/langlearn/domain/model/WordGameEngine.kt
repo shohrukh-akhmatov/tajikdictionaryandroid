@@ -136,6 +136,8 @@ data class WordProgressSnapshot(
     val lastReviewedAtMs: Long? = null,
     val nextReviewAtMs: Long = 0L,
     val isKnownSkipped: Boolean = false,
+    val isSuspended: Boolean = false,
+    val vocabState: String = "LEARNING",
 )
 
 data class DailyStudySnapshot(
@@ -308,7 +310,7 @@ object WordGameEngine {
 
         val active = usable.filter { candidate ->
             val p = progressById[candidate.entryId] ?: return@filter true
-            !(p.isKnownSkipped && p.nextReviewAtMs > nowMs)
+            !p.isSuspended && !p.isKnownSkipped
         }
 
         val hasAnyCloze = active.any { it.hasClozeCard }
@@ -499,7 +501,7 @@ object WordGameEngine {
 
         val activeStudied = usable.filter { candidate ->
             val p = progressById[candidate.entryId] ?: return@filter false
-            !p.isKnownSkipped && p.lastReviewedAtMs != null
+            !p.isSuspended && !p.isKnownSkipped && p.lastReviewedAtMs != null
         }
 
         val dueSorted = activeStudied.mapNotNull { candidate ->
@@ -531,7 +533,7 @@ object WordGameEngine {
 
         val weakOrdered = usable.filter { candidate ->
             val p = progressById[candidate.entryId] ?: return@filter false
-            !p.isKnownSkipped && (p.lapses > 0 || (p.lastReviewedAtMs != null && p.masteryStage <= 1) || p.stabilityDays < 2.0)
+            !p.isSuspended && !p.isKnownSkipped && (p.lapses > 0 || (p.lastReviewedAtMs != null && p.masteryStage <= 1) || p.stabilityDays < 2.0)
         }.sortedWith(
             compareByDescending<WordCardCandidate> { progressById[it.entryId]?.lapses ?: 0 }
                 .thenBy { progressById[it.entryId]?.stabilityDays ?: 0.0 }
@@ -714,13 +716,15 @@ object WordGameEngine {
         studyMode: DictionaryMode,
     ): Pair<ClozePrompt, List<String>>? {
         val isEnPartner = studyMode.partner == Language.ENGLISH
-        val showRuSupport = isEnPartner && studyMode.base != Language.RUSSIAN
+        val isUzBase = studyMode.base == Language.UZBEK
+        val showRuSupport = isEnPartner && studyMode.base == Language.TAJIK
         val activeTemplate = if (isEnPartner) card.clozeEn else card.clozeRu
         val parsed = activeTemplate?.let(::parseClozeTemplate) ?: return null
         val (prefix, target, suffix) = parsed
         val ruStripped = card.clozeRu?.let(::stripClozeMarkers)
         val uzStripped = card.clozeUz?.let(::stripClozeMarkers)?.first?.trim()?.takeIf { it.isNotEmpty() }
-        val extraAccepted = if (isEnPartner) card.clozeAcceptedEn else card.clozeAcceptedRu
+        val primaryAccepted = if (isEnPartner) card.clozeAcceptedEn else card.clozeAcceptedRu
+        val extraAccepted = if (isUzBase) primaryAccepted + card.clozeAcceptedUz else primaryAccepted
         val seenAcc = HashSet<String>()
         val accepted = buildList {
             for (cand in listOf(target) + extraAccepted) {
@@ -729,7 +733,12 @@ object WordGameEngine {
             }
         }
         val isColloc = ' ' in target || ' ' in card.headword
-        val hintTagRaw = if (isEnPartner) card.clozeHintEn else card.clozeHintRu
+        val hintTagRaw = when {
+            isUzBase -> card.clozeHintUz?.takeIf { it.isNotBlank() }
+                ?: if (isEnPartner) card.clozeHintEn else card.clozeHintRu
+            isEnPartner -> card.clozeHintEn
+            else -> card.clozeHintRu
+        }
         val hintTag = hintTagRaw?.trim()?.takeIf { it.isNotEmpty() }
         val tgSent = card.clozeTgSentence?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -1029,7 +1038,8 @@ object WordGameEngine {
                     masteryStage = max(0, base.masteryStage - 1),
                     stabilityDays = nextStability,
                     lapses = base.lapses + 1,
-                    lastReviewedAtMs = nowMs,
+                    // Keep a brand-new card unlearned until its first correct answer.
+                    lastReviewedAtMs = base.lastReviewedAtMs,
                     nextReviewAtMs = nowMs + (0.25 * DAY_MS).toLong(),
                 ),
                 xpAwarded = 0,
@@ -1091,7 +1101,7 @@ object WordGameEngine {
         when (rating) {
             ReviewRating.AGAIN -> {
                 nextStage = max(0, base.masteryStage - 1)
-                nextStability = max(0.25, min(0.5, max(1, intervalDays) * 0.5))
+                nextStability = max(0.25, base.stabilityDays * 0.5)
                 nextLapses = base.lapses + 1
                 xp = 0
             }
@@ -1282,14 +1292,15 @@ object WordGameEngine {
             100
         }
 
-        val encountered = progress.count { it.lastReviewedAtMs != null || it.isKnownSkipped }
-        val mastered = progress.count { it.masteryStage >= 4 || it.isKnownSkipped }
+        val activeProgress = progress.filterNot { it.isSuspended }
+        val encountered = activeProgress.count { it.lastReviewedAtMs != null || it.isKnownSkipped }
+        val mastered = activeProgress.count { it.masteryStage >= 4 || it.isKnownSkipped }
         val learning = max(0, encountered - mastered)
-        val dueNow = progress.count {
+        val dueNow = activeProgress.count {
             !it.isKnownSkipped && it.lastReviewedAtMs != null && it.nextReviewAtMs <= nowMs
         }
 
-        val weightedActiveKnown = progress.sumOf { p ->
+        val weightedActiveKnown = activeProgress.sumOf { p ->
             when {
                 p.isKnownSkipped || p.masteryStage >= 4 -> 1.0
                 p.masteryStage >= 2 -> 0.75

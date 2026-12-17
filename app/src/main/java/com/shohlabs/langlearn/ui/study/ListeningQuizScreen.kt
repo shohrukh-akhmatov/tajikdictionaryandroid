@@ -108,7 +108,7 @@ fun ListeningQuizCard(
     card: WordCardCandidate,
     speaker: TtsSpeaker,
     studyMode: DictionaryMode,
-    onAnswerEvaluated: (isCorrect: Boolean) -> Unit,
+    onAnswerEvaluated: (isCorrect: Boolean, isAppeal: Boolean) -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     audioCatalog: PrebundledAudioCatalog = PrebundledAudioCatalog.Empty,
@@ -188,7 +188,7 @@ fun ListeningQuizCard(
         }
         isCorrect = match
         isSubmitted = true
-        onAnswerEvaluated(match)
+        onAnswerEvaluated(match, false)
     }
 
     Column(
@@ -497,7 +497,7 @@ fun ListeningQuizCard(
                                                 .put("typed", typedInput)
                                                 .put("sentence", targetSentence),
                                         )
-                                        onAnswerEvaluated(true)
+                                        onAnswerEvaluated(true, true)
                                         isCorrect = true
                                         Toast.makeText(context, "Marked accepted & feedback sent", Toast.LENGTH_SHORT).show()
                                     }

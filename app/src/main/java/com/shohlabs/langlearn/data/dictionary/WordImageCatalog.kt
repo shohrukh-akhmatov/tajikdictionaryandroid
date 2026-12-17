@@ -42,7 +42,10 @@ class WordImageCatalog internal constructor(
             context.assets.open(MANIFEST_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
                 fromJson(reader.readText())
             }
-        }.getOrDefault(Empty)
+        }.getOrElse { error ->
+            android.util.Log.w("WordImageCatalog", "Failed to load $MANIFEST_ASSET; illustrations disabled", error)
+            Empty
+        }
 
         fun fromJson(raw: String): WordImageCatalog {
             val root = SimpleJsonReader(raw).readObject()

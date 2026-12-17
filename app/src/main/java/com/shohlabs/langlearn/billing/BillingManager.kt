@@ -65,7 +65,7 @@ object BillingManager {
             )
             .setListener { billingResult, purchases ->
                 if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
-                    scope.launch { handlePurchases(appCtx, purchases, activeSettings ?: settings) }
+                    scope.launch { handlePurchases(appCtx, purchases, activeSettings ?: settings, authoritative = false, isRestore = false) }
                 }
             }
             .build()
@@ -94,43 +94,57 @@ object BillingManager {
         context: Context,
         purchases: List<Purchase>,
         settings: SettingsRepository,
+        authoritative: Boolean,
+        isRestore: Boolean,
     ) {
         val client = billingClient
         var anyPlus = false
         var anyAdsRemoved = false
-        
+        var sawSubscription = false
+
         for (purchase in purchases) {
             if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) continue
-            var isAcked = purchase.isAcknowledged
-            if (!isAcked && client != null && client.isReady) {
+            // Acknowledge independently of entitlement: a transient ack failure must not hide a paid purchase.
+            if (!purchase.isAcknowledged && client != null && client.isReady) {
                 val ackParams = AcknowledgePurchaseParams.newBuilder()
                     .setPurchaseToken(purchase.purchaseToken)
                     .build()
                 runCatching {
                     val done = CompletableDeferred<BillingResult>()
                     client.acknowledgePurchase(ackParams) { res -> done.complete(res) }
-                    val res = withTimeoutOrNull(3000L) { done.await() }
-                    if (res?.responseCode == BillingClient.BillingResponseCode.OK) {
-                        isAcked = true
-                    }
+                    withTimeoutOrNull(3000L) { done.await() }
                 }
             }
-            if (!isAcked) continue
-            
+
             val matched = purchase.products.mapNotNull { sku -> PlusProduct.entries.firstOrNull { it.sku == sku } }
             for (product in matched) {
                 if (product.grantsPlus) anyPlus = true
                 if (product.grantsAdsRemoved) anyAdsRemoved = true
-                if (product.isSubscription && settings.recordTrialStartIfUnset()) {
-                    AmbientLessonScheduler.scheduleTrialReminder(context)
-                }
+                if (product.isSubscription) sawSubscription = true
             }
         }
-        
-        settings.setPlusEntitlement(
-            plus = anyPlus,
-            adsRemoved = anyAdsRemoved || anyPlus,
-        )
+
+        val currentPlus = settings.plusActive.first()
+        val currentAdsRemoved = settings.adsRemoved.first()
+        val nextPlus = if (authoritative) anyPlus else currentPlus || anyPlus
+        val nextAdsRemoved = if (authoritative) {
+            anyAdsRemoved || anyPlus
+        } else {
+            currentAdsRemoved || anyAdsRemoved || anyPlus
+        }
+        settings.setPlusEntitlement(plus = nextPlus, adsRemoved = nextAdsRemoved)
+
+        // Only schedule a trial reminder for a fresh subscription purchase, never on restore or
+        // for an already-active paid subscription.
+        if (!isRestore && sawSubscription && settings.recordTrialStartIfUnset()) {
+            val trialStart = settings.trialStartEpochMs.first()
+            if (trialStart > 0L) {
+                AmbientLessonScheduler.scheduleTrialReminder(
+                    context,
+                    trialStart + 5L * AmbientLessonScheduler.DAY_MS,
+                )
+            }
+        }
     }
 
     suspend fun launchPurchase(
@@ -179,7 +193,13 @@ object BillingManager {
         if (BuildConfig.DEBUG) {
             unlockProduct(product, settings)
             if (product.isSubscription && settings.recordTrialStartIfUnset()) {
-                AmbientLessonScheduler.scheduleTrialReminder(activity)
+                val trialStart = settings.trialStartEpochMs.first()
+                if (trialStart > 0L) {
+                    AmbientLessonScheduler.scheduleTrialReminder(
+                        activity,
+                        trialStart + 5L * AmbientLessonScheduler.DAY_MS,
+                    )
+                }
             }
             return true
         }
@@ -207,17 +227,28 @@ object BillingManager {
         if (context != null) {
             val client = ensureClient(context, settings)
             if (runCatching { connectIfNeeded(client) }.getOrDefault(false)) {
-                val subs = runCatching {
+                val subsResult = runCatching {
                     client.queryPurchasesAsync(
                         QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
-                    ).purchasesList
-                }.getOrDefault(emptyList())
-                val inapp = runCatching {
+                    )
+                }.getOrNull()
+                val inappResult = runCatching {
                     client.queryPurchasesAsync(
                         QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build(),
-                    ).purchasesList
-                }.getOrDefault(emptyList())
-                handlePurchases(context.applicationContext, subs + inapp, settings)
+                    )
+                }.getOrNull()
+                val subsOk = subsResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK
+                val inappOk = inappResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK
+                val purchases = buildList {
+                    if (subsOk) addAll(subsResult?.purchasesList.orEmpty())
+                    if (inappOk) addAll(inappResult?.purchasesList.orEmpty())
+                }
+                // Only an authoritative successful query of both product types may revoke entitlement.
+                if (subsOk && inappOk) {
+                    handlePurchases(context.applicationContext, purchases, settings, authoritative = true, isRestore = true)
+                } else if (subsOk || inappOk) {
+                    handlePurchases(context.applicationContext, purchases, settings, authoritative = false, isRestore = true)
+                }
             }
         }
         return settings.plusActive.first() || settings.adsRemovedEffective.first()

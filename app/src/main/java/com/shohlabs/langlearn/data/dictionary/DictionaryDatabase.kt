@@ -40,11 +40,27 @@ class DictionaryDatabase(private val context: Context) {
     private fun copyAsset(target: File) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+        val backup = File(target.parentFile, "$FILE_NAME.bak")
         context.assets.open(FILE_NAME).use { input ->
             tmp.outputStream().use { output -> input.copyTo(output) }
         }
-        if (!tmp.renameTo(target)) {
-            target.delete()
+        if (target.exists()) {
+            backup.delete()
+            if (!target.renameTo(backup)) {
+                // If the old file cannot be moved aside, keep it until the new copy is verified.
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    check(tmp.renameTo(target)) { "Could not install $FILE_NAME" }
+                }
+                backup.delete()
+                return
+            }
+            if (!tmp.renameTo(target)) {
+                backup.renameTo(target)
+                check(false) { "Could not install $FILE_NAME" }
+            }
+            backup.delete()
+        } else {
             check(tmp.renameTo(target)) { "Could not install $FILE_NAME" }
         }
     }

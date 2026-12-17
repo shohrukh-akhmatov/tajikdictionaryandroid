@@ -20,8 +20,10 @@ import java.util.Calendar
  */
 object AmbientLessonScheduler {
     const val CHANNEL_ID = "zabonomuz_micro_lesson"
+    const val TRIAL_CHANNEL_ID = "zabonomuz_trial_reminder"
     const val NOTIFICATION_ID = 7001
     const val TRIAL_NOTIFICATION_ID = 7002
+    const val DAY_MS = 86_400_000L
 
     const val ACTION_SHOW_LESSON = "com.shohlabs.langlearn.ACTION_SHOW_MICRO_LESSON"
     const val ACTION_KNOW = "com.shohlabs.langlearn.ACTION_AMBIENT_KNOW"
@@ -43,7 +45,18 @@ object AmbientLessonScheduler {
                     context.getString(R.string.app_name),
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "Optional 3-second micro-lesson cards"
+                    description = context.getString(R.string.ambient_channel_desc)
+                },
+            )
+        }
+        if (nm.getNotificationChannel(TRIAL_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    TRIAL_CHANNEL_ID,
+                    context.getString(R.string.trial_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = context.getString(R.string.trial_channel_desc)
                 },
             )
         }
@@ -57,7 +70,7 @@ object AmbientLessonScheduler {
     ) {
         ensureChannel(context)
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, NotificationLessonReceiver::class.java).apply {
+        val intent = Intent(context, AmbientActionReceiver::class.java).apply {
             action = ACTION_SHOW_LESSON
         }
         val pi = PendingIntent.getBroadcast(
@@ -108,7 +121,7 @@ object AmbientLessonScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val knowIntent = Intent(context, NotificationLessonReceiver::class.java).apply {
+        val knowIntent = Intent(context, AmbientActionReceiver::class.java).apply {
             action = ACTION_KNOW
             putExtra(EXTRA_ENTRY_ID, entryId)
             putExtra(EXTRA_LANG, langCode)
@@ -123,7 +136,7 @@ object AmbientLessonScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val revealIntent = Intent(context, NotificationLessonReceiver::class.java).apply {
+        val revealIntent = Intent(context, AmbientActionReceiver::class.java).apply {
             action = ACTION_REVEAL
             putExtra(EXTRA_ENTRY_ID, entryId)
             putExtra(EXTRA_LANG, langCode)
@@ -144,9 +157,9 @@ object AmbientLessonScheduler {
             NotificationCompat.VISIBILITY_PUBLIC
         }
 
-        val bodyText = if (revealImmediately) preview else "Do you remember its meaning?"
+        val bodyText = if (revealImmediately) preview else context.getString(R.string.ambient_notif_remember)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(headword)
             .setContentText(bodyText)
             .setContentIntent(openPi)
@@ -162,10 +175,10 @@ object AmbientLessonScheduler {
     }
 
     /** Schedules a local reminder 2 days before a 7-day trial converts (honest monetization policy). */
-    fun scheduleTrialReminder(context: Context, triggerAtMs: Long = System.currentTimeMillis() + 5L * AlarmManager.INTERVAL_DAY) {
+    fun scheduleTrialReminder(context: Context, triggerAtMs: Long = System.currentTimeMillis() + 5L * DAY_MS) {
         ensureChannel(context)
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, NotificationLessonReceiver::class.java).apply {
+        val intent = Intent(context, AmbientActionReceiver::class.java).apply {
             action = ACTION_TRIAL_REMINDER
         }
         val pi = PendingIntent.getBroadcast(
@@ -175,6 +188,8 @@ object AmbientLessonScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         alarm.cancel(pi)
+        // Never schedule a reminder in the past (e.g. boot after the trial already started).
+        if (triggerAtMs <= System.currentTimeMillis()) return
         alarm.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
     }
 
@@ -190,10 +205,10 @@ object AmbientLessonScheduler {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("${context.getString(R.string.app_name)} Plus")
-            .setContentText("Your free trial renews in 2 days — manage anytime in Play Store.")
+        val builder = NotificationCompat.Builder(context, TRIAL_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.trial_reminder_title, context.getString(R.string.app_name)))
+            .setContentText(context.getString(R.string.trial_reminder_body))
             .setContentIntent(openPi)
             .setAutoCancel(true)
         runCatching { nm.notify(TRIAL_NOTIFICATION_ID, builder.build()) }

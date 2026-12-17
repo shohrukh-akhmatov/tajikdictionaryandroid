@@ -94,6 +94,7 @@ import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -120,32 +121,101 @@ fun PlacementTestScreen(
     settings: SettingsRepository,
     onBack: () -> Unit,
 ) {
-    val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val observedMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    val mode = observedMode
+    val observedProfileId by settings.activeProfileId.collectAsStateWithLifecycle(initialValue = null)
+    val profileId = observedProfileId
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var phase by remember { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
-    var payload by remember { mutableStateOf<DiagnosticPayload?>(null) }
-    var stepper by remember { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
-    var currentItem by remember { mutableStateOf<DiagnosticItem?>(null) }
-    var itemsCompleted by remember { mutableIntStateOf(0) }
-    var listeningSkipped by remember { mutableStateOf(false) }
-    var diagnosticReport by remember { mutableStateOf<DiagnosticReport?>(null) }
+    var phase by remember(mode, profileId) { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
+    var payload by remember(mode) { mutableStateOf<DiagnosticPayload?>(null) }
+    var bankFingerprint by remember(mode) { mutableStateOf<String?>(null) }
+    var activeAnchor by remember(mode, profileId) { mutableStateOf(DiagnosticAnchor.BASICS) }
+    var stepper by remember(mode, profileId) { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
+    var currentItem by remember(mode, profileId) { mutableStateOf<DiagnosticItem?>(null) }
+    var itemsCompleted by remember(mode, profileId) { mutableIntStateOf(0) }
+    var listeningSkipped by remember(mode, profileId) { mutableStateOf(false) }
+    var diagnosticReport by remember(mode, profileId) { mutableStateOf<ObservedPractice?>(null) }
+    var loadFailed by remember(mode) { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) {
-            context.assets.open("placement_diagnostic.json").use { stream ->
-                DiagnosticLoader.parse(stream)
+    var savedDraftText by remember(mode, profileId) { mutableStateOf<String?>(null) }
+    var savedReportText by remember(mode, profileId) { mutableStateOf<String?>(null) }
+    var saving by remember(mode, profileId) { mutableStateOf(false) }
+    var saveFailed by remember(mode, profileId) { mutableStateOf(false) }
+    LaunchedEffect(mode, profileId) {
+        if (mode?.partner == Language.ENGLISH && profileId != null) {
+            settings.englishPracticeResult(profileId, mode).collect { savedReportText = it }
+        }
+    }
+    LaunchedEffect(mode, profileId) {
+        if (mode?.partner == Language.ENGLISH && profileId != null) {
+            settings.englishPracticeDraft(profileId, mode).collect { savedDraftText = it }
+        }
+    }
+    fun saveDraft(activeStepper: DiagnosticPlacementEngine.AdaptiveStepper) {
+        val study = mode ?: return
+        val profile = profileId ?: return
+        val fingerprint = bankFingerprint ?: return
+        val encoded = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor, activeStepper.recordedResponses()).encode()
+        scope.launch {
+            try {
+                settings.saveEnglishPracticeDraft(profile, study, encoded)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "Could not save this practice attempt.", Toast.LENGTH_SHORT).show()
             }
         }
-        payload = loaded
+    }
+    fun showResult(result: ObservedPractice) {
+        diagnosticReport = result
+        phase = DiagnosticTestPhase.REPORT
+        val profile = profileId ?: return
+        val study = mode ?: return
+        saving = true
+        saveFailed = false
+        scope.launch {
+            try {
+                val resultText = result.encode()
+                saveFailed = !settings.saveEnglishPracticeResult(profile, study, resultText)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                saveFailed = true
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode?.partner != Language.ENGLISH) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            try {
+                val bytes = context.assets.open("placement_diagnostic.json").use { it.readBytes() }
+                val parsed = DiagnosticLoader.parse(bytes.inputStream())
+                    .takeIf { it.dualClozeItems.size >= 8 && it.morphologyItems.size >= 4 &&
+                              it.examVocabProbes.size >= 8 && it.listeningItems.size >= 3 }
+                parsed?.let {
+                    it to java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> "%02x".format(b) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        payload = loaded?.first
+        bankFingerprint = loaded?.second
+        loadFailed = loaded == null
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { StudyLanguageTitle(stringResource(R.string.placement_title), settings) },
+                title = { Text("English practice check") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
@@ -154,8 +224,16 @@ fun PlacementTestScreen(
             )
         },
     ) { padding ->
+        if (mode != null && mode.partner != Language.ENGLISH) {
+            Text("Russian practice checks are not available yet.", Modifier.padding(padding).padding(24.dp))
+            return@Scaffold
+        }
+        if (loadFailed) {
+            Text("Practice questions unavailable. Close this screen and try again.", Modifier.padding(padding).padding(24.dp))
+            return@Scaffold
+        }
         val loadedPayload = payload
-        if (loadedPayload == null) {
+        if (loadedPayload == null || mode == null || profileId == null) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -164,17 +242,40 @@ fun PlacementTestScreen(
 
         when (phase) {
             DiagnosticTestPhase.LAUNCHER -> {
+                val restored = remember(loadedPayload, savedDraftText, bankFingerprint) {
+                    savedDraftText?.let { text ->
+                        runCatching { PracticeDraft.decode(text) }.getOrNull()
+                            ?.takeIf { it.fingerprint == bankFingerprint }
+                            ?.let { draft -> draft.restore(loadedPayload)?.let { draft to it } }
+                    }
+                }
                 DiagnosticLauncher(
                     modifier = Modifier.padding(padding),
                     onStart = { diagMode, anchor ->
                         val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loadedPayload, diagMode, anchor)
+                        activeAnchor = anchor
                         stepper = newStepper
+                        saveDraft(newStepper)
                         itemsCompleted = 0
                         listeningSkipped = false
                         currentItem = newStepper.nextItem()
                         phase = DiagnosticTestPhase.INTERACTIVE
                     },
                     onSkip = onBack,
+                    onResume = restored?.let { (draft, restoredStepper) -> {
+                        activeAnchor = draft.anchor
+                        stepper = restoredStepper
+                        itemsCompleted = draft.responses.size
+                        listeningSkipped = false
+                        currentItem = restoredStepper.nextItem()
+                        phase = DiagnosticTestPhase.INTERACTIVE
+                    } },
+                    onViewLast = savedReportText?.let { saved -> {
+                        runCatching { ObservedPractice.decode(saved) }.getOrNull()?.let { result ->
+                            diagnosticReport = result
+                            phase = DiagnosticTestPhase.REPORT
+                        }
+                    } },
                 )
             }
 
@@ -192,6 +293,7 @@ fun PlacementTestScreen(
                         onSkipListening = {
                             listeningSkipped = true
                             activeStepper.skipListening()
+                            showResult(observePractice(loadedPayload, activeStepper.recordedResponses(), true))
                         },
                         onAppeal = { inputsSummary ->
                             scope.launch {
@@ -214,62 +316,9 @@ fun PlacementTestScreen(
                             val next = activeStepper.nextItem()
                             if (next != null) {
                                 currentItem = next
+                                saveDraft(activeStepper)
                             } else {
-                                val responses = activeStepper.recordedResponses()
-                                val report = DiagnosticPlacementEngine.evaluate(
-                                    payload = loadedPayload,
-                                    mode = activeStepper.mode,
-                                    responses = responses,
-                                    skipListening = listeningSkipped,
-                                )
-                                diagnosticReport = report
-                                phase = DiagnosticTestPhase.REPORT
-                                scope.launch {
-                                    runCatching {
-                                        val index = grammar.loadIndex()
-                                        val testedTopics = report.testedOutGrammarUnitIds.flatMap { unitId ->
-                                            index.unitById[unitId]?.topics.orEmpty().map { t ->
-                                                Triple(t.id, t.unitId, t.level)
-                                            }
-                                        }
-                                        if (testedTopics.isNotEmpty()) {
-                                            userData.markGrammarTopicsTestedOut(testedTopics)
-                                        }
-
-                                        val missedKeywords = LinkedHashSet<String>()
-                                        for (resp in responses) {
-                                            loadedPayload.vocabById[resp.itemId]?.let { probe ->
-                                                val ok = DiagnosticAnswerGrader.gradeBlank(
-                                                    resp.singleInput,
-                                                    probe.accepted,
-                                                    probe.typoTolerance,
-                                                )
-                                                if (!ok) {
-                                                    probe.accepted.firstOrNull()?.let { missedKeywords.add(it) }
-                                                }
-                                            }
-                                            loadedPayload.dualById[resp.itemId]?.let { dual ->
-                                                dual.blanks.forEachIndexed { idx, blank ->
-                                                    if (blank.role == "vocab") {
-                                                        val ans = resp.blankInputs.getOrElse(idx) { "" }
-                                                        val ok = DiagnosticAnswerGrader.gradeBlank(ans, blank.accepted, blank.typoTolerance)
-                                                        if (!ok) {
-                                                            blank.accepted.firstOrNull()?.let { missedKeywords.add(it) }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        val matchedEntryIds = missedKeywords.take(10).mapNotNull { word ->
-                                            dictionary.search(word, mode, limit = 1).results.firstOrNull()?.id
-                                        }.distinct()
-                                        if (matchedEntryIds.isNotEmpty()) {
-                                            val candidates = dictionary.learningCandidatesForIds(matchedEntryIds, mode)
-                                            userData.enqueueDiagnosticFocusWords(candidates)
-                                        }
-                                    }
-                                    settings.applyDiagnosticPlacement(report)
-                                }
+                                showResult(observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped))
                             }
                         },
                     )
@@ -278,39 +327,133 @@ fun PlacementTestScreen(
 
             DiagnosticTestPhase.REPORT -> {
                 diagnosticReport?.let { report ->
-                    DiagnosticReportUI(
-                        report = report,
-                        modifier = Modifier.padding(padding),
-                        onManualOverride = { chosen ->
-                            diagnosticReport = report.copy(
-                                grammarLevel = chosen,
-                                vocabLevel = chosen,
-                                ieltsHigh = chosen >= CefrLevel.C1,
-                                highCeilingReached = chosen >= CefrLevel.C1,
-                            )
-                            scope.launch {
-                                settings.applyManualCefrOverride(chosen)
-                                Toast.makeText(
-                                    context,
-                                    "Level updated to ${chosen.code}",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                        onDone = onBack,
-                        onRetake = {
+                    Column(
+                        Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text("Practice results, not a proficiency level", style = MaterialTheme.typography.titleLarge)
+                        Text("Grammar: ${report.grammar.guidance()}")
+                        Text("Vocabulary: ${report.vocabulary.guidance()}")
+                        Text("Listening: ${report.listeningGuidance()}")
+                        if (saving) Text("Saving these results...")
+                        if (saveFailed) Text("These results could not be saved.")
+                        Button(enabled = !saving, onClick = onBack) { Text("Done") }
+                        TextButton(onClick = {
                             diagnosticReport = null
                             stepper = null
                             currentItem = null
                             itemsCompleted = 0
                             listeningSkipped = false
                             phase = DiagnosticTestPhase.LAUNCHER
-                        },
-                    )
+                        }) { Text("Start a new check") }
+                    }
                 }
             }
         }
     }
+}
+
+
+private data class PracticeDraft(
+    val fingerprint: String,
+    val mode: DiagnosticMode,
+    val anchor: DiagnosticAnchor,
+    val responses: List<DiagnosticRecordedResponse>,
+) {
+    fun encode(): String = JSONObject().put("bank", fingerprint)
+        .put("mode", mode.name).put("anchor", anchor.name)
+        .put("answers", org.json.JSONArray().also { array ->
+            responses.forEach { response ->
+                array.put(JSONObject().put("id", response.itemId).put("text", response.singleInput)
+                    .put("blanks", org.json.JSONArray(response.blankInputs)))
+            }
+        }).toString()
+
+    fun restore(payload: DiagnosticPayload): DiagnosticPlacementEngine.AdaptiveStepper? {
+        val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor)
+        for (response in responses) {
+            val item = stepper.nextItem() ?: return null
+            if (item.id != response.itemId) return null
+            stepper.submitResponse(item, response)
+        }
+        return stepper.takeIf { it.nextItem() != null }
+    }
+
+    companion object {
+        fun decode(encoded: String): PracticeDraft = JSONObject(encoded).let { value ->
+            val items = value.getJSONArray("answers")
+            require(items.length() <= 26)
+            PracticeDraft(value.getString("bank"), DiagnosticMode.valueOf(value.getString("mode")),
+                DiagnosticAnchor.valueOf(value.getString("anchor")), List(items.length()) { index ->
+                    val response = items.getJSONObject(index)
+                    val blanks = response.getJSONArray("blanks")
+                    DiagnosticRecordedResponse(response.getString("id"), response.getString("text"),
+                        List(blanks.length()) { blank -> blanks.getString(blank) })
+                })
+        }
+    }
+}
+
+private data class ObservedEvidence(var answered: Int = 0, var correct: Int = 0, var offered: Int = 0) {
+    fun add(input: String, accepted: List<String>) {
+        offered++
+        if (input.isBlank()) return
+        answered++
+        if (DiagnosticAnswerGrader.gradeBlank(input, accepted, false)) correct++
+    }
+
+    fun guidance(): String = if (answered < 3) "Not measured ($answered answered)"
+    else "$correct/$answered correct. " + if (correct == answered) "Try harder practice." else "Review missed items."
+}
+
+private data class ObservedPractice(
+    val grammar: ObservedEvidence = ObservedEvidence(),
+    val vocabulary: ObservedEvidence = ObservedEvidence(),
+    val listening: ObservedEvidence = ObservedEvidence(),
+    val skippedListening: Boolean,
+) {
+    fun encode(): String = JSONObject()
+        .put("g", encodeEvidence(grammar)).put("v", encodeEvidence(vocabulary))
+        .put("l", encodeEvidence(listening)).put("skipped", skippedListening).toString()
+
+    companion object {
+        private fun encodeEvidence(value: ObservedEvidence) = JSONObject()
+            .put("offered", value.offered).put("answered", value.answered).put("correct", value.correct)
+
+        private fun decodeEvidence(value: JSONObject) =
+            ObservedEvidence(value.getInt("answered"), value.getInt("correct"), value.getInt("offered"))
+
+        fun decode(value: String): ObservedPractice = JSONObject(value).let {
+            ObservedPractice(decodeEvidence(it.getJSONObject("g")), decodeEvidence(it.getJSONObject("v")),
+                decodeEvidence(it.getJSONObject("l")), it.getBoolean("skipped"))
+        }
+    }
+
+    fun listeningGuidance(): String = when {
+        skippedListening -> "Not measured (listening skipped)"
+        listening.offered == 0 -> "Not measured (listening not offered)"
+        else -> listening.guidance()
+    }
+}
+
+private fun observePractice(
+    payload: DiagnosticPayload,
+    responses: List<DiagnosticRecordedResponse>,
+    skipped: Boolean,
+): ObservedPractice {
+    val result = ObservedPractice(skippedListening = skipped)
+    responses.distinctBy { it.itemId }.forEach { response ->
+        payload.dualById[response.itemId]?.blanks?.forEachIndexed { index, blank ->
+            val evidence = if (blank.role == "grammar") result.grammar else result.vocabulary
+            evidence.add(response.blankInputs.getOrElse(index) { "" }, blank.accepted)
+        }
+        payload.morphologyItems.firstOrNull { it.id == response.itemId }?.let {
+            result.grammar.add(response.singleInput, it.accepted)
+        }
+        payload.vocabById[response.itemId]?.let { result.vocabulary.add(response.singleInput, it.accepted) }
+        payload.listeningById[response.itemId]?.let { result.listening.add(response.singleInput, it.accepted) }
+    }
+    return result
 }
 
 @Composable
@@ -318,6 +461,8 @@ fun DiagnosticLauncher(
     onStart: (DiagnosticMode, DiagnosticAnchor) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier,
+    onViewLast: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
 ) {
     var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
 
@@ -329,13 +474,13 @@ fun DiagnosticLauncher(
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = stringResource(R.string.placement_title),
+            text = "English practice check",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Choose where you feel most comfortable starting. Adaptive difficulty adjusts immediately.",
+            text = "Choose a starting difficulty. This check suggests what to practice, not a proficiency level.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -372,6 +517,8 @@ fun DiagnosticLauncher(
             Text("Full Diagnostic (6–8 min)")
         }
         Spacer(Modifier.height(12.dp))
+        if (onResume != null) Button(onClick = onResume) { Text("Resume practice check") }
+        if (onViewLast != null) TextButton(onClick = onViewLast) { Text("View last practice results") }
         TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
             Text("Skip")
         }
@@ -468,7 +615,7 @@ fun DiagnosticInteractiveItem(
                 color = MaterialTheme.colorScheme.primaryContainer,
             ) {
                 Text(
-                    text = "$domainLabel · ${item.level}",
+                    text = domainLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -497,7 +644,12 @@ fun DiagnosticInteractiveItem(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 item.blanks.forEachIndexed { index, blank ->
-                    val cue = blank.localizedCue(appLanguage)
+                    val rawCue = blank.localizedCue(appLanguage)
+                    val cueText = " " + rawCue.lowercase().replace(Regex("[^\\p{L}\\p{N}']+"), " ").trim() + " "
+                    val cue = if (blank.role == "vocab" && blank.accepted.any { answer ->
+                        val normalized = answer.lowercase().replace(Regex("[^\\p{L}\\p{N}']+"), " ").trim()
+                        normalized.isNotEmpty() && cueText.contains(" $normalized ")
+                    }) "" else rawCue
                     val labelText = if (cue.isNotBlank()) "${index + 1}. $cue" else {
                         "${index + 1}. ${if (blank.role == "grammar") "Grammar" else "Word"}"
                     }
@@ -598,7 +750,6 @@ fun DiagnosticInteractiveItem(
                 TextButton(
                     onClick = {
                         onSkipListening()
-                        onSubmit(DiagnosticRecordedResponse(itemId = item.id))
                     },
                 ) {
                     Text("Can't listen right now — skip listening")
@@ -661,170 +812,7 @@ fun DiagnosticInteractiveItem(
             onClick = { submitCurrent() },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (stepNumber >= totalSteps) "Finish Diagnostic" else "Next")
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DiagnosticReportUI(
-    report: DiagnosticReport,
-    onManualOverride: (CefrLevel) -> Unit,
-    onDone: () -> Unit,
-    onRetake: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var fieldsExpanded by remember { mutableStateOf(false) }
-    var showOverrideSheet by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            Icons.Filled.CheckCircle,
-            contentDescription = null,
-            tint = LocalExtendedColors.current.success,
-            modifier = Modifier.size(64.dp),
-        )
-
-        Text(report.grammarHeadline, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(report.vocabHeadline, style = MaterialTheme.typography.titleMedium)
-
-        if (report.listeningLevel != null) {
-            Text(
-                text = "Listening: ${report.listeningLevel.code}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        } else if (report.listeningSkipped) {
-            Text(
-                text = "Listening skipped — you can practice anytime in Learn -> Listening.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (report.testedOutGrammarUnitIds.isNotEmpty()) {
-            AppCard {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Tested Out of ${report.testedOutGrammarUnitIds.size} Grammar Units",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalExtendedColors.current.success,
-                    )
-                    Text(
-                        text = report.testedOutGrammarUnitIds.take(6).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        AppCard(onClick = { fieldsExpanded = !fieldsExpanded }) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val weakCount = report.fieldAssessments.count { it.status == DiagnosticFieldStatus.WEAK_POINT }
-                    val strongCount = report.fieldAssessments.count { it.status == DiagnosticFieldStatus.STRONG }
-                    Text(
-                        text = "12-Field Grammar Breakdown ($strongCount strong · $weakCount weak)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Icon(
-                        imageVector = if (fieldsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = null,
-                    )
-                }
-
-                val summaryAssessments = if (fieldsExpanded) {
-                    report.fieldAssessments
-                } else {
-                    report.fieldAssessments.filter { it.status == DiagnosticFieldStatus.WEAK_POINT }
-                }
-
-                AnimatedVisibility(visible = summaryAssessments.isNotEmpty() || fieldsExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        summaryAssessments.forEach { assessment ->
-                            val (label, color) = when (assessment.status) {
-                                DiagnosticFieldStatus.WEAK_POINT ->
-                                    "${assessment.field.id} ${assessment.field.name} (${assessment.correct}/${assessment.total})" to MaterialTheme.colorScheme.error
-                                DiagnosticFieldStatus.NEEDS_REVIEW ->
-                                    "${assessment.field.id} ${assessment.field.name} (review · ${assessment.correct}/${assessment.total})" to MaterialTheme.colorScheme.tertiary
-                                DiagnosticFieldStatus.STRONG ->
-                                    "${assessment.field.id} ${assessment.field.name} (${assessment.correct}/${assessment.total})" to LocalExtendedColors.current.success
-                                DiagnosticFieldStatus.ASSUMED_MASTERED ->
-                                    "${assessment.field.id} ${assessment.field.name} (assumed mastered)" to LocalExtendedColors.current.success
-                                DiagnosticFieldStatus.NOT_TESTED ->
-                                    "${assessment.field.id} ${assessment.field.name} (not sampled)" to MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = color,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        TextButton(onClick = { showOverrideSheet = true }) {
-            Text("Manually override CEFR level")
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
-            Text("Start Learning")
-        }
-        OutlinedButton(onClick = onRetake, modifier = Modifier.fillMaxWidth()) {
-            Text("Retake Test")
-        }
-    }
-
-    if (showOverrideSheet) {
-        ModalBottomSheet(onDismissRequest = { showOverrideSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "Choose Your CEFR Level",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-                CefrLevel.entries.forEach { level ->
-                    ListItem(
-                        headlineContent = { Text("${level.code} — ${cefrTitle(level)}", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("~${level.baselineKnownWords} core words") },
-                        trailingContent = {
-                            if (level == report.grammarLevel) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        },
-                        modifier = Modifier.clickable {
-                            onManualOverride(level)
-                            showOverrideSheet = false
-                        },
-                    )
-                    HorizontalDivider(thickness = 0.5.dp)
-                }
-                Spacer(Modifier.height(16.dp))
-            }
+            Text(if (stepNumber >= totalSteps) "Finish practice check" else "Next")
         }
     }
 }

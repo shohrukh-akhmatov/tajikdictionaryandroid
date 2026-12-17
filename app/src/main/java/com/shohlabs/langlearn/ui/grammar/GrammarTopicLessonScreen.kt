@@ -68,14 +68,24 @@ fun GrammarTopicLessonScreen(
     onOpenTopic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
+        Column(modifier.fillMaxSize().padding(24.dp)) {
+            if (assessmentMode != null) Text("Russian grammar lessons are not available yet.")
+            androidx.compose.material3.TextButton(onClick = onBack) { Text("Back") }
+        }
+        return
+    }
     val lessonSteps = listOf(
         stringResource(R.string.grammar_step_discover),
         stringResource(R.string.grammar_step_meaning),
         stringResource(R.string.grammar_step_form),
         stringResource(R.string.grammar_step_notes),
     )
+    var topicLoaded by remember(topicId) { mutableStateOf(false) }
     val topic by produceState<GrammarTopicDetail?>(initialValue = null, topicId, grammar) {
         value = grammar.loadTopic(topicId)
+        topicLoaded = true
     }
     val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val topicProgress = remember(progressList, topicId) { progressList.firstOrNull { it.topicId == topicId } }
@@ -102,9 +112,11 @@ fun GrammarTopicLessonScreen(
                 title = {
                     Column {
                         Text(topic?.index?.title ?: topicId, fontWeight = FontWeight.Bold, maxLines = 1)
-                        topic?.let {
+                        val loadedTopic = topic
+                        if (loadedTopic != null) {
+                            val subtitle = "${loadedTopic.index.level} · ${loadedTopic.index.unitId}"
                             Text(
-                                "${it.index.level} · ${it.index.unitId}",
+                                subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -120,13 +132,23 @@ fun GrammarTopicLessonScreen(
         },
     ) { padding ->
         val detail = topic
-        if (detail == null) {
+        if (detail == null && !topicLoaded) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(stringResource(R.string.grammar_loading_lesson), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+        if (detail == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(stringResource(R.string.grammar_not_found), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             return@Scaffold
         }

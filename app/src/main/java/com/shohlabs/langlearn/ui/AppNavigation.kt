@@ -88,8 +88,10 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.domain.model.ChallengeCodeResult
 import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
+import com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine
 import com.shohlabs.langlearn.ui.components.HeaderProfileActions
 import com.shohlabs.langlearn.ui.components.KeyboardDismissRoot
 import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
@@ -136,6 +138,7 @@ data class LaunchRequest(
     val openPractice: Boolean = false,
     val openSearch: Boolean = false,
     val referralCode: String = "",
+    val challengeCode: String = "",
     val duelInviteCode: String = "",
     val grammarTargetId: String = "",
     val watchLessonId: String = "",
@@ -176,11 +179,30 @@ fun TajikDictionaryRoot(
         } else if (launchRequest.duelInviteCode.isNotBlank()) {
             pendingDuelInviteCode = launchRequest.duelInviteCode.uppercase()
             navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
+        } else if (launchRequest.challengeCode.isNotBlank()) {
+            val raw = launchRequest.challengeCode.trim()
+            when (val decoded = WeeklyChallengeEngine.decodeCode(raw)) {
+                is ChallengeCodeResult.Success -> {
+                    val data = decoded.data
+                    val weekKey = runCatching {
+                        val date = java.time.LocalDate.of(2025, 12, 29).plusWeeks(data.weekIndex.toLong())
+                        WeeklyChallengeEngine.weekForDateKey(date.toString())?.key.orEmpty()
+                    }.getOrDefault("")
+                    if (weekKey.isNotBlank()) {
+                        container.userData.importLeaderboardPeer(data, weekKey, data.weekIndex)
+                    }
+                }
+                is ChallengeCodeResult.Failure -> Unit
+            }
+            navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
         } else if (launchRequest.referralCode.isNotBlank()) {
             val code = launchRequest.referralCode.uppercase()
-            val inst = container.settings.getOrCreateInstallId()
-            container.settings.setReferredByCode(code)
-            SupabaseSyncClient.trackReferralEvent(code, inst, "pending_install")
+            val existing = container.settings.referredByCode.first()
+            if (existing.isBlank() && com.shohlabs.langlearn.core.AppLinks.isValidReferralCode(code)) {
+                val inst = container.settings.getOrCreateInstallId()
+                container.settings.setReferredByCode(code)
+                SupabaseSyncClient.trackReferralEvent(code, inst, "pending_install")
+            }
             navController.navigate("referral") { launchSingleTop = true }
         } else if (launchRequest.openPractice) {
             navController.navigate("game?source=smart&roundSize=5") { launchSingleTop = true }
@@ -244,7 +266,7 @@ fun TajikDictionaryRoot(
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
         defaultTabApplied = true
-        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank() || launchRequest.grammarTargetId.isNotBlank() || launchRequest.watchLessonId.isNotBlank()) {
+        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank() || launchRequest.challengeCode.isNotBlank() || launchRequest.duelInviteCode.isNotBlank() || launchRequest.grammarTargetId.isNotBlank() || launchRequest.watchLessonId.isNotBlank()) {
             return@LaunchedEffect
         }
         if (activeProfile.isChild) {
@@ -537,7 +559,7 @@ fun TajikDictionaryRoot(
                     isChildProfile = activeProfile.isChild,
                     initialInviteCode = pendingDuelInviteCode,
                     onConsumeInviteCode = { pendingDuelInviteCode = "" },
-                    onStartWeeklySprint = { navController.navigate("game?source=smart&roundSize=10") },
+                    onStartWeeklySprint = { navController.navigate("game?source=weekly&roundSize=10") },
                     onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(
@@ -611,6 +633,7 @@ fun TajikDictionaryRoot(
                     onStartGame = { source, roundSize, isStarter ->
                         val base = when (source) {
                             GameDeckSource.SmartMix -> "game?source=smart"
+                            GameDeckSource.WeeklySprint -> "game?source=weekly"
                             GameDeckSource.DueReviews -> "game?source=due"
                             GameDeckSource.WeakWords -> "game?source=weak"
                             GameDeckSource.Saved -> "game?source=saved"
@@ -627,7 +650,6 @@ fun TajikDictionaryRoot(
                     onOpenProgress = { navController.navigate("progress") },
                     onOpenListening = { navController.navigate("listening") },
                     onOpenReader = { navController.navigate("reader") },
-                    onOpenGrammarRoadmap = { navController.navigate("grammar") },
                     onOpenWritingStudio = { navController.navigate("writing_studio") },
                     onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
                     onOpenFluencySprint = { navController.navigate("fluency_sprint") },
@@ -650,24 +672,6 @@ fun TajikDictionaryRoot(
                     onOpenPlacement = { navController.navigate("placement") },
                     onOpenVocabulary = { navController.navigate("vocabulary") },
                 )
-            }
-            composable("favorites") {
-                LaunchedEffect(Unit) {
-                    pendingDictionarySegment = DictionarySegment.SAVED
-                    navController.navigate(TopTab.DICTIONARY.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true
-                    }
-                }
-            }
-            composable("history") {
-                LaunchedEffect(Unit) {
-                    pendingDictionarySegment = DictionarySegment.HISTORY
-                    navController.navigate(TopTab.DICTIONARY.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true
-                    }
-                }
             }
             composable("settings") {
                 SettingsScreen(
@@ -715,6 +719,7 @@ fun TajikDictionaryRoot(
                     ?.mapNotNull { it.trim().toLongOrNull() }
                     .orEmpty()
                 val deckSource = when {
+                    src == "weekly" -> GameDeckSource.WeeklySprint
                     src == "due" -> GameDeckSource.DueReviews
                     src == "weak" -> GameDeckSource.WeakWords
                     src == "saved" -> GameDeckSource.Saved

@@ -264,7 +264,7 @@ fun ReferralScreen(
                     }
                     Button(
                         onClick = {
-                            val url = "https://zabonomuz.app/invite/$activeCode"
+                            val url = com.shohlabs.langlearn.core.AppLinks.referralUrl(activeCode)
                             val share = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, "Learn Tajik, Uzbek, Russian & English offline with ZABONOMUZ! Use code $activeCode: $url")

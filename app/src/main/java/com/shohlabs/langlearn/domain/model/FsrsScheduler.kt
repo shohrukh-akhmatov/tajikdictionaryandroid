@@ -169,7 +169,7 @@ object FsrsScheduler {
             s = initStability(finalRating)
             d = initDifficulty(finalRating)
             reps = if (finalRating == FsrsRating.AGAIN) 0 else 1
-            lapses = if (finalRating == FsrsRating.AGAIN) 1 else 0
+            lapses = if (finalRating == FsrsRating.AGAIN) maxOf(1, current.lapses + 1) else 0
             intervalDays = if (finalRating == FsrsRating.AGAIN) 0 else nextInterval(s, requestRetention)
         } else {
             val r = retrievability(current.stabilityDays, elapsedDays)

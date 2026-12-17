@@ -103,6 +103,7 @@ object AdsManager {
                 interstitial = null
                 interstitialAttempt++
                 isLoadingInterstitial = false
+                cancelInterstitialTimeouts()
             }
         }
 
@@ -115,6 +116,7 @@ object AdsManager {
                 interstitial = null
                 interstitialAttempt++
                 isLoadingInterstitial = false
+                cancelInterstitialTimeouts()
             }
         }
 
@@ -330,10 +332,35 @@ object AdsManager {
     /** Bumped per load leg; callbacks and timeouts from an older leg are ignored. */
     private var interstitialAttempt = 0
     private var isLoadingInterstitial = false
+    private var interstitialShowing = false
+    private var yandexTimeoutJob: Job? = null
+    private var googleTimeoutJob: Job? = null
     private var roundsSinceLastInterstitial = 0
     private var lastInterstitialAtMs: Long? = null
     private var interstitialsShownToday = 0
     private var lastShownDayIndex: Long = -1L
+
+    private fun cancelInterstitialTimeouts() {
+        yandexTimeoutJob?.cancel()
+        yandexTimeoutJob = null
+        googleTimeoutJob?.cancel()
+        googleTimeoutJob = null
+    }
+
+    private fun pacingPrefs(): SharedPreferences? =
+        if (::appContext.isInitialized) appContext.getSharedPreferences("ads_pacing", Context.MODE_PRIVATE) else null
+
+    private fun loadDailyShownCount(dayIndex: Long): Int {
+        val prefs = pacingPrefs() ?: return if (lastShownDayIndex == dayIndex) interstitialsShownToday else 0
+        val savedDay = prefs.getLong("shown_day", -1L)
+        return if (savedDay == dayIndex) prefs.getInt("shown_count", 0) else 0
+    }
+
+    private fun saveDailyShownCount(dayIndex: Long, count: Int) {
+        interstitialsShownToday = count
+        lastShownDayIndex = dayIndex
+        pacingPrefs()?.edit()?.putLong("shown_day", dayIndex)?.putInt("shown_count", count)?.apply()
+    }
 
     @MainThread
     private fun loadInterstitial() {
@@ -358,8 +385,10 @@ object AdsManager {
     @MainThread
     private fun loadYandexInterstitial(ids: AdPlacement.Ids) {
         val attempt = ++interstitialAttempt
+        cancelInterstitialTimeouts()
         val onFailed = {
             if (attempt == interstitialAttempt) {
+                cancelInterstitialTimeouts()
                 AdsAvailability.recordYandexFailure(isOnline = appContext.isCurrentlyOnline())
                 if (ids.google.isNotBlank()) {
                     loadGoogleInterstitial(ids)
@@ -369,7 +398,7 @@ object AdsManager {
                 }
             }
         }
-        scope.launch {
+        yandexTimeoutJob = scope.launch {
             delay(INTERSTITIAL_LEG_TIMEOUT_MILLIS)
             onFailed()
         }
@@ -380,6 +409,7 @@ object AdsManager {
                 override fun onAdLoaded(ad: YandexInterstitial) {
                     if (attempt != interstitialAttempt) return
                     interstitialAttempt++
+                    cancelInterstitialTimeouts()
                     AdsAvailability.recordYandexSuccess()
                     interstitial = ReadyInterstitial.Yandex(ad, SystemClock.elapsedRealtime())
                     isLoadingInterstitial = false
@@ -400,14 +430,16 @@ object AdsManager {
             return
         }
         val attempt = ++interstitialAttempt
+        cancelInterstitialTimeouts()
         val onFailed = {
             if (attempt == interstitialAttempt) {
+                cancelInterstitialTimeouts()
                 interstitialAttempt++
                 AdsAvailability.recordAdsFailure(isOnline = appContext.isCurrentlyOnline())
                 isLoadingInterstitial = false
             }
         }
-        scope.launch {
+        googleTimeoutJob = scope.launch {
             delay(INTERSTITIAL_LEG_TIMEOUT_MILLIS)
             onFailed()
         }
@@ -419,6 +451,7 @@ object AdsManager {
                     scope.launch {
                         if (attempt != interstitialAttempt) return@launch
                         interstitialAttempt++
+                        cancelInterstitialTimeouts()
                         AdsAvailability.recordAdsSuccess()
                         interstitial = ReadyInterstitial.Google(ad, SystemClock.elapsedRealtime())
                         isLoadingInterstitial = false
@@ -447,15 +480,19 @@ object AdsManager {
      */
     @MainThread
     fun showInterstitialIfDue(activity: Activity?, onDone: () -> Unit) {
+        if (interstitialShowing) return
         val ready = interstitial
         val now = SystemClock.elapsedRealtime()
         val wallNow = System.currentTimeMillis()
-        val dayIndex = wallNow / 86_400_000L
-        if (lastShownDayIndex != dayIndex) interstitialsShownToday = 0
+        val dayIndex = java.time.LocalDate.now().toEpochDay()
+        val shownToday = loadDailyShownCount(dayIndex)
+        val remoteConfig = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig
+        val graceDays = remoteConfig.newUserAdGraceDays.coerceAtLeast(0)
+        val maxPerDay = remoteConfig.interstitialMaxPerDay.coerceAtLeast(0)
         val daysSinceInstall = if (installTimestampMs > 0L) {
             ((wallNow - installTimestampMs) / 86_400_000L).toInt().coerceAtLeast(0)
         } else {
-            AdConfig.newUserGraceDays
+            graceDays
         }
         val due = isInterstitialDue(
             roundsSinceLast = roundsSinceLastInterstitial,
@@ -463,8 +500,10 @@ object AdsManager {
             nowMs = now,
             daysSinceInstall = daysSinceInstall,
             lifetimeRounds = lifetimeCompletedRounds,
-            interstitialsShownToday = interstitialsShownToday,
+            interstitialsShownToday = shownToday,
             adsSuppressed = isAdsSuppressed,
+            graceDays = graceDays,
+            maxPerDay = maxPerDay,
         )
         val fresh = ready != null && now - ready.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS
         if (activity == null || isChildProfileActive || isAdsSuppressed || !_canShowAds.value || !fresh || !due) {
@@ -472,10 +511,12 @@ object AdsManager {
             return
         }
         interstitial = null
+        interstitialShowing = true
         var finished = false
         val finish = {
             if (!finished) {
                 finished = true
+                interstitialShowing = false
                 loadInterstitial()
                 onDone()
             }
@@ -483,12 +524,9 @@ object AdsManager {
         val markShown = {
             roundsSinceLastInterstitial = 0
             lastInterstitialAtMs = SystemClock.elapsedRealtime()
-            val curDay = System.currentTimeMillis() / 86_400_000L
-            if (lastShownDayIndex != curDay) {
-                lastShownDayIndex = curDay
-                interstitialsShownToday = 0
-            }
-            interstitialsShownToday += 1
+            val curDay = java.time.LocalDate.now().toEpochDay()
+            val current = loadDailyShownCount(curDay)
+            saveDailyShownCount(curDay, current + 1)
         }
         when (ready) {
             is ReadyInterstitial.Yandex -> {
@@ -515,7 +553,10 @@ object AdsManager {
                 }
                 ready.ad.show(activity)
             }
-            null -> onDone()
+            null -> {
+                interstitialShowing = false
+                onDone()
+            }
         }
     }
 
@@ -528,10 +569,12 @@ object AdsManager {
         lifetimeRounds: Int = AdConfig.newUserGraceRounds,
         interstitialsShownToday: Int = 0,
         adsSuppressed: Boolean = false,
+        graceDays: Int = AdConfig.newUserGraceDays,
+        maxPerDay: Int = AdConfig.maxInterstitialsPerDay,
     ): Boolean {
         if (adsSuppressed) return false
-        if (daysSinceInstall < AdConfig.newUserGraceDays || lifetimeRounds < AdConfig.newUserGraceRounds) return false
-        if (interstitialsShownToday >= AdConfig.maxInterstitialsPerDay) return false
+        if (daysSinceInstall < graceDays || lifetimeRounds < AdConfig.newUserGraceRounds) return false
+        if (interstitialsShownToday >= maxPerDay) return false
         if (roundsSinceLast < AdConfig.roundsPerInterstitial) return false
         val last = lastShownAtMs ?: return true
         return nowMs - last >= AdConfig.minSecondsBetweenInterstitials * 1000

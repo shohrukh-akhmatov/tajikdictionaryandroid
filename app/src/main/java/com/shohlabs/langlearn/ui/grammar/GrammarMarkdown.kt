@@ -572,7 +572,7 @@ fun InlineWordLookupSheet(
                             }
                             Spacer(Modifier.width(8.dp))
                             if (isSaved) {
-                                OutlinedButton(onClick = {}) { Text("Saved") }
+                                OutlinedButton(onClick = {}, enabled = false) { Text("Saved") }
                             } else {
                                 Button(onClick = {
                                     scope.launch {

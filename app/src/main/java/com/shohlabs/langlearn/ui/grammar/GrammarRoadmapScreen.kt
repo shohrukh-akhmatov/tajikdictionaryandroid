@@ -76,6 +76,14 @@ fun GrammarRoadmapScreen(
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
+        Column(modifier.fillMaxSize().padding(24.dp)) {
+            if (assessmentMode != null) Text("Russian grammar lessons are not available yet.")
+            if (onBack != null) androidx.compose.material3.TextButton(onClick = onBack) { Text("Back") }
+        }
+        return
+    }
     val index by produceState<GrammarCourseIndex?>(initialValue = null, grammar) {
         value = grammar.loadIndex()
     }

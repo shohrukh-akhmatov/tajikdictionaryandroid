@@ -137,6 +137,10 @@ fun SettingsScreen(
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
     var showSupportDialog by remember { mutableStateOf(false) }
+    var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val guardAdultAction: (() -> Unit) -> Unit = { action ->
+        if (activeProfile.isChild) parentGateAction = action else action()
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -334,7 +338,7 @@ fun SettingsScreen(
             AppCard {
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable { showProfileSwitcher = true },
+                    modifier = Modifier.clickable { guardAdultAction { showProfileSwitcher = true } },
                     leadingContent = {
                         ProfileAvatarCircle(
                             avatar = activeProfile.avatar,
@@ -731,8 +735,10 @@ fun SettingsScreen(
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
-                showProfileSwitcher = false
-                scope.launch { settings.switchProfile(targetId) }
+                guardAdultAction {
+                    showProfileSwitcher = false
+                    scope.launch { settings.switchProfile(targetId) }
+                }
             },
             onAddProfileClick = {
                 showProfileSwitcher = false
@@ -794,6 +800,16 @@ fun SettingsScreen(
                 }
             },
             onDismiss = { editingProfile = null },
+        )
+    }
+
+    parentGateAction?.let { action ->
+        com.shohlabs.langlearn.ui.components.ParentGateDialog(
+            onSuccess = {
+                parentGateAction = null
+                action()
+            },
+            onDismiss = { parentGateAction = null },
         )
     }
 }
