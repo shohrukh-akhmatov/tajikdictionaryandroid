@@ -41,6 +41,11 @@ internal class PrivateDelayedDeadlineMemory {
 internal class PrivateDelayedDeadlineLatch {
     private var reached = false
 
+    fun observeUnattestedDueAt(dueAt: Long?, nowMs: Long): Boolean {
+        if (dueAt != null && nowMs >= dueAt) reached = true
+        return reached
+    }
+
     fun observe(transfer: PrivateDelayedTransfer.State?, nowMs: Long): Boolean {
         val dueAt = transfer?.dueAtEpochMs
         if (transfer != null && transfer.isScheduled && !transfer.isCompleted &&
@@ -62,10 +67,22 @@ internal fun privateDelayedPresentation(
     openFailed: Boolean,
     nowMs: Long,
     deadlineObserved: Boolean = false,
+    missingEditorialProof: Boolean = false,
+    unattestedDueAtMs: Long? = null,
+    unattestedReadReady: Boolean = true,
+    unattestedReadBlocked: Boolean = false,
 ): PrivateDelayedPresentation {
     if (!routeCurrent || transfer?.rejectedStale == true) return PrivateDelayedPresentation.Hidden
     if (firstResponseCorrupt) return PrivateDelayedPresentation.Unavailable
     if (!firstResponseLoaded) return PrivateDelayedPresentation.Checking
+    if (missingEditorialProof) {
+        if (!unattestedReadReady) return PrivateDelayedPresentation.Checking
+        return if (unattestedReadBlocked || deadlineObserved || unattestedDueAtMs == null || nowMs >= unattestedDueAtMs) {
+            PrivateDelayedPresentation.Unavailable
+        } else {
+            PrivateDelayedPresentation.Original
+        }
+    }
     if (!transferRequired) {
         return if (deadlineObserved) PrivateDelayedPresentation.Checking else PrivateDelayedPresentation.Original
     }
@@ -149,7 +166,18 @@ internal class PrivateDelayedTransfer private constructor(
     private val inFlight = AtomicBoolean(false)
     private var currentTransfer: DelayedTransfer? = null
 
+    private fun matchesApprovedRecord(transfer: DelayedTransfer): Boolean {
+        val record = transfer.toRecord()
+        return transfer.scope == scope && record.originalContextId == originalContextId &&
+            record.unseenContextId == probe.unseenContextId && record.transferPrompt == probe.prompt
+    }
+
     private fun applyTransfer(transfer: DelayedTransfer?, nowMs: Long, draft: PrivatePreviewDraft = _state.value.draft) {
+        if (transfer != null && !matchesApprovedRecord(transfer)) {
+            currentTransfer = null
+            _state.value = State(loaded = true, corrupt = true)
+            return
+        }
         currentTransfer = transfer
         val availability = transfer?.availability(scope, nowMs)
         val promptView = (availability as? DelayedTransfer.Availability.Eligible)?.promptView
@@ -301,6 +329,7 @@ internal class PrivateDelayedTransfer private constructor(
                 response = textToCommit,
                 nowMs = nowMs,
                 wasUnaided = true,
+                expectedTransfer = ::matchesApprovedRecord,
                 persistenceHook = persistenceHook,
             )
 
@@ -332,6 +361,7 @@ internal class PrivateDelayedTransfer private constructor(
                             SubmitOutcome.StaleAfterWrite
                         }
                         reloaded is DelayedTransferLoadResult.Ready &&
+                            matchesApprovedRecord(reloaded.transfer) &&
                             reloaded.transfer.committed(scope) == result.existing -> {
                             applyTransfer(reloaded.transfer, nowMs, draft = PrivatePreviewDraft())
                             SubmitOutcome.AlreadyCommitted(result.existing)
@@ -409,6 +439,7 @@ internal class PrivateDelayedTransfer private constructor(
             scope = scope,
             response = response,
             nowMs = nowMs,
+            expectedTransfer = ::matchesApprovedRecord,
             persistenceHook = persistenceHook,
         )
         when (res) {

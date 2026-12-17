@@ -8,11 +8,13 @@ import com.shohlabs.langlearn.data.today.CandidateOpeningPrompts
 import com.shohlabs.langlearn.data.today.CandidateSelfReview
 import com.shohlabs.langlearn.data.today.CandidateSource
 import com.shohlabs.langlearn.data.today.TodayCandidateDecoder
+import com.shohlabs.langlearn.domain.model.DelayedTransfer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 internal data class PrivateCandidateOpening(
     val lessonId: String,
@@ -23,6 +25,54 @@ internal data class PrivateCandidateOpening(
     val selfReview: CandidateSelfReview?,
     val delayedProbe: CandidateDelayedProbe? = null,
 )
+
+/** Source-reviewed Debug-only metadata, never decoded from the candidate itself. */
+internal data class PrivateD7EditorialEvidence(
+    val lessonId: String,
+    val artifactSha256: String,
+    val originalContextId: String,
+    val unseenContextId: String,
+    val exactProbe: CandidateDelayedProbe,
+    val reviewEvidenceSha256: String,
+    val sameSkillConfirmed: Boolean,
+    val unseenConfirmed: Boolean,
+)
+
+// The private packet and wording permission are not independently reviewed D7 evidence.
+// Only an explicit, source-reviewed record for the exact artifact may populate this catalogue.
+private val trustedPrivateD7EditorialEvidence = emptyList<PrivateD7EditorialEvidence>()
+private val privateReviewSha256 = Regex("[a-f0-9]{64}")
+
+internal fun admitPrivateD7Probe(
+    scope: DelayedTransfer.Scope,
+    originalContextId: String,
+    decoded: CandidateDelayedProbe?,
+    trustedEvidence: List<PrivateD7EditorialEvidence> = trustedPrivateD7EditorialEvidence,
+): DelayedTransfer.VettedProbe? {
+    if (decoded == null || decoded.delayDays != 7L || !privateReviewSha256.matches(scope.revision)) return null
+    val record = trustedEvidence.singleOrNull {
+        it.lessonId == scope.requestId && it.artifactSha256 == scope.revision &&
+            it.originalContextId == originalContextId && it.exactProbe == decoded
+    } ?: return null
+    val reviewed = record.sameSkillConfirmed && record.unseenConfirmed &&
+        privateReviewSha256.matches(record.reviewEvidenceSha256)
+    if (!reviewed || record.unseenContextId == originalContextId ||
+        record.unseenContextId.isBlank() || record.unseenContextId.any(Char::isWhitespace)
+    ) return null
+    // The current stored record has no separate conditions field. Bind its exact conditions and
+    // review identity into a versioned probe ID so pre-attestation records cannot match.
+    val binding = MessageDigest.getInstance("SHA-256")
+        .digest((record.reviewEvidenceSha256 + "\n" + decoded.conditions).toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    val boundId = "${record.unseenContextId}:editorial-v1:$binding"
+    if (boundId == originalContextId) return null
+    return DelayedTransfer.VettedProbe(
+        scope = scope,
+        unseenContextId = boundId,
+        prompt = decoded.prompt,
+        sameSkillAndUnseenReviewed = reviewed,
+    )
+}
 
 private const val LESSON_ID = "zt07.en.a2.request.v1"
 private const val STORY_ID = "a2_08"

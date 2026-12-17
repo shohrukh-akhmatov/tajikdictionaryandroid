@@ -31,6 +31,7 @@ internal class DurablePrivateFirstResponse private constructor(
         val submitting: Boolean = false,
         val draft: PrivatePreviewDraft = PrivatePreviewDraft(),
         val response: PrivateFirstResponse = PrivateFirstResponse.empty(),
+        val firstResponseProbeDueAtMs: Long? = null,
         val saveFailed: Boolean = false,
         val rejectedStale: Boolean = false,
     ) {
@@ -95,14 +96,15 @@ internal class DurablePrivateFirstResponse private constructor(
                 _state.value = State(loaded = true, corrupt = true)
             }
             is SlotLoadResult.Ready -> {
-                val persisted = status.slot.submission?.firstAttempt
+                val persisted = status.slot.submission
                 if (persisted != null) {
-                    if (!PrivateFirstResponse.canSubmit(persisted)) {
+                    if (!PrivateFirstResponse.canSubmit(persisted.firstAttempt)) {
                         _state.value = State(loaded = true, corrupt = true)
                     } else {
                         _state.value = State(
                             loaded = true,
-                            response = PrivateFirstResponse.empty().submit(persisted),
+                            response = PrivateFirstResponse.empty().submit(persisted.firstAttempt),
+                            firstResponseProbeDueAtMs = persisted.probeDueAt,
                         )
                     }
                 } else {
@@ -162,6 +164,7 @@ internal class DurablePrivateFirstResponse private constructor(
                             submitting = false,
                             draft = PrivatePreviewDraft(),
                             response = _state.value.response.submit(result.submission.firstAttempt),
+                            firstResponseProbeDueAtMs = result.submission.probeDueAt,
                             saveFailed = false,
                         )
                         SubmitOutcome.Committed(result.submission.firstAttempt)
@@ -185,6 +188,9 @@ internal class DurablePrivateFirstResponse private constructor(
                         submitting = false,
                         draft = PrivatePreviewDraft(),
                         response = updatedResponse,
+                        firstResponseProbeDueAtMs = result.existing.probeDueAt.takeIf {
+                            updatedResponse.submitted == existing && settings.isActivationTokenLive(capturedToken)
+                        },
                         saveFailed = false,
                     )
                     SubmitOutcome.AlreadyCommitted(existing)

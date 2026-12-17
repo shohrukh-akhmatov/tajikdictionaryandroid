@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.settings.DelayedTransferLoadResult
 import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DelayedTransfer
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.delay
 import java.io.IOException
+
+private data class UnattestedD7Read(val storedDueAt: Long? = null, val blocked: Boolean = false)
 
 private val LocalPrivatePreviewCommitMemory = compositionLocalOf<PrivatePreviewCommitMemory?> { null }
 private val LocalPrivateDelayedDeadlineMemory = compositionLocalOf<PrivateDelayedDeadlineMemory?> { null }
@@ -178,23 +181,45 @@ internal fun LearningPreview(
             var delayedSession by remember(session.session) { mutableStateOf<PrivateDelayedTransfer?>(null) }
             var delayedOpenFailed by remember(session.session) { mutableStateOf(false) }
             var delayedRetry by remember(session.session) { mutableIntStateOf(0) }
-            val delayedProbeSpec = content.delayedProbe
+            val vettedD7Probe = remember(delayedScope, content.delayedProbe) {
+                admitPrivateD7Probe(delayedScope, content.lessonId, content.delayedProbe)
+            }
             var clockRefreshMs by remember(session.session) { mutableLongStateOf(clock()) }
-            LaunchedEffect(session.session, first != null, delayedProbeSpec, delayedRetry) {
-                if (first == null || delayedProbeSpec == null || !canUseRoute()) return@LaunchedEffect
-                val probe = DelayedTransfer.VettedProbe(
-                    scope = delayedScope,
-                    unseenContextId = "${content.lessonId}:probe:d7",
-                    prompt = delayedProbeSpec.prompt,
-                    sameSkillAndUnseenReviewed = true,
-                )
+            val noD7Approval = content.delayedProbe != null && vettedD7Probe == null
+            var unattestedRead by remember(session.session, noD7Approval) { mutableStateOf<UnattestedD7Read?>(null) }
+            LaunchedEffect(session.session, first != null, noD7Approval) {
+                if (!noD7Approval || first == null || !canUseRoute()) return@LaunchedEffect
+                val result = try {
+                    when (val stored = settings.loadDelayedTransferStatus(delayedScope)) {
+                        DelayedTransferLoadResult.Absent -> UnattestedD7Read()
+                        is DelayedTransferLoadResult.Ready -> UnattestedD7Read(
+                            storedDueAt = stored.transfer.dueAtEpochMs,
+                            blocked = stored.transfer.committed(delayedScope) != null,
+                        )
+                        DelayedTransferLoadResult.InactiveProfile,
+                        DelayedTransferLoadResult.Corrupt -> UnattestedD7Read(blocked = true)
+                    }
+                } catch (_: IOException) {
+                    UnattestedD7Read(blocked = true)
+                }
+                if (isActive && activeSession === session && canUseRoute()) unattestedRead = result
+            }
+            fun unattestedDeadline(knownDueAt: Long?): Long? =
+                knownDueAt?.let { firstDue -> minOf(firstDue, unattestedRead?.storedDueAt ?: firstDue) }
+
+            fun observeDeadline(state: PrivateDelayedTransfer.State?, embargoDueAt: Long?, now: Long): Boolean =
+                if (noD7Approval) deadlineLatch.observeUnattestedDueAt(embargoDueAt, now)
+                else deadlineLatch.observe(state, now)
+
+            LaunchedEffect(session.session, first != null, vettedD7Probe, delayedRetry) {
+                if (first == null || vettedD7Probe == null || !canUseRoute()) return@LaunchedEffect
                 val opened = try {
                     PrivateDelayedTransfer.open(
                         settings = settings,
                         candidateId = content.lessonId,
                         revision = content.revision,
                         originalContextId = content.lessonId,
-                        probe = probe,
+                        probe = vettedD7Probe,
                         nowMs = clock(),
                         expectedToken = capturedToken,
                     )
@@ -216,15 +241,20 @@ internal fun LearningPreview(
             val delayedState by delayedStateFlow.collectAsStateWithLifecycle()
             if (delayedState?.rejectedStale == true) return@let
             val lifecycle = LocalLifecycleOwner.current.lifecycle
-            fun refreshTransferClock(coordinator: PrivateDelayedTransfer, now: Long) {
+            val embargoDueAt = unattestedDeadline(uiState.firstResponseProbeDueAtMs).takeIf { noD7Approval }
+            val effectiveDueAt = delayedState?.dueAtEpochMs ?: embargoDueAt
+            fun refreshTransferClock(coordinator: PrivateDelayedTransfer?, now: Long) {
                 if (activeSession === session && delayedSession === coordinator && canUseRoute()) {
-                    deadlineLatch.observe(coordinator.state.value, now)
+                    observeDeadline(
+                        coordinator?.state?.value, unattestedDeadline(session.state.value.firstResponseProbeDueAtMs), now,
+                    )
                     clockRefreshMs = now
-                    coordinator.refreshClock(now)
+                    coordinator?.refreshClock(now)
                 }
             }
-            DisposableEffect(context, lifecycle, delayedSession, clock) {
-                val coordinator = delayedSession ?: return@DisposableEffect onDispose { }
+            DisposableEffect(context, lifecycle, delayedSession, effectiveDueAt, clock) {
+                if (effectiveDueAt == null) return@DisposableEffect onDispose { }
+                val coordinator = delayedSession
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) refreshTransferClock(coordinator, clock())
                 }
@@ -241,12 +271,12 @@ internal fun LearningPreview(
                     context.unregisterReceiver(receiver)
                 }
             }
-            val deadlineIsInFuture = delayedState?.dueAtEpochMs?.let { clockRefreshMs < it }
-            LaunchedEffect(delayedSession, delayedState?.dueAtEpochMs, delayedState?.corrupt,
+            val deadlineIsInFuture = effectiveDueAt?.let { clockRefreshMs < it }
+            LaunchedEffect(delayedSession, effectiveDueAt, delayedState?.corrupt,
                 deadlineIsInFuture, clock,
             ) {
-                val coordinator = delayedSession ?: return@LaunchedEffect
-                val dueAt = delayedState?.dueAtEpochMs ?: return@LaunchedEffect
+                val coordinator = delayedSession
+                val dueAt = effectiveDueAt ?: return@LaunchedEffect
                 if (delayedState?.corrupt == true) return@LaunchedEffect
                 while (isActive) {
                     val now = clock()
@@ -258,16 +288,21 @@ internal fun LearningPreview(
             fun currentPresentation(): PrivateDelayedPresentation {
                 val live = session.state.value
                 val liveTransfer = delayedSession?.state?.value
+                val liveEmbargo = unattestedDeadline(live.firstResponseProbeDueAtMs)
                 val now = clock()
                 return privateDelayedPresentation(
                     routeCurrent = activeSession === session && canUseRoute() && !live.rejectedStale,
                     firstResponseLoaded = live.loaded,
                     firstResponseCorrupt = live.corrupt,
-                    transferRequired = live.response.submitted != null && delayedProbeSpec != null,
+                    transferRequired = live.response.submitted != null && vettedD7Probe != null,
                     transfer = liveTransfer,
                     openFailed = delayedOpenFailed,
                     nowMs = now,
-                    deadlineObserved = deadlineLatch.observe(liveTransfer, now),
+                    deadlineObserved = observeDeadline(liveTransfer, liveEmbargo, now),
+                    missingEditorialProof = noD7Approval && live.response.submitted != null,
+                    unattestedDueAtMs = liveEmbargo,
+                    unattestedReadReady = unattestedRead != null,
+                    unattestedReadBlocked = unattestedRead?.blocked == true,
                 )
             }
             // Observe time signals even when DataStore's value is unchanged, and still use fresh time.
@@ -276,11 +311,15 @@ internal fun LearningPreview(
                 routeCurrent = activeSession === session && canUseRoute(),
                 firstResponseLoaded = uiState.loaded,
                 firstResponseCorrupt = uiState.corrupt,
-                transferRequired = first != null && delayedProbeSpec != null,
+                transferRequired = first != null && vettedD7Probe != null,
                 transfer = delayedState,
                 openFailed = delayedOpenFailed,
                 nowMs = renderNow,
-                deadlineObserved = deadlineLatch.observe(delayedState, renderNow),
+                deadlineObserved = observeDeadline(delayedState, embargoDueAt, renderNow),
+                missingEditorialProof = noD7Approval && first != null,
+                unattestedDueAtMs = embargoDueAt,
+                unattestedReadReady = unattestedRead != null,
+                unattestedReadBlocked = unattestedRead?.blocked == true,
             )
             val savingAny = uiState.submitting || (delayedState?.submitting == true)
             fun close() {

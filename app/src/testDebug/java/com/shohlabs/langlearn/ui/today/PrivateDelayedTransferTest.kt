@@ -15,6 +15,7 @@ import com.shohlabs.langlearn.data.settings.InMemoryPreferences
 import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.SlotLoadResult
+import com.shohlabs.langlearn.data.today.CandidateDelayedProbe
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.Availability
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.Scope
 import com.shohlabs.langlearn.domain.model.DelayedTransfer.VettedFirst
@@ -200,6 +201,106 @@ class PrivateDelayedTransferTest {
         assertEquals(existing, coordinator.state.value.committedEvidence?.originalResponse)
         assertFalse(coordinator.state.value.submitting)
         assertFalse(coordinator.state.value.saveFailed)
+    }
+
+    @Test
+    fun missingEditorialProofPermitsOrdinaryReviewOnlyBeforeKnownDueTime() {
+        val latch = PrivateDelayedDeadlineLatch()
+        fun present(now: Long, due: Long? = dueAtMs, ready: Boolean = true, blocked: Boolean = false) =
+            privateDelayedPresentation(
+            routeCurrent = true, firstResponseLoaded = true, firstResponseCorrupt = false,
+            transferRequired = false, transfer = null, openFailed = false, nowMs = now,
+            deadlineObserved = latch.observeUnattestedDueAt(due, now),
+            missingEditorialProof = true, unattestedDueAtMs = due,
+            unattestedReadReady = ready, unattestedReadBlocked = blocked,
+        )
+        assertEquals(PrivateDelayedPresentation.Checking, present(dueAtMs - 1, ready = false))
+        assertEquals(PrivateDelayedPresentation.Unavailable, present(dueAtMs - 1, blocked = true))
+        assertEquals(PrivateDelayedPresentation.Unavailable, present(dueAtMs - 1, null))
+        assertEquals(PrivateDelayedPresentation.Original, present(dueAtMs - 1))
+        assertEquals(PrivateDelayedPresentation.Unavailable, present(dueAtMs))
+        assertEquals(PrivateDelayedPresentation.Unavailable, present(dueAtMs - 1))
+        assertEquals(PrivateDelayedPresentation.Unavailable, present(dueAtMs + 1))
+    }
+
+    @Test
+    fun editorialAdmissionRequiresASeparateExactAttestation() {
+        val scope = Scope("profile", candidateId, "a".repeat(64))
+        val decoded = CandidateDelayedProbe(7L, unseenPrompt, "No help")
+        val record = PrivateD7EditorialEvidence(
+            candidateId, scope.revision, originalContextId, unseenContextId, decoded, "b".repeat(64),
+            sameSkillConfirmed = true, unseenConfirmed = true,
+        )
+        fun admit(evidence: PrivateD7EditorialEvidence) =
+            admitPrivateD7Probe(scope, originalContextId, decoded, listOf(evidence))
+
+        // A real decoded candidate alone (or wording permission) does not schedule anything.
+        assertNull(admitPrivateD7Probe(scope, originalContextId, decoded))
+        assertNull(admit(record.copy(sameSkillConfirmed = false)))
+        assertNull(admit(record.copy(unseenConfirmed = false)))
+        assertNull(admit(record.copy(reviewEvidenceSha256 = "")))
+        assertNull(admit(record.copy(artifactSha256 = "c".repeat(64))))
+        assertNull(admit(record.copy(lessonId = "wrong-lesson")))
+        assertNull(admit(record.copy(originalContextId = "wrong-original")))
+        assertNull(admit(record.copy(unseenContextId = originalContextId)))
+        assertNull(admit(record.copy(exactProbe = decoded.copy(prompt = "Different prompt"))))
+        assertNull(admit(record.copy(exactProbe = decoded.copy(conditions = "Help allowed"))))
+        assertNull(admitPrivateD7Probe(scope, originalContextId, decoded, listOf(record, record)))
+        val approved = checkNotNull(admit(record))
+        assertEquals(scope, approved.scope)
+        assertEquals(unseenPrompt, approved.prompt)
+        assertTrue(approved.unseenContextId.startsWith("$unseenContextId:editorial-v1:"))
+        val changed = decoded.copy(conditions = "Another edited condition")
+        val reapproved = checkNotNull(admitPrivateD7Probe(
+            scope, originalContextId, changed, listOf(record.copy(exactProbe = changed)),
+        ))
+        assertNotEquals(approved.unseenContextId, reapproved.unseenContextId)
+    }
+
+    @Test
+    fun staleRecordCannotRevealOrAcceptAnEditedProbe() = runBlocking {
+        val backing = InMemoryPreferences()
+        val settings = SettingsRepository(backing)
+        val profile = settings.activeProfileId.first()
+        val scope = Scope(profile, candidateId, revision)
+        val token = checkNotNull(settings.capturePrivatePreviewToken())
+        val oldProbe = probeFor(scope)
+        assertTrue(settings.commitFirstResponse(
+            token, scope.toLearningSlotKey(), "Original response", initialAtMs,
+        ) is FirstResponseCommitResult.Committed)
+
+        val old = checkNotNull(PrivateDelayedTransfer.open(
+            settings, candidateId, revision, originalContextId, oldProbe, dueAtMs,
+        ))
+        old.editDraft("Transfer draft")
+        val key = stringPreferencesKey(DelayedTransferCodec.name(scope))
+        val oldRaw = checkNotNull(backing.data.first()[key])
+        val approved = oldProbe.copy(unseenContextId = "$unseenContextId:editorial-v1:proof")
+        for ((context, probe) in listOf(
+            originalContextId to approved,
+            originalContextId to oldProbe.copy(prompt = "Edited prompt"),
+            "different-original" to oldProbe,
+        )) {
+            val reopened = checkNotNull(PrivateDelayedTransfer.open(
+                settings, candidateId, revision, context, probe, dueAtMs,
+            ))
+            assertTrue(reopened.state.value.corrupt)
+            assertNull(reopened.state.value.promptView)
+            assertNull(reopened.state.value.committedEvidence)
+            assertEquals(SubmitOutcome.Rejected, reopened.submitTransfer(dueAtMs))
+            assertEquals(oldRaw, backing.data.first()[key])
+        }
+
+        // The older coordinator was valid at open. A replacement under the same exact storage
+        // key must not accept its response or guided evidence.
+        backing.edit { it.remove(key) }
+        checkNotNull(PrivateDelayedTransfer.open(
+            settings, candidateId, revision, originalContextId, approved, dueAtMs,
+        ))
+        val replacement = checkNotNull(backing.data.first()[key])
+        assertNotEquals(oldRaw, replacement)
+        assertEquals(SubmitOutcome.Corrupt, old.submitTransfer(dueAtMs))
+        assertEquals(replacement, backing.data.first()[key])
     }
 
     @Test

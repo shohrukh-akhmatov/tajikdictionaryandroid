@@ -538,6 +538,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         token: ProfileActivationToken,
         scope: DelayedTransfer.Scope,
         nowMs: Long,
+        expectedTransfer: (DelayedTransfer) -> Boolean,
         onError: (DelayedTransferCommitResult.RejectionReason) -> Unit,
         onCorrupt: () -> Unit,
         onAlreadyCommitted: (DelayedTransfer.Evidence) -> Boolean,
@@ -566,6 +567,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             is DelayedTransferLoadResult.Ready -> {
                 val existing = status.transfer.committed(scope)
                 when {
+                    !expectedTransfer(status.transfer) -> {
+                        onCorrupt()
+                        null
+                    }
                     existing != null && onAlreadyCommitted(existing) -> null
                     nowMs < status.transfer.dueAtEpochMs -> {
                         onError(DelayedTransferCommitResult.RejectionReason.NOT_DUE)
@@ -588,6 +593,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         response: String,
         nowMs: Long,
         wasUnaided: Boolean = true,
+        expectedTransfer: (DelayedTransfer) -> Boolean = { true },
         persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
     ): DelayedTransferCommitResult {
         if (!wasUnaided) {
@@ -608,6 +614,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 token = token,
                 scope = scope,
                 nowMs = nowMs,
+                expectedTransfer = expectedTransfer,
                 onError = { stop = DelayedTransferCommitResult.Rejected(it) },
                 onCorrupt = { stop = DelayedTransferCommitResult.CorruptPayload },
                 onAlreadyCommitted = { existing ->
@@ -664,6 +671,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         scope: DelayedTransfer.Scope,
         response: String,
         nowMs: Long,
+        expectedTransfer: (DelayedTransfer) -> Boolean = { true },
         persistenceHook: (suspend (suspend () -> Unit) -> Unit)? = null,
     ): DelayedTransferGuidedReplayResult {
         if (!response.hasTransferText() || response.length > DelayedTransfer.MAX_RESPONSE_UTF16_UNITS) {
@@ -679,6 +687,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 token = token,
                 scope = scope,
                 nowMs = nowMs,
+                expectedTransfer = expectedTransfer,
                 onError = { stop = DelayedTransferGuidedReplayResult.Rejected(it) },
                 onCorrupt = { stop = DelayedTransferGuidedReplayResult.CorruptPayload },
                 onAlreadyCommitted = { false },
