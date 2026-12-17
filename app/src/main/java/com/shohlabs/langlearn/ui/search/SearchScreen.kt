@@ -703,7 +703,7 @@ private fun CompactSearchBar(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Mic,
-                        contentDescription = "Voice search",
+                        contentDescription = stringResource(R.string.search_voice_action),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )

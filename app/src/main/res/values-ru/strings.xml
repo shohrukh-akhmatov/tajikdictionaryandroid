@@ -10,6 +10,7 @@
     <string name="word_of_the_day">Слово дня</string>
     <string name="recent_searches">Недавние</string>
     <string name="clear">Очистить</string>
+    <string name="search_voice_action">Голосовой поиск</string>
     <string name="cancel">Отмена</string>
     <string name="remove">Удалить</string>
     <string name="back">Назад</string>

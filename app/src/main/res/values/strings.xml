@@ -10,6 +10,7 @@
     <string name="word_of_the_day">Word of the day</string>
     <string name="recent_searches">Recent searches</string>
     <string name="clear">Clear</string>
+    <string name="search_voice_action">Voice search</string>
     <string name="cancel">Cancel</string>
     <string name="remove">Remove</string>
     <string name="back">Back</string>
