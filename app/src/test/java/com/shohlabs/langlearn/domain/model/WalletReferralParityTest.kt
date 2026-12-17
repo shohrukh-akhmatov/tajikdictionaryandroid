@@ -249,7 +249,7 @@ class WalletReferralParityTest {
 
         // Verify round evaluation + FSRS progress require zero referral state.
         val now = 1_700_000_000_000L
-        assertEquals(AnswerCheckResult.Exact, WordGameEngine.checkTypedAnswer("салом", listOf("салом")))
+        assertEquals(AnswerCheckResult.Exact, WordGameEngine.checkTypedAnswer("салом", "салом"))
         val eval = WordGameEngine.evaluateAnswer(
             existing = null,
             entryId = 101L,
