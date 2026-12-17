@@ -1,7 +1,7 @@
 [versions]
-agp = "8.13.2"
+agp = "9.5.3"
 kotlin = "2.3.0"
-ksp = "2.3.0"
+ksp = "2.3.16"
 coreKtx = "1.17.0"
 appcompat = "1.7.0"
 activityCompose = "1.11.0"
@@ -49,6 +49,5 @@ play-billing-ktx = { group = "com.android.billingclient", name = "billing-ktx", 
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
