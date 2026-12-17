@@ -267,7 +267,15 @@ class PrivateDelayedTransferTest {
         val slotKeyA = scopeA.toLearningSlotKey()
 
         // Seed stats before D7 so we can verify zero XP/streak/mastery/FSRS/original mutations.
-        settings.updateProfileStats(ProfileStatsSnapshot(profileId = profileA, totalXp = 120, streakDays = 4, longestStreak = 7))
+        settings.updateProfileStats(
+            ProfileStatsSnapshot(
+                profileId = profileA,
+                currentStreakDays = 4,
+                longestStreakDays = 7,
+                totalXp = 120,
+                masteredCount = 3,
+            ),
+        )
         val tokenA = checkNotNull(settings.capturePrivatePreviewToken())
         val originalFirstText = "Original LU-03 answer"
         settings.commitFirstResponse(tokenA, slotKeyA, originalFirstText, initialAtMs)
