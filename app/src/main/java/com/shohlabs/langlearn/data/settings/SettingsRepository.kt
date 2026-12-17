@@ -185,17 +185,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val senderTagMutex = Mutex()
     private val profileMutationMutex = Mutex()
 
-    private val _profileActivationGeneration = MutableStateFlow(activationEpoch.currentGeneration())
-    val profileActivationGeneration: StateFlow<Long> = _profileActivationGeneration.asStateFlow()
+    val profileActivationGeneration: StateFlow<Long> get() = activationEpoch.generationFlow
 
     @Volatile
     private var cachedActiveProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
 
-    private fun incrementGenerationLocked(): Long {
-        val next = activationEpoch.advance()
-        _profileActivationGeneration.value = next
-        return next
-    }
+    private fun incrementGenerationLocked(): Long = activationEpoch.advance()
 
     /** Captures a tap-time [ProfileActivationToken] synchronously before dispatching async work. */
     fun captureActivationToken(profileId: String = cachedActiveProfileId): ProfileActivationToken =
@@ -1803,6 +1798,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                     prefs[activeProfileIdKey] = target.id
                 }
                 resolved = target
+                }
             }
             if (resolved != null) {
                 resolveActiveProfile(updatedPrefs)

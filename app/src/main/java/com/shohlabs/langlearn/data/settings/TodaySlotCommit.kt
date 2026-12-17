@@ -2,6 +2,9 @@ package com.shohlabs.langlearn.data.settings
 
 import com.shohlabs.langlearn.domain.model.ProfileActivationToken
 import com.shohlabs.langlearn.domain.model.TodayLearningSlot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -13,10 +16,16 @@ import java.util.concurrent.atomic.AtomicLong
 internal class StoreActivationEpoch private constructor() {
     val storeInstanceId: String = UUID.randomUUID().toString()
     private val generation = AtomicLong(1L)
+    private val _generationFlow = MutableStateFlow(1L)
+    val generationFlow: StateFlow<Long> = _generationFlow.asStateFlow()
 
     fun currentGeneration(): Long = generation.get()
 
-    fun advance(): Long = generation.incrementAndGet()
+    fun advance(): Long {
+        val next = generation.incrementAndGet()
+        _generationFlow.value = next
+        return next
+    }
 
     companion object {
         private val registry = mutableListOf<Pair<WeakReference<Any>, StoreActivationEpoch>>()

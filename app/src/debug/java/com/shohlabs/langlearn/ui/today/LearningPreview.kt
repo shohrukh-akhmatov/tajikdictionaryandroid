@@ -84,7 +84,7 @@ internal fun LearningPreview(
     // An approved owner-local candidate wins over the optional normal offer. While an authoritative
     // mutation is in flight the preview shows no action; every prior callback loses its token.
     val token = observedToken?.takeIf(activation::isCurrent) ?: return true
-    val generation = settings.profileActivationGeneration
+    val generation = settings.profileActivationGeneration.value
     val storeId = settings.storeInstanceId
     val owner = LocalPrivatePreviewCommitMemory.current ?: return true
     key(owner, adult.id, token, generation, available.lessonId, available.revision) {

@@ -1,6 +1,5 @@
 package com.shohlabs.langlearn.ui.search
 
-import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.ui.today.PrivatePreviewMemoryOwner
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
@@ -132,7 +131,6 @@ internal fun interface PrivateLookupFocus {
 @Composable
 internal fun SearchScreen(
     viewModel: SearchViewModel,
-    settings: SettingsRepository,
     userData: UserDataRepository,
     dictionary: DictionaryRepository,
     settings: SettingsRepository,

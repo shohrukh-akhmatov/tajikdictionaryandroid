@@ -79,26 +79,26 @@ class TodayLearningSlotStorageTest {
         assertEquals(settings.storeInstanceId, secondFacade.storeInstanceId)
         assertNotEquals(settings.storeInstanceId, distinctStoreSettings.storeInstanceId)
 
-        var previousGen = settings.profileActivationGeneration
+        var previousGen = settings.profileActivationGeneration.value
         assertTrue(previousGen > 0L)
 
         // Create profile
         val profileB = checkNotNull(settings.addProfile("Beta", "B", "#112233"))
-        assertTrue(settings.profileActivationGeneration > previousGen)
-        assertEquals(settings.profileActivationGeneration, secondFacade.profileActivationGeneration)
-        previousGen = settings.profileActivationGeneration
+        assertTrue(settings.profileActivationGeneration.value > previousGen)
+        assertEquals(settings.profileActivationGeneration.value, secondFacade.profileActivationGeneration.value)
+        previousGen = settings.profileActivationGeneration.value
 
         // Switch A -> B -> A (each switch increments generation)
         settings.switchProfile(LearnerProfile.DEFAULT_PROFILE_ID)
-        val genAtA = settings.profileActivationGeneration
+        val genAtA = settings.profileActivationGeneration.value
         assertTrue(genAtA > previousGen)
 
         settings.switchProfile(profileB.id)
-        val genAtB = settings.profileActivationGeneration
+        val genAtB = settings.profileActivationGeneration.value
         assertTrue(genAtB > genAtA)
 
         settings.switchProfile(LearnerProfile.DEFAULT_PROFILE_ID)
-        val genBackToA = settings.profileActivationGeneration
+        val genBackToA = settings.profileActivationGeneration.value
         assertTrue(genBackToA > genAtB)
 
         // In-place eligibility change (ADULT -> CHILD -> ADULT)
@@ -109,7 +109,7 @@ class TodayLearningSlotStorageTest {
             colorHex = LearnerProfile.DEFAULT_COLOR,
             kind = ProfileKind.CHILD,
         )
-        val genAfterEligibility = settings.profileActivationGeneration
+        val genAfterEligibility = settings.profileActivationGeneration.value
         assertTrue(genAfterEligibility > genBackToA)
 
         // Restore via upsertImportedProfile
@@ -119,11 +119,11 @@ class TodayLearningSlotStorageTest {
             makeActive = true,
         )
         check(restored != null)
-        val genAfterRestore = settings.profileActivationGeneration
+        val genAfterRestore = settings.profileActivationGeneration.value
         assertTrue(genAfterRestore > genAfterEligibility)
 
         // Delete profile
         assertTrue(settings.deleteProfile(profileB.id))
-        assertTrue(settings.profileActivationGeneration > genAfterRestore)
+        assertTrue(settings.profileActivationGeneration.value > genAfterRestore)
     }
 }
