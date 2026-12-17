@@ -718,4 +718,16 @@
     <string name="trial_reminder_body">Давраи озмоишии ройгон пас аз 2 рӯз тамдид мешавад — дар Play Store идора кунед.</string>
     <string name="onboarding_take_placement">Тести кӯтоҳи сатҳро гузаред</string>
     <string name="grammar_not_found">Ин дарси грамматика дастрас нест.</string>
+    <string name="saved_snapshot_title">Нусхаи калимаи захирашуда</string>
+    <string name="saved_snapshot_notice">Мақолаи луғат тағйир ёфтааст, аз ин рӯ маънои аслии захирашуда ва пешрафти омӯзиши шумо дар ин ҷо танҳо барои хондан нигоҳ дошта шудаанд.</string>
+    <string name="saved_snapshot_word_label">Калимаи захирашуда</string>
+    <string name="saved_snapshot_meaning_label">Маънои захирашуда</string>
+    <string name="saved_snapshot_progress_label">Пешрафти нигоҳдошташуда</string>
+    <string name="saved_snapshot_progress_summary">%1$d такрор · фосилаи %2$d рӯз · %3$s</string>
+    <string name="saved_snapshot_progress_saved_only">Захира шудааст (таърихи такрор нест)</string>
+    <string name="saved_snapshot_state_due">Бояд такрор шавад</string>
+    <string name="saved_snapshot_state_due_in_days">Пас аз %1$d рӯз</string>
+    <string name="saved_snapshot_state_known">Маълум</string>
+    <string name="saved_snapshot_state_paused">Таваққуфшуда</string>
+    <string name="saved_snapshot_state_saved">Захирашуда</string>
 </resources>

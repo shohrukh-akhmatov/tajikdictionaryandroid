@@ -100,6 +100,8 @@ import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.ui.history.HistoryPane
 import com.shohlabs.langlearn.ui.mywords.SavedWordsPane
@@ -124,6 +126,8 @@ private enum class SearchViewState {
 fun SearchScreen(
     viewModel: SearchViewModel,
     userData: UserDataRepository,
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
     onEntryClick: (Long) -> Unit,
     onPracticeSaved: () -> Unit,
     initialSegment: DictionarySegment? = null,
@@ -392,6 +396,8 @@ fun SearchScreen(
                             DictionarySegment.SAVED -> {
                                 SavedWordsPane(
                                     userData = userData,
+                                    dictionary = dictionary,
+                                    settings = settings,
                                     onEntryClick = onEntryClick,
                                     onPracticeSaved = onPracticeSaved,
                                     modifier = Modifier.fillMaxSize(),

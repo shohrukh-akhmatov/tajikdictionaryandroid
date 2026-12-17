@@ -12,6 +12,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -26,6 +29,9 @@ import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+typealias ProfileActivationToken = com.shohlabs.langlearn.domain.model.ProfileActivationToken
 
 enum class ThemeSetting { SYSTEM, LIGHT, DARK }
 
@@ -156,11 +162,56 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         stringPreferencesKey("recent_grammar_fsrs_items_$profileId")
 
     private val senderTagMutex = Mutex()
+    private val profileMutationMutex = Mutex()
+
+    val storeInstanceId: String = UUID.randomUUID().toString()
+    private val activationGenerationAtomic = AtomicLong(0L)
+    private val _profileActivationGeneration = MutableStateFlow(0L)
+    val profileActivationGeneration: StateFlow<Long> = _profileActivationGeneration.asStateFlow()
+
+    @Volatile
+    private var cachedActiveProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
+
+    private fun incrementGenerationLocked(): Long {
+        val next = activationGenerationAtomic.incrementAndGet()
+        _profileActivationGeneration.value = next
+        return next
+    }
+
+    /** Captures a tap-time [ProfileActivationToken] synchronously before dispatching async work. */
+    fun captureActivationToken(profileId: String = cachedActiveProfileId): ProfileActivationToken =
+        ProfileActivationToken(
+            storeInstanceId = storeInstanceId,
+            profileId = profileId,
+            generation = profileActivationGeneration.value,
+        )
+
+    /** Authoritatively reads the active profile and generation under the profile mutation lock. */
+    suspend fun currentActivationToken(): ProfileActivationToken = profileMutationMutex.withLock {
+        val active = resolveActiveProfile(store.data.first())
+        ProfileActivationToken(
+            storeInstanceId = storeInstanceId,
+            profileId = active.id,
+            generation = profileActivationGeneration.value,
+        )
+    }
+
+    /** Returns `true` iff [token] matches the current store instance, active profile, and generation. */
+    suspend fun isTokenLive(token: ProfileActivationToken): Boolean =
+        token == currentActivationToken()
+
+    /** Atomically advances [profileActivationGeneration] across backup/restore boundaries. */
+    suspend fun bumpProfileActivationGeneration(): Long = profileMutationMutex.withLock {
+        resolveActiveProfile(store.data.first())
+        incrementGenerationLocked()
+    }
 
     private fun resolveActiveProfile(prefs: Preferences): LearnerProfile {
         val list = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
         val activeId = prefs[activeProfileIdKey]
-        return list.firstOrNull { it.id == activeId } ?: list.first()
+        val resolved = list.firstOrNull { it.id == activeId } ?: list.first()
+        cachedActiveProfileId = resolved.id
+        return resolved
     }
 
     val profiles: Flow<List<LearnerProfile>> = store.data.map { prefs ->
@@ -895,34 +946,40 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val cleanAvatar = avatar.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         var created: LearnerProfile? = null
-        store.edit { prefs ->
-            val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
-            var uniqueName = cleanName
-            var suffix = 2
-            while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
-                uniqueName = (cleanName.take(20) + " $suffix").take(24)
-                suffix++
+        profileMutationMutex.withLock {
+            val updatedPrefs = store.edit { prefs ->
+                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+                var uniqueName = cleanName
+                var suffix = 2
+                while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
+                    uniqueName = (cleanName.take(20) + " $suffix").take(24)
+                    suffix++
+                }
+                val newId = "p_" + UUID.randomUUID().toString().replace("-", "").take(12)
+                val profile = LearnerProfile(
+                    id = newId,
+                    name = uniqueName,
+                    avatar = cleanAvatar,
+                    colorHex = cleanColor,
+                    kind = kind,
+                    createdAtMs = nowMs,
+                )
+                val updated = current + profile
+                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+                prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
+                val defaultStudyMode = parseMode(prefs[modeKey]) ?: DictionaryMode.TJ_EN
+                prefs[studyModeKeyFor(newId)] = defaultStudyMode.name
+                if (switchToNew) {
+                    prefs[activeProfileIdKey] = newId
+                    prefs[lastProfileSwitchMsKey] = nowMs
+                }
+                created = profile
             }
-            val newId = "p_" + UUID.randomUUID().toString().replace("-", "").take(12)
-            val profile = LearnerProfile(
-                id = newId,
-                name = uniqueName,
-                avatar = cleanAvatar,
-                colorHex = cleanColor,
-                kind = kind,
-                createdAtMs = nowMs,
-            )
-            val updated = current + profile
-            prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
-            prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
-            val defaultStudyMode = parseMode(prefs[modeKey]) ?: DictionaryMode.TJ_EN
-            prefs[studyModeKeyFor(newId)] = defaultStudyMode.name
-            if (switchToNew) {
-                prefs[activeProfileIdKey] = newId
-                prefs[lastProfileSwitchMsKey] = nowMs
+            if (created != null) {
+                resolveActiveProfile(updatedPrefs)
+                incrementGenerationLocked()
             }
-            created = profile
         }
         return created
     }
@@ -935,31 +992,48 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         kind: ProfileKind,
     ) {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
-        store.edit { prefs ->
-            val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            val updated = current.map { existing ->
-                if (existing.id == id) {
-                    existing.copy(
-                        name = cleanName,
-                        avatar = avatar.ifBlank { existing.avatar },
-                        colorHex = colorHex.ifBlank { existing.colorHex },
-                        kind = kind,
-                    )
-                } else {
-                    existing
+        profileMutationMutex.withLock {
+            var mutated = false
+            val updatedPrefs = store.edit { prefs ->
+                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                if (current.none { it.id == id }) return@edit
+                mutated = true
+                val updated = current.map { existing ->
+                    if (existing.id == id) {
+                        existing.copy(
+                            name = cleanName,
+                            avatar = avatar.ifBlank { existing.avatar },
+                            colorHex = colorHex.ifBlank { existing.colorHex },
+                            kind = kind,
+                        )
+                    } else {
+                        existing
+                    }
                 }
+                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
             }
-            prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+            if (mutated) {
+                resolveActiveProfile(updatedPrefs)
+                incrementGenerationLocked()
+            }
         }
     }
 
     suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
-        store.edit { prefs ->
-            val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            val exists = current.any { it.id == id }
-            if (exists) {
-                prefs[activeProfileIdKey] = id
-                prefs[lastProfileSwitchMsKey] = nowMs
+        profileMutationMutex.withLock {
+            var switched = false
+            val updatedPrefs = store.edit { prefs ->
+                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                val exists = current.any { it.id == id }
+                if (exists) {
+                    prefs[activeProfileIdKey] = id
+                    prefs[lastProfileSwitchMsKey] = nowMs
+                    switched = true
+                }
+            }
+            if (switched) {
+                resolveActiveProfile(updatedPrefs)
+                incrementGenerationLocked()
             }
         }
     }
@@ -970,29 +1044,35 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
      */
     suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         var deleted = false
-        store.edit { prefs ->
-            val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size <= 1 || current.none { it.id == id }) return@edit
-            val remaining = current.filterNot { it.id == id }
-            prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
-            clearScopedKeys(prefs, id)
-            if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs.remove(modeKey)
-                prefs.remove(studyModeKey)
-                prefs.remove(dailyGoalKey)
-                prefs.remove(placementLevelKey)
-                prefs.remove(placementCeilingFreqKey)
-                prefs.remove(placementBaselineWordsKey)
-                prefs.remove(hasCompletedPlacementKey)
+        profileMutationMutex.withLock {
+            val updatedPrefs = store.edit { prefs ->
+                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                if (current.size <= 1 || current.none { it.id == id }) return@edit
+                val remaining = current.filterNot { it.id == id }
+                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
+                clearScopedKeys(prefs, id)
+                if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                    prefs.remove(modeKey)
+                    prefs.remove(studyModeKey)
+                    prefs.remove(dailyGoalKey)
+                    prefs.remove(placementLevelKey)
+                    prefs.remove(placementCeilingFreqKey)
+                    prefs.remove(placementBaselineWordsKey)
+                    prefs.remove(hasCompletedPlacementKey)
+                }
+                val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
+                stats.remove(id)
+                prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
+                if (prefs[activeProfileIdKey] == id || remaining.none { it.id == prefs[activeProfileIdKey] }) {
+                    prefs[activeProfileIdKey] = remaining.first().id
+                    prefs[lastProfileSwitchMsKey] = nowMs
+                }
+                deleted = true
             }
-            val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
-            stats.remove(id)
-            prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
-            if (prefs[activeProfileIdKey] == id || remaining.none { it.id == prefs[activeProfileIdKey] }) {
-                prefs[activeProfileIdKey] = remaining.first().id
-                prefs[lastProfileSwitchMsKey] = nowMs
+            if (deleted) {
+                resolveActiveProfile(updatedPrefs)
+                incrementGenerationLocked()
             }
-            deleted = true
         }
         return deleted
     }
@@ -1063,70 +1143,76 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         makeActive: Boolean = false,
     ): LearnerProfile? {
         var resolved: LearnerProfile? = null
-        store.edit { prefs ->
-            val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
-            val matchIndex = current.indexOfFirst { it.id == incoming.id }
-            val target: LearnerProfile = if (matchIndex >= 0) {
-                val existing = current[matchIndex]
-                val merged = existing.copy(
-                    name = incoming.name.ifBlank { existing.name },
-                    avatar = incoming.avatar.ifBlank { existing.avatar },
-                    colorHex = incoming.colorHex.ifBlank { existing.colorHex },
-                    kind = incoming.kind,
-                )
-                current[matchIndex] = merged
-                merged
-            } else if (current.size < LearnerProfile.MAX_PROFILES) {
-                current += incoming
-                incoming
-            } else {
-                return@edit
-            }
-            prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
-            val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
-            prefs[studyModeKeyFor(target.id)] = studyMode.name
-            if (target.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs[studyModeKey] = studyMode.name
-            }
-            val goal = if (settingsBackup.dailyGoal > 0) settingsBackup.dailyGoal else target.kind.defaultDailyGoal
-            prefs[dailyGoalKeyFor(target.id)] = goal
-            if (target.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs[dailyGoalKey] = goal
-            }
-            settingsBackup.placementLevel?.let { code ->
-                val level = safeCefr(code)
-                if (level != null) {
-                    writePlacementForProfile(
-                        prefs = prefs,
-                        profileId = target.id,
-                        level = level,
-                        ceilingFreq = settingsBackup.placementCeilingFreq,
-                        baselineWords = settingsBackup.placementBaselineWords,
-                        studyMode = studyMode,
+        profileMutationMutex.withLock {
+            val updatedPrefs = store.edit { prefs ->
+                val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
+                val matchIndex = current.indexOfFirst { it.id == incoming.id }
+                val target: LearnerProfile = if (matchIndex >= 0) {
+                    val existing = current[matchIndex]
+                    val merged = existing.copy(
+                        name = incoming.name.ifBlank { existing.name },
+                        avatar = incoming.avatar.ifBlank { existing.avatar },
+                        colorHex = incoming.colorHex.ifBlank { existing.colorHex },
+                        kind = incoming.kind,
                     )
-                }
-            }
-            val diagGrammar = safeCefr(settingsBackup.diagnosticGrammarLevel)
-            val diagVocab = safeCefr(settingsBackup.diagnosticVocabLevel)
-            val diagListening = safeCefr(settingsBackup.diagnosticListeningLevel)
-            if (diagGrammar != null || diagVocab != null || diagListening != null) {
-                val m = studyMode
-                if (diagGrammar != null) prefs[diagGrammarLevelKeyFor(target.id, m)] = diagGrammar.name
-                if (diagVocab != null) prefs[diagVocabLevelKeyFor(target.id, m)] = diagVocab.name
-                if (diagListening != null) {
-                    prefs[diagListeningLevelKeyFor(target.id, m)] = diagListening.name
+                    current[matchIndex] = merged
+                    merged
+                } else if (current.size < LearnerProfile.MAX_PROFILES) {
+                    current += incoming
+                    incoming
                 } else {
-                    prefs.remove(diagListeningLevelKeyFor(target.id, m))
+                    return@edit
                 }
-                prefs[diagIeltsHighKeyFor(target.id, m)] = settingsBackup.diagnosticIeltsHigh
-                prefs[diagTestedOutKeyFor(target.id, m)] = settingsBackup.diagnosticTestedOutGrammarUnitIds.joinToString(",")
-                prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
-                prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank.coerceAtLeast(0)
+                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
+                val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
+                prefs[studyModeKeyFor(target.id)] = studyMode.name
+                if (target.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                    prefs[studyModeKey] = studyMode.name
+                }
+                val goal = if (settingsBackup.dailyGoal > 0) settingsBackup.dailyGoal else target.kind.defaultDailyGoal
+                prefs[dailyGoalKeyFor(target.id)] = goal
+                if (target.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                    prefs[dailyGoalKey] = goal
+                }
+                settingsBackup.placementLevel?.let { code ->
+                    val level = safeCefr(code)
+                    if (level != null) {
+                        writePlacementForProfile(
+                            prefs = prefs,
+                            profileId = target.id,
+                            level = level,
+                            ceilingFreq = settingsBackup.placementCeilingFreq,
+                            baselineWords = settingsBackup.placementBaselineWords,
+                            studyMode = studyMode,
+                        )
+                    }
+                }
+                val diagGrammar = safeCefr(settingsBackup.diagnosticGrammarLevel)
+                val diagVocab = safeCefr(settingsBackup.diagnosticVocabLevel)
+                val diagListening = safeCefr(settingsBackup.diagnosticListeningLevel)
+                if (diagGrammar != null || diagVocab != null || diagListening != null) {
+                    val m = studyMode
+                    if (diagGrammar != null) prefs[diagGrammarLevelKeyFor(target.id, m)] = diagGrammar.name
+                    if (diagVocab != null) prefs[diagVocabLevelKeyFor(target.id, m)] = diagVocab.name
+                    if (diagListening != null) {
+                        prefs[diagListeningLevelKeyFor(target.id, m)] = diagListening.name
+                    } else {
+                        prefs.remove(diagListeningLevelKeyFor(target.id, m))
+                    }
+                    prefs[diagIeltsHighKeyFor(target.id, m)] = settingsBackup.diagnosticIeltsHigh
+                    prefs[diagTestedOutKeyFor(target.id, m)] = settingsBackup.diagnosticTestedOutGrammarUnitIds.joinToString(",")
+                    prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
+                    prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank.coerceAtLeast(0)
+                }
+                if (makeActive) {
+                    prefs[activeProfileIdKey] = target.id
+                }
+                resolved = target
             }
-            if (makeActive) {
-                prefs[activeProfileIdKey] = target.id
+            if (resolved != null) {
+                resolveActiveProfile(updatedPrefs)
+                incrementGenerationLocked()
             }
-            resolved = target
         }
         return resolved
     }

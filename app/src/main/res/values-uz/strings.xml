@@ -718,4 +718,16 @@
     <string name="trial_reminder_body">Bepul sinov muddati 2 kundan so\'ng yangilanadi — Play Store\'da istalgan vaqtda boshqaring.</string>
     <string name="onboarding_take_placement">Qisqa daraja testidan o\'ting</string>
     <string name="grammar_not_found">Bu grammatika darsi mavjud emas.</string>
+    <string name="saved_snapshot_title">Saqlangan so\'z nusxasi</string>
+    <string name="saved_snapshot_notice">Lug\'at maqolasi o\'zgargan, shuning uchun asl saqlangan ma\'no va o\'rganish natijangiz bu yerda faqat o\'qish uchun saqlab qolindi.</string>
+    <string name="saved_snapshot_word_label">Saqlangan so\'z</string>
+    <string name="saved_snapshot_meaning_label">Saqlangan ma\'no</string>
+    <string name="saved_snapshot_progress_label">Saqlangan natija</string>
+    <string name="saved_snapshot_progress_summary">%1$d takror · %2$d kun oraliq · %3$s</string>
+    <string name="saved_snapshot_progress_saved_only">Saqlangan (hali takrorlash tarixi yo\'q)</string>
+    <string name="saved_snapshot_state_due">Takrorlash vaqti keldi</string>
+    <string name="saved_snapshot_state_due_in_days">%1$d kundan keyin</string>
+    <string name="saved_snapshot_state_known">Ma\'lum</string>
+    <string name="saved_snapshot_state_paused">To\'xtatilgan</string>
+    <string name="saved_snapshot_state_saved">Saqlangan</string>
 </resources>

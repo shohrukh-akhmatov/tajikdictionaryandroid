@@ -36,6 +36,7 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,12 +50,20 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.toSavedReviewProgress
+import com.shohlabs.langlearn.domain.model.GuardedSavedWordAction
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.SavedWordResolution
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.WordRow
+import com.shohlabs.langlearn.ui.favorites.UnresolvedSnapshotDialog
+import com.shohlabs.langlearn.ui.favorites.resolveGuardedSavedWordTap
 
 private enum class MyWordsFilter { SAVED, LEARNING, KNOWN, LOOKED_UP }
 
@@ -72,6 +81,8 @@ private data class MyWordRowItem(
 @Composable
 fun MyWordsScreen(
     userData: UserDataRepository,
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
     onEntryClick: (Long) -> Unit,
     onPracticeSaved: () -> Unit,
     modifier: Modifier = Modifier,
@@ -88,6 +99,8 @@ fun MyWordsScreen(
     ) { padding ->
         SavedWordsPane(
             userData = userData,
+            dictionary = dictionary,
+            settings = settings,
             onEntryClick = onEntryClick,
             onPracticeSaved = onPracticeSaved,
             modifier = Modifier.fillMaxSize().padding(padding),
@@ -99,6 +112,8 @@ fun MyWordsScreen(
 @Composable
 fun SavedWordsPane(
     userData: UserDataRepository,
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
     onEntryClick: (Long) -> Unit,
     onPracticeSaved: () -> Unit,
     modifier: Modifier = Modifier,
@@ -106,11 +121,19 @@ fun SavedWordsPane(
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val activationGeneration by settings.profileActivationGeneration.collectAsStateWithLifecycle()
+    val flashcardsById = remember(flashcards) { flashcards.associateBy { it.entryId } }
 
     var filter by remember { mutableStateOf(MyWordsFilter.SAVED) }
     var searchQuery by remember { mutableStateOf("") }
+    var unresolvedSnapshot by remember { mutableStateOf<SavedWordResolution.UnresolvedSnapshot?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    LaunchedEffect(activeProfile.id, activationGeneration) {
+        unresolvedSnapshot = null
+    }
 
     val items = remember(filter, searchQuery, favorites, flashcards, history) {
         val raw: List<MyWordRowItem> = when (filter) {
@@ -259,7 +282,28 @@ fun SavedWordsPane(
                                 language = Language.fromCode(row.langCode),
                                 headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
                                 preview = row.preview,
-                                onClick = { onEntryClick(row.entryId) },
+                                onClick = {
+                                    val capturedToken = settings.captureActivationToken(activeProfile.id)
+                                    val cardProgress = flashcardsById[row.entryId]?.toSavedReviewProgress()
+                                    scope.launch {
+                                        when (
+                                            val action = resolveGuardedSavedWordTap(
+                                                capturedToken = capturedToken,
+                                                savedEntryId = row.entryId,
+                                                language = Language.fromCode(row.langCode),
+                                                headword = row.headword,
+                                                savedMeaning = row.preview,
+                                                reviewProgress = cardProgress,
+                                                dictionary = dictionary,
+                                                settings = settings,
+                                            )
+                                        ) {
+                                            is GuardedSavedWordAction.OpenVerified -> onEntryClick(action.entryId)
+                                            is GuardedSavedWordAction.ShowUnresolvedSnapshot -> unresolvedSnapshot = action.snapshot
+                                            GuardedSavedWordAction.RejectedStaleProfile -> Unit
+                                        }
+                                    }
+                                },
                                 trailing = {
                                     if (filter == MyWordsFilter.SAVED) {
                                         IconButton(onClick = { scope.launch { userData.removeFavorite(row.entryId) } }) {
@@ -294,5 +338,12 @@ fun SavedWordsPane(
                 }
             }
         }
+    }
+
+    unresolvedSnapshot?.let { snapshot ->
+        UnresolvedSnapshotDialog(
+            snapshot = snapshot,
+            onDismiss = { unresolvedSnapshot = null },
+        )
     }
 }

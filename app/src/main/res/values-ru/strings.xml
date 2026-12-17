@@ -718,4 +718,16 @@
     <string name="trial_reminder_body">Бесплатный пробный период продлится через 2 дня — управляйте подпиской в Play Store.</string>
     <string name="onboarding_take_placement">Пройти короткий тест на уровень</string>
     <string name="grammar_not_found">Этот урок грамматики недоступен.</string>
+    <string name="saved_snapshot_title">Сохранённый снимок слова</string>
+    <string name="saved_snapshot_notice">Словарная статья изменилась, поэтому ваше исходное сохранённое значение и прогресс обучения сохранены здесь только для чтения.</string>
+    <string name="saved_snapshot_word_label">Сохранённое слово</string>
+    <string name="saved_snapshot_meaning_label">Сохранённое значение</string>
+    <string name="saved_snapshot_progress_label">Сохранённый прогресс</string>
+    <string name="saved_snapshot_progress_summary">%1$d повторений · интервал %2$d дн. · %3$s</string>
+    <string name="saved_snapshot_progress_saved_only">Сохранено в закладки (пока без истории повторений)</string>
+    <string name="saved_snapshot_state_due">Пора повторить</string>
+    <string name="saved_snapshot_state_due_in_days">Через %1$d дн.</string>
+    <string name="saved_snapshot_state_known">Изучено</string>
+    <string name="saved_snapshot_state_paused">На паузе</string>
+    <string name="saved_snapshot_state_saved">Сохранено</string>
 </resources>
