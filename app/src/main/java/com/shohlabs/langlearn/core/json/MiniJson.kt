@@ -33,7 +33,9 @@ object MiniJson {
      * Buffered streaming scanner supporting [skipValue] without allocating strings or collections
      * for skipped subtrees.
      */
-    class Scanner(raw: Reader) {
+    class Scanner(raw: Reader, private val strict: Boolean = false) {
+        private var depth = 0
+
         private val reader: BufferedReader =
             if (raw is BufferedReader) raw else BufferedReader(raw, 16 * 1024)
         private var current: Int = -2 // -2 = uninitialized, -1 = EOF
@@ -100,19 +102,37 @@ object MiniJson {
                                 val hex = CharArray(4) {
                                     val h = next()
                                     require(h != -1) { "Bad \\u escape" }
+                                    require(!strict || h.toChar() in "0123456789abcdefABCDEF")
                                     h.toChar()
                                 }
                                 sb.append(String(hex).toInt(16).toChar())
                             }
-                            else -> sb.append(esc.toChar())
+                            else -> {
+                                require(!strict)
+                                sb.append(esc.toChar())
+                            }
                         }
                     }
-                    else -> sb.append(c.toChar())
+                    else -> {
+                        require(!strict || c >= 32)
+                        sb.append(c.toChar())
+                    }
                 }
             }
         }
 
         fun parseValue(): Any? {
+            if (!strict) return readValue()
+            require(depth < 32)
+            depth++
+            return try {
+                readValue()
+            } finally {
+                depth--
+            }
+        }
+
+        private fun readValue(): Any? {
             skipWhitespace()
             return when (val c = peek()) {
                 '{'.code -> parseObject()
@@ -142,6 +162,7 @@ object MiniJson {
             while (true) {
                 val key = parseString()
                 expect(':')
+                require(!strict || key !in map)
                 map[key] = parseValue()
                 skipWhitespace()
                 val sep = next()
@@ -245,6 +266,7 @@ object MiniJson {
                 while (peek() in '0'.code..'9'.code) sb.append(next().toChar())
             }
             val text = sb.toString()
+            if (strict) require(text.matches(Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")))
             return if (isFloat) text.toDouble() else text.toLong()
         }
     }
