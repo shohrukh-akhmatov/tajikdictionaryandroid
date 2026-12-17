@@ -26,20 +26,24 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
     val adult = profile?.takeUnless { it.isChild } ?: return
     val context = LocalContext.current.applicationContext
     key(settings, adult.id) {
-        val candidate by produceState<PrivateCandidateOpening?>(null, context) {
-            value = loadPrivateCandidateOpening(context)
+        val load by produceState<PrivatePreviewLoad<PrivateCandidateOpening>>(PrivatePreviewLoad.Loading, context) {
+            value = PrivatePreviewLoad.resolved(loadPrivateCandidateOpening(context))
         }
         var privateOpen by remember { mutableStateOf<PrivateCandidateOpening?>(null) }
         var syntheticOpen by remember { mutableStateOf(false) }
-        val available = candidate
-        if (available == null) {
-            Button(onClick = { syntheticOpen = true }) { Text("Offline writing · Debug preview") }
-        } else {
-            Button(onClick = { privateOpen = available }) { Text("A2 reading and writing · Private Debug preview") }
+        when (val currentLoad = load) {
+            PrivatePreviewLoad.Loading -> Text(
+                "Checking local Debug preview…",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            PrivatePreviewLoad.Absent ->
+                Button(onClick = { syntheticOpen = true }) { Text("Offline writing · Debug preview") }
+            is PrivatePreviewLoad.Available ->
+                Button(onClick = { privateOpen = currentLoad.candidate }) { Text("A2 reading and writing · Private Debug preview") }
         }
         privateOpen?.let { content ->
             var response by remember(adult.id, content.revision) { mutableStateOf(PrivateFirstResponse.empty()) }
-            var draft by remember(adult.id, content.revision) { mutableStateOf("") }
+            var draft by remember(adult.id, content.revision) { mutableStateOf(PrivatePreviewDraft()) }
             Dialog(onDismissRequest = { privateOpen = null }) {
                 Surface(shape = MaterialTheme.shapes.large) {
                     Column(
@@ -56,23 +60,49 @@ internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = S
                         val first = response.submitted
                         if (first == null) {
                             OutlinedTextField(
-                                value = draft,
-                                onValueChange = { if (it.length <= PrivateFirstResponse.MAX_UTF16_UNITS) draft = it },
+                                value = draft.text,
+                                onValueChange = { draft = draft.edit(it) },
                                 label = { Text("Your first response") },
+                                isError = draft.overLimit,
+                                supportingText = {
+                                    if (draft.overLimit) {
+                                        Text(
+                                            "Edit exceeds the 2,000-unit limit. Your previous draft was kept.",
+                                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                        )
+                                    } else {
+                                        Text("${draft.text.length} / 2,000 UTF-16 units")
+                                    }
+                                },
                             )
                             Button(
                                 onClick = {
                                     val active = profile
                                     if (active != null && !active.isChild && active.id == adult.id) {
-                                        response = response.submit(draft)
-                                        if (response.submitted != null) draft = ""
+                                        response = response.submit(draft.text)
+                                        if (response.submitted != null) draft = PrivatePreviewDraft()
                                     }
                                 },
-                                enabled = PrivateFirstResponse.canSubmit(draft),
+                                enabled = !draft.overLimit && PrivateFirstResponse.canSubmit(draft.text),
                             ) { Text("Submit first response") }
                         } else {
                             Text("First response")
                             Text(first)
+                            val review = response.visibleReview(content.selfReview)
+                            if (review != null) {
+                                Text("Худсанҷӣ: намуна", Modifier.semantics { heading() })
+                                Text(review.example)
+                                Text("Шарҳи ин намуна аст, на баҳои ҷавоби шумо:")
+                                Text(review.exampleFeedbackTg)
+                                Text("Ҷавоби дигар ҳам метавонад дуруст бошад.")
+                            } else if (content.selfReview != null) {
+                                OutlinedButton(onClick = {
+                                    val active = profile
+                                    if (active != null && !active.isChild && active.id == adult.id) {
+                                        response = response.requestReview(content.selfReview)
+                                    }
+                                }) { Text("Намунаро барои худсанҷӣ бинед") }
+                            }
                         }
                     }
                 }

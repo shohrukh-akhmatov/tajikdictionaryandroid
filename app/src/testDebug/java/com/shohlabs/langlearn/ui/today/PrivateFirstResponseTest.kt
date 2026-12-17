@@ -13,6 +13,18 @@ class PrivateFirstResponseTest {
         assertSame(accepted, accepted.submit("replacement"))
     }
 
+    @Test fun authoredExampleRequiresSubmissionAndExplicitRequest() {
+        val empty = PrivateFirstResponse.empty()
+        assertNull(empty.requestReview("synthetic model").visibleReview("synthetic model"))
+        val submitted = empty.submit("original")
+        assertNull(submitted.visibleReview("synthetic model"))
+        assertNull(submitted.requestReview<String>(null).visibleReview("synthetic model"))
+        val reviewing = submitted.requestReview("synthetic model")
+        assertEquals("synthetic model", reviewing.visibleReview("synthetic model"))
+        assertEquals("original", reviewing.submit("retry").submitted)
+        assertNull(PrivateFirstResponse.empty().visibleReview("synthetic model"))
+    }
+
     @Test fun rejectsBlankAndOverLimitButAcceptsLimitExactly() {
         val empty = PrivateFirstResponse.empty()
         assertSame(empty, empty.submit(" \n "))

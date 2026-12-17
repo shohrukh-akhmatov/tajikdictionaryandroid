@@ -18,9 +18,13 @@ internal data class TodayCandidate(
     val grammarItemId: String,
     val requiredQuestions: List<String>,
     val opening: CandidateOpeningPrompts,
+    val selfReview: CandidateSelfReview? = null,
 )
 
 internal data class CandidateOpeningPrompts(val reader: String, val writePrompt: String, val supportTg: String)
+
+/** Authored feedback describes this example, never the learner’s response. */
+internal data class CandidateSelfReview(val example: String, val exampleFeedbackTg: String)
 
 internal object TodayCandidateDecoder {
     // Future caller supplies assets.open(ASSET_NAME) and references from the same bundle.
@@ -75,15 +79,22 @@ internal object TodayCandidateDecoder {
         (actions + "retrieve").forEach { recipe.text(it) }
         val rubric = MiniJson.asArr(root["rubric"])
         require(rubric.size == actions.size)
+        var localizationValid = true
+        var selfReview: CandidateSelfReview? = null
         rubric.forEachIndexed { index, value ->
             val row = MiniJson.asObj(value)
             require(row["score"] == index.toLong() && row["next"] == actions[index])
             row.checkText("criterion", "example", "feedback")
-            if ("feedback_tg" in row) row.text("feedback_tg")
+            val feedbackTg = (row["feedback_tg"] as? String)?.takeIf { it.isNotBlank() }
+            if ("feedback_tg" in row && feedbackTg == null) localizationValid = false
+            if (index == 2 && feedbackTg != null) {
+                selfReview = CandidateSelfReview(row.text("example"), feedbackTg)
+            }
             if (index == 2 || "alternative" in row) row.text("alternative")
         }
         return TodayCandidate(source.lessonId, source.storyId, source.grammarItemId, questions,
-            CandidateOpeningPrompts(root.text("reader"), root.text("write"), root.text("support_tg")))
+            CandidateOpeningPrompts(root.text("reader"), root.text("write"), root.text("support_tg")),
+            selfReview.takeIf { localizationValid })
     }
 
     private fun Map<String, Any?>.text(key: String): String =

@@ -74,7 +74,20 @@ class TodayCandidateDecoderTest {
             .replaceFirst("\"feedback\":\"x\"", "\"feedback\":\"x\",\"feedback_tg\":\"review text\"")
         assertEquals(TodayCandidateDecoder.decode(valid, source), TodayCandidateDecoder.decode(localized, source))
         assertNull(TodayCandidateDecoder.decode(localized.replace("\"later text\"", "false"), source))
-        assertNull(TodayCandidateDecoder.decode(localized.replace("\"review text\"", "\" \""), source))
+        assertEquals(TodayCandidateDecoder.decode(valid, source), TodayCandidateDecoder.decode(localized.replace("\"review text\"", "\" \""), source))
+    }
+
+    @Test fun selectedLocalizedModelIsOptionalAndNeverChangesOpening() {
+        val withModel = valid.replace("\"alternative\":\"y\"", "\"alternative\":\"y\",\"feedback_tg\":\"model note\"")
+        val base = checkNotNull(TodayCandidateDecoder.decode(valid, source))
+        val selected = checkNotNull(TodayCandidateDecoder.decode(withModel, source))
+        assertEquals(base.opening, selected.opening)
+        assertEquals(CandidateSelfReview("x", "model note"), selected.selfReview)
+        for (bad in listOf("false", "null", "\" \"")) {
+            val rejected = checkNotNull(TodayCandidateDecoder.decode(withModel.replace("\"model note\"", bad), source))
+            assertEquals(base.opening, rejected.opening)
+            assertNull(rejected.selfReview)
+        }
     }
 
     @Test fun checksTaskAndReviewBounds() {
