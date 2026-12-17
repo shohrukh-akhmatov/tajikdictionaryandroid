@@ -28,7 +28,7 @@ class TodayCandidateDecoderTest {
     }
 
     @Test fun preservesRequiredOrder() {
-        assertEquals(TodayCandidate("lesson", "story", "item", listOf("b", "a", "c")),
+        assertEquals(TodayCandidate("lesson", "story", "item", listOf("b", "a", "c"), CandidateOpeningPrompts("sample", "task", "hint")),
             TodayCandidateDecoder.decode(valid, source))
     }
 
@@ -71,6 +71,8 @@ class TodayCandidateDecoderTest {
     @Test fun checksTaskAndReviewBounds() {
         for (value in listOf("6", "8", "7.0", "4294967303")) reject(":7,", ":$value,")
         reject("alone", " ")
+        reject("sample", " ")
+        reject("\"write\":\"task\"", "\"write\":false")
         reject("\"hint\"", "false")
         reject("\"score\":0", "\"score\":-1")
         reject("\"score\":1", "\"score\":2")

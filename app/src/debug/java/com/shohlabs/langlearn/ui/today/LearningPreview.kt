@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -23,11 +24,39 @@ import java.io.IOException
 internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = System::currentTimeMillis) {
     val profile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
     val adult = profile?.takeUnless { it.isChild } ?: return
+    val context = LocalContext.current.applicationContext
     key(settings, adult.id) {
-        var open by remember { mutableStateOf(false) }
-        Button(onClick = { open = true }) { Text("Offline writing · Debug preview") }
-        if (open) {
-            PreviewSession(settings, LearningSlotKey(adult.id, "debug-picnic-v1"), clock) { open = false }
+        val candidate by produceState<PrivateCandidateOpening?>(null, context) {
+            value = loadPrivateCandidateOpening(context)
+        }
+        var privateOpen by remember { mutableStateOf<PrivateCandidateOpening?>(null) }
+        var syntheticOpen by remember { mutableStateOf(false) }
+        val available = candidate
+        if (available == null) {
+            Button(onClick = { syntheticOpen = true }) { Text("Offline writing · Debug preview") }
+        } else {
+            Button(onClick = { privateOpen = available }) { Text("A2 reading and writing · Private Debug preview") }
+        }
+        privateOpen?.let { content ->
+            Dialog(onDismissRequest = { privateOpen = null }) {
+                Surface(shape = MaterialTheme.shapes.large) {
+                    Column(
+                        Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                        Arrangement.spacedBy(10.dp),
+                    ) {
+                        TextButton(onClick = { privateOpen = null }) { Text("Close") }
+                        Text(content.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        Text("Text only · Read-only preview. No progress or audio credit.")
+                        Text(content.prompts.reader)
+                        Text(content.passage)
+                        Text(content.prompts.writePrompt)
+                        Text(content.prompts.supportTg)
+                    }
+                }
+            }
+        }
+        if (syntheticOpen) {
+            PreviewSession(settings, LearningSlotKey(adult.id, "debug-picnic-v1"), clock) { syntheticOpen = false }
         }
     }
 }

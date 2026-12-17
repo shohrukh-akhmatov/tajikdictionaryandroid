@@ -11,13 +11,16 @@ internal data class CandidateSource(
     val storyQuestions: List<String>,
 )
 
-/** Validated references only. Decoding neither selects a lesson nor grants credit. */
+/** Validated references and opening prompts. Decoding neither selects a lesson nor grants credit. */
 internal data class TodayCandidate(
     val lessonId: String,
     val storyId: String,
     val grammarItemId: String,
     val requiredQuestions: List<String>,
+    val opening: CandidateOpeningPrompts,
 )
+
+internal data class CandidateOpeningPrompts(val reader: String, val writePrompt: String, val supportTg: String)
 
 internal object TodayCandidateDecoder {
     // Future caller supplies assets.open(ASSET_NAME) and references from the same bundle.
@@ -77,7 +80,8 @@ internal object TodayCandidateDecoder {
             row.checkText("criterion", "example", "feedback")
             if (index == 2 || "alternative" in row) row.text("alternative")
         }
-        return TodayCandidate(source.lessonId, source.storyId, source.grammarItemId, questions)
+        return TodayCandidate(source.lessonId, source.storyId, source.grammarItemId, questions,
+            CandidateOpeningPrompts(root.text("reader"), root.text("write"), root.text("support_tg")))
     }
 
     private fun Map<String, Any?>.text(key: String): String =
