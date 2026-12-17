@@ -454,8 +454,8 @@
     <string name="weekly_goal_days">%1$d аз %2$d рӯзи омӯзиш дар ин ҳафта</string>
     <string name="weekly_streak_weeks">Силсилаи ҳафтаҳо: %1$d ҳаф.</string>
     <string name="weekly_streak_paused">Дар танаффус — ҳар вақт идома диҳед</string>
-    <string name="comeback_title">Хуш омадед! Пешрафт нигоҳ дошта шуд.</string>
-    <string name="comeback_sub">Шумо то ҳол ~%1$d%% калимаҳоро дар хотир доред. Бо 5 ғалабаи осон оғоз кунем.</string>
+    <string name="comeback_title">Хуш омадед!</string>
+    <string name="comeback_sub">Бо як машқи кӯтоҳ идома диҳед.</string>
     <string name="recommended_reason_lookups">Тавсия шуд, зеро шумо ба наздикӣ %1$d калима ҷустед</string>
     <string name="recommended_reason_due">Тавсия шуд, зеро %1$d калима барои такрор омодаанд</string>
     <string name="milestone_greetings">Салому алейк ва лавҳаҳо</string>

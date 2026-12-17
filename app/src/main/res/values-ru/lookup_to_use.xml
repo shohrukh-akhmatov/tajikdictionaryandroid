@@ -1,0 +1,10 @@
+<resources>
+    <string name="lookup_next_delayed">Пора повторить слово после паузы.</string>
+    <string name="lookup_next_recall">Пора вспомнить это слово.</string>
+    <string name="lookup_next_authentic">Используйте слово в тексте.</string>
+    <string name="lookup_next_starter">Проверенное задание для начала готово.</string>
+    <string name="lookup_next_start">Начать</string>
+    <string name="lookup_next_later">Позже</string>
+    <string name="lookup_next_skip">Пропустить</string>
+    <string name="lookup_next_show_again">Показать рекомендацию снова</string>
+</resources>

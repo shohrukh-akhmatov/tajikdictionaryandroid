@@ -454,8 +454,8 @@
     <string name="weekly_goal_days">Bu hafta %2$d kundan %1$d kuni</string>
     <string name="weekly_streak_weeks">Haftalik seriya: %1$d haf.</string>
     <string name="weekly_streak_paused">Tanaffusda — xohlagan payt davom eting</string>
-    <string name="comeback_title">Xush kelibsiz! Natijalaringiz saqlangan.</string>
-    <string name="comeback_sub">Siz hali ham ~%1$d%% soʻzlarni eslaysiz. 5 ta oson mashqdan boshlaymiz.</string>
+    <string name="comeback_title">Xush kelibsiz!</string>
+    <string name="comeback_sub">Qisqa mashq bilan davom eting.</string>
     <string name="recommended_reason_lookups">Yaqinda %1$d ta soʻz qidirganingiz uchun tavsiya etildi</string>
     <string name="recommended_reason_due">%1$d ta soʻzni tez takrorlash vaqti kelgani uchun</string>
     <string name="milestone_greetings">Kundalik salomlashish va belgilar</string>

@@ -21,6 +21,8 @@ import com.shohlabs.langlearn.data.user.FavoritesBackup
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.domain.model.TodayLearningSlot
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
@@ -41,6 +43,12 @@ private val Context.settingsStore by preferencesDataStore(name = "settings")
 class SettingsRepository(private val store: DataStore<Preferences>) {
 
     constructor(context: Context) : this(context.settingsStore)
+
+    internal val privatePreviewActivation = PrivatePreviewActivation.forStore(store)
+
+    /** The variant fence is an in-memory Debug guard and a stateless no-op in Release. */
+    private suspend fun editProfiles(transform: suspend (MutablePreferences) -> Unit): Preferences =
+        privatePreviewActivation.aroundMutation(drain = { store.edit {} }) { store.edit(transform) }
 
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val studyModeKey = stringPreferencesKey("study_mode")
@@ -156,6 +164,36 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         stringPreferencesKey("recent_grammar_fsrs_items_$profileId")
 
     private val senderTagMutex = Mutex()
+
+    /** Only a missing value can start a new slot. Preserve unreadable records for recovery. */
+    private fun readSlot(prefs: Preferences, key: LearningSlotKey): TodayLearningSlot? {
+        if (resolveActiveProfile(prefs).id != key.profileId) return null
+        val raw = prefs.asMap()[stringPreferencesKey(TodayLearningSlotCodec.name(key))]
+            ?: return TodayLearningSlot(key)
+        return TodayLearningSlotCodec.decode(key, raw as? String ?: return null)
+    }
+
+    internal suspend fun loadSlot(key: LearningSlotKey): TodayLearningSlot =
+        readSlot(store.data.first(), key) ?: TodayLearningSlot(key)
+
+    /** Apply domain edits atomically. Ignore stale events after a profile switch. */
+    internal suspend fun updateSlot(
+        key: LearningSlotKey,
+        editSlot: (TodayLearningSlot) -> TodayLearningSlot,
+    ): Boolean {
+        var saved = false
+        store.edit { prefs ->
+            val current = readSlot(prefs, key) ?: return@edit
+            val next = editSlot(current)
+            require(next.key == key)
+            require(current.submission == null || next.submission == current.submission)
+            require(current.score == null || next.score == current.score)
+            require(current.probeResponse == null || next.probeResponse == current.probeResponse)
+            prefs[stringPreferencesKey(TodayLearningSlotCodec.name(key))] = TodayLearningSlotCodec.encode(next)
+            saved = true
+        }
+        return saved
+    }
 
     private fun resolveActiveProfile(prefs: Preferences): LearnerProfile {
         val list = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
@@ -895,9 +933,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val cleanAvatar = avatar.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         var created: LearnerProfile? = null
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+            if (current.size >= LearnerProfile.MAX_PROFILES) return@editProfiles
             var uniqueName = cleanName
             var suffix = 2
             while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
@@ -935,7 +973,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         kind: ProfileKind,
     ) {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val updated = current.map { existing ->
                 if (existing.id == id) {
@@ -954,7 +992,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val exists = current.any { it.id == id }
             if (exists) {
@@ -970,9 +1008,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
      */
     suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         var deleted = false
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size <= 1 || current.none { it.id == id }) return@edit
+            if (current.size <= 1 || current.none { it.id == id }) return@editProfiles
             val remaining = current.filterNot { it.id == id }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
             clearScopedKeys(prefs, id)
@@ -1063,7 +1101,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         makeActive: Boolean = false,
     ): LearnerProfile? {
         var resolved: LearnerProfile? = null
-        store.edit { prefs ->
+        editProfiles { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
             val matchIndex = current.indexOfFirst { it.id == incoming.id }
             val target: LearnerProfile = if (matchIndex >= 0) {
@@ -1080,7 +1118,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 current += incoming
                 incoming
             } else {
-                return@edit
+                return@editProfiles
             }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
             val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
@@ -1187,6 +1225,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs.remove(sprinterExamTagKeyFor(profileId))
         prefs.remove(sprinterTargetEpochDayKeyFor(profileId))
         prefs.remove(recurringMistakesJsonKeyFor(profileId))
+        val prefix = TodayLearningSlotCodec.prefix(profileId)
+        prefs.asMap().keys.filter { it.name.startsWith(prefix) }.forEach { prefs.remove(it) }
     }
 
     internal companion object {

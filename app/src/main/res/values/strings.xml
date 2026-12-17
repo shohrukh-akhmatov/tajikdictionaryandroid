@@ -454,8 +454,8 @@
     <string name="weekly_goal_days">%1$d of %2$d learning days this week</string>
     <string name="weekly_streak_weeks">Weekly streak: %1$d wk</string>
     <string name="weekly_streak_paused">Paused safely — pick up anytime</string>
-    <string name="comeback_title">Welcome back! Nothing was lost.</string>
-    <string name="comeback_sub">You still know ~%1$d%% of your words. Let\'s start with 5 easy wins.</string>
+    <string name="comeback_title">Welcome back!</string>
+    <string name="comeback_sub">Continue with a short practice.</string>
     <string name="recommended_reason_lookups">Suggested because you looked up %1$d words recently</string>
     <string name="recommended_reason_due">Suggested because %1$d words are ready for a quick refresh</string>
     <string name="milestone_greetings">Everyday greetings &amp; signs</string>

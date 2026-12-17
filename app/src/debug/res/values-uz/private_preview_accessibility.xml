@@ -1,0 +1,5 @@
+<resources>
+    <string name="private_preview_response_locked">Birinchi javob endi o‘zgarmaydi.</string>
+    <string name="private_preview_review_available">O‘zini tekshirish uchun namuna tayyor.</string>
+    <string name="private_preview_first_response">Birinchi javob</string>
+</resources>

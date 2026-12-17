@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,12 +38,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +76,8 @@ import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.ErrorEventSnapshot
+import com.shohlabs.langlearn.domain.model.LookupToUseNextStep.Action
+import com.shohlabs.langlearn.domain.model.LookupToUseRouteGuard.RouteBinding
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
@@ -88,7 +96,7 @@ private data class TodayWordOfTheDay(
 )
 
 @Composable
-fun TodayDashboardSection(
+internal fun TodayDashboardSection(
     userData: UserDataRepository,
     settings: SettingsRepository,
     onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
@@ -103,7 +111,11 @@ fun TodayDashboardSection(
     onOpenPronunciationLab: () -> Unit = {},
     onOpenFluencySprint: () -> Unit = {},
     modifier: Modifier = Modifier,
+    lookupToUse: LookupToUseTodayBinding? = null,
 ) {
+    val lookupProfile by settings.activeProfile.collectAsStateWithLifecycle<LearnerProfile?>(
+        initialValue = null,
+    )
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
@@ -168,11 +180,45 @@ fun TodayDashboardSection(
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
 
     val approxMinutes = ((selectedCardsCount * 18 + 59) / 60).coerceAtLeast(1)
+    var lookupChoices by remember { mutableStateOf(LookupToUseTodayChoices<RouteBinding>()) }
+    val authorized = lookupToUse?.offer(lookupProfile?.id, lookupProfile?.isChild ?: true)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        val privatePreviewClaimsSlot = LearningPreview(settings, normalOfferPresent = authorized != null)
+        if (!privatePreviewClaimsSlot && authorized != null) {
+            lookupToUse?.let { binding ->
+                val identity = authorized.binding
+                val rationale = when (identity.action) {
+                    Action.DELAYED_RECALL -> R.string.lookup_next_delayed
+                    Action.RECALL -> R.string.lookup_next_recall
+                    Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
+                    Action.REVIEWED_STARTER -> R.string.lookup_next_starter
+                    Action.NONE -> null
+                }
+                if (rationale != null) {
+                    SideEffect { lookupChoices = lookupChoices.observe(identity) }
+                    TodayRecommendationChoices(
+                        display = lookupChoices.presentation(identity),
+                        rationale = stringResource(rationale),
+                        onStart = {
+                            val current = lookupProfile
+                            if (lookupChoices.canStart(identity)) {
+                                binding.open(authorized, current?.id, current?.isChild ?: true)
+                            }
+                        },
+                        onChoice = { choice ->
+                            val current = lookupProfile
+                            if (binding.isCurrent(authorized, current?.id, current?.isChild ?: true)) {
+                                lookupChoices = lookupChoices.choose(identity, choice)
+                            }
+                        },
+                    )
+                }
+            }
+        }
         if (comebackPlan != null) {
             AppCard(
                 containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
@@ -187,7 +233,7 @@ fun TodayDashboardSection(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                        stringResource(R.string.comeback_sub),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(
@@ -293,7 +339,7 @@ fun TodayDashboardSection(
                     Text(
                         stringResource(R.string.weekly_streak_paused),
                         style = MaterialTheme.typography.labelSmall,
-                        color = LocalExtendedColors.current.success,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
@@ -800,7 +846,7 @@ fun TodayScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                stringResource(R.string.comeback_sub, comebackPlan.retainedPercentEstimate),
+                                stringResource(R.string.comeback_sub),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
@@ -910,7 +956,7 @@ fun TodayScreen(
                             Text(
                                 stringResource(R.string.weekly_streak_paused),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LocalExtendedColors.current.success,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
@@ -1136,5 +1182,65 @@ fun TodayScreen(
                 }
             }
         }
+    }
+}
+
+
+/** The same Today controls render a guarded offer without choosing or starting it themselves. */
+@Composable
+internal fun TodayRecommendationChoices(
+    display: LookupToUseTodayChoices.Display?,
+    rationale: String,
+    onStart: () -> Unit,
+    onChoice: (LookupToUseTodayChoices.Choice) -> Unit,
+) {
+    when (display) {
+        LookupToUseTodayChoices.Display.Ready -> AppCard {
+            TodayActionArea(Modifier.fillMaxWidth().padding(16.dp)) { actionModifier ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(rationale)
+                    Button(onClick = onStart, modifier = actionModifier) {
+                        MaterialText(stringResource(R.string.lookup_next_start))
+                    }
+                    TextButton(
+                        onClick = { onChoice(LookupToUseTodayChoices.Choice.Later) },
+                        modifier = actionModifier,
+                    ) {
+                        MaterialText(stringResource(R.string.lookup_next_later))
+                    }
+                    TextButton(
+                        onClick = { onChoice(LookupToUseTodayChoices.Choice.Skip) },
+                        modifier = actionModifier,
+                    ) {
+                        MaterialText(stringResource(R.string.lookup_next_skip))
+                    }
+                }
+            }
+        }
+        LookupToUseTodayChoices.Display.Later -> {
+            TodayActionArea(Modifier.fillMaxWidth()) { actionModifier ->
+                TextButton(
+                    onClick = { onChoice(LookupToUseTodayChoices.Choice.ShowAgain) },
+                    modifier = actionModifier,
+                ) {
+                    MaterialText(stringResource(R.string.lookup_next_show_again))
+                }
+            }
+        }
+        LookupToUseTodayChoices.Display.Skipped, null -> Unit
+    }
+}
+
+
+/** Use allocated content width, not the screen width (Today can be embedded). */
+@Composable
+private fun TodayActionArea(modifier: Modifier, content: @Composable (Modifier) -> Unit) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier) {
+        val actionModifier =
+            if (todayActionsUseFullWidth(maxWidth.value, fontScale)) Modifier.fillMaxWidth() else Modifier
+        // The responsive button wrappers enforce a 48dp minimum. MaterialText keeps the
+        // requested font size and wraps instead of enabling the responsive label shrink.
+        content(actionModifier)
     }
 }
