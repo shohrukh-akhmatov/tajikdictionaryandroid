@@ -51,10 +51,7 @@ class AppContainer(context: Context) {
         appScope.launch {
             settings.activeProfileId.collectLatest { profileId ->
                 userData.switchProfile(profileId)
-                runCatching {
-                    val prefs = appContext.getSharedPreferences("user_data_relink_$profileId", Context.MODE_PRIVATE)
-                    userData.relinkIfNeeded(dictionary, prefs)
-                }
+                // Preserve saved data until a dictionary upgrade can prove sense identity.
             }
         }
         appScope.launch {
