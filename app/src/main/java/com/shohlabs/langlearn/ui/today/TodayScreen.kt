@@ -173,6 +173,7 @@ fun TodayDashboardSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        LearningPreview(settings)
         if (comebackPlan != null) {
             AppCard(
                 containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),

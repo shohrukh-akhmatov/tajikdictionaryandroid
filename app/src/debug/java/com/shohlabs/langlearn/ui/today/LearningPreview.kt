@@ -1,0 +1,179 @@
+package com.shohlabs.langlearn.ui.today
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.domain.model.TodayLearningSlot
+import com.shohlabs.langlearn.domain.model.TodayLearningSlot.Next
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.delay
+import java.io.IOException
+
+@Composable
+internal fun LearningPreview(settings: SettingsRepository, clock: () -> Long = System::currentTimeMillis) {
+    val profile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
+    val adult = profile?.takeUnless { it.isChild } ?: return
+    key(settings, adult.id) {
+        var open by remember { mutableStateOf(false) }
+        Button(onClick = { open = true }) { Text("Offline writing · Debug preview") }
+        if (open) {
+            PreviewSession(settings, LearningSlotKey(adult.id, "debug-picnic-v1"), clock) { open = false }
+        }
+    }
+}
+
+@Composable
+private fun PreviewSession(
+    settings: SettingsRepository,
+    slotKey: LearningSlotKey,
+    clock: () -> Long,
+    close: () -> Unit,
+) {
+    var saved by remember { mutableStateOf<TodayLearningSlot?>(null) }
+    var local by remember { mutableStateOf<TodayLearningSlot?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    // Collect serially. While DataStore is busy, keep only the latest cumulative snapshot.
+    LaunchedEffect(slotKey, retry) {
+        try {
+            writing = false
+            var previous = saved ?: settings.loadSlot(slotKey)
+            saved = previous
+            if (local == null) local = previous
+            snapshotFlow { local }.filterNotNull().collect { next ->
+                if (failed || next == previous) return@collect
+                writing = true
+                var matched = false
+                val ok = settings.updateSlot(slotKey) { current ->
+                    matched = current == previous
+                    if (matched) next else current
+                }
+                if (!ok || !matched) {
+                    failed = true
+                    return@collect
+                }
+                saved = next
+                writing = false
+                previous = next
+            }
+        } catch (_: IOException) {
+            failed = true
+        }
+    }
+    fun isSaving() = (writing || local != saved) && !failed
+    val pending = isSaving()
+    Dialog(onDismissRequest = { if (!isSaving()) close() }) {
+        Surface(shape = MaterialTheme.shapes.large) {
+            Column(Modifier.imePadding().padding(16.dp)) {
+                TextButton(onClick = { if (!isSaving()) close() }, enabled = !pending) { Text(if (pending) "Saving…" else "Close") }
+                val slot = local
+                when {
+                    failed -> {
+                        Text("Could not load or save. Closing discards unsaved changes.")
+                        Button(onClick = { failed = false; retry++ }) { Text("Retry") }
+                    }
+                    slot == null -> Text("Loading…")
+                    slot.submission != saved?.submission || slot.score != saved?.score ||
+                        slot.probeResponse != saved?.probeResponse -> Text("Saving response…")
+                    else -> Lesson(slot, clock) { edit ->
+                        if (!failed) local = local?.previewEdit(slot, edit)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Synthetic only. Production needs graded reader content and stable question IDs.
+private val questions = listOf(
+    Triple("Where do they meet?", listOf("Park", "Library"), "They meet at the park."),
+    Triple("When?", listOf("Sunday", "Saturday"), "The plan is for Saturday."),
+    Triple("Who brings fruit?", listOf("Sam", "Lee"), "Sam brings pears."),
+)
+
+@Composable
+private fun Lesson(slot: TodayLearningSlot, clock: () -> Long, save: ((TodayLearningSlot) -> TodayLearningSlot) -> Unit) {
+    var now by remember { mutableLongStateOf(clock()) }
+    LaunchedEffect(slot.score) {
+        val due = slot.submission?.probeDueAt ?: return@LaunchedEffect
+        if (slot.score == null || slot.probeResponse != null) return@LaunchedEffect
+        now = clock()
+        while (now < due) {
+            delay((due - now).coerceIn(1L, 60_000L))
+            now = clock()
+        }
+    }
+    val next = slot.next(now)
+    key(slot.canReview, next, slot.probeResponse != null) {
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+            Text("Picnic plans", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            if (next == Next.RETRIEVE) {
+                var reply by remember { mutableStateOf("") }
+                Text("From memory, ask a friend to bring a hat for a walk and say why.")
+                OutlinedTextField(reply, { reply = it }, label = { Text("New response") })
+                Button(onClick = { save { it.submitProbe(reply, clock()) } }, enabled = reply.isNotBlank()) {
+                    Text("Submit new response")
+                }
+                return@Column
+            }
+            slot.probeResponse?.let { Text("Recall saved. $it") }
+            if (slot.answers["text"] != 1) {
+                Button(onClick = { save { it.edit(it.draft, mapOf("text" to 1)) } }) {
+                    Text("Choose text only · No penalty")
+                }
+                return@Column
+            }
+            Text("Text only · Sam and Lee meet at the park on Saturday. Sam brings pears.")
+            questions.forEachIndexed { index, (prompt, choices, explanation) ->
+                val id = "q$index"
+                Text(prompt, Modifier.semantics { heading() })
+                choices.forEachIndexed { choice, label ->
+                    val chosen = slot.answers[id] == choice
+                    OutlinedButton(
+                        onClick = { save { it.edit(it.draft, it.answers + (id to choice)) } },
+                        enabled = !slot.canReview,
+                        modifier = Modifier.fillMaxWidth().semantics { selected = chosen },
+                    ) { Text(if (chosen) "$label (selected)" else label) }
+                }
+                if (slot.canReview) Text(explanation)
+            }
+            Text("Politely ask Lee to bring water and explain why.")
+            OutlinedTextField(slot.draft, { value -> save { it.edit(value) } },
+                label = { Text(if (slot.canReview) "Revision" else "Your response") })
+            val first = slot.submission
+            if (first == null) {
+                Button(
+                    onClick = { save { it.submitFirst(clock()) } },
+                    enabled = slot.draft.isNotBlank() && questions.indices.all { "q$it" in slot.answers },
+                ) { Text("Submit answers and writing") }
+                return@Column
+            }
+            Text("First response · ${first.firstAttempt}")
+            Text("Check your first response. Did you ask politely for water? Did you give a reason?")
+            Text("Example · Could you bring water? It will be hot.")
+            if (slot.score == null) {
+                listOf("Neither", "One detail", "Both details").forEachIndexed { score, label ->
+                    Button(onClick = { save { it.selfCheck(score) } }) { Text("Self-check · $label") }
+                }
+            } else {
+                Text("Self-check ${slot.score}/2")
+                Text(when (next) {
+                    Next.GUIDED -> "Use the example to revise your request."
+                    Next.RETRY -> "Try again with the missing detail."
+                    else -> "Continue your usual practice."
+                })
+            }
+        }
+    }
+}
