@@ -51,6 +51,16 @@ class DictionaryRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
+    internal interface RawSqlRunner {
+        fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T
+    }
+
+    internal interface RawRow {
+        fun long(index: Int): Long
+        fun int(index: Int): Int
+        fun stringOrNull(index: Int): String?
+    }
+
     private val hasV4Schema: Boolean by lazy {
         runCatching {
             db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
@@ -694,41 +704,27 @@ class DictionaryRepository(
         )
     }
 
+    private fun sqliteRunner(database: android.database.sqlite.SQLiteDatabase): RawSqlRunner =
+        object : RawSqlRunner {
+            override fun <T> query(sql: String, args: Array<String>, map: (Sequence<RawRow>) -> T): T =
+                database.rawQuery(sql, args).use { c ->
+                    val row = object : RawRow {
+                        override fun long(index: Int) = c.getLong(index)
+                        override fun int(index: Int) = c.getInt(index)
+                        override fun stringOrNull(index: Int) = c.stringOrNull(index)
+                    }
+                    val seq = sequence {
+                        while (c.moveToNext()) yield(row)
+                    }
+                    map(seq)
+                }
+        }
+
     private fun fetchLearnerDetail(entryId: Long, baseLang: Language): LearnerDetail? {
         if (!hasV5Schema) return null
         return runCatching {
             val database = db.get()
-            val senses = database.rawQuery(
-                "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC",
-                arrayOf(entryId.toString()),
-            ).use { c ->
-                c.mapRows {
-                    val sId = getLong(0)
-                    val glosses = mutableMapOf<String, String>()
-                    database.rawQuery(
-                        "SELECT lang, gloss FROM sense_translations WHERE sense_id = ?",
-                        arrayOf(sId.toString()),
-                    ).use { gc ->
-                        while (gc.moveToNext()) {
-                            glosses[gc.getString(0)] = gc.getString(1)
-                        }
-                    }
-                    val exampleEn = database.rawQuery(
-                        "SELECT en_text FROM sense_examples WHERE sense_id = ? AND en_text IS NOT NULL LIMIT 1",
-                        arrayOf(sId.toString()),
-                    ).use { xc -> if (xc.moveToFirst()) xc.stringOrNull(0) else null }
-                    LexicalSense(
-                        id = sId,
-                        order = getInt(1),
-                        pos = stringOrNull(2),
-                        cefrLevel = stringOrNull(3),
-                        defEn = stringOrNull(4),
-                        grammarPattern = stringOrNull(5),
-                        glosses = glosses,
-                        exampleEn = exampleEn,
-                    )
-                }
-            }
+            val senses = fetchSenses(entryId, sqliteRunner(database))
 
             val collocations = database.rawQuery(
                 "SELECT id, pattern_type, phrase, gloss_tg, gloss_ru, gloss_uz, example_en FROM collocations WHERE entry_id = ? LIMIT 8",
@@ -1741,6 +1737,52 @@ class DictionaryRepository(
                 add(Language.RUSSIAN.code)
                 ids.forEach { add(it.toString()) }
             }.toTypedArray()
+
+        internal const val SENSES_FOR_ENTRY_SQL =
+            "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC"
+        internal const val SENSE_TRANSLATIONS_SQL =
+            "SELECT lang, gloss FROM sense_translations WHERE sense_id = ?"
+        internal const val SENSE_EXAMPLES_SQL =
+            "SELECT en_text FROM sense_examples WHERE sense_id = ? AND en_text IS NOT NULL LIMIT 1"
+
+        /**
+         * Reads all senses for [entryId] ordered strictly by `order_seq ASC` and enriches each
+         * sense with optional translations/examples when those v5 tables are present.
+         */
+        internal fun fetchSenses(entryId: Long, runner: RawSqlRunner): List<LexicalSense> {
+            val baseSenses = runner.query(SENSES_FOR_ENTRY_SQL, arrayOf(entryId.toString())) { rows ->
+                rows.map { row ->
+                    LexicalSense(
+                        id = row.long(0),
+                        order = row.int(1),
+                        pos = row.stringOrNull(2),
+                        cefrLevel = row.stringOrNull(3),
+                        defEn = row.stringOrNull(4),
+                        grammarPattern = row.stringOrNull(5),
+                    )
+                }.toList()
+            }
+            return baseSenses.map { sense ->
+                val sidArgs = arrayOf(sense.id.toString())
+                val glosses = runCatching {
+                    runner.query(SENSE_TRANSLATIONS_SQL, sidArgs) { rows ->
+                        buildMap {
+                            for (row in rows) {
+                                val lang = row.stringOrNull(0) ?: continue
+                                val gloss = row.stringOrNull(1) ?: continue
+                                put(lang, gloss)
+                            }
+                        }
+                    }
+                }.getOrDefault(emptyMap())
+                val exampleEn = runCatching {
+                    runner.query(SENSE_EXAMPLES_SQL, sidArgs) { rows ->
+                        rows.firstOrNull()?.stringOrNull(0)
+                    }
+                }.getOrNull()
+                sense.copy(glosses = glosses, exampleEn = exampleEn)
+            }
+        }
 
         internal fun previewColumn(
             alias: String,
