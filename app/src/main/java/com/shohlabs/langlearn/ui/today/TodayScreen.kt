@@ -70,6 +70,7 @@ import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.ErrorEventSnapshot
+import com.shohlabs.langlearn.domain.model.LookupToUseNextStep.Action
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
@@ -88,7 +89,7 @@ private data class TodayWordOfTheDay(
 )
 
 @Composable
-fun TodayDashboardSection(
+internal fun TodayDashboardSection(
     userData: UserDataRepository,
     settings: SettingsRepository,
     onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
@@ -103,7 +104,11 @@ fun TodayDashboardSection(
     onOpenPronunciationLab: () -> Unit = {},
     onOpenFluencySprint: () -> Unit = {},
     modifier: Modifier = Modifier,
+    lookupToUse: LookupToUseTodayBinding? = null,
 ) {
+    val lookupProfile by settings.activeProfile.collectAsStateWithLifecycle<LearnerProfile?>(
+        initialValue = null,
+    )
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
@@ -174,6 +179,33 @@ fun TodayDashboardSection(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         LearningPreview(settings)
+        lookupToUse?.let { binding ->
+            binding.offer(lookupProfile?.id, lookupProfile?.isChild ?: true)?.let { offer ->
+                val rationale = when (offer.binding.action) {
+                    Action.DELAYED_RECALL -> R.string.lookup_next_delayed
+                    Action.RECALL -> R.string.lookup_next_recall
+                    Action.AUTHENTIC_TASK -> R.string.lookup_next_authentic
+                    Action.REVIEWED_STARTER -> R.string.lookup_next_starter
+                    Action.NONE -> null
+                }
+                if (rationale != null) {
+                    AppCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(stringResource(rationale))
+                            Button(onClick = {
+                                val current = lookupProfile
+                                binding.open(offer, current?.id, current?.isChild ?: true)
+                            }) {
+                                Text(stringResource(R.string.continue_learning))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (comebackPlan != null) {
             AppCard(
                 containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
