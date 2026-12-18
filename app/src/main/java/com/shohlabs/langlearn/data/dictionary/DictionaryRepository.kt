@@ -53,6 +53,24 @@ class DictionaryRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
+    internal val requiresWitnessedFavoriteSave: Boolean get() = db.stagedWitness != null
+
+    internal sealed interface WitnessedFavoriteDetail {
+        val detail: EntryDetail
+        val sourceReceipt: String
+    }
+
+    private class LoadedWitnessedFavoriteDetail(
+        override val detail: EntryDetail,
+        override val sourceReceipt: String,
+    ) : WitnessedFavoriteDetail
+
+    internal suspend fun witnessedDetailForSaving(id: Long, mode: DictionaryMode): WitnessedFavoriteDetail? {
+        val witness = db.stagedWitness ?: return null
+        val loaded = detail(id, mode)?.takeIf { id > 0 && it.entry.id == id } ?: return null
+        return LoadedWitnessedFavoriteDetail(loaded, "dictionary-entry:v1:${witness.sha256}:${loaded.entry.id}")
+    }
+
     private val hasV4Schema: Boolean by lazy {
         runCatching {
             db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->

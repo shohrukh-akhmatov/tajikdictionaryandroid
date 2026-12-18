@@ -269,6 +269,10 @@ data class LeaderboardPeerEntity(
     val importedAtMs: Long,
 )
 
+internal const val INSERT_FRESH_WITNESSED_FAVORITE =
+    "INSERT OR IGNORE INTO favorites (entryId, lang, headword, preview, addedAt, savedSourceReceipt) " +
+        "VALUES (:entryId, :lang, :headword, :preview, :addedAt, :receipt)"
+
 @Dao
 interface FavoritesDao {
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
@@ -291,6 +295,10 @@ interface FavoritesDao {
 
     @Query("DELETE FROM favorites")
     suspend fun clearAll()
+    @Query(INSERT_FRESH_WITNESSED_FAVORITE)
+    suspend fun insertFreshWitnessed(
+        entryId: Long, lang: String, headword: String, preview: String, addedAt: Long, receipt: String,
+    ): Long
 }
 
 @Dao

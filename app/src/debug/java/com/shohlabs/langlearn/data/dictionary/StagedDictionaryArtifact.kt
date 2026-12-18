@@ -15,7 +15,13 @@ import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 
 /** Explicit Debug staging only: use this handle and its witness together. */
-internal class WitnessedDictionary private constructor(val database: SQLiteDatabase, val sha256: String) {
+internal class WitnessedDictionary private constructor(
+    override val database: SQLiteDatabase,
+    override val sha256: String,
+) : StagedDictionaryWitness {
+    fun repository(context: Context): DictionaryRepository =
+        DictionaryRepository(DictionaryDatabase.forStagedWitness(context.applicationContext, this))
+
     companion object {
         fun open(
             context: Context,

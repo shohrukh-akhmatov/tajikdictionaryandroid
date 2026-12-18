@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.room.withTransaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -323,6 +327,55 @@ class UserDataRepository(
                 UserDatabase.deleteForProfile(context, profileId)
             }
         }
+    }
+
+    internal class WitnessedFavoriteOrigin internal constructor(
+        internal val settings: SettingsRepository,
+        internal val rows: SavedRowsOrigin,
+        internal val database: UserDatabase,
+    )
+
+    internal suspend fun captureWitnessedFavoriteOrigin(expected: SettingsRepository): WitnessedFavoriteOrigin? =
+        writeMutex.withLock {
+            if (settingsRef !== expected) return@withLock null
+            val rows = try { expected.savedRowsOrigin.first() } catch (_: IOException) { return@withLock null }
+            var captured: WitnessedFavoriteOrigin? = null
+            expected.withCurrentSavedRows(rows) {
+                if (settingsRef === expected && activeProfileId == rows.profileId) {
+                    val original = databaseForProfile(rows.profileId)
+                    if (db === original) captured = WitnessedFavoriteOrigin(expected, rows, original)
+                }
+            }
+            captured
+        }
+
+    internal suspend fun insertFreshWitnessedFavorite(
+        origin: WitnessedFavoriteOrigin,
+        loaded: DictionaryRepository.WitnessedFavoriteDetail,
+        preview: String,
+    ): Boolean = writeMutex.withLock {
+        val entry = loaded.detail.entry
+        if (entry.id <= 0 || settingsRef !== origin.settings) return@withLock false
+        var inserted = false
+        origin.settings.withCurrentSavedRows(origin.rows) {
+            if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
+                db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database) {
+                return@withCurrentSavedRows
+            }
+            currentCoroutineContext().ensureActive()
+            // Complete the short insert and tombstone acknowledgement under the original scope.
+            withContext(NonCancellable) {
+                val rowId = origin.database.favorites().insertFreshWitnessed(
+                    entry.id, entry.language.code, entry.headword, preview,
+                    System.currentTimeMillis(), loaded.sourceReceipt,
+                )
+                if (rowId == entry.id) {
+                    origin.settings.clearDeletedFavoriteId(origin.rows.profileId, entry.id)
+                    inserted = true
+                }
+            }
+        }
+        inserted
     }
 
     suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) =

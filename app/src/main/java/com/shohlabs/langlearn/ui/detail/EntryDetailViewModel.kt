@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.detail
 
+import android.database.sqlite.SQLiteException
+import java.io.IOException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -44,6 +46,13 @@ class EntryDetailViewModel(
 
     private val loaded = MutableStateFlow<Pair<EntryDetail?, Boolean>>(null to true)
 
+    private data class WitnessedSave(
+        val origin: UserDataRepository.WitnessedFavoriteOrigin,
+        val loaded: DictionaryRepository.WitnessedFavoriteDetail,
+        val mode: DictionaryMode,
+    )
+    private var witnessedSave: WitnessedSave? = null
+
     val uiState: StateFlow<EntryDetailUiState> = combine(
         combine(loaded, userData.isFavorite(entryId), userData.flashcard(entryId), ::Triple),
         combine(settings.mode, settings.speechRate, settings.fontScale, ::Triple),
@@ -71,6 +80,17 @@ class EntryDetailViewModel(
     init {
         viewModelScope.launch {
             val mode = settings.mode.first()
+            if (dictionary.requiresWitnessedFavoriteSave) {
+                val origin = userData.captureWitnessedFavoriteOrigin(settings)
+                val proof = try {
+                    dictionary.witnessedDetailForSaving(entryId, mode)
+                } catch (_: SQLiteException) {
+                    null
+                }
+                if (origin != null && proof != null) witnessedSave = WitnessedSave(origin, proof, mode)
+                loaded.value = proof?.detail to false
+                return@launch
+            }
             val detail = dictionary.detail(entryId, mode)
             loaded.value = detail to false
             if (detail != null) {
@@ -85,6 +105,22 @@ class EntryDetailViewModel(
     }
 
     fun toggleFavorite() {
+        if (dictionary.requiresWitnessedFavoriteSave) {
+            val captured = witnessedSave ?: return
+            viewModelScope.launch {
+                try {
+                    if (settings.mode.first() != captured.mode || witnessedSave !== captured) return@launch
+                    userData.insertFreshWitnessedFavorite(
+                        captured.origin, captured.loaded, previewFor(captured.loaded.detail, captured.mode),
+                    )
+                } catch (_: IOException) {
+                    // A failed acknowledgement never falls through to ordinary toggle.
+                } catch (_: SQLiteException) {
+                    // No default mutation as a fallback.
+                }
+            }
+            return
+        }
         val state = uiState.value
         val detail = state.detail ?: return
         viewModelScope.launch {
@@ -99,6 +135,7 @@ class EntryDetailViewModel(
     }
 
     fun queueForPractice() {
+        if (dictionary.requiresWitnessedFavoriteSave) return
         val state = uiState.value
         val detail = state.detail ?: return
         viewModelScope.launch {
@@ -113,6 +150,7 @@ class EntryDetailViewModel(
     }
 
     fun markAsKnown() {
+        if (dictionary.requiresWitnessedFavoriteSave) return
         val state = uiState.value
         val detail = state.detail ?: return
         viewModelScope.launch {
@@ -127,6 +165,7 @@ class EntryDetailViewModel(
     }
 
     fun recordPronunciationPractice(knewIt: Boolean) {
+        if (dictionary.requiresWitnessedFavoriteSave) return
         val state = uiState.value
         val detail = state.detail ?: return
         viewModelScope.launch {

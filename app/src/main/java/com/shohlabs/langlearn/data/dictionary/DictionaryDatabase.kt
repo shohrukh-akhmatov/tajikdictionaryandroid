@@ -12,13 +12,22 @@ import java.io.File
  * because SQLite cannot open files directly from the APK. User data never lives here,
  * so the file can be replaced wholesale on every update.
  */
-class DictionaryDatabase(private val context: Context) {
+internal sealed interface StagedDictionaryWitness {
+    val database: SQLiteDatabase
+    val sha256: String
+}
+
+class DictionaryDatabase private constructor(
+    private val context: Context,
+    internal val stagedWitness: StagedDictionaryWitness?,
+) {
+    constructor(context: Context) : this(context, null)
 
     @Volatile private var database: SQLiteDatabase? = null
 
     /** Must be called off the main thread (copies a file on first use). */
     fun get(): SQLiteDatabase =
-        database ?: synchronized(this) {
+        stagedWitness?.database ?: database ?: synchronized(this) {
             database ?: open().also { database = it }
         }
 
@@ -76,9 +85,14 @@ class DictionaryDatabase(private val context: Context) {
         return info.lastUpdateTime
     }
 
-    private companion object {
-        const val FILE_NAME = "dictionary.sqlite"
-        const val PREFS = "dictionary_db"
-        const val KEY_STAMP = "installed_for_update_time"
+    companion object {
+        private const val FILE_NAME = "dictionary.sqlite"
+        private const val PREFS = "dictionary_db"
+        private const val KEY_STAMP = "installed_for_update_time"
+
+        internal fun forStagedWitness(context: Context, witness: StagedDictionaryWitness): DictionaryDatabase {
+            check(com.shohlabs.langlearn.BuildConfig.DEBUG)
+            return DictionaryDatabase(context, witness)
+        }
     }
 }
