@@ -167,7 +167,10 @@ fun EntryDetailScreen(
                         IconButton(onClick = viewModel::toggleFavorite) {
                             Icon(
                                 imageVector = if (state.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                contentDescription = stringResource(R.string.favorite),
+                                contentDescription = stringResource(
+                                    if (state.isFavorite) R.string.entry_remove_saved_word_action
+                                    else R.string.entry_save_word_action,
+                                ),
                                 tint = if (state.isFavorite) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                             )

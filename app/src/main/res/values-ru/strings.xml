@@ -15,6 +15,8 @@
     <string name="remove">Удалить</string>
     <string name="back">Назад</string>
     <string name="favorite">В избранное</string>
+    <string name="entry_save_word_action">Сохранить слово</string>
+    <string name="entry_remove_saved_word_action">Убрать слово из сохранённых</string>
     <string name="listen">Озвучить</string>
     <string name="copy">Копировать</string>
     <string name="share">Поделиться</string>
