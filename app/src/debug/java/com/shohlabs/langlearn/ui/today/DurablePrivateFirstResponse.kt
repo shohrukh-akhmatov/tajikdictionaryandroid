@@ -5,11 +5,30 @@ import com.shohlabs.langlearn.data.settings.ProfileActivationToken
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.SlotLoadResult
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
+import com.shohlabs.langlearn.data.today.CandidateSelfReview
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+private const val MARKER_LESSON_ID = "zt07.en.a2.request.v1"
+private const val MARKER_ARTIFACT_SHA =
+    "b51feffc2911eb4e9e7eb2d67995bc6f352e380f975687321c04a5f6dc18e476"
+private const val MARKER_NOTE_TG =
+    "Пас аз “I’d like” калимаи “to”-ро илова кунед: “I’d like to leave”."
+private const val OMITTED_MARKER_EXAMPLE =
+    "i'd like leave early on tuesday because i have a class."
+private val markerHorizontalSpace = Regex("[ \t\u00A0]+")
+private val omittedMarkerWorkRequest =
+    Regex("""i'd like leave work early on tuesday because i have an? [a-z]{1,32}\.""")
+
+internal fun isPrivateA2MarkerOmission(attempt: String): Boolean {
+    if (attempt.any { it !in ' '..'~' && it != '\t' && it != '\u00A0' && it != '\u2019' }) return false
+    val normalized = attempt.replace('\u2019', '\'')
+        .replace(markerHorizontalSpace, " ").trim(' ').lowercase()
+    return normalized == OMITTED_MARKER_EXAMPLE || omittedMarkerWorkRequest.matches(normalized)
+}
 
 /**
  * Coordinates durable commit-before-reveal for one Debug private preview session (`LU-03`).
@@ -221,6 +240,21 @@ internal class DurablePrivateFirstResponse private constructor(
         } finally {
             inFlight.set(false)
         }
+    }
+
+    internal fun visibleTargetMarkerNote(
+        candidateId: String,
+        verifiedRevision: String,
+        review: CandidateSelfReview?,
+    ): String? {
+        if (candidateId != MARKER_LESSON_ID || verifiedRevision != MARKER_ARTIFACT_SHA ||
+            slotKey != LearningSlotKey.forCandidate(capturedToken.profileId, candidateId, verifiedRevision) ||
+            capturedToken.previewDictionaryModeToken == null || !settings.isActivationTokenLive(capturedToken)
+        ) return null
+        val current = _state.value
+        if (current.submitting || current.visibleReview(review) == null) return null
+        val original = current.response.submitted ?: return null
+        return MARKER_NOTE_TG.takeIf { isPrivateA2MarkerOmission(original) }
     }
 
     fun <T : Any> requestReview(review: T?): Boolean {

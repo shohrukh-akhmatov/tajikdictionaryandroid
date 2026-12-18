@@ -10,6 +10,7 @@ import com.shohlabs.langlearn.data.settings.SlotLoadResult
 import com.shohlabs.langlearn.data.settings.TodayLearningSlotCodec
 import com.shohlabs.langlearn.data.today.CandidateSelfReview
 import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSlotKey
 import com.shohlabs.langlearn.domain.model.ProfileKind
@@ -36,6 +37,91 @@ class DurablePrivateFirstResponseTest {
         example = "Could you please bring some water for our walk?",
         exampleFeedbackTg = "Дар ин намуна дархости муаддабона ва сабаби он оварда шудааст.",
     )
+
+    @Test
+    fun markerMatcherRecognizesOnlyTheVettedOmissionAndBoundedWorkTemplate() {
+        val example = "I'd like leave early on Tuesday because I have a class."
+        val work = "I'd like leave work early on Tuesday because I have a class."
+        assertTrue(isPrivateA2MarkerOmission(example))
+        assertTrue(isPrivateA2MarkerOmission(work))
+        assertTrue(isPrivateA2MarkerOmission(
+            "\tI’D LIKE  LEAVE WORK EARLY ON TUESDAY BECAUSE I HAVE AN\u00A0APPOINTMENT. ",
+        ))
+        assertTrue(isPrivateA2MarkerOmission(
+            "I'd like leave work early on Tuesday because I have a ${"a".repeat(32)}.",
+        ))
+        for (uncertain in listOf(
+            work.replace("like leave", "like to leave"),
+            "May I leave work early on Tuesday? I have a class.",
+            "I would like leave work early on Tuesday because I have a class.",
+            "I'd like leave early on Tuesday because I have an appointment.",
+            "I'd like leave work early on Tuesday because I have a music class.",
+            "\"$work\"",
+            "$work I can finish tomorrow.",
+            work.dropLast(1),
+            work.replace("work early", "work\nearly"),
+            "$work\r",
+            "$work\u2028",
+            work.replace("a class", "an \u212Aite"),
+            work.replace("a class", "a ${"a".repeat(33)}"),
+        )) assertFalse(uncertain, isPrivateA2MarkerOmission(uncertain))
+    }
+
+    @Test
+    fun markerNoteRequiresAcknowledgedOrRestoredFirstResponseAndExplicitReview() = runBlocking {
+        val store = InMemoryPreferences()
+        val settings = SettingsRepository(store)
+        settings.setMode(DictionaryMode.TJ_EN)
+        val digest = "b51feffc2911eb4e9e7eb2d67995bc6f352e380f975687321c04a5f6dc18e476"
+        val answer = "I'd like leave work early on Tuesday because I have an appointment."
+        val note = "Пас аз “I’d like” калимаи “to”-ро илова кунед: “I’d like to leave”."
+
+        suspend fun open(repo: SettingsRepository): DurablePrivateFirstResponse {
+            val profile = checkNotNull(repo.capturePrivatePreviewToken())
+            val mode = checkNotNull(repo.privatePreviewDictionaryModeActivation.currentTokenOrNull())
+            return checkNotNull(DurablePrivateFirstResponse.open(
+                repo, candidateId, digest, profile.copy(previewDictionaryModeToken = mode),
+            ))
+        }
+        val session = open(settings)
+        session.editDraft(answer)
+        assertFalse(session.requestReview(selfReview))
+        assertNull(session.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val submit = launch(start = CoroutineStart.UNDISPATCHED) {
+            assertEquals(SubmitOutcome.Committed(answer), session.submitFirstResponse(1_000L) { persist ->
+                entered.complete(Unit)
+                release.await()
+                persist()
+            })
+        }
+        entered.await()
+        try {
+            assertFalse(session.requestReview(selfReview))
+            assertNull(session.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        } finally {
+            release.complete(Unit)
+        }
+        submit.join()
+        val stored = settings.loadSlot(session.slotKey)
+        assertNull(stored.score)
+        assertNull(session.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        assertTrue(session.requestReview(selfReview))
+        assertEquals(note, session.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        assertNull(session.visibleTargetMarkerNote(candidateId, "a".repeat(64), selfReview))
+        assertEquals(stored, settings.loadSlot(session.slotKey))
+
+        val restarted = SettingsRepository(store)
+        val restored = open(restarted)
+        assertEquals(answer, restored.state.value.response.submitted)
+        assertNull(restored.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        assertTrue(restored.requestReview(selfReview))
+        assertEquals(note, restored.visibleTargetMarkerNote(candidateId, digest, selfReview))
+        assertEquals(stored, restarted.loadSlot(restored.slotKey))
+        restarted.setMode(DictionaryMode.TJ_RU)
+        assertNull(restored.visibleTargetMarkerNote(candidateId, digest, selfReview))
+    }
 
     @Test
     fun restartDurabilityRestoresImmutableFirstAttemptAndExplicitReviewAcrossProfiles() = runBlocking {

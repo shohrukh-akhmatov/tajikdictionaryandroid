@@ -528,9 +528,15 @@ internal fun LearningPreview(
                                 val review = uiState.visibleReview(content.selfReview)
                                 if (review != null) {
                                     Text("Худсанҷӣ: намуна", Modifier.semantics { heading() })
+                                    val note = session.visibleTargetMarkerNote(
+                                        content.lessonId, content.revision, content.selfReview,
+                                    )
+                                    if (note != null) Text(note)
                                     Text(review.example)
-                                    Text("Шарҳи ин намуна аст, на баҳои ҷавоби шумо:")
-                                    Text(review.exampleFeedbackTg)
+                                    if (note == null) {
+                                        Text("Шарҳи ин намуна аст, на баҳои ҷавоби шумо:")
+                                        Text(review.exampleFeedbackTg)
+                                    }
                                     Text("Ҷавоби дигар ҳам метавонад дуруст бошад.")
                                 } else if (content.selfReview != null) {
                                     OutlinedButton(onClick = {
