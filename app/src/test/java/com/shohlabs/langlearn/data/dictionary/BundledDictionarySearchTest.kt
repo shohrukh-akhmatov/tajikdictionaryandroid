@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.data.dictionary
 
+import com.shohlabs.langlearn.data.user.SavedPracticeAdmission
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -380,6 +381,47 @@ class BundledDictionarySearchTest {
         assertEquals(obTg.id, resolved.first().entryId)
         assertEquals("об", resolved.first().headword)
         assertTrue(resolved.first().partnerRank != null)
+    }
+
+    @Test
+    fun witnessedSavedPracticeChecksCanonicalProgressRatherThanSourceReceipt() {
+        val mode = DictionaryMode.TJ_EN
+        val source = exact(listOf(TextNormalizer.searchKey("water")), setOf(Language.ENGLISH), mode, 3)
+            .first { it.headword == "water" }
+        val target = exact(listOf(TextNormalizer.searchKey("об")), setOf(Language.TAJIK), mode, 3)
+            .first { it.headword == "об" && it.language == Language.TAJIK }
+        assertTrue(source.id != target.id)
+        val mapped = conn.prepareStatement(DictionaryRepository.learningCandidatesForEntryIdsSql(1, mode)).use { stmt ->
+            DictionaryRepository.learningCandidatesForEntryIdsArgs(listOf(source.id), mode)
+                .forEachIndexed { index, arg -> stmt.setString(index + 1, arg) }
+            stmt.executeQuery().use { rs ->
+                assertTrue(rs.next())
+                assertEquals(source.id, rs.getLong(1))
+                val id = rs.getLong(11)
+                assertFalse(rs.next())
+                id
+            }
+        }
+        assertEquals(target.id, mapped)
+        val sha = "a".repeat(64)
+        val fresh = FavoriteEntity(
+            source.id, "en", source.headword, source.preview, 9,
+            savedSourceReceipt = "dictionary-entry:v1:$sha:${source.id}",
+        )
+        val old = FlashcardEntity(mapped, "tg", target.headword, target.preview, 4, 7, 2.5, 123)
+        assertTrue(SavedPracticeAdmission.provesSource(sha, fresh))
+        assertFalse(SavedPracticeAdmission.provesSource("b".repeat(64), fresh))
+        assertFalse(SavedPracticeAdmission.provesSource(sha, fresh.copy(savedSourceReceipt = null)))
+        assertTrue(SavedPracticeAdmission.permitsTarget(sha, mapped, null))
+        assertFalse(SavedPracticeAdmission.permitsTarget(sha, mapped, old))
+        assertFalse(SavedPracticeAdmission.permitsTarget(
+            sha, mapped, old.copy(canonicalReviewReceipt = SavedPracticeAdmission.targetReceipt(sha, source.id)),
+        ))
+        assertTrue(SavedPracticeAdmission.permitsTarget(
+            sha, mapped, old.copy(canonicalReviewReceipt = SavedPracticeAdmission.targetReceipt(sha, mapped)),
+        ))
+        assertEquals(null, old.canonicalReviewReceipt)
+        assertEquals(4, old.repetitions)
     }
 
     @Test

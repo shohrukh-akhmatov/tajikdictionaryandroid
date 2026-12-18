@@ -1,5 +1,9 @@
 package com.shohlabs.langlearn.data.settings
 
+import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.SavedRowsBatch
+import com.shohlabs.langlearn.data.user.WitnessedSavedPracticeResolution
+import com.shohlabs.langlearn.data.user.resolveSavedPracticeWhileOriginal
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
@@ -23,6 +27,36 @@ import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 class LearnerProfilesSettingsTest {
 
     private val settings = SettingsRepository(InMemoryPreferences())
+
+    @Test
+    fun savedPracticeRevalidatesRelevantProgressAndProfileAroundResolution() = runBlocking {
+        val other = checkNotNull(settings.addProfile("Other", "", "", switchToNew = false))
+        val original = settings.savedRowsOrigin.first()
+        var progress = emptyList<FlashcardEntity>()
+        suspend fun snapshot(): SavedRowsBatch? {
+            var rows: SavedRowsBatch? = null
+            settings.withCurrentSavedRows(original) { rows = SavedRowsBatch(original, emptyList(), progress) }
+            return rows
+        }
+
+        val resolved = WitnessedSavedPracticeResolution(emptyList(), setOf(161L))
+        val unrelated = FlashcardEntity(99, "tg", "other", "other", 2, 3, 2.5, 50)
+        assertEquals(resolved, resolveSavedPracticeWhileOriginal(original, ::snapshot) {
+            progress = listOf(unrelated)
+            resolved
+        })
+        assertNull(resolveSavedPracticeWhileOriginal(original, ::snapshot) {
+            progress = listOf(unrelated, unrelated.copy(entryId = 161))
+            resolved
+        })
+        assertNull(resolveSavedPracticeWhileOriginal(original, ::snapshot) {
+            settings.switchProfile(other.id, nowMs = 42)
+            settings.switchProfile(original.profileId, nowMs = 42)
+            resolved
+        })
+        assertEquals(original.profileId, settings.savedRowsOrigin.first().profileId)
+        assertNotEquals(original, settings.savedRowsOrigin.first())
+    }
 
     @Test
     fun startsWithSingleDefaultProfile() = runBlocking {

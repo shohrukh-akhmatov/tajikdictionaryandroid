@@ -281,6 +281,9 @@ interface FavoritesDao {
     @Query("SELECT * FROM favorites")
     suspend fun getAll(): List<FavoriteEntity>
 
+    @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
+    suspend fun getAllForSavedPractice(): List<FavoriteEntity>
+
     @Query("SELECT * FROM favorites WHERE entryId = :entryId")
     suspend fun get(entryId: Long): FavoriteEntity?
 

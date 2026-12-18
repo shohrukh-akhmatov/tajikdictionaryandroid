@@ -1,5 +1,9 @@
 package com.shohlabs.langlearn.data.dictionary
 
+import com.shohlabs.langlearn.data.user.SavedPracticeAdmission
+import com.shohlabs.langlearn.data.user.SavedRowsBatch
+import com.shohlabs.langlearn.data.user.WitnessedSavedPracticeCandidate
+import com.shohlabs.langlearn.data.user.WitnessedSavedPracticeResolution
 import android.database.Cursor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -1156,6 +1160,49 @@ class DictionaryRepository(
 
         val clozeBacked = queryBands(placementPoolSql(mode, requireCloze = true))
         if (clozeBacked.size >= 12) clozeBacked else queryBands(placementPoolSql(mode, requireCloze = false))
+    }
+
+    internal suspend fun resolveWitnessedSavedPractice(
+        rows: SavedRowsBatch,
+        mode: DictionaryMode,
+    ): WitnessedSavedPracticeResolution? = withContext(io) {
+        val witness = db.stagedWitness ?: return@withContext null
+        val handle = db.get()
+        if (handle !== witness.database) return@withContext null
+        val provedIds = rows.favorites.filter { SavedPracticeAdmission.provesSource(witness.sha256, it) }
+            .map { it.entryId }
+        val progress = rows.flashcards.associateBy { it.entryId }
+        val relevant = LinkedHashSet<Long>()
+        val admitted = ArrayList<WitnessedSavedPracticeCandidate>()
+        val seen = HashSet<Long>()
+        for (chunk in provedIds.chunked(DETAIL_CHUNK_SIZE)) {
+            handle.rawQuery(
+                learningCandidatesForEntryIdsSql(chunk.size, mode),
+                learningCandidatesForEntryIdsArgs(chunk, mode),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val sourceId = cursor.getLong(0)
+                    val targetId = cursor.getLong(10)
+                    if (targetId <= 0 || cursor.getString(1) != mode.base.code ||
+                        cursor.getString(6).isNullOrBlank()) continue
+                    relevant += targetId
+                    if (!SavedPracticeAdmission.permitsTarget(witness.sha256, targetId, progress[targetId]) ||
+                        !seen.add(targetId)) continue
+                    val rank = if (cursor.isNull(9)) null else cursor.getInt(9)
+                    admitted += WitnessedSavedPracticeCandidate(
+                        sourceEntryId = sourceId,
+                        card = cursor.toWordCardCandidate(
+                            entryId = targetId, partnerRank = rank, curriculumRank = rank, clozeColOffset = 11,
+                        ),
+                        canonicalTargetReceipt = SavedPracticeAdmission.targetReceipt(witness.sha256, targetId),
+                    )
+                }
+            }
+        }
+        WitnessedSavedPracticeResolution(
+            admitted.sortedWith { a, b -> WordGameEngine.trainerOrder(a.card, b.card) },
+            relevant,
+        )
     }
 
     /**

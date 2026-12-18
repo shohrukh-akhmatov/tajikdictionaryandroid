@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.data.user
 
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.room.withTransaction
@@ -376,6 +377,53 @@ class UserDataRepository(
             }
         }
         inserted
+    }
+
+    internal class WitnessedSavedPracticeDeck internal constructor(
+        internal val origin: WitnessedFavoriteOrigin,
+        internal val dictionary: DictionaryRepository,
+        internal val mode: DictionaryMode,
+        internal val candidates: List<WitnessedSavedPracticeCandidate>,
+    )
+
+    private suspend fun readWitnessedSavedPracticeRows(
+        origin: WitnessedFavoriteOrigin,
+        mode: DictionaryMode,
+    ): SavedRowsBatch? = writeMutex.withLock {
+        if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
+            db !== origin.database) return@withLock null
+        var snapshot: SavedRowsBatch? = null
+        origin.settings.withCurrentSavedRows(origin.rows) {
+            if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
+                db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database ||
+                origin.settings.studyMode.first() != mode) return@withCurrentSavedRows
+            snapshot = origin.database.withTransaction {
+                SavedRowsBatch(origin.rows, origin.database.favorites().getAllForSavedPractice(), origin.database.flashcards().getAll())
+            }
+        }
+        snapshot
+    }
+
+    /// Inspection only. A returned deck never confers write authority.
+    internal suspend fun inspectWitnessedSavedPracticeDeck(
+        dictionary: DictionaryRepository,
+        settings: SettingsRepository,
+        mode: DictionaryMode,
+    ): WitnessedSavedPracticeDeck? {
+        if (!dictionary.requiresWitnessedFavoriteSave) return null
+        return try {
+            val origin = captureWitnessedFavoriteOrigin(settings) ?: return null
+            val resolution = resolveSavedPracticeWhileOriginal(
+                origin = origin.rows,
+                snapshot = { readWitnessedSavedPracticeRows(origin, mode) },
+                resolve = { dictionary.resolveWitnessedSavedPractice(it, mode) },
+            ) ?: return null
+            WitnessedSavedPracticeDeck(origin, dictionary, mode, resolution.candidates)
+        } catch (_: IOException) {
+            null
+        } catch (_: android.database.sqlite.SQLiteException) {
+            null
+        }
     }
 
     suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) =
