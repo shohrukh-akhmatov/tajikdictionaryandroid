@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_p4_practice_complete_title">Практика завершена</string>
+    <string name="grammar_p4_not_scored_subtitle">Без оценки · Проверьте текст по критериям и образцу ответа.</string>
+    <string name="grammar_p4_self_check_rubric_heading">Критерии самопроверки</string>
+    <string name="grammar_p4_model_answer_heading">Образец ответа</string>
+</resources>

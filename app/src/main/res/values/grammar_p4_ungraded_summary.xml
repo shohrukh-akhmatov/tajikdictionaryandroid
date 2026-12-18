@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_p4_practice_complete_title">Practice complete</string>
+    <string name="grammar_p4_not_scored_subtitle">Not scored · Review your writing with the rubric and model answer.</string>
+    <string name="grammar_p4_self_check_rubric_heading">Self-check rubric</string>
+    <string name="grammar_p4_model_answer_heading">Model answer</string>
+</resources>

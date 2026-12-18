@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_p4_practice_complete_title">Amaliyot tugadi</string>
+    <string name="grammar_p4_not_scored_subtitle">Baholanmaydi · Yozganingizni mezonlar va namuna javob bilan tekshiring.</string>
+    <string name="grammar_p4_self_check_rubric_heading">O‘zini tekshirish mezonlari</string>
+    <string name="grammar_p4_model_answer_heading">Namuna javob</string>
+</resources>

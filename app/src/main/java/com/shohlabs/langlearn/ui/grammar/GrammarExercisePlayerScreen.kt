@@ -250,153 +250,257 @@ fun GrammarExercisePlayerScreen(
         }
 
         if (finished) {
-            val autoIndices = loaded.items.indices.filter { loaded.items[it].type.isAutoGraded }
-            val totalAuto = autoIndices.size.coerceAtLeast(1)
-            val correctAuto = autoIndices.count { gradedItems[it] == true }
-            val scorePct = if (autoIndices.isEmpty()) 0 else (correctAuto * 100) / totalAuto
-            val passed = autoIndices.isNotEmpty() && (correctAuto.toDouble() / totalAuto) >= loaded.passMark
-            val uniqueMissed = missedByIndex.values.distinct()
-            val showContinueAnyway = loaded.testScope == "topic" && !passed && (loaded.priorConsecutiveFails + 1) >= 2
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            when (
+                val summary = evaluateGrammarExerciseSummary(
+                    finished = finished,
+                    isTest = loaded.isTest,
+                    testScope = loaded.testScope,
+                    passMark = loaded.passMark,
+                    items = loaded.items,
+                    gradedItems = gradedItems,
+                    priorConsecutiveFails = loaded.priorConsecutiveFails,
+                )
             ) {
-                item {
-                    AppCard(
-                        containerColor = if (passed) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
-                        },
+                GrammarExerciseSummaryState.NotFinished,
+                GrammarExerciseSummaryState.Invalid -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(
-                                    imageVector = if (passed) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
-                                    contentDescription = null,
-                                )
-                                Text(
-                                    text = when {
-                                        loaded.testScope == "level" && passed -> stringResource(R.string.grammar_level_completed_title)
-                                        loaded.isTest && passed -> stringResource(R.string.grammar_test_passed_fmt, scorePct)
-                                        loaded.isTest -> stringResource(R.string.grammar_review_try_again_fmt, scorePct)
-                                        else -> stringResource(R.string.grammar_practice_complete_fmt, scorePct)
-                                    },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
+                        Text(
+                            stringResource(R.string.grammar_not_found),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = {
+                            if (ownsReceipt() && retryAttempt == requestedAttempt) {
+                                receipt.active = false
+                                retryAttempt++
+                                sessionLoad = ExerciseSessionLoad.Loading
                             }
-                            if (autoIndices.isNotEmpty()) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.grammar_summary_score_fmt,
-                                        correctAuto,
-                                        totalAuto,
-                                        (loaded.passMark * 100).toInt(),
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                            if (loaded.testScope == "level" && passed) {
-                                Text(
-                                    stringResource(R.string.grammar_level_disclaimer_fmt, loaded.levelId),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        }) {
+                            Text(stringResource(R.string.grammar_exercise_retry_load))
                         }
                     }
+                    return@Scaffold
                 }
 
-                if (loaded.isTest && !passed) {
-                    val targetsToReview = if (uniqueMissed.isNotEmpty()) uniqueMissed else listOf(loaded.targetId)
-                    item {
-                        AppCard {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.grammar_targeted_remediation), fontWeight = FontWeight.Bold)
-                                Text(
-                                    stringResource(R.string.grammar_remediation_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (loaded.remediationMd.isNotBlank()) {
-                                    GrammarMarkdownSection(markdown = loaded.remediationMd)
+                is GrammarExerciseSummaryState.UnscoredManualPractice -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(padding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        item {
+                            AppCard {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.grammar_p4_practice_complete_title),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.grammar_p4_not_scored_subtitle),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                                targetsToReview.forEach { tId ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = { if (ownsReceipt()) onOpenRemediationTopic(tId, 2) },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text(stringResource(R.string.grammar_topic_form_btn_fmt, tId))
-                                        }
-                                        OutlinedButton(
-                                            onClick = { if (ownsReceipt()) onOpenRemediationTopic(tId, 3) },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text(stringResource(R.string.grammar_topic_notes_p2_btn_fmt, tId))
+                            }
+                        }
+
+                        if (summary.items.any { it.rubric.isNotEmpty() || it.modelAnswers.firstOrNull()?.isNotBlank() == true }) {
+                            item {
+                                AppCard {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        summary.items.forEach { manualItem ->
+                                            if (manualItem.rubric.isNotEmpty()) {
+                                                Text(
+                                                    stringResource(R.string.grammar_p4_self_check_rubric_heading),
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                manualItem.rubric.forEach { criterion ->
+                                                    Text("• $criterion", style = MaterialTheme.typography.bodyMedium)
+                                                }
+                                            }
+                                            val modelAnswer = manualItem.modelAnswers.firstOrNull()?.takeIf { it.isNotBlank() }
+                                            if (modelAnswer != null) {
+                                                Text(
+                                                    stringResource(R.string.grammar_p4_model_answer_heading),
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(modelAnswer, style = MaterialTheme.typography.bodyMedium)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
-                if (showContinueAnyway) {
-                    item {
-                        AppCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.grammar_continue_anyway_title), fontWeight = FontWeight.Bold)
-                                Text(
-                                    stringResource(R.string.grammar_continue_anyway_body),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(
-                                    onClick = support@{
-                                        if (!ownsReceipt()) return@support
-                                        scope.launch {
-                                            userData.scheduleGrammarTopicForFsrsSupport(
-                                                topicId = loaded.targetId,
-                                                unitId = loaded.unitId,
-                                                levelId = loaded.levelId,
-                                            )
-                                            if (ownsReceipt()) leaveExercise()
+                                    onClick = {
+                                        if (ownsReceipt()) {
+                                            receipt.active = false
+                                            shuffleSeed++
                                         }
                                     },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Text(stringResource(R.string.grammar_add_fsrs_continue_btn))
+                                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                                    Text(" " + stringResource(R.string.grammar_retake_btn))
+                                }
+                                Button(onClick = ::leaveExercise, modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.grammar_done_btn))
                                 }
                             }
                         }
                     }
+                    return@Scaffold
                 }
 
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                if (ownsReceipt()) {
-                                    receipt.active = false
-                                    shuffleSeed++
+                is GrammarExerciseSummaryState.Scored -> {
+                    val uniqueMissed = missedByIndex.values.distinct()
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(padding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        item {
+                            AppCard(
+                                containerColor = if (summary.passed) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                                },
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(
+                                            imageVector = if (summary.passed) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
+                                            contentDescription = null,
+                                        )
+                                        Text(
+                                            text = when {
+                                                summary.testScope == "level" && summary.passed -> stringResource(R.string.grammar_level_completed_title)
+                                                summary.isTest && summary.passed -> stringResource(R.string.grammar_test_passed_fmt, summary.scorePct)
+                                                summary.isTest -> stringResource(R.string.grammar_review_try_again_fmt, summary.scorePct)
+                                                else -> stringResource(R.string.grammar_practice_complete_fmt, summary.scorePct)
+                                            },
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            R.string.grammar_summary_score_fmt,
+                                            summary.correctAuto,
+                                            summary.totalAuto,
+                                            summary.passThresholdPct,
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    if (summary.testScope == "level" && summary.passed) {
+                                        Text(
+                                            stringResource(R.string.grammar_level_disclaimer_fmt, loaded.levelId),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                            Text(" " + stringResource(R.string.grammar_retake_btn))
+                            }
                         }
-                        Button(onClick = ::leaveExercise, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.grammar_done_btn))
+
+                        if (summary.isTest && !summary.passed) {
+                            val targetsToReview = if (uniqueMissed.isNotEmpty()) uniqueMissed else listOf(loaded.targetId)
+                            item {
+                                AppCard {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stringResource(R.string.grammar_targeted_remediation), fontWeight = FontWeight.Bold)
+                                        Text(
+                                            stringResource(R.string.grammar_remediation_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (loaded.remediationMd.isNotBlank()) {
+                                            GrammarMarkdownSection(markdown = loaded.remediationMd)
+                                        }
+                                        targetsToReview.forEach { tId ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { if (ownsReceipt()) onOpenRemediationTopic(tId, 2) },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text(stringResource(R.string.grammar_topic_form_btn_fmt, tId))
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { if (ownsReceipt()) onOpenRemediationTopic(tId, 3) },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text(stringResource(R.string.grammar_topic_notes_p2_btn_fmt, tId))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (summary.showContinueAnyway) {
+                            item {
+                                AppCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stringResource(R.string.grammar_continue_anyway_title), fontWeight = FontWeight.Bold)
+                                        Text(
+                                            stringResource(R.string.grammar_continue_anyway_body),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        OutlinedButton(
+                                            onClick = support@{
+                                                if (!ownsReceipt()) return@support
+                                                scope.launch {
+                                                    userData.scheduleGrammarTopicForFsrsSupport(
+                                                        topicId = loaded.targetId,
+                                                        unitId = loaded.unitId,
+                                                        levelId = loaded.levelId,
+                                                    )
+                                                    if (ownsReceipt()) leaveExercise()
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(stringResource(R.string.grammar_add_fsrs_continue_btn))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (ownsReceipt()) {
+                                            receipt.active = false
+                                            shuffleSeed++
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                                    Text(" " + stringResource(R.string.grammar_retake_btn))
+                                }
+                                Button(onClick = ::leaveExercise, modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.grammar_done_btn))
+                                }
+                            }
                         }
                     }
+                    return@Scaffold
                 }
             }
-            return@Scaffold
         }
 
         val visibleIndex = currentIndex
