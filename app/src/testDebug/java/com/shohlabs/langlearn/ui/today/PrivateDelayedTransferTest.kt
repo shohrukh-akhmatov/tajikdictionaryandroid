@@ -305,6 +305,78 @@ class PrivateDelayedTransferTest {
     }
 
     @Test
+    fun guidedReplayRechecksCurrentProbeAndProfileInsideWriteWithoutMutatingEvidence() = runBlocking {
+        for (change in listOf("prompt", "conditions", "profile")) {
+            val backing = InMemoryPreferences()
+            val settings = SettingsRepository(backing)
+            val profile = settings.activeProfileId.first()
+            val other = checkNotNull(settings.addProfile("Other learner", "", "", switchToNew = false))
+            val scope = Scope(profile, candidateId, revision)
+            val token = checkNotNull(settings.capturePrivatePreviewToken())
+            assertTrue(settings.commitFirstResponse(
+                token, scope.toLearningSlotKey(), "Original response", initialAtMs,
+            ) is FirstResponseCommitResult.Committed)
+            val coordinator = checkNotNull(PrivateDelayedTransfer.open(
+                settings, candidateId, revision, originalContextId, probeFor(scope), dueAtMs,
+            ))
+            coordinator.editDraft("Unaided response")
+            val independent =
+                (coordinator.submitTransfer(dueAtMs) as SubmitOutcome.Committed).evidence
+            assertTrue(coordinator.recordGuidedReplay(
+                dueAtMs + 1, "Existing guided replay",
+            ) is DelayedTransferGuidedReplayResult.Recorded)
+            val key = stringPreferencesKey(DelayedTransferCodec.name(scope))
+            val original = (settings.loadDelayedTransferStatus(scope)
+                as DelayedTransferLoadResult.Ready).transfer.toRecord()
+            assertEquals(independent, original.evidence)
+            assertEquals(1, original.guidedReplays.size)
+            val changedConditionId = "$unseenContextId:test-changed-conditions"
+            val expectedRecord = when (change) {
+                "prompt" -> original.copy(transferPrompt = "Replacement prompt")
+                "conditions" -> original.copy(
+                    unseenContextId = changedConditionId,
+                    evidence = independent.copy(unseenContextId = changedConditionId),
+                    guidedReplays = original.guidedReplays.map {
+                        it.copy(unseenContextId = changedConditionId)
+                    },
+                )
+                else -> original
+            }
+
+            var beforeStaleWrite: Preferences? = null
+            val result = coordinator.recordGuidedReplay(dueAtMs + 2, "Stale guided replay") { write ->
+                if (change == "profile") {
+                    settings.switchProfile(other.id)
+                    settings.switchProfile(profile)
+                    assertEquals(profile, settings.activeProfileId.first())
+                } else {
+                    backing.edit { it[key] = DelayedTransferCodec.encode(expectedRecord) }
+                }
+                val ready = settings.loadDelayedTransferStatus(scope) as DelayedTransferLoadResult.Ready
+                assertEquals(expectedRecord, ready.transfer.toRecord())
+                beforeStaleWrite = backing.data.first()
+                write()
+            }
+            val expectedResult = if (change == "profile") {
+                DelayedTransferGuidedReplayResult.Rejected(
+                    DelayedTransferCommitResult.RejectionReason.STALE_TOKEN,
+                )
+            } else {
+                DelayedTransferGuidedReplayResult.CorruptPayload
+            }
+            assertEquals(change, expectedResult, result)
+            val before = checkNotNull(beforeStaleWrite)
+            val after = backing.data.first()
+            assertEquals(change, checkNotNull(before[key]), after[key])
+            assertEquals(change, before.asMap(), after.asMap())
+            val current = (settings.loadDelayedTransferStatus(scope)
+                as DelayedTransferLoadResult.Ready).transfer
+            assertEquals(expectedRecord.evidence, current.committed(scope))
+            assertEquals(expectedRecord.guidedReplays, current.guidedReplays(scope))
+        }
+    }
+
+    @Test
     fun dictionaryModeRoundTripFencesRetainedPrivateActionsWithoutResettingLearning() = runBlocking {
         val backing = InMemoryPreferences()
         val settings = SettingsRepository(backing)
