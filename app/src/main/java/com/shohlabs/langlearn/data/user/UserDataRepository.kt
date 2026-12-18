@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.SavedPracticeModeScope
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.ChallengeCodeData
 import com.shohlabs.langlearn.domain.model.ChallengeCodePlatform
@@ -382,21 +383,22 @@ class UserDataRepository(
     internal class WitnessedSavedPracticeDeck internal constructor(
         internal val origin: WitnessedFavoriteOrigin,
         internal val dictionary: DictionaryRepository,
-        internal val mode: DictionaryMode,
+        internal val modeScope: SavedPracticeModeScope,
         internal val candidates: List<WitnessedSavedPracticeCandidate>,
-    )
+    ) {
+        internal val mode: DictionaryMode get() = modeScope.mode
+    }
 
     private suspend fun readWitnessedSavedPracticeRows(
         origin: WitnessedFavoriteOrigin,
-        mode: DictionaryMode,
+        modeScope: SavedPracticeModeScope,
     ): SavedRowsBatch? = writeMutex.withLock {
         if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
             db !== origin.database) return@withLock null
         var snapshot: SavedRowsBatch? = null
-        origin.settings.withCurrentSavedRows(origin.rows) {
+        origin.settings.withCurrentSavedPracticeMode(modeScope) {
             if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
-                db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database ||
-                origin.settings.studyMode.first() != mode) return@withCurrentSavedRows
+                db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database) return@withCurrentSavedPracticeMode
             snapshot = origin.database.withTransaction {
                 SavedRowsBatch(origin.rows, origin.database.favorites().getAllForSavedPractice(), origin.database.flashcards().getAll())
             }
@@ -413,12 +415,13 @@ class UserDataRepository(
         if (!dictionary.requiresWitnessedFavoriteSave) return null
         return try {
             val origin = captureWitnessedFavoriteOrigin(settings) ?: return null
+            val modeScope = settings.captureSavedPracticeMode(origin.rows, mode) ?: return null
             val resolution = resolveSavedPracticeWhileOriginal(
                 origin = origin.rows,
-                snapshot = { readWitnessedSavedPracticeRows(origin, mode) },
+                snapshot = { readWitnessedSavedPracticeRows(origin, modeScope) },
                 resolve = { dictionary.resolveWitnessedSavedPractice(it, mode) },
             ) ?: return null
-            WitnessedSavedPracticeDeck(origin, dictionary, mode, resolution.candidates)
+            WitnessedSavedPracticeDeck(origin, dictionary, modeScope, resolution.candidates)
         } catch (_: IOException) {
             null
         } catch (_: android.database.sqlite.SQLiteException) {
@@ -448,10 +451,10 @@ class UserDataRepository(
                 if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
                     db !== origin.database) return@withLock false
                 var committed = false
-                origin.settings.withCurrentSavedRows(origin.rows) {
+                origin.settings.withCurrentSavedPracticeMode(deck.modeScope) {
                     if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
                         db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database) {
-                        return@withCurrentSavedRows
+                        return@withCurrentSavedPracticeMode
                     }
                     committed = origin.database.withTransaction {
                         val source = origin.database.favorites().get(sourceEntryId)
@@ -460,9 +463,6 @@ class UserDataRepository(
                         val next = prepareWitnessedSavedPracticeGrade(
                             offered, reResolved, source, progress, rating, nowMs,
                         ) ?: return@withTransaction false
-                        // Keep the captured canonical mode fixed. A future caller must
-                        // additionally fence mode changes before arming interactive grades.
-                        if (origin.settings.studyMode.first() != deck.mode) return@withTransaction false
                         currentCoroutineContext().ensureActive()
                         if (progress == null) {
                             val inserted = cards.insertFreshWitnessedProgress(next)

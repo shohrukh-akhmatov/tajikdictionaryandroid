@@ -13,6 +13,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -31,6 +33,7 @@ import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.WeakHashMap
 
 enum class ThemeSetting { SYSTEM, LIGHT, DARK }
 
@@ -41,6 +44,20 @@ enum class FontScaleSetting(val scale: Float) {
 }
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
+
+private class SavedRowsFenceState {
+    val mutex = Mutex()
+    var unavailableRestoreEpoch: String? = null
+    var studyModeGeneration = Any()
+}
+
+private val savedRowsFences = WeakHashMap<DataStore<Preferences>, SavedRowsFenceState>()
+
+internal data class SavedPracticeModeScope(
+    val rows: SavedRowsOrigin,
+    val mode: DictionaryMode,
+    private val generation: Any,
+)
 
 /** App preferences and multi-learner profile registry backed by Jetpack DataStore. */
 class SettingsRepository(private val store: DataStore<Preferences>) {
@@ -190,8 +207,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     // The lock order for scoped Room operations is repository writeMutex -> this fence.
     // Plain profile transitions take only this fence; none acquires the repository lock.
-    private val savedRowsTransitionFence = Mutex()
-    private var unavailableRestoreEpoch: String? = null
+    private val savedRowsFence = synchronized(savedRowsFences) {
+        savedRowsFences.getOrPut(store) { SavedRowsFenceState() }
+    }
+    private val savedRowsTransitionFence = savedRowsFence.mutex
 
     internal suspend fun withCurrentSavedRows(origin: SavedRowsOrigin, action: suspend () -> Unit) {
         savedRowsTransitionFence.withLock {
@@ -200,7 +219,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             } catch (_: IOException) {
                 return@withLock
             }
-            if (current == origin && origin.epoch != unavailableRestoreEpoch) action()
+            if (current == origin && origin.epoch != savedRowsFence.unavailableRestoreEpoch) action()
         }
     }
 
@@ -210,7 +229,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             // an unfinished restore may become authorized just because its caller was canceled.
             val restoringEpoch = UUID.randomUUID().toString()
             store.edit { it[savedRowsEpochKey] = restoringEpoch }
-            unavailableRestoreEpoch = restoringEpoch
+            savedRowsFence.unavailableRestoreEpoch = restoringEpoch
             try {
                 action()
             } finally {
@@ -218,9 +237,29 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 withContext(NonCancellable) {
                     store.edit { renewSavedRowsEpoch(it) }
                 }
-                unavailableRestoreEpoch = null
+                savedRowsFence.unavailableRestoreEpoch = null
             }
         }
+
+    private suspend fun readSavedPracticeModeLocked(): SavedPracticeModeScope? {
+        val prefs = try { store.data.first() } catch (_: IOException) { return null }
+        val profile = resolveActiveProfile(prefs)
+        val rows = SavedRowsOrigin(profile.id, prefs[savedRowsEpochKey].orEmpty())
+        if (rows.epoch == savedRowsFence.unavailableRestoreEpoch) return null
+        return SavedPracticeModeScope(rows, resolveStudyMode(prefs, profile), savedRowsFence.studyModeGeneration)
+    }
+
+    internal suspend fun captureSavedPracticeMode(
+        rows: SavedRowsOrigin, mode: DictionaryMode,
+    ): SavedPracticeModeScope? = savedRowsTransitionFence.withLock {
+        readSavedPracticeModeLocked()?.takeIf { it.rows == rows && it.mode == mode }
+    }
+
+    internal suspend fun withCurrentSavedPracticeMode(scope: SavedPracticeModeScope, action: suspend () -> Unit) {
+        savedRowsTransitionFence.withLock {
+            if (readSavedPracticeModeLocked() == scope) action()
+        }
+    }
 
     val profileStats: Flow<Map<String, ProfileStatsSnapshot>> = store.data.map { prefs ->
         FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey])
@@ -768,11 +807,20 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     suspend fun setStudyMode(mode: DictionaryMode) {
-        store.edit { prefs ->
-            val profile = resolveActiveProfile(prefs)
-            prefs[studyModeKeyFor(profile.id)] = mode.name
-            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs[studyModeKey] = mode.name
+        savedRowsTransitionFence.withLock {
+            currentCoroutineContext().ensureActive()
+            // Serialize the acknowledged preference write and its private generation.
+            withContext(NonCancellable) {
+                var changed = false
+                store.edit { prefs ->
+                    val profile = resolveActiveProfile(prefs)
+                    changed = resolveStudyMode(prefs, profile) != mode
+                    prefs[studyModeKeyFor(profile.id)] = mode.name
+                    if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                        prefs[studyModeKey] = mode.name
+                    }
+                }
+                if (changed) savedRowsFence.studyModeGeneration = Any()
             }
         }
     }

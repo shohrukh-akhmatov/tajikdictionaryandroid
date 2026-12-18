@@ -5,6 +5,7 @@ import com.shohlabs.langlearn.data.user.SavedRowsBatch
 import com.shohlabs.langlearn.data.user.WitnessedSavedPracticeResolution
 import com.shohlabs.langlearn.data.user.resolveSavedPracticeWhileOriginal
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -27,6 +28,61 @@ import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 class LearnerProfilesSettingsTest {
 
     private val settings = SettingsRepository(InMemoryPreferences())
+
+    @Test
+    fun savedPracticeModeRejectsAbaAcrossWrappersButNotNoOpOrDictionaryMode() = runBlocking {
+        val store = InMemoryPreferences()
+        val reader = SettingsRepository(store)
+        val writer = SettingsRepository(store)
+        val rows = reader.savedRowsOrigin.first()
+        val original = checkNotNull(reader.captureSavedPracticeMode(rows, DictionaryMode.TJ_EN))
+        writer.setMode(DictionaryMode.UZ_RU)
+        writer.setStudyMode(DictionaryMode.TJ_EN)
+        var ran = false
+        reader.withCurrentSavedPracticeMode(original) { ran = true }
+        assertTrue(ran)
+        writer.setStudyMode(DictionaryMode.TJ_RU)
+        writer.setStudyMode(DictionaryMode.TJ_EN)
+        assertEquals(rows, reader.savedRowsOrigin.first())
+        assertEquals(DictionaryMode.TJ_EN, reader.studyMode.first())
+        ran = false
+        reader.withCurrentSavedPracticeMode(original) { ran = true }
+        assertFalse(ran)
+        val fresh = checkNotNull(reader.captureSavedPracticeMode(rows, DictionaryMode.TJ_EN))
+        reader.withCurrentSavedPracticeMode(fresh) { ran = true }
+        assertTrue(ran)
+    }
+
+    @Test
+    fun savedPracticeModeFenceSerializesASetterFromAnotherWrapper() = runBlocking {
+        val store = InMemoryPreferences()
+        val reader = SettingsRepository(store)
+        val writer = SettingsRepository(store)
+        val rows = reader.savedRowsOrigin.first()
+        val original = checkNotNull(reader.captureSavedPracticeMode(rows, DictionaryMode.TJ_EN))
+        val inside = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val scoped = launch(start = CoroutineStart.UNDISPATCHED) {
+            reader.withCurrentSavedPracticeMode(original) {
+                inside.complete(Unit)
+                release.await()
+            }
+        }
+        check(inside.isCompleted)
+        val contender = launch(start = CoroutineStart.UNDISPATCHED) { writer.setStudyMode(DictionaryMode.TJ_RU) }
+        try {
+            assertFalse(contender.isCompleted)
+            assertEquals(DictionaryMode.TJ_EN, reader.studyMode.first())
+        } finally {
+            release.complete(Unit)
+        }
+        scoped.join()
+        contender.join()
+        assertEquals(DictionaryMode.TJ_RU, reader.studyMode.first())
+        var staleRan = false
+        reader.withCurrentSavedPracticeMode(original) { staleRan = true }
+        assertFalse(staleRan)
+    }
 
     @Test
     fun savedPracticeRevalidatesRelevantProgressAndProfileAroundResolution() = runBlocking {
