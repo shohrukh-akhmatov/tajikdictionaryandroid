@@ -541,6 +541,8 @@
     <string name="grammar_loading_curriculum">A0–C2 grammatika kursi yuklanmoqda…</string>
     <string name="grammar_loading_lesson">Dars yuklanmoqda…</string>
     <string name="grammar_loading_exercises">Mashqlar yuklanmoqda…</string>
+    <string name="grammar_exercise_read_error">Grammatika mashqlarini yuklab boʻlmadi.</string>
+    <string name="grammar_exercise_retry_load">Qayta urinish</string>
     <string name="grammar_due_topic_one">%1$d ta grammatika mavzusi takrorlashga tayyor</string>
     <string name="grammar_due_topic_many">%1$d ta grammatika mavzusi takrorlashga tayyor</string>
     <string name="grammar_fsrs_subtitle">FSRS oraliq takrori qoidalarni mustahkamlaydi.</string>

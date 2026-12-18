@@ -541,6 +541,8 @@
     <string name="grammar_loading_curriculum">Загрузка курса грамматики A0–C2…</string>
     <string name="grammar_loading_lesson">Загрузка урока…</string>
     <string name="grammar_loading_exercises">Загрузка упражнений…</string>
+    <string name="grammar_exercise_read_error">Не удалось загрузить упражнения по грамматике.</string>
+    <string name="grammar_exercise_retry_load">Повторить</string>
     <string name="grammar_due_topic_one">К повторению %1$d тема грамматики</string>
     <string name="grammar_due_topic_many">К повторению тем грамматики: %1$d</string>
     <string name="grammar_fsrs_subtitle">Интервальное повторение FSRS закрепляет правила.</string>

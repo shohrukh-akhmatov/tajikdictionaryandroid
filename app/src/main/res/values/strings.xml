@@ -541,6 +541,8 @@
     <string name="grammar_loading_curriculum">Loading A0–C2 grammar curriculum…</string>
     <string name="grammar_loading_lesson">Loading lesson…</string>
     <string name="grammar_loading_exercises">Loading exercises…</string>
+    <string name="grammar_exercise_read_error">Could not load the grammar exercises.</string>
+    <string name="grammar_exercise_retry_load">Retry</string>
     <string name="grammar_due_topic_one">%1$d grammar topic due</string>
     <string name="grammar_due_topic_many">%1$d grammar topics due</string>
     <string name="grammar_fsrs_subtitle">Spaced FSRS review keeps rules active.</string>

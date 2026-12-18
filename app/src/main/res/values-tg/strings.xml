@@ -541,6 +541,8 @@
     <string name="grammar_loading_curriculum">Боркунии барномаи грамматикаи A0–C2…</string>
     <string name="grammar_loading_lesson">Боркунии дарс…</string>
     <string name="grammar_loading_exercises">Боркунии машқҳо…</string>
+    <string name="grammar_exercise_read_error">Бор кардани машқҳои грамматика муяссар нашуд.</string>
+    <string name="grammar_exercise_retry_load">Аз нав кӯшиш кардан</string>
     <string name="grammar_due_topic_one">%1$d мавзӯи грамматикӣ барои такрор</string>
     <string name="grammar_due_topic_many">%1$d мавзӯи грамматикӣ барои такрор</string>
     <string name="grammar_fsrs_subtitle">Такрори фосилавии FSRS қоидаҳоро устувор мекунад.</string>
