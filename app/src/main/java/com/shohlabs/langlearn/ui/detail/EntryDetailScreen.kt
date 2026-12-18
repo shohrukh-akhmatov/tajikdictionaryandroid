@@ -69,6 +69,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -207,9 +210,13 @@ fun EntryDetailScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.listen), maxLines = 1, style = MaterialTheme.typography.labelMedium)
                             }
+                            val quickSaveAction = stringResource(
+                                if (state.isFavorite) R.string.entry_remove_saved_word_action
+                                else R.string.entry_save_word_action,
+                            )
                             OutlinedButton(
                                 onClick = viewModel::toggleFavorite,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics { contentDescription = quickSaveAction },
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             ) {
@@ -219,7 +226,12 @@ fun EntryDetailScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.save), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    stringResource(if (state.isFavorite) R.string.entry_word_saved_status else R.string.save),
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
                             }
                             Button(
                                 onClick = {

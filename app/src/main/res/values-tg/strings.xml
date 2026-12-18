@@ -16,6 +16,7 @@
     <string name="back">Бозгашт</string>
     <string name="favorite">Захира</string>
     <string name="entry_save_word_action">Калимаро захира кунед</string>
+    <string name="entry_word_saved_status">Захира шуд</string>
     <string name="entry_remove_saved_word_action">Калимаро аз рӯйхати захирашудаҳо хориҷ кунед</string>
     <string name="listen">Шунидан</string>
     <string name="copy">Нусхабардорӣ</string>

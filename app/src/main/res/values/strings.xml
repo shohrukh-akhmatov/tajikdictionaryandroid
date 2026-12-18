@@ -16,6 +16,7 @@
     <string name="back">Back</string>
     <string name="favorite">Favorite</string>
     <string name="entry_save_word_action">Save word</string>
+    <string name="entry_word_saved_status">Saved</string>
     <string name="entry_remove_saved_word_action">Remove from saved words</string>
     <string name="listen">Listen</string>
     <string name="copy">Copy</string>
