@@ -1169,8 +1169,9 @@ class DictionaryRepository(
         val witness = db.stagedWitness ?: return@withContext null
         val handle = db.get()
         if (handle !== witness.database) return@withContext null
-        val provedIds = rows.favorites.filter { SavedPracticeAdmission.provesSource(witness.sha256, it) }
-            .map { it.entryId }
+        val proved = rows.favorites.filter { SavedPracticeAdmission.provesSource(witness.sha256, it) }
+        val provedById = proved.associateBy { it.entryId }
+        val provedIds = proved.map { it.entryId }
         val progress = rows.flashcards.associateBy { it.entryId }
         val relevant = LinkedHashSet<Long>()
         val admitted = ArrayList<WitnessedSavedPracticeCandidate>()
@@ -1182,6 +1183,7 @@ class DictionaryRepository(
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val sourceId = cursor.getLong(0)
+                    val expectedSource = provedById[sourceId] ?: continue
                     val targetId = cursor.getLong(10)
                     if (targetId <= 0 || cursor.getString(1) != mode.base.code ||
                         cursor.getString(6).isNullOrBlank()) continue
@@ -1195,6 +1197,8 @@ class DictionaryRepository(
                             entryId = targetId, partnerRank = rank, curriculumRank = rank, clozeColOffset = 11,
                         ),
                         canonicalTargetReceipt = SavedPracticeAdmission.targetReceipt(witness.sha256, targetId),
+                        expectedSource = expectedSource,
+                        expectedProgress = progress[targetId],
                     )
                 }
             }

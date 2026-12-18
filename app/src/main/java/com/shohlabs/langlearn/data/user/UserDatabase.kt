@@ -12,6 +12,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -355,6 +356,12 @@ interface FlashcardsDao {
 
     @Query("DELETE FROM flashcards")
     suspend fun clearAll()
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFreshWitnessedProgress(item: FlashcardEntity): Long
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateExactWitnessedProgress(item: FlashcardEntity): Int
 }
 
 @Dao

@@ -426,6 +426,64 @@ class UserDataRepository(
         }
     }
 
+    internal suspend fun commitWitnessedSavedPracticeGrade(
+        deck: WitnessedSavedPracticeDeck,
+        sourceEntryId: Long,
+        targetEntryId: Long,
+        rating: ReviewRating,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val offered = deck.candidates.singleOrNull {
+            it.sourceEntryId == sourceEntryId && it.card.entryId == targetEntryId
+        } ?: return false
+        val origin = deck.origin
+        return try {
+            val reResolved = deck.dictionary.resolveWitnessedSavedPractice(
+                SavedRowsBatch(origin.rows, listOf(offered.expectedSource), listOfNotNull(offered.expectedProgress)),
+                deck.mode,
+            )?.candidates?.singleOrNull() ?: return false
+            if (reResolved != offered) return false
+
+            writeMutex.withLock {
+                if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
+                    db !== origin.database) return@withLock false
+                var committed = false
+                origin.settings.withCurrentSavedRows(origin.rows) {
+                    if (settingsRef !== origin.settings || activeProfileId != origin.rows.profileId ||
+                        db !== origin.database || databaseForProfile(origin.rows.profileId) !== origin.database) {
+                        return@withCurrentSavedRows
+                    }
+                    committed = origin.database.withTransaction {
+                        val source = origin.database.favorites().get(sourceEntryId)
+                        val cards = origin.database.flashcards()
+                        val progress = cards.get(targetEntryId)
+                        val next = prepareWitnessedSavedPracticeGrade(
+                            offered, reResolved, source, progress, rating, nowMs,
+                        ) ?: return@withTransaction false
+                        // Keep the captured canonical mode fixed. A future caller must
+                        // additionally fence mode changes before arming interactive grades.
+                        if (origin.settings.studyMode.first() != deck.mode) return@withTransaction false
+                        currentCoroutineContext().ensureActive()
+                        if (progress == null) {
+                            val inserted = cards.insertFreshWitnessedProgress(next)
+                            check(inserted == -1L || inserted == targetEntryId)
+                            inserted == targetEntryId
+                        } else {
+                            val updated = cards.updateExactWitnessedProgress(next)
+                            check(updated in 0..1)
+                            updated == 1
+                        }
+                    }
+                }
+                committed
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: android.database.sqlite.SQLiteException) {
+            false
+        }
+    }
+
     suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) =
         writeMutex.withLock {
             if (favorite) {
