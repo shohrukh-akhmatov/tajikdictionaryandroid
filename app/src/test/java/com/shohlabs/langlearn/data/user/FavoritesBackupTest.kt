@@ -322,4 +322,80 @@ class FavoritesBackupTest {
         assertEquals(0, legacyDecoded.weeklyAccuracy)
         assertEquals(0, legacyDecoded.weeklyXp)
     }
+
+    @Test
+    fun importRevokesOnlyProofFromTouchedFavoriteAndCanonicalProgress() {
+        val sha = "a".repeat(64)
+        val localFavorite = FavoriteEntity(41, "en", "bank", "river shore", 100,
+            savedSourceReceipt = "dictionary-entry:v1:$sha:41")
+        val incomingFavorite = localFavorite.copy(
+            preview = "financial institution", addedAt = 80, savedSourceReceipt = "untrusted incoming proof",
+        )
+        val plainFavorite = UserDataRepository.mergeFavorites(incomingFavorite, localFavorite)
+        assertEquals(localFavorite.savedSourceReceipt, plainFavorite.savedSourceReceipt)
+        assertEquals("river shore", plainFavorite.preview)
+        assertEquals(80L, plainFavorite.addedAt)
+        assertEquals(plainFavorite.copy(savedSourceReceipt = null),
+            UserDataRepository.mergeImportedFavorite(incomingFavorite, localFavorite))
+        assertEquals(incomingFavorite.copy(savedSourceReceipt = null),
+            UserDataRepository.mergeImportedFavorite(incomingFavorite, existing = null))
+
+        val localCard = FlashcardEntity(161, "tg", "об", "water", 4, 7, 2.5, 123,
+            lastReviewedAt = 200, productionReps = 2, canonicalReviewReceipt = "dictionary-review:v1:$sha:161")
+        val incomingCard = localCard.copy(
+            preview = "imported gloss", lastReviewedAt = 50, repetitions = 8,
+            productionReps = 7, canonicalReviewReceipt = "untrusted incoming proof",
+        )
+        val plainCard = UserDataRepository.mergeFlashcards(incomingCard, localCard)
+        assertEquals(localCard.canonicalReviewReceipt, plainCard.canonicalReviewReceipt)
+        assertEquals("water", plainCard.preview)
+        assertEquals(8, plainCard.repetitions)
+        assertEquals(7, plainCard.productionReps)
+        assertEquals(plainCard.copy(canonicalReviewReceipt = null),
+            UserDataRepository.mergeImportedFlashcard(incomingCard, localCard))
+        assertEquals(incomingCard.copy(canonicalReviewReceipt = null),
+            UserDataRepository.mergeImportedFlashcard(incomingCard, existing = null))
+    }
+
+    @Test
+    fun localReceiptsDoNotChangeBackupBytesAndUnknownReceiptFieldsAreIgnored() {
+        val sha = "b".repeat(64)
+        val sourceReceipt = "dictionary-entry:v1:$sha:41"
+        val targetReceipt = "dictionary-review:v1:$sha:161"
+        val favorite = FavoriteEntity(41, "en", "water", "об", 90, savedSourceReceipt = sourceReceipt)
+        val card = FlashcardEntity(161, "tg", "об", "water", 4, 7, 2.5, 123,
+            canonicalReviewReceipt = targetReceipt)
+        val plainFavorite = favorite.copy(savedSourceReceipt = null)
+        val plainCard = card.copy(canonicalReviewReceipt = null)
+        val profile = com.shohlabs.langlearn.domain.model.LearnerProfile.defaultProfile(createdAtMs = 10)
+        fun profileJson(f: FavoriteEntity, c: FlashcardEntity) = FavoritesBackup.encodeProfiles(
+            listOf(FavoritesBackup.ProfileEntryBackup(
+                profile, FavoritesBackup.ProfileSettingsBackup(), listOf(f), listOf(c), emptyList(),
+            )), activeProfileId = profile.id, exportedAtMs = 200,
+        )
+        fun addUnknown(json: String, id: Long, name: String, value: String): String {
+            val anchor = "\"entryId\": $id,"
+            assertTrue(anchor in json)
+            return json.replace(anchor, "$anchor \"$name\": \"$value\",")
+        }
+        fun withUnknownReceipts(json: String) = addUnknown(
+            addUnknown(json, 41, "savedSourceReceipt", sourceReceipt),
+            161, "canonicalReviewReceipt", targetReceipt,
+        )
+        val v1 = FavoritesBackup.encode(listOf(favorite), exportedAtMs = 200)
+        assertEquals(FavoritesBackup.encode(listOf(plainFavorite), exportedAtMs = 200), v1)
+        assertEquals(listOf(plainFavorite),
+            FavoritesBackup.decode(addUnknown(v1, 41, "savedSourceReceipt", sourceReceipt)))
+        val v2 = FavoritesBackup.encodeFull(listOf(favorite), listOf(card), emptyList(), null, exportedAtMs = 200)
+        assertEquals(FavoritesBackup.encodeFull(listOf(plainFavorite), listOf(plainCard),
+            emptyList(), null, exportedAtMs = 200), v2)
+        val full = FavoritesBackup.decodeFull(withUnknownReceipts(v2))
+        assertEquals(listOf(plainFavorite), full.favorites)
+        assertEquals(listOf(plainCard), full.flashcards)
+        val multi = profileJson(favorite, card)
+        assertEquals(profileJson(plainFavorite, plainCard), multi)
+        val imported = FavoritesBackup.decodeProfiles(withUnknownReceipts(multi)).profiles.single()
+        assertEquals(listOf(plainFavorite), imported.favorites)
+        assertEquals(listOf(plainCard), imported.flashcards)
+    }
 }

@@ -445,7 +445,7 @@ class UserDataRepository(
     /** Upserts imported favorites; returns number of records written. */
     suspend fun importFavorites(items: List<FavoriteEntity>): Int = writeMutex.withLock {
         db.withTransaction {
-            items.forEach { db.favorites().upsert(it) }
+            items.forEach { db.favorites().upsert(mergeImportedFavorite(it, existing = null)) }
         }
         items.size
     }
@@ -1296,11 +1296,11 @@ class UserDataRepository(
     ): Int = targetDb.withTransaction {
         for (fav in favorites) {
             val existing = targetDb.favorites().get(fav.entryId)
-            targetDb.favorites().upsert(mergeFavorites(fav, existing))
+            targetDb.favorites().upsert(mergeImportedFavorite(fav, existing))
         }
         for (card in flashcards) {
             val existing = targetDb.flashcards().get(card.entryId)
-            targetDb.flashcards().upsert(UserDataRepository.mergeFlashcards(card, existing))
+            targetDb.flashcards().upsert(mergeImportedFlashcard(card, existing))
         }
         for (log in dailyLogs) {
             val existing = targetDb.dailyStats().get(log.dateKey)
@@ -1511,6 +1511,17 @@ class UserDataRepository(
 
         internal fun mergeFavorites(incoming: FavoriteEntity, existing: FavoriteEntity?): FavoriteEntity =
             if (existing == null) incoming else existing.copy(addedAt = min(existing.addedAt, incoming.addedAt))
+
+        // Imported rows cannot attest to this installation's verified dictionary handle.
+        internal fun mergeImportedFavorite(incoming: FavoriteEntity, existing: FavoriteEntity?): FavoriteEntity {
+            val merged = mergeFavorites(incoming, existing)
+            return if (merged.savedSourceReceipt == null) merged else merged.copy(savedSourceReceipt = null)
+        }
+
+        internal fun mergeImportedFlashcard(incoming: FlashcardEntity, existing: FlashcardEntity?): FlashcardEntity {
+            val merged = mergeFlashcards(incoming, existing)
+            return if (merged.canonicalReviewReceipt == null) merged else merged.copy(canonicalReviewReceipt = null)
+        }
 
         internal fun mergeHistory(incoming: HistoryEntity, existing: HistoryEntity?): HistoryEntity =
             if (existing == null) incoming else existing.copy(viewedAt = max(existing.viewedAt, incoming.viewedAt))
