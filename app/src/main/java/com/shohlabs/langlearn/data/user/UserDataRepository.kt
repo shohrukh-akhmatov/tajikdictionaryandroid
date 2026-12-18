@@ -144,7 +144,7 @@ class UserDataRepository(
             settings.withCurrentSavedRows(origin) {
                 val cards = databaseForProfile(origin.profileId).flashcards()
                 if (cards.get(row.entryId) != row) return@withCurrentSavedRows
-                writeSuspendedState(cards, row, row.isSuspended == 0)
+                cards.writeSuspendedState(row, row.isSuspended == 0, preserveReceiptForMatchedRow = true)
             }
         }
     }
@@ -724,7 +724,8 @@ class UserDataRepository(
         val restoredStability = max(1.0, existing.stabilityDays)
         val restoredStage = min(4, existing.masteryStage + 1)
         val nextDue = now + (restoredStability * FsrsScheduler.DAY_MS).toLong()
-        db.flashcards().upsert(
+        db.flashcards().upsertUnwitnessedChange(
+            existing,
             existing.copy(
                 masteryStage = restoredStage,
                 stabilityDays = restoredStability,
@@ -907,22 +908,7 @@ class UserDataRepository(
     suspend fun setFlashcardSuspended(entryId: Long, suspended: Boolean) = writeMutex.withLock {
         val cards = db.flashcards()
         val existing = cards.get(entryId) ?: return@withLock
-        writeSuspendedState(cards, existing, suspended)
-    }
-
-    private suspend fun writeSuspendedState(cards: FlashcardsDao, existing: FlashcardEntity, suspended: Boolean) {
-        val restoredState = when {
-            existing.isKnownSkipped -> VocabState.KNOWN.code
-            existing.stabilityDays >= 21.0 && (existing.productionReps >= 1 || existing.contextReps >= 1) -> VocabState.KNOWN.code
-            existing.repetitions > 0 -> VocabState.REVIEW.code
-            else -> VocabState.LEARNING.code
-        }
-        cards.upsert(
-            existing.copy(
-                isSuspended = if (suspended) 1 else 0,
-                vocabState = if (suspended) VocabState.SUSPENDED.code else restoredState,
-            ),
-        )
+        cards.writeSuspendedState(existing, suspended, preserveReceiptForMatchedRow = false)
     }
 
     suspend fun markWordKnown(card: WordCardCandidate) = writeMutex.withLock {
@@ -977,7 +963,7 @@ class UserDataRepository(
             isKnownSkipped = false,
             vocabState = VocabState.LEARNING.code,
         )
-        db.flashcards().upsert(newCard)
+        db.flashcards().upsertUnwitnessedChange(existing, newCard)
     }
 
     suspend fun recordRoundCompleted(bonusXp: Int = 20) = writeMutex.withLock {
@@ -1148,7 +1134,7 @@ class UserDataRepository(
                 isKnownSkipped = false,
                 vocabState = VocabState.LEARNING.code,
             )
-            db.flashcards().upsert(newCard)
+            db.flashcards().upsertUnwitnessedChange(existing, newCard)
         }
     }
 
@@ -1693,7 +1679,7 @@ class UserDataRepository(
             isKnownSkipped = true,
             vocabState = VocabState.KNOWN.code,
         )
-        db.flashcards().upsert(newCard)
+        db.flashcards().upsertUnwitnessedChange(existing, newCard)
     }
 
     private data class CanonicalCard(
@@ -2043,7 +2029,7 @@ class UserDataRepository(
             else -> existing
         }
         if (updated != existing) {
-            db.flashcards().upsert(updated)
+            db.flashcards().upsertUnwitnessedChange(existing, updated)
         }
     }
 
@@ -2123,6 +2109,38 @@ class UserDataRepository(
             ),
         )
     }
+}
+
+internal suspend fun FlashcardsDao.upsertUnwitnessedChange(
+    previous: FlashcardEntity?,
+    proposed: FlashcardEntity,
+) {
+    val row = if (proposed.canonicalReviewReceipt != null && proposed != previous) {
+        proposed.copy(canonicalReviewReceipt = null)
+    } else {
+        proposed
+    }
+    upsert(row)
+}
+
+internal suspend fun FlashcardsDao.writeSuspendedState(
+    existing: FlashcardEntity,
+    suspended: Boolean,
+    preserveReceiptForMatchedRow: Boolean,
+) {
+    val restoredState = when {
+        existing.isKnownSkipped -> VocabState.KNOWN.code
+        existing.stabilityDays >= 21.0 && (existing.productionReps >= 1 || existing.contextReps >= 1) ->
+            VocabState.KNOWN.code
+        existing.repetitions > 0 -> VocabState.REVIEW.code
+        else -> VocabState.LEARNING.code
+    }
+    val proposed = existing.copy(
+        isSuspended = if (suspended) 1 else 0,
+        vocabState = if (suspended) VocabState.SUSPENDED.code else restoredState,
+    )
+    if (preserveReceiptForMatchedRow) upsert(proposed)
+    else upsertUnwitnessedChange(existing, proposed)
 }
 
 fun FlashcardEntity.toFsrsState(): FsrsState {
