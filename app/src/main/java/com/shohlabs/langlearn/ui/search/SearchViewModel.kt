@@ -37,8 +37,8 @@ class SearchViewModel(
     initialQuery: String = "",
 ) : ViewModel() {
 
-    private val _query = MutableStateFlow(initialQuery)
-    val query: StateFlow<String> = _query
+    private val queryState = DictionaryQueryState(initialQuery)
+    val query: StateFlow<String> = queryState.query
 
     private val optimisticMode = MutableStateFlow<DictionaryMode?>(null)
     val mode: StateFlow<DictionaryMode> = combine(settings.mode, optimisticMode) { persisted, pending ->
@@ -66,7 +66,7 @@ class SearchViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val outcome: StateFlow<SearchOutcome> = combine(
-        _query.debounce { if (it.isBlank()) 0L else 150L },
+        query.debounce { if (it.isBlank()) 0L else 150L },
         mode,
     ) { q, m -> q to m }
         .flatMapLatest { (q, m) ->
@@ -78,12 +78,15 @@ class SearchViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchOutcome.Empty)
 
     fun onQueryChange(value: String) {
-        _query.value = value
+        queryState.replace(value)
     }
 
     fun appendLetter(ch: Char) {
-        _query.value += ch
+        queryState.append(ch)
     }
+
+    internal fun clearQueryForPrivateToday(request: PrivateLookupFocus): PrivateLookupFocus =
+        queryState.clearForPrivateToday(request)
 
     fun onModeChange(newMode: DictionaryMode) {
         if (mode.value == newMode) return

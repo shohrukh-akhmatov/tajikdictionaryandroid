@@ -123,10 +123,6 @@ private enum class SearchViewState {
     RESULTS,
 }
 
-internal fun interface PrivateLookupFocus {
-    fun requestIfCurrent(focus: () -> Unit): Boolean
-}
-
 @Composable
 internal fun SearchScreen(
     viewModel: SearchViewModel,
@@ -285,10 +281,9 @@ internal fun SearchScreen(
         if (todayDashboard != null && query.isNotBlank()) {
             privateLookupLesson?.invoke(query, mode) { request ->
                 // Only the variant-authorized explicit tap requests this transient focus.
-                revealLocalToday = request
                 activeSegment = DictionarySegment.EXPLORE
                 fieldValue = TextFieldValue("")
-                viewModel.onQueryChange("")
+                revealLocalToday = viewModel.clearQueryForPrivateToday(request)
             }
         }
 
