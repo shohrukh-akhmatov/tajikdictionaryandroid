@@ -28,6 +28,7 @@ data class FavoriteEntity(
     val headword: String,
     val preview: String,
     val addedAt: Long,
+    val savedSourceReceipt: String? = null,
 )
 
 @Entity(tableName = "history", indices = [Index(value = ["viewedAt"])])
@@ -66,6 +67,7 @@ data class FlashcardEntity(
     val collocationReps: Int = 0,
     val calibratedGuesses: Int = 0,
     val overconfidentErrors: Int = 0,
+    val canonicalReviewReceipt: String? = null,
 )
 
 @Entity(tableName = "coin_ledger", indices = [Index(value = ["createdAtMs"])])
@@ -695,6 +697,14 @@ internal object UserDatabaseV8Schema {
     )
 }
 
+internal object UserDatabaseV9Schema {
+    // Legacy records remain unproved. No backfill from an ID or display text.
+    val ADD_RECEIPT_COLUMNS = listOf(
+        "ALTER TABLE `favorites` ADD COLUMN `savedSourceReceipt` TEXT",
+        "ALTER TABLE `flashcards` ADD COLUMN `canonicalReviewReceipt` TEXT",
+    )
+}
+
 @Database(
     entities = [
         FavoriteEntity::class,
@@ -713,7 +723,7 @@ internal object UserDatabaseV8Schema {
         ChunkCardEntity::class,
         GradedStoryProgressEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -834,6 +844,12 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                UserDatabaseV9Schema.ADD_RECEIPT_COLUMNS.forEach(db::execSQL)
+            }
+        }
+
         fun dbFileName(profileId: String): String {
             if (profileId == "default" || profileId.isBlank()) return "user.db"
             val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -850,6 +866,7 @@ abstract class UserDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .build()
 
