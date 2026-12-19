@@ -3,14 +3,18 @@ package com.shohlabs.langlearn.ui.study
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -19,7 +23,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -78,20 +81,27 @@ fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modif
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
+            modifier = Modifier.selectableGroup().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             baseOptions.forEach { baseLang ->
                 val isBaseSelected = studyMode.base == baseLang
-                Surface(
-                    onClick = {
-                        if (!isBaseSelected) {
-                            val firstMode = DictionaryMode.entries.first { it.base == baseLang }
-                            scope.launch { settings.setStudyMode(firstMode) }
-                        }
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isBaseSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceContainer,
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (isBaseSelected) MaterialTheme.colorScheme.secondary
+                            else MaterialTheme.colorScheme.surfaceContainer,
+                        )
+                        .selectable(selected = isBaseSelected, role = Role.Tab) {
+                            if (!isBaseSelected) {
+                                val firstMode = DictionaryMode.entries.first { it.base == baseLang }
+                                scope.launch { settings.setStudyMode(firstMode) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         "${baseName(baseLang)} ⇄",
@@ -103,19 +113,24 @@ fun StudyLanguagePicker(settings: SettingsRepository, modifier: Modifier = Modif
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             targetModes.forEach { item ->
                 val selected = item == studyMode
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 50.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 50.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainer,
                         )
-                        .clickable(role = Role.Tab) { scope.launch { settings.setStudyMode(item) } }
+                        .selectable(selected = selected, role = Role.Tab) {
+                            if (!selected) scope.launch { settings.setStudyMode(item) }
+                        }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {

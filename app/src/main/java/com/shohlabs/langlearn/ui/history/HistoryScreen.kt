@@ -159,7 +159,10 @@ fun HistoryPane(
                                         }) {
                                             Icon(
                                                 if (isSaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                                contentDescription = stringResource(R.string.save),
+                                                contentDescription = stringResource(
+                                                    if (isSaved) R.string.entry_remove_saved_word_action
+                                                    else R.string.entry_save_word_action,
+                                                ),
                                                 tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
