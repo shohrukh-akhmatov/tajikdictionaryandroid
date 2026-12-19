@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -832,9 +833,23 @@ private fun MediaLessonPlayerSheet(
                                     Text("Replay cue")
                                 }
                             }
-                            q.options.forEach { opt ->
+                            if (q.isGapFill) {
+                                val input = selectedAnswers[q.id].orEmpty()
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = { if (!quizSubmitted) selectedAnswers[q.id] = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !quizSubmitted,
+                                    singleLine = true,
+                                    label = { Text(stringResource(R.string.diagnostic_blank_number, 1)) },
+                                )
+                                if (quizSubmitted) {
+                                    Text(if (q.matches(input)) "✓" else "✗")
+                                }
+                            }
+                            if (!q.isGapFill) q.options.forEach { opt ->
                                 val picked = selectedAnswers[q.id] == opt
-                                val isAnswer = opt.equals(q.answer, ignoreCase = true)
+                                val isAnswer = q.matches(opt)
                                 FilterChip(
                                     selected = picked,
                                     enabled = !quizSubmitted,
@@ -858,12 +873,11 @@ private fun MediaLessonPlayerSheet(
 
                 if (!quizSubmitted) {
                     Button(
-                        enabled = lesson.questions.all { selectedAnswers.containsKey(it.id) },
+                        enabled = lesson.questions.all { it.isAnswered(selectedAnswers[it.id]) },
                         onClick = {
+                            if (quizSubmitted || lesson.questions.any { !it.isAnswered(selectedAnswers[it.id]) }) return@Button
                             quizSubmitted = true
-                            val correctCount = lesson.questions.count { q ->
-                                selectedAnswers[q.id].equals(q.answer, ignoreCase = true)
-                            }
+                            val correctCount = lesson.questions.count { q -> q.matches(selectedAnswers[q.id]) }
                             val pct = ((correctCount * 100) / lesson.questions.size.coerceAtLeast(1)).coerceIn(0, 100)
                             val lastPositionMs = runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull()
                                 ?: lesson.cues.getOrNull(activeCueIndex)?.startMs

@@ -32,7 +32,22 @@ data class MediaQuestion(
     val options: List<String>,
     val answer: String,
     val explanation: String,
-)
+    val gapAnswers: List<String> = emptyList(),
+) {
+    internal val isGapFill: Boolean get() = questionType == "gap_fill"
+
+    internal fun isAnswered(response: String?): Boolean {
+        if (response.isNullOrBlank()) return false
+        return if (isGapFill) gapAnswers.isNotEmpty() else response in options
+    }
+
+    internal fun matches(response: String?): Boolean {
+        if (!isAnswered(response)) return false
+        val input = response?.trim() ?: return false
+        val accepted = if (isGapFill) gapAnswers else listOf(answer)
+        return accepted.any { it.isNotBlank() && it.trim().equals(input, ignoreCase = true) }
+    }
+}
 
 data class MediaSeries(
     val id: String,
@@ -110,7 +125,7 @@ class MediaCatalogRepository(
             scanner.skipWhitespace()
             parsedRoot to (scanner.peek() == -1)
         }
-        val parsed = parseRoot(root)
+        val parsed = parseRoot(root, strictWatch = strict)
         val series = root["series"] as? List<*>
         val lessons = root["lessons"] as? List<*>
         val seriesIds = parsed.series.map { it.id }.toSet()
@@ -138,7 +153,7 @@ class MediaCatalogRepository(
 
         fun parse(jsonText: String): MediaCatalog = parseRoot(MiniJson.asObj(MiniJson.parse(jsonText)))
 
-        private fun parseRoot(root: Map<String, Any?>): MediaCatalog {
+        private fun parseRoot(root: Map<String, Any?>, strictWatch: Boolean = false): MediaCatalog {
             val schemaVersion = MiniJson.asInt(root["schema_version"], 1)
 
             val seriesList = MiniJson.asArr(root["series"]).mapNotNull { raw ->
@@ -187,6 +202,19 @@ class MediaCatalogRepository(
                     @Suppress("UNCHECKED_CAST")
                     val qObj = qMap as Map<String, Any?>
                     val qType = MiniJson.asStr(qObj["question_type"]) ?: "mcq"
+                    val prompt = MiniJson.asStr(qObj["prompt"]).orEmpty()
+                    val gapAnswers = if (qType == "gap_fill") {
+                        val singleBlank = MiniJson.asArr(qObj["blanks"]).singleOrNull() as? List<*>
+                        val alternatives = singleBlank.orEmpty()
+                            .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                        val valid = prompt.split("___").size == 2 &&
+                            singleBlank != null && alternatives.isNotEmpty() && alternatives.size == singleBlank.size
+                        if (strictWatch) require(valid) { "Malformed packaged Watch gap-fill question" }
+                        if (!valid) return@mapNotNull null
+                        alternatives
+                    } else {
+                        emptyList()
+                    }
                     val boolAns = MiniJson.asBool(qObj["answer"])
                     val strAns = MiniJson.asStr(qObj["answer"])
                     val normalizedAnswer = when {
@@ -204,10 +232,11 @@ class MediaCatalogRepository(
                         questionType = qType,
                         segmentStartMs = (qObj["segment_start_ms"] as? Number)?.toLong() ?: 0L,
                         segmentEndMs = (qObj["segment_end_ms"] as? Number)?.toLong() ?: 0L,
-                        prompt = MiniJson.asStr(qObj["prompt"]).orEmpty(),
+                        prompt = prompt,
                         options = options,
                         answer = normalizedAnswer,
                         explanation = MiniJson.asStr(qObj["explanation"]).orEmpty(),
+                        gapAnswers = gapAnswers,
                     )
                 }.sortedBy { it.sequenceNo }
 
