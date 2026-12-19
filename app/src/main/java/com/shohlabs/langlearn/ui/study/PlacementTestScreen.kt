@@ -737,7 +737,7 @@ fun DiagnosticInteractiveItem(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = true)
+                BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = false)
                 OutlinedTextField(
                     value = singleInput,
                     onValueChange = { singleInput = it },

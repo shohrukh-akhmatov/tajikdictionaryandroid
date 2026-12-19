@@ -74,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -93,6 +95,7 @@ import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.OfflinePracticeBotEngine
 import com.shohlabs.langlearn.domain.model.PeerVerifyResult
+import com.shohlabs.langlearn.domain.model.hasSpecificDuelTopic
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -177,6 +180,11 @@ fun DuelMatchScreen(
     val matchFormat = activeMatch?.matchFormat ?: config.matchFormat
     val timerPolicy = activeMatch?.timerPolicy ?: config.timerPolicy
     val topicFilter = activeMatch?.topicFilter ?: config.topicFilter
+    val needsTopicOpener = !config.isOnline && hasSpecificDuelTopic(topicFilter)
+    var topicOpenerFound by remember(needsTopicOpener, duelLanguage, topicFilter, botRestartNonce) {
+        mutableStateOf<Boolean?>(null)
+    }
+    val localOpeningReady = !needsTopicOpener || topicOpenerFound == true
     val targetLanguageObj = if (duelLanguage == "ru") Language.RUSSIAN else Language.ENGLISH
     val glossMode = remember(duelLanguage, studyMode) {
         val target = targetLanguageObj
@@ -217,7 +225,7 @@ fun DuelMatchScreen(
     }
 
     // Initialize Offline Practice Bot game OR Online match
-    LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce) {
+    LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce, needsTopicOpener, duelLanguage.takeIf { needsTopicOpener }, topicFilter.takeIf { needsTopicOpener }) {
         myInstallId = settings.getOrCreateInstallId()
         mySecret = settings.getOrCreateDuelSessionSecret()
         if (!config.isOnline) {
@@ -231,6 +239,12 @@ fun DuelMatchScreen(
             myLives = 3
             oppLives = 3
             val opener = bot.pickOpeningWord(duelLanguage, config.botDifficulty, topicFilter)
+            if (needsTopicOpener && opener == null) {
+                isMyTurn = false
+                turnSeq = 0
+                botTurnDeadlineMs = 0L
+                topicOpenerFound = false
+            }
             if (opener != null) {
                 val (nxt, _) = engine.pickFallbackNextLetter(duelLanguage, opener.next, setOf(opener.id), 2, topicFilter)
                 chainMoves.add(
@@ -254,6 +268,7 @@ fun DuelMatchScreen(
                     "three_lives" -> System.currentTimeMillis() + 35_000L
                     else -> 0L
                 }
+                if (needsTopicOpener) topicOpenerFound = true
             }
         }
     }
@@ -351,8 +366,8 @@ fun DuelMatchScreen(
     }
 
     // Live countdown ticker & timeout handling
-    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, activeMatch?.turnDeadlineEpochMs) {
-        if (matchEndedReason != null) return@LaunchedEffect
+    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, activeMatch?.turnDeadlineEpochMs, localOpeningReady) {
+        if (!localOpeningReady || matchEndedReason != null) return@LaunchedEffect
         while (matchEndedReason == null) {
             nowMs = System.currentTimeMillis()
             val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L else botTurnDeadlineMs
@@ -389,7 +404,7 @@ fun DuelMatchScreen(
     }
 
     fun submitMove() {
-        if (!isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
+        if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
         val raw = typedWord.trim()
         if (raw.isEmpty()) return
 
@@ -583,7 +598,7 @@ fun DuelMatchScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { showUsedWordsSheet = true }) {
+                    if (localOpeningReady) TextButton(onClick = { showUsedWordsSheet = true }) {
                         Icon(Icons.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Used (${chainMoves.size})")
@@ -606,6 +621,22 @@ fun DuelMatchScreen(
             )
         },
     ) { padding ->
+        if (!localOpeningReady) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (topicOpenerFound == false) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(R.string.local_bot_topic_no_opener))
+                        TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
+                    }
+                } else {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
