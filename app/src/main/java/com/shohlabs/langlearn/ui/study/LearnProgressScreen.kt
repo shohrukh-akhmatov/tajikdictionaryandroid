@@ -362,8 +362,18 @@ fun LearnProgressScreen(
                     ) {
                         VocabCountTile(summary.encounteredCount, stringResource(R.string.game_seen), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
                         VocabCountTile(summary.learningCount, stringResource(R.string.game_learning), LocalExtendedColors.current.accentAmber, Modifier.weight(1f))
-                        VocabCountTile(summary.masteredCount, stringResource(R.string.game_mastered), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                        VocabCountTile(
+                            summary.masteredCount,
+                            stringResource(R.string.learn_progress_known_title),
+                            MaterialTheme.colorScheme.primary,
+                            Modifier.weight(1f),
+                        )
                     }
+                    Text(
+                        stringResource(R.string.learn_progress_known_explanation),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
 
                     summary.tierBreakdown.forEach { tier ->
                         val tierTitle = when (tier.id) {
