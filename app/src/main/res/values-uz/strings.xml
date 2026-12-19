@@ -724,4 +724,7 @@
     <string name="trial_reminder_body">Bepul sinov muddati 2 kundan so\'ng yangilanadi — Play Store\'da istalgan vaqtda boshqaring.</string>
     <string name="onboarding_take_placement">Qisqa daraja testidan o\'ting</string>
     <string name="grammar_not_found">Bu grammatika darsi mavjud emas.</string>
+    <string name="learn_start_learning">Oʻrganishni boshlash</string>
+    <string name="learn_options">Oʻrganish sozlamalari</string>
+    <string name="fluency_home_start">Ravonlik mashqini boshlash</string>
 </resources>

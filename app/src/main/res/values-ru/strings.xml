@@ -724,4 +724,7 @@
     <string name="trial_reminder_body">Бесплатный пробный период продлится через 2 дня — управляйте подпиской в Play Store.</string>
     <string name="onboarding_take_placement">Пройти короткий тест на уровень</string>
     <string name="grammar_not_found">Этот урок грамматики недоступен.</string>
+    <string name="learn_start_learning">Начать обучение</string>
+    <string name="learn_options">Настройки обучения</string>
+    <string name="fluency_home_start">Начать тренировку беглости</string>
 </resources>

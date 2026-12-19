@@ -724,4 +724,7 @@
     <string name="trial_reminder_body">Your free trial renews in 2 days — manage anytime in Play Store.</string>
     <string name="onboarding_take_placement">Take a quick placement test</string>
     <string name="grammar_not_found">This grammar lesson is not available.</string>
+    <string name="learn_start_learning">Start learning</string>
+    <string name="learn_options">Learning options</string>
+    <string name="fluency_home_start">Start fluency practice</string>
 </resources>
