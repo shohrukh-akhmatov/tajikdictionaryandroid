@@ -216,11 +216,24 @@ fun VocabularyListScreen(
             Spacer(Modifier.height(4.dp))
 
             if (filtered.isEmpty()) {
+                val hasCards = flashcards.isNotEmpty()
+                val query = search.trim()
                 EmptyState(
                     icon = Icons.AutoMirrored.Filled.MenuBook,
                     title = stringResource(R.string.vocab_empty_title),
-                    message = stringResource(R.string.vocab_empty_desc),
+                    message = when {
+                        !hasCards -> stringResource(R.string.vocab_empty_desc)
+                        query.isNotEmpty() -> stringResource(R.string.no_results_message, query)
+                        else -> ""
+                    },
                     modifier = Modifier.weight(1f),
+                    actionLabel = if (hasCards) stringResource(R.string.vocab_open_browser) else null,
+                    onAction = if (hasCards) {
+                        {
+                            filter = VocabFilter.ALL
+                            search = ""
+                        }
+                    } else null,
                 )
             } else {
                 LazyColumn(
