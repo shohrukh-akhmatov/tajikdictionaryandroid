@@ -61,9 +61,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,10 +88,19 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.TtsSpeaker
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 enum class WatchSegment { VIDEOS, LISTEN, READ }
+
+private sealed interface WatchCatalogState {
+    data object Loading : WatchCatalogState
+    data object Unavailable : WatchCatalogState
+    data class Loaded(val catalog: MediaCatalog) : WatchCatalogState
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -115,24 +124,44 @@ fun WatchHubScreen(
     val mediaProgressList by userData.mediaProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val progressByLesson = remember(mediaProgressList) { mediaProgressList.associateBy { it.lessonId } }
 
-    val catalog by produceState<MediaCatalog?>(initialValue = null, mediaCatalog) {
-        value = mediaCatalog.loadCatalog()
+    var catalogAttempt by remember(mediaCatalog) { mutableStateOf(Any()) }
+    val requestedAttempt = catalogAttempt
+    val currentRepository by rememberUpdatedState(mediaCatalog)
+    val currentLessonId by rememberUpdatedState(initialLessonId)
+    val consumeCurrentLessonId by rememberUpdatedState(onConsumeLessonId)
+    var catalogState by remember(mediaCatalog, requestedAttempt) {
+        mutableStateOf<WatchCatalogState>(WatchCatalogState.Loading)
+    }
+    fun ownsCatalogAttempt(): Boolean =
+        currentRepository === mediaCatalog && catalogAttempt === requestedAttempt
+
+    LaunchedEffect(mediaCatalog, requestedAttempt) {
+        val outcome = try {
+            WatchCatalogState.Loaded(mediaCatalog.readWatchCatalog())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            WatchCatalogState.Unavailable
+        }
+        currentCoroutineContext().ensureActive()
+        if (ownsCatalogAttempt()) catalogState = outcome
     }
 
     var segment by rememberSaveable { mutableStateOf(WatchSegment.VIDEOS) }
     var blindListenFirst by rememberSaveable { mutableStateOf(true) }
-    var activeLesson by remember { mutableStateOf<MediaLesson?>(null) }
+    var activeLesson by remember(mediaCatalog, requestedAttempt) { mutableStateOf<MediaLesson?>(null) }
     var tokenLookupDetail by remember { mutableStateOf<EntryDetail?>(null) }
 
-    LaunchedEffect(initialLessonId, catalog) {
-        val loaded = catalog ?: return@LaunchedEffect
-        if (initialLessonId.isNotBlank()) {
-            val found = loaded.findLesson(initialLessonId)
-                ?: loaded.lessonsForSeries(initialLessonId).firstOrNull()
-            if (found != null) {
-                activeLesson = found
-            }
-            onConsumeLessonId()
+    val loadedWatchCatalog = catalogState as? WatchCatalogState.Loaded
+    LaunchedEffect(initialLessonId, requestedAttempt, loadedWatchCatalog) {
+        val loaded = loadedWatchCatalog?.catalog ?: return@LaunchedEffect
+        if (initialLessonId.isBlank()) return@LaunchedEffect
+        val found = loaded.findLesson(initialLessonId)
+            ?: loaded.lessonsForSeries(initialLessonId).firstOrNull()
+        currentCoroutineContext().ensureActive()
+        if (ownsCatalogAttempt() && catalogState === loadedWatchCatalog && currentLessonId == initialLessonId) {
+            if (found != null) activeLesson = found
+            consumeCurrentLessonId()
         }
     }
 
@@ -224,12 +253,35 @@ fun WatchHubScreen(
                             }
                         }
 
-                        val loadedCatalog = catalog
-                        if (loadedCatalog == null) {
+                        val loadedCatalog = loadedWatchCatalog?.catalog
+                        if (catalogState == WatchCatalogState.Unavailable) {
+                            item(key = "catalog_unavailable") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(stringResource(R.string.watch_local_catalog_unavailable))
+                                    TextButton(onClick = {
+                                        if (ownsCatalogAttempt() && catalogState == WatchCatalogState.Unavailable) {
+                                            catalogAttempt = Any()
+                                        }
+                                    }) {
+                                        Text(stringResource(R.string.watch_local_catalog_retry))
+                                    }
+                                }
+                            }
+                        } else if (loadedCatalog == null) {
                             item(key = "loading") {
                                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
                                 }
+                            }
+                        } else if (loadedCatalog.lessons.isEmpty()) {
+                            item(key = "catalog_empty") {
+                                Text(
+                                    stringResource(R.string.watch_local_catalog_empty),
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                )
                             }
                         } else {
                             items(loadedCatalog.series, key = { it.id }) { series ->
@@ -279,7 +331,11 @@ fun WatchHubScreen(
                                         seriesLessons.forEach { lesson ->
                                             val prog = progressByLesson[lesson.id]
                                             Surface(
-                                                onClick = { activeLesson = lesson },
+                                                onClick = {
+                                                    if (ownsCatalogAttempt() && catalogState === loadedWatchCatalog) {
+                                                        activeLesson = lesson
+                                                    }
+                                                },
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = MaterialTheme.colorScheme.surface,
                                                 modifier = Modifier.fillMaxWidth(),

@@ -9,6 +9,8 @@ import java.io.StringReader
  * Works identically in Android runtime and plain JVM unit tests (no `org.json` stub issues).
  */
 object MiniJson {
+    private val STRICT_NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")
+
     fun parse(text: String): Any? = Scanner(StringReader(text)).parseValue()
 
     fun parse(reader: Reader): Any? = Scanner(reader).parseValue()
@@ -33,7 +35,8 @@ object MiniJson {
      * Buffered streaming scanner supporting [skipValue] without allocating strings or collections
      * for skipped subtrees.
      */
-    class Scanner(raw: Reader) {
+    class Scanner(raw: Reader, private val strict: Boolean) {
+        constructor(raw: Reader) : this(raw, strict = false)
         private val reader: BufferedReader =
             if (raw is BufferedReader) raw else BufferedReader(raw, 16 * 1024)
         private var current: Int = -2 // -2 = uninitialized, -1 = EOF
@@ -100,14 +103,24 @@ object MiniJson {
                                 val hex = CharArray(4) {
                                     val h = next()
                                     require(h != -1) { "Bad \\u escape" }
-                                    h.toChar()
+                                    val digit = h.toChar()
+                                    require(!strict || digit in '0'..'9' || digit in 'a'..'f' || digit in 'A'..'F') {
+                                        "Invalid JSON Unicode escape"
+                                    }
+                                    digit
                                 }
                                 sb.append(String(hex).toInt(16).toChar())
                             }
-                            else -> sb.append(esc.toChar())
+                            else -> {
+                                require(!strict) { "Invalid JSON escape" }
+                                sb.append(esc.toChar())
+                            }
                         }
                     }
-                    else -> sb.append(c.toChar())
+                    else -> {
+                        require(!strict || c >= 0x20) { "Unescaped JSON control character" }
+                        sb.append(c.toChar())
+                    }
                 }
             }
         }
@@ -142,6 +155,7 @@ object MiniJson {
             while (true) {
                 val key = parseString()
                 expect(':')
+                require(!strict || !map.containsKey(key)) { "Duplicate JSON object key" }
                 map[key] = parseValue()
                 skipWhitespace()
                 val sep = next()
@@ -245,6 +259,9 @@ object MiniJson {
                 while (peek() in '0'.code..'9'.code) sb.append(next().toChar())
             }
             val text = sb.toString()
+            if (strict) {
+                require(STRICT_NUMBER.matches(text)) { "Invalid JSON number" }
+            }
             return if (isFloat) text.toDouble() else text.toLong()
         }
     }

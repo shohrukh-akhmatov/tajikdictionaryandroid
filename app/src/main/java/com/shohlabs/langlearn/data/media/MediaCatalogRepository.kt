@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
 
 data class MediaToken(
     val word: String,
@@ -82,16 +83,49 @@ class MediaCatalogRepository(
 ) {
     @Volatile
     private var cached: MediaCatalog? = null
+    @Volatile private var strictCached: MediaCatalog? = null
 
     suspend fun loadCatalog(): MediaCatalog = withContext(io) {
-        cached?.let { return@withContext it }
-        val parsed = runCatching {
-            openCatalogStream().use { stream ->
-                parse(InputStreamReader(stream, Charsets.UTF_8).readText())
+        runCatching { readPackagedCatalog(strict = false) }.getOrDefault(MediaCatalog.Empty)
+    }
+
+    /** Watch needs to distinguish an unreadable/malformed bundle from an authentic empty catalog. */
+    internal suspend fun readWatchCatalog(): MediaCatalog = withContext(io) {
+        readPackagedCatalog(strict = true)
+    }
+
+    private fun readPackagedCatalog(strict: Boolean): MediaCatalog {
+        (if (strict) strictCached else cached)?.let { return it }
+        val (root, completeValue) = openCatalogStream().use { stream ->
+            val reader = if (strict) {
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                InputStreamReader(stream, decoder)
+            } else {
+                InputStreamReader(stream, Charsets.UTF_8)
             }
-        }.getOrDefault(MediaCatalog.Empty)
-        if (parsed.lessons.isNotEmpty()) cached = parsed
-        parsed
+            val scanner = MiniJson.Scanner(reader, strict = strict)
+            val parsedRoot = MiniJson.asObj(scanner.parseValue())
+            scanner.skipWhitespace()
+            parsedRoot to (scanner.peek() == -1)
+        }
+        val parsed = parseRoot(root)
+        val series = root["series"] as? List<*>
+        val lessons = root["lessons"] as? List<*>
+        val seriesIds = parsed.series.map { it.id }.toSet()
+        val valid = completeValue && series != null && lessons != null &&
+            series.size == parsed.series.size && lessons.size == parsed.lessons.size &&
+            seriesIds.none { it.isBlank() } && seriesIds.size == parsed.series.size &&
+            parsed.lessons.all { it.id.isNotBlank() && it.seriesId in seriesIds } &&
+            parsed.lessons.map { it.id }.toSet().size == parsed.lessons.size
+        if (strict) require(valid) { "Malformed packaged Watch catalog" }
+        // Never let a legacy permissive read poison a later status-sensitive Watch read.
+        if (valid && parsed.lessons.isNotEmpty()) {
+            if (strict) strictCached = parsed
+            cached = parsed
+        }
+        return parsed
     }
 
     companion object {
@@ -102,8 +136,9 @@ class MediaCatalogRepository(
             return MediaCatalogRepository(openCatalogStream = { appCtx.assets.open(ASSET_NAME) })
         }
 
-        fun parse(jsonText: String): MediaCatalog {
-            val root = MiniJson.asObj(MiniJson.parse(jsonText))
+        fun parse(jsonText: String): MediaCatalog = parseRoot(MiniJson.asObj(MiniJson.parse(jsonText)))
+
+        private fun parseRoot(root: Map<String, Any?>): MediaCatalog {
             val schemaVersion = MiniJson.asInt(root["schema_version"], 1)
 
             val seriesList = MiniJson.asArr(root["series"]).mapNotNull { raw ->

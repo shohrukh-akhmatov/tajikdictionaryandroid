@@ -524,6 +524,9 @@
     <string name="submit">Submit</string>
     <string name="save">Save</string>
     <string name="tab_watch">Watch</string>
+    <string name="watch_local_catalog_unavailable">Could not load the offline dialogues.</string>
+    <string name="watch_local_catalog_retry">Retry</string>
+    <string name="watch_local_catalog_empty">No offline dialogues are available.</string>
     <string name="tab_duels">Duels</string>
     <string name="dict_segment_explore">Explore</string>
     <string name="dict_segment_saved">Saved</string>

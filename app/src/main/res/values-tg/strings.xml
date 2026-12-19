@@ -524,6 +524,9 @@
     <string name="submit">Фиристодан</string>
     <string name="save">Захира</string>
     <string name="tab_watch">Тамошо</string>
+    <string name="watch_local_catalog_unavailable">Муколамаҳои офлайнро бор карда натавонистем.</string>
+    <string name="watch_local_catalog_retry">Аз нав кӯшиш кардан</string>
+    <string name="watch_local_catalog_empty">Муколамаҳои офлайн дастрас нестанд.</string>
     <string name="tab_duels">Рақобат</string>
     <string name="dict_segment_explore">Муоина</string>
     <string name="dict_segment_saved">Захирашуда</string>

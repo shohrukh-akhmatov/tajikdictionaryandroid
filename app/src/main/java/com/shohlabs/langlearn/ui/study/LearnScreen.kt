@@ -653,10 +653,14 @@ fun LearnScreen(
             }
 
             val unlocked = summary.badges.count { it.unlocked }
+            val estimatedWords = stringResource(
+                R.string.learn_teaser_estimated_word_count,
+                summary.estimatedKnownWords.toString(),
+            )
             LearnLinkRow(
                 icon = Icons.Filled.BarChart,
                 title = stringResource(R.string.progress_link_title),
-                subtitle = "${summary.cefrLevel.code} · ${summary.estimatedKnownWords} ${stringResource(R.string.progress_link_words)} · \uD83C\uDFC5 $unlocked/${summary.badges.size}",
+                subtitle = "${estimatedWords} · \uD83C\uDFC5 $unlocked/${summary.badges.size}",
                 onClick = onOpenProgress,
             )
 

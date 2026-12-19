@@ -524,6 +524,9 @@
     <string name="submit">Yuborish</string>
     <string name="save">Saqlash</string>
     <string name="tab_watch">Tomosha</string>
+    <string name="watch_local_catalog_unavailable">Oflayn suhbatlarni ochib boʻlmadi.</string>
+    <string name="watch_local_catalog_retry">Qayta urinish</string>
+    <string name="watch_local_catalog_empty">Oflayn suhbatlar mavjud emas.</string>
     <string name="tab_duels">Duellar</string>
     <string name="dict_segment_explore">Koʻrish</string>
     <string name="dict_segment_saved">Saqlangan</string>

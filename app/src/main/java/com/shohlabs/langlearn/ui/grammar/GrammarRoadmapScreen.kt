@@ -60,6 +60,9 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.GrammarCourseIndex
 import com.shohlabs.langlearn.domain.model.GrammarUnitDetail
 import com.shohlabs.langlearn.ui.components.AppCard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -84,9 +87,19 @@ fun GrammarRoadmapScreen(
         }
         return
     }
-    val index by produceState<GrammarCourseIndex?>(initialValue = null, grammar) {
-        value = grammar.loadIndex()
+    var indexAttempt by remember(grammar, assessmentMode) { mutableStateOf(Any()) }
+    // A replaced attempt writes only to its detached cell, never the current screen.
+    val indexLoad = remember(grammar, assessmentMode, indexAttempt) {
+        mutableStateOf<GrammarRoadmapIndexState<GrammarCourseIndex>>(GrammarRoadmapIndexState.Loading)
     }
+    LaunchedEffect(indexLoad) {
+        indexLoad.value = loadGrammarRoadmapIndex(
+            isUsable = { it.levels.isNotEmpty() },
+            read = grammar::loadIndex,
+        )
+    }
+    val indexState = indexLoad.value
+    val index = (indexState as? GrammarRoadmapIndexState.Ready<GrammarCourseIndex>)?.index
     val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val attempts by userData.grammarTestAttempts.collectAsStateWithLifecycle(initialValue = emptyList())
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
@@ -142,17 +155,40 @@ fun GrammarRoadmapScreen(
         if (course == null) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(stringResource(R.string.grammar_loading_curriculum), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when (indexState) {
+                    GrammarRoadmapIndexState.Loading -> Text(
+                        stringResource(R.string.grammar_loading_curriculum),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GrammarRoadmapIndexState.Unavailable -> {
+                        Text(
+                            stringResource(R.string.grammar_roadmap_index_unavailable),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = {
+                            if (indexLoad.value == GrammarRoadmapIndexState.Unavailable) {
+                                indexLoad.value = GrammarRoadmapIndexState.Loading
+                                indexAttempt = Any()
+                            }
+                        }) {
+                            Text(stringResource(R.string.grammar_roadmap_index_retry))
+                        }
+                    }
+                    is GrammarRoadmapIndexState.Ready -> Unit
+                }
             }
             return@Scaffold
         }
 
-        val currentLevelSummary = course.levels.firstOrNull { it.id == selectedLevel } ?: course.levels.first()
-        val levelUnits = remember(course, selectedLevel) {
-            course.units.filter { it.level == selectedLevel }
+        val currentLevelSummary = course.levels.firstOrNull { it.id == selectedLevel }
+            ?: course.levels.firstOrNull()
+            ?: return@Scaffold
+        val currentLevelId = currentLevelSummary.id
+        val levelUnits = remember(course, currentLevelId) {
+            course.units.filter { it.level == currentLevelId }
         }
 
         LazyColumn(
@@ -262,7 +298,7 @@ fun GrammarRoadmapScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(course.levels) { lvl ->
                         FilterChip(
-                            selected = lvl.id == selectedLevel,
+                            selected = lvl.id == currentLevelId,
                             onClick = {
                                 selectedLevel = lvl.id
                                 expandedUnitId = null
@@ -457,6 +493,29 @@ fun GrammarRoadmapScreen(
             }
         }
     }
+}
+
+internal sealed interface GrammarRoadmapIndexState<out T> {
+    data object Loading : GrammarRoadmapIndexState<Nothing>
+    data object Unavailable : GrammarRoadmapIndexState<Nothing>
+    data class Ready<T>(val index: T) : GrammarRoadmapIndexState<T>
+}
+
+internal suspend fun <T> loadGrammarRoadmapIndex(
+    isUsable: (T) -> Boolean,
+    read: suspend () -> T,
+): GrammarRoadmapIndexState<T> {
+    val index = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        return GrammarRoadmapIndexState.Unavailable
+    }
+    currentCoroutineContext().ensureActive()
+    return if (isUsable(index)) GrammarRoadmapIndexState.Ready(index)
+    else GrammarRoadmapIndexState.Unavailable
 }
 
 @Composable

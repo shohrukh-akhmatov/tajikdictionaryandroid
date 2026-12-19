@@ -524,6 +524,9 @@
     <string name="submit">Отправить</string>
     <string name="save">Сохранить</string>
     <string name="tab_watch">Видео</string>
+    <string name="watch_local_catalog_unavailable">Не удалось загрузить офлайн-диалоги.</string>
+    <string name="watch_local_catalog_retry">Повторить</string>
+    <string name="watch_local_catalog_empty">Офлайн-диалоги недоступны.</string>
     <string name="tab_duels">Дуэли</string>
     <string name="dict_segment_explore">Обзор</string>
     <string name="dict_segment_saved">Сохранённые</string>

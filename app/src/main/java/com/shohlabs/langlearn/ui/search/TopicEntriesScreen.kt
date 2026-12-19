@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.search
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -23,8 +27,12 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +45,11 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedTopicName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,10 +61,22 @@ fun TopicEntriesScreen(
     onEntryClick: (Long) -> Unit,
     onStudyTopic: (String) -> Unit,
 ) {
-    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_RU)
-    val entries by produceState<List<SearchResult>>(initialValue = emptyList(), topic, mode) {
-        value = dictionary.entriesByTopic(topic, mode)
+    val mode by settings.mode.collectAsStateWithLifecycle(initialValue = null)
+    val requestedMode: DictionaryMode? = mode
+    val reads = remember(topic, requestedMode, dictionary, settings) { TopicEntriesRead<SearchResult>() }
+    val collected by key(reads) { reads.state.collectAsStateWithLifecycle() }
+    val receipt = collected
+    val ready = receipt as? TopicEntriesReceipt.Ready<SearchResult>
+    val entries = ready?.rows.orEmpty()
+    DisposableEffect(reads) {
+        onDispose { reads.close() }
     }
+    LaunchedEffect(reads, receipt) {
+        if (requestedMode != null && receipt is TopicEntriesReceipt.Loading) {
+            reads.load(receipt) { dictionary.entriesByTopic(topic, requestedMode) }
+        }
+    }
+    fun canOpen(): Boolean = ready != null && mode == requestedMode && reads.canOpen(ready)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -62,7 +87,7 @@ fun TopicEntriesScreen(
                 ),
                 title = { Text(localizedTopicName(topic), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { reads.close(); onBack() }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
@@ -70,9 +95,9 @@ fun TopicEntriesScreen(
                     }
                 },
                 actions = {
-                    if (entries.isNotEmpty()) {
+                    if (ready != null) {
                         FilledTonalButton(
-                            onClick = { onStudyTopic(topic) },
+                            onClick = { if (canOpen()) onStudyTopic(topic) },
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.padding(end = 8.dp),
@@ -86,6 +111,29 @@ fun TopicEntriesScreen(
             )
         },
     ) { padding ->
+        if (ready == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                when (receipt) {
+                    is TopicEntriesReceipt.Loading -> {
+                        CircularProgressIndicator()
+                        Text(stringResource(R.string.topic_entries_loading))
+                    }
+                    is TopicEntriesReceipt.Empty -> Text(stringResource(R.string.topic_entries_empty))
+                    is TopicEntriesReceipt.Failed -> {
+                        Text(stringResource(R.string.topic_entries_read_failed))
+                        Button(onClick = {
+                            if (mode == requestedMode) reads.retry(receipt)
+                        }) { Text(stringResource(R.string.topic_entries_retry)) }
+                    }
+                    is TopicEntriesReceipt.Ready -> Unit
+                }
+            }
+            return@Scaffold
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
@@ -107,7 +155,7 @@ fun TopicEntriesScreen(
                             headword = row.headword,
                             preview = row.preview,
                             pos = row.pos,
-                            onClick = { onEntryClick(row.id) },
+                            onClick = { if (canOpen()) onEntryClick(row.id) },
                         )
                         if (idx < entries.lastIndex) {
                             HorizontalDivider(
@@ -121,4 +169,44 @@ fun TopicEntriesScreen(
             }
         }
     }
+}
+
+internal sealed interface TopicEntriesReceipt<out T> {
+    class Loading : TopicEntriesReceipt<Nothing>
+    class Empty : TopicEntriesReceipt<Nothing>
+    class Failed : TopicEntriesReceipt<Nothing>
+    class Ready<T>(val rows: List<T>) : TopicEntriesReceipt<T>
+}
+
+/** Scoped to one mounted topic/mode. Only the current receipt may render actionable rows. */
+internal class TopicEntriesRead<T> {
+    private val mutableState = MutableStateFlow<TopicEntriesReceipt<T>>(TopicEntriesReceipt.Loading())
+    val state = mutableState.asStateFlow()
+    private var closed = false
+
+    fun close() {
+        closed = true
+    }
+
+    fun retry(failed: TopicEntriesReceipt.Failed) {
+        if (!closed && mutableState.value === failed) mutableState.value = TopicEntriesReceipt.Loading()
+    }
+
+    suspend fun load(attempt: TopicEntriesReceipt.Loading, fetch: suspend () -> List<T>) {
+        if (closed || mutableState.value !== attempt) return
+        currentCoroutineContext().ensureActive()
+        val next: TopicEntriesReceipt<T> = try {
+            val rows = fetch()
+            if (rows.isEmpty()) TopicEntriesReceipt.Empty() else TopicEntriesReceipt.Ready(rows.toList())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            TopicEntriesReceipt.Failed()
+        }
+        currentCoroutineContext().ensureActive()
+        if (!closed && mutableState.value === attempt) mutableState.value = next
+    }
+
+    fun canOpen(ready: TopicEntriesReceipt.Ready<T>): Boolean =
+        !closed && mutableState.value === ready
 }
