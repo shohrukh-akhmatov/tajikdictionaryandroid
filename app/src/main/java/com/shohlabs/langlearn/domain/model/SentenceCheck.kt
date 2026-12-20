@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.domain.model
 
+import kotlinx.coroutines.withContext
+
 object SentenceCheck {
     // Count punctuation runs once. Keep decimals, names and common titles intact.
     private val BOUNDARY_REGEX =
@@ -14,4 +16,7 @@ object SentenceCheck {
 
     fun issues(sentence: String): List<WritingIssue> =
         WritingAnalyzer.analyze(text = "$sentence.", targetWords = emptyList()).issues
+
+    suspend fun issuesAsync(sentence: String): List<WritingIssue> =
+        withContext(HarperGrammarBridge.grammarDispatcher) { issues(sentence) }
 }

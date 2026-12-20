@@ -1,11 +1,11 @@
 package com.shohlabs.langlearn.domain.model
 
 /** A dictionary language. [code] matches `entries.lang` in the bundled database. */
-enum class Language(val code: String, val tag: String) {
-    TAJIK("tg", "TJ"),
-    RUSSIAN("ru", "RU"),
-    ENGLISH("en", "EN"),
-    UZBEK("uz", "UZ");
+enum class Language(val code: String, val tag: String, val flag: String) {
+    TAJIK("tg", "TJ", "🇹🇯"),
+    RUSSIAN("ru", "RU", "🇷🇺"),
+    ENGLISH("en", "EN", "🇬🇧"),
+    UZBEK("uz", "UZ", "🇺🇿");
 
     companion object {
         fun fromCode(code: String): Language =
@@ -25,6 +25,10 @@ enum class DictionaryMode(val partner: Language, val title: String, val base: La
     RU_EN(Language.ENGLISH, "RU ⇄ EN", Language.RUSSIAN);
 
     val languages: Set<Language> get() = setOf(base, partner)
+
+    val compactTitle: String get() = "${base.tag}·${partner.tag}"
+
+    val flagPair: String get() = "${base.flag} ${partner.flag}"
 
     /** Languages to show translations in, for an entry of [language], in this mode. */
     fun translationTarget(language: Language): Language =

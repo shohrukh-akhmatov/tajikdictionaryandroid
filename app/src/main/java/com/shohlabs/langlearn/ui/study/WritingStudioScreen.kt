@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.shohlabs.langlearn.ui.responsive.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.Icon
@@ -95,6 +98,7 @@ fun WritingStudioScreen(
     var promptOffset by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf("") }
     var analysis by remember { mutableStateOf<WritingAnalysisResult?>(null) }
+    var isAnalyzing by remember { mutableStateOf(false) }
     var rewardedCheck by rememberSaveable(sessionId) { mutableStateOf(false) }
     var reviewedIdsRaw by rememberSaveable(sessionId) { mutableStateOf("") }
 
@@ -288,16 +292,23 @@ fun WritingStudioScreen(
             }
 
             Button(
-                enabled = draft.isNotBlank(),
+                enabled = draft.isNotBlank() && !isAnalyzing,
                 onClick = {
-                    val res = WritingAnalyzer.analyze(
-                        text = draft,
-                        targetWords = targetWords,
-                        minWords = activePrompt.minWords,
-                        maxWords = activePrompt.maxWords,
-                    )
-                    analysis = res
+                    val draftSnapshot = draft
+                    val targetsSnapshot = targetWords
+                    val promptSnapshot = activePrompt
+                    isAnalyzing = true
                     scope.launch {
+                        val res = WritingAnalyzer.analyzeAsync(
+                            text = draftSnapshot,
+                            targetWords = targetsSnapshot,
+                            minWords = promptSnapshot.minWords,
+                            maxWords = promptSnapshot.maxWords,
+                        )
+                        isAnalyzing = false
+                        if (draft == draftSnapshot) {
+                            analysis = res
+                        }
                         val now = System.currentTimeMillis()
                         val alreadyReviewed = reviewedIdsRaw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
                         val dueNow = dueCards.filter {
@@ -339,13 +350,13 @@ fun WritingStudioScreen(
                             userData.recordErrorEvent(
                                 category = issue.grammarTopicId,
                                 source = "writing_studio",
-                                itemId = activePrompt.id,
+                                itemId = promptSnapshot.id,
                                 sessionId = sessionId,
                                 expectedText = issue.suggestion,
                                 actualText = issue.original,
                             )
                         }
-                        if (res.wordCount >= activePrompt.minWords && !rewardedCheck) {
+                        if (res.wordCount >= promptSnapshot.minWords && !rewardedCheck) {
                             rewardedCheck = true
                             userData.recordRoundCompleted(bonusXp = 20)
                             Toast.makeText(context, context.getString(R.string.writing_studio_checked_toast), Toast.LENGTH_SHORT).show()
@@ -355,6 +366,14 @@ fun WritingStudioScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
             ) {
+                if (isAnalyzing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(stringResource(R.string.writing_studio_check_offline))
             }
 

@@ -86,6 +86,33 @@ class StudyAccessTest {
     }
 
     @Test
+    fun harperCatchesGeneralGrammarSpellingAndJahonRules() {
+        assertTrue("Expected native harper_bridge library to load", HarperGrammarBridge.isNativeLoaded)
+        assertTrue(SentenceCheck.issues("This is an test").any { it.suggestion.lowercase().contains("a") })
+        assertTrue(SentenceCheck.issues("I went to the the park").isNotEmpty())
+        assertTrue(SentenceCheck.issues("She has a beautifull house").any { it.suggestion.lowercase().contains("beautiful") })
+        assertTrue(SentenceCheck.issues("Yesterday I eat bread").any { it.suggestion.lowercase().contains("ate") })
+        assertTrue(SentenceCheck.issues("He play football").any { it.suggestion.lowercase().contains("plays") })
+        assertTrue(SentenceCheck.issues("I have went home").any { it.suggestion.lowercase().contains("gone") })
+    }
+
+    @Test
+    fun asyncGrammarChecksRunOnDedicatedBackgroundThread() = runBlocking {
+        val mainThreadName = Thread.currentThread().name
+        val workerThreadName = kotlinx.coroutines.withContext(HarperGrammarBridge.grammarDispatcher) {
+            Thread.currentThread().name
+        }
+        assertTrue(
+            "Expected worker thread jahon-harper-grammar, got $workerThreadName",
+            workerThreadName.startsWith("jahon-harper-grammar"),
+        )
+        assertTrue(workerThreadName != mainThreadName)
+        assertTrue(SentenceCheck.issuesAsync("This is an test").any { it.suggestion.lowercase().contains("a") })
+        val writingResult = WritingAnalyzer.analyzeAsync(text = "Yesterday I eat bread.", minWords = 3)
+        assertTrue(writingResult.issues.any { it.suggestion.lowercase().contains("ate") })
+    }
+
+    @Test
     fun readingHitIgnoresPrefixAndFuzzySuggestions() {
         val hit = SearchResult(id = 1L, language = Language.ENGLISH, headword = "books", pos = null, preview = "китобҳо")
         fun result(query: String, type: SearchMatchType): SearchResult? =

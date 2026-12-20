@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Spellcheck
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,15 +35,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.HarperGrammarBridge
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SentenceCheck
 import com.shohlabs.langlearn.domain.model.StudyAllowance
+import com.shohlabs.langlearn.domain.model.WritingIssue
 import com.shohlabs.langlearn.ui.components.StudyAdGateCard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SentenceCheckCard(
@@ -56,7 +61,8 @@ fun SentenceCheckCard(
         .collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
 
     var draft by remember { mutableStateOf("") }
-    var checked by remember { mutableStateOf<List<String>>(emptyList()) }
+    var checked by remember { mutableStateOf<List<Pair<String, List<WritingIssue>>>>(emptyList()) }
+    var isChecking by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var needsBatchUnlock by remember { mutableStateOf(false) }
 
@@ -129,9 +135,9 @@ fun SentenceCheckCard(
         } else {
             val batchTemplate = stringResource(R.string.sentence_check_batch_too_large_fmt)
             Button(
-                enabled = draft.isNotBlank() && checked.isEmpty(),
+                enabled = draft.isNotBlank() && checked.isEmpty() && !isChecking,
                 onClick = {
-                    if (checked.isNotEmpty()) return@Button
+                    if (checked.isNotEmpty() || isChecking) return@Button
                     if (draft.toByteArray(Charsets.UTF_8).size > 4000) {
                         message = tooLongMsg
                         needsBatchUnlock = false
@@ -143,11 +149,19 @@ fun SentenceCheckCard(
                         needsBatchUnlock = false
                         return@Button
                     }
+                    val draftSnapshot = draft
                     scope.launch {
                         if (settings.consumeAllowance(StudyAllowance.SENTENCES, count = sentences.size)) {
-                            checked = sentences
+                            isChecking = true
                             message = null
                             needsBatchUnlock = false
+                            val results = withContext(HarperGrammarBridge.grammarDispatcher) {
+                                sentences.map { it to SentenceCheck.issues(it) }
+                            }
+                            if (draft == draftSnapshot) {
+                                checked = results
+                            }
+                            isChecking = false
                         } else {
                             message = String.format(batchTemplate, sentences.size)
                             needsBatchUnlock = true
@@ -156,6 +170,14 @@ fun SentenceCheckCard(
                 },
                 shape = RoundedCornerShape(12.dp),
             ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(stringResource(R.string.sentence_check_button))
             }
         }
@@ -181,8 +203,7 @@ fun SentenceCheckCard(
                 },
             )
         }
-        checked.forEach { sentence ->
-            val issues = remember(sentence) { SentenceCheck.issues(sentence) }
+        checked.forEach { (sentence, issues) ->
             HorizontalDivider(thickness = 0.5.dp)
             Text(
                 text = sentence,
@@ -204,7 +225,9 @@ fun SentenceCheckCard(
                             color = LocalExtendedColors.current.accentAmber,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(text = issue.suggestion, style = MaterialTheme.typography.bodyMedium)
+                        if (issue.suggestion.isNotBlank()) {
+                            Text(text = issue.suggestion, style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(
                             text = issue.reason,
                             style = MaterialTheme.typography.bodySmall,

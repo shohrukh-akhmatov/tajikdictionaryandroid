@@ -761,4 +761,6 @@
     <string name="learn_start_learning">Oʻrganishni boshlash</string>
     <string name="learn_options">Oʻrganish sozlamalari</string>
     <string name="fluency_home_start">Ravonlik mashqini boshlash</string>
+    <string name="dictionary_language_title">Lugʻat tili</string>
+    <string name="dictionary_language_subtitle">Til juftligini tanlang</string>
 </resources>

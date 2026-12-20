@@ -761,4 +761,6 @@
     <string name="learn_start_learning">Начать обучение</string>
     <string name="learn_options">Настройки обучения</string>
     <string name="fluency_home_start">Начать тренировку беглости</string>
+    <string name="dictionary_language_title">Язык словаря</string>
+    <string name="dictionary_language_subtitle">Выберите языковую пару</string>
 </resources>

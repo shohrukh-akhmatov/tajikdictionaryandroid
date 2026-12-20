@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.domain.model
 
+import kotlinx.coroutines.withContext
+
 enum class WritingTrack(val label: String) {
     DUE_WORDS("Due Words (60s)"),
     DAILY_NOTES("Daily Notes"),
@@ -219,6 +221,15 @@ object WritingAnalyzer {
         return pattern.containsMatchIn(textLower)
     }
 
+    suspend fun analyzeAsync(
+        text: String,
+        targetWords: List<String> = emptyList(),
+        minWords: Int = 15,
+        maxWords: Int = 120,
+    ): WritingAnalysisResult = withContext(HarperGrammarBridge.grammarDispatcher) {
+        analyze(text = text, targetWords = targetWords, minWords = minWords, maxWords = maxWords)
+    }
+
     fun analyze(
         text: String,
         targetWords: List<String> = emptyList(),
@@ -279,6 +290,19 @@ object WritingAnalyzer {
                 grammarTopicId = "A0-U01-T01",
                 id = "final_punctuation",
             )
+        }
+
+        // Merge customized offline Harper (harper-core) grammar & spellcheck lints,
+        // deduplicating against existing L1 rule snippets so each mistake appears once.
+        for (h in HarperGrammarBridge.check(trimmed)) {
+            val cand = h.original.lowercase()
+            val overlapsExisting = cand.isNotEmpty() && issues.any { existing ->
+                val ex = existing.original.lowercase()
+                ex.isNotEmpty() && (ex.contains(cand) || cand.contains(ex))
+            }
+            if (!overlapsExisting) {
+                issues += h
+            }
         }
 
         var score = 100

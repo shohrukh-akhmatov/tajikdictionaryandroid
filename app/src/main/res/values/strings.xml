@@ -761,4 +761,6 @@
     <string name="learn_start_learning">Start learning</string>
     <string name="learn_options">Learning options</string>
     <string name="fluency_home_start">Start fluency practice</string>
+    <string name="dictionary_language_title">Dictionary language</string>
+    <string name="dictionary_language_subtitle">Choose your language pair</string>
 </resources>

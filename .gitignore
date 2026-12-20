@@ -15,3 +15,6 @@ keystore.properties
 # Play Developer API service-account keys
 *service-account*.json
 __pycache__/
+
+# Host macOS JNI library built for local JVM unit tests only
+app/src/test/jniLibs/

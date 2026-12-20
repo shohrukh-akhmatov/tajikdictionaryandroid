@@ -130,6 +130,15 @@ android {
     }
 
     sourceSets["main"].assets.srcDir("$rootDir/shared/dist")
+
+    testOptions {
+        unitTests.all {
+            val jniDir = file("src/test/jniLibs")
+            if (jniDir.exists()) {
+                it.systemProperty("java.library.path", jniDir.absolutePath)
+            }
+        }
+    }
 }
 
 kotlin {

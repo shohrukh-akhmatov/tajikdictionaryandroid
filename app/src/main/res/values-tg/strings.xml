@@ -761,4 +761,6 @@
     <string name="learn_start_learning">Оғози омӯзиш</string>
     <string name="learn_options">Имконоти омӯзиш</string>
     <string name="fluency_home_start">Оғози машқи равонгӯӣ</string>
+    <string name="dictionary_language_title">Забони луғат</string>
+    <string name="dictionary_language_subtitle">Ҷуфти забонро интихоб кунед</string>
 </resources>
