@@ -269,7 +269,7 @@ fun LearnProgressScreen(
                             modifier = Modifier.weight(1f),
                         )
                         AnalyticsTile(
-                            value = "${summary.overallAccuracyPercent}%",
+                            value = if (summary.totalReviews > 0) "${summary.overallAccuracyPercent}%" else "—",
                             label = stringResource(R.string.analytics_reviews_count, summary.totalReviews),
                             icon = Icons.Filled.TrackChanges,
                             color = MaterialTheme.colorScheme.primary,
