@@ -464,11 +464,15 @@ object WordGameEngine {
         return plain.takeIf { it.isNotEmpty() }
     }
 
-    /** Picks up to [limit] items from [ordered], preferring candidates with distinct cloze sentences. */
-    private fun selectDistinctSentences(ordered: List<WordCardCandidate>, limit: Int): List<WordCardCandidate> {
+    /** Picks up to [limit] items, preferring cloze sentences not yet used in the round. */
+    private fun selectDistinctSentences(
+        ordered: List<WordCardCandidate>,
+        limit: Int,
+        previousSentences: Set<String> = emptySet(),
+    ): List<WordCardCandidate> {
         val picked = ArrayList<WordCardCandidate>(limit)
         val pickedIds = HashSet<Long>()
-        val seenSentences = HashSet<String>()
+        val seenSentences = HashSet(previousSentences)
         val deferred = ArrayList<WordCardCandidate>()
         for (item in ordered) {
             if (picked.size >= limit) break
@@ -513,14 +517,20 @@ object WordGameEngine {
             if (l.second != r.second) l.second.compareTo(r.second) else trainerOrder(l.first, r.first)
         }.map { it.first }
 
-        if (dueSorted.size >= roundSize) return selectDistinctSentences(dueSorted, roundSize)
+        // Sentence diversity can reorder due cards, but future cards must not displace them.
+        val due = selectDistinctSentences(dueSorted, roundSize)
+        val remaining = roundSize - due.size
+        if (remaining == 0) return due
 
+        val dueIds = due.mapTo(HashSet()) { it.entryId }
         val soonest = activeStudied
+            .filter { it.entryId !in dueIds && (progressById[it.entryId]?.nextReviewAtMs ?: nowMs) > nowMs }
             .sortedWith(
                 compareBy<WordCardCandidate> { progressById[it.entryId]?.nextReviewAtMs ?: Long.MAX_VALUE }
                     .thenByDescending { it.frequency },
             )
-        return selectDistinctSentences(dueSorted + soonest, roundSize)
+        val dueSentences = due.mapNotNullTo(HashSet(), ::clozeSentenceKey)
+        return due + selectDistinctSentences(soonest, remaining, dueSentences)
     }
 
     fun buildWeakRoundQueue(

@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +64,8 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.FileNotFoundException
+import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -88,18 +91,19 @@ fun GrammarRoadmapScreen(
         return
     }
     var indexAttempt by remember(grammar, assessmentMode) { mutableStateOf(Any()) }
-    // A replaced attempt writes only to its detached cell, never the current screen.
     val indexLoad = remember(grammar, assessmentMode, indexAttempt) {
-        mutableStateOf<GrammarRoadmapIndexState<GrammarCourseIndex>>(GrammarRoadmapIndexState.Loading)
+        mutableStateOf<GrammarRoadmapIndexState>(GrammarRoadmapIndexState.Loading)
     }
+    val currentIndexLoad by rememberUpdatedState(indexLoad)
     LaunchedEffect(indexLoad) {
-        indexLoad.value = loadGrammarRoadmapIndex(
-            isUsable = { it.levels.isNotEmpty() },
-            read = grammar::loadIndex,
+        loadGrammarRoadmapIndex(
+            grammar = grammar,
+            isCurrent = { currentIndexLoad === indexLoad },
+            publish = { indexLoad.value = it },
         )
     }
     val indexState = indexLoad.value
-    val index = (indexState as? GrammarRoadmapIndexState.Ready<GrammarCourseIndex>)?.index
+    val index = (indexState as? GrammarRoadmapIndexState.Ready)?.index
     val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val attempts by userData.grammarTestAttempts.collectAsStateWithLifecycle(initialValue = emptyList())
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
@@ -163,18 +167,22 @@ fun GrammarRoadmapScreen(
                         stringResource(R.string.grammar_loading_curriculum),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    GrammarRoadmapIndexState.Unavailable -> {
+                    GrammarRoadmapIndexState.BundledUnavailable, GrammarRoadmapIndexState.RetryableReadFailure -> {
                         Text(
                             stringResource(R.string.grammar_roadmap_index_unavailable),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedButton(onClick = {
-                            if (indexLoad.value == GrammarRoadmapIndexState.Unavailable) {
-                                indexLoad.value = GrammarRoadmapIndexState.Loading
-                                indexAttempt = Any()
+                        if (indexState == GrammarRoadmapIndexState.RetryableReadFailure) {
+                            OutlinedButton(onClick = {
+                                if (currentIndexLoad === indexLoad &&
+                                    indexLoad.value == GrammarRoadmapIndexState.RetryableReadFailure
+                                ) {
+                                    indexLoad.value = GrammarRoadmapIndexState.Loading
+                                    indexAttempt = Any()
+                                }
+                            }) {
+                                Text(stringResource(R.string.grammar_roadmap_index_retry))
                             }
-                        }) {
-                            Text(stringResource(R.string.grammar_roadmap_index_retry))
                         }
                     }
                     is GrammarRoadmapIndexState.Ready -> Unit
@@ -495,27 +503,41 @@ fun GrammarRoadmapScreen(
     }
 }
 
-internal sealed interface GrammarRoadmapIndexState<out T> {
-    data object Loading : GrammarRoadmapIndexState<Nothing>
-    data object Unavailable : GrammarRoadmapIndexState<Nothing>
-    data class Ready<T>(val index: T) : GrammarRoadmapIndexState<T>
+internal sealed interface GrammarRoadmapIndexState {
+    data object Loading : GrammarRoadmapIndexState
+    data object BundledUnavailable : GrammarRoadmapIndexState
+    data object RetryableReadFailure : GrammarRoadmapIndexState
+    data class Ready(val index: GrammarCourseIndex) : GrammarRoadmapIndexState
 }
 
-internal suspend fun <T> loadGrammarRoadmapIndex(
-    isUsable: (T) -> Boolean,
-    read: suspend () -> T,
-): GrammarRoadmapIndexState<T> {
-    val index = try {
-        read()
+internal suspend fun loadGrammarRoadmapIndex(
+    grammar: GrammarRepository,
+    isCurrent: () -> Boolean,
+    publish: (GrammarRoadmapIndexState) -> Unit,
+) {
+    val caller = currentCoroutineContext()
+    caller.ensureActive()
+    if (!isCurrent()) return
+
+    val state = try {
+        val index = grammar.loadIndex()
+        // A successful empty parse is cached by the repository. Repeating it cannot
+        // repair the immutable bundled curriculum in this app version.
+        if (index.levels.isEmpty()) GrammarRoadmapIndexState.BundledUnavailable
+        else GrammarRoadmapIndexState.Ready(index)
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (_: FileNotFoundException) {
+        GrammarRoadmapIndexState.BundledUnavailable
+    } catch (_: IOException) {
+        // A throwing read is not saved to the repository cache.
+        GrammarRoadmapIndexState.RetryableReadFailure
     } catch (_: Exception) {
-        currentCoroutineContext().ensureActive()
-        return GrammarRoadmapIndexState.Unavailable
+        // Parser failures and unclassified errors are not evidence that a retry is useful.
+        GrammarRoadmapIndexState.BundledUnavailable
     }
-    currentCoroutineContext().ensureActive()
-    return if (isUsable(index)) GrammarRoadmapIndexState.Ready(index)
-    else GrammarRoadmapIndexState.Unavailable
+    caller.ensureActive()
+    if (isCurrent()) publish(state)
 }
 
 @Composable
