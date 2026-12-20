@@ -87,6 +87,7 @@ import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerDetail
 import com.shohlabs.langlearn.domain.model.SearchResult
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.Translation
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
@@ -106,6 +107,7 @@ import com.shohlabs.langlearn.ui.share.WordSpotlight
 @Composable
 fun EntryDetailScreen(
     viewModel: EntryDetailViewModel,
+    settings: SettingsRepository,
     onBack: () -> Unit,
     onEntryClick: (Long) -> Unit,
     onTopicClick: (String) -> Unit = {},
@@ -293,6 +295,7 @@ fun EntryDetailScreen(
     if (showAiSheet && state.detail != null) {
         AiExplainSheet(
             detail = state.detail!!,
+            settings = settings,
             preferredLanguage = state.mode.translationTarget(state.detail!!.entry.language),
             appLanguage = state.appLanguage,
             learnerLevel = state.learnerLevel,

@@ -84,6 +84,8 @@ import com.shohlabs.langlearn.data.reader.GradedReadersRepository
 import com.shohlabs.langlearn.data.reader.GradedStory
 import com.shohlabs.langlearn.data.reader.GradedStoryCoverage
 import com.shohlabs.langlearn.data.reader.KnownCoverageCalculator
+import com.shohlabs.langlearn.data.reader.ReadingAssistance
+import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
@@ -91,11 +93,14 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SearchMatchType
+import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.PosBadge
+import com.shohlabs.langlearn.ui.components.StudyAdGateCard
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -126,6 +131,8 @@ fun ReaderScreen(
     val storyProgressList by userData.gradedStoryProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val chunkCards by userData.chunkCards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
     val wordSize by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
@@ -146,8 +153,21 @@ fun ReaderScreen(
     var selectedPreset by remember { mutableIntStateOf(0) }
     var activeSavedDocId by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
-    var lookupDetail by remember { mutableStateOf<EntryDetail?>(null) }
+    var activeLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
+    var blockedLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
     var explainSentence by remember { mutableStateOf<String?>(null) }
+
+    fun openTranslatedWord(result: ReadingTranslationResult) {
+        scope.launch {
+            if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
+                activeLookup = result
+                blockedLookup = null
+            } else {
+                blockedLookup = result
+                activeLookup = null
+            }
+        }
+    }
 
     val knownKeys = remember(flashcards) {
         KnownCoverageCalculator.knownKeySet(flashcards)
@@ -302,12 +322,13 @@ fun ReaderScreen(
             GradedStoryDetailView(
                 story = currentStory,
                 savedChunkCount = chunkCards.size,
-                mode = readerMode,
+                mode = studyMode,
                 dictionary = dictionary,
                 userData = userData,
+                settings = settings,
                 speaker = speaker,
                 alreadyCompleted = progressByStory[currentStory.id]?.completed == true,
-                onOpenLookup = { lookupDetail = it },
+                onOpenLookup = { openTranslatedWord(it) },
                 onExplainSentence = { explainSentence = it },
                 padding = padding,
                 fontScale = wordSize.scale,
@@ -554,6 +575,7 @@ fun ReaderScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = if (knownPercent >= 80) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
                                 )
+                                ReaderAllowanceLabel(settings = settings)
                             }
                             IconButton(onClick = {
                                 if (speaker.canSpeak(mode.partner)) {
@@ -585,9 +607,9 @@ fun ReaderScreen(
                             val clean = TextNormalizer.searchKey(token)
                             if (clean.isEmpty()) return@BookProseReader
                             scope.launch {
-                                val detail = lookupReaderToken(dictionary, clean, readerMode, preferEnglish = false)
-                                if (detail != null) {
-                                    lookupDetail = detail
+                                val result = ReadingAssistance.translate(dictionary, clean, readerMode)
+                                if (result != null) {
+                                    openTranslatedWord(result)
                                 } else {
                                     Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
                                 }
@@ -602,66 +624,81 @@ fun ReaderScreen(
         }
     }
 
-    lookupDetail?.let { detail ->
-        ModalBottomSheet(onDismissRequest = { lookupDetail = null }) {
+    if (activeLookup != null || blockedLookup != null) {
+        ModalBottomSheet(onDismissRequest = {
+            activeLookup = null
+            blockedLookup = null
+        }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LanguageTag(detail.entry.language)
-                    IconButton(onClick = {
-                        if (speaker.canSpeak(detail.entry.language)) {
-                            speaker.speak(detail.entry.headword, detail.entry.language)
+                val blocked = blockedLookup
+                val current = activeLookup
+                if (blocked != null) {
+                    StudyAdGateCard(
+                        title = stringResource(R.string.reader_limit_title),
+                        message = stringResource(R.string.reader_limit_body),
+                        actionLabel = stringResource(R.string.reader_unlock_more),
+                        isChildProfile = activeProfile.isChild,
+                        onContinue = {
+                            scope.launch {
+                                settings.grantBonusAllowance(StudyAllowance.TRANSLATIONS)
+                                if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
+                                    activeLookup = blocked
+                                    blockedLookup = null
+                                }
+                            }
+                        },
+                    )
+                } else if (current != null) {
+                    val detail = current.detail
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LanguageTag(detail.entry.language)
+                        IconButton(onClick = {
+                            if (speaker.canSpeak(detail.entry.language)) {
+                                speaker.speak(detail.entry.headword, detail.entry.language)
+                            }
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Pronounce")
                         }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Pronounce")
                     }
-                }
-                Text(
-                    text = detail.entry.headword,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                val targetLang = when {
-                    detail.entry.language == readerMode.base -> readerMode.partner
-                    detail.entry.language == readerMode.partner -> readerMode.base
-                    detail.entry.language == Language.ENGLISH -> Language.TAJIK
-                    else -> readerMode.partner
-                }
-                val transList = detail.translations[targetLang].orEmpty()
-                    .ifEmpty { detail.translations.values.flatten() }
-                if (transList.isNotEmpty()) {
                     Text(
-                        text = "• ${transList.joinToString(", ") { it.headword }}",
+                        text = detail.entry.headword,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "• ${current.summary}",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                }
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val previewText = transList.firstOrNull()?.headword ?: detail.entry.headword
-                            userData.queueWordForPractice(
-                                entryId = detail.entry.id,
-                                language = detail.entry.language,
-                                headword = detail.entry.headword,
-                                preview = previewText,
-                            )
-                            Toast.makeText(context, "Added '${detail.entry.headword}' to practice", Toast.LENGTH_SHORT).show()
-                            lookupDetail = null
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.BookmarkAdd, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Save to Flashcards")
+                    ReaderAllowanceLabel(settings = settings)
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val previewText = current.summary.substringBefore(',').trim().ifBlank { detail.entry.headword }
+                                userData.queueWordForPractice(
+                                    entryId = detail.entry.id,
+                                    language = detail.entry.language,
+                                    headword = detail.entry.headword,
+                                    preview = previewText,
+                                )
+                                Toast.makeText(context, "Added '${detail.entry.headword}' to practice", Toast.LENGTH_SHORT).show()
+                                activeLookup = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save to Flashcards")
+                    }
                 }
             }
         }
@@ -670,11 +707,13 @@ fun ReaderScreen(
     explainSentence?.let { sentence ->
         SentenceExplainerSheet(
             sentence = sentence,
-            mode = mode,
+            mode = if (activeStory != null) studyMode else readerMode,
             dictionary = dictionary,
             onOpenEntry = onOpenEntry,
             onOpenGrammarTopic = onOpenGrammarTopic,
             onDismissRequest = { explainSentence = null },
+            settings = settings,
+            enforceReaderAllowance = true,
         )
     }
 }
@@ -687,9 +726,10 @@ private fun GradedStoryDetailView(
     mode: DictionaryMode,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
+    settings: SettingsRepository,
     speaker: com.shohlabs.langlearn.ui.components.TtsSpeaker,
     alreadyCompleted: Boolean = false,
-    onOpenLookup: (EntryDetail) -> Unit,
+    onOpenLookup: (ReadingTranslationResult) -> Unit,
     onExplainSentence: (String) -> Unit,
     padding: PaddingValues = PaddingValues(0.dp),
     fontScale: Float = 1f,
@@ -748,6 +788,9 @@ private fun GradedStoryDetailView(
                         }) {
                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Listen")
                         }
+                    }
+                    if (!phraseMode) {
+                        ReaderAllowanceLabel(settings = settings)
                     }
                     AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
@@ -832,9 +875,9 @@ private fun GradedStoryDetailView(
                             }
                         } else if (clean.isNotEmpty()) {
                             scope.launch {
-                                val detail = lookupReaderToken(dictionary, clean, mode, preferEnglish = true)
-                                if (detail != null) {
-                                    onOpenLookup(detail)
+                                val result = ReadingAssistance.translate(dictionary, clean, mode)
+                                if (result != null) {
+                                    onOpenLookup(result)
                                 } else {
                                     Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
                                 }

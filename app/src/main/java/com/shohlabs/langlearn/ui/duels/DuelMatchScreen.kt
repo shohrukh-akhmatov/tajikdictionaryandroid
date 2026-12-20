@@ -138,7 +138,9 @@ fun DuelMatchScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
     val scope = rememberCoroutineScope()
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = com.shohlabs.langlearn.domain.model.LearnerProfile.defaultProfile())
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
     val favIds = remember(favorites) { favorites.map { it.entryId }.toSet() }
@@ -172,6 +174,16 @@ fun DuelMatchScreen(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var botTurnDeadlineMs by remember { mutableLongStateOf(0L) }
     var botRestartNonce by remember { mutableIntStateOf(0) }
+    var roundRecordedForMatch by remember(botRestartNonce, config.initialMatch?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(showPostMatchSheet) {
+        if (showPostMatchSheet && !roundRecordedForMatch) {
+            roundRecordedForMatch = true
+            if (!activeProfile.isChild) {
+                com.shohlabs.langlearn.ads.AdsManager.recordFinishedRound()
+            }
+        }
+    }
 
     val duelLanguage = activeMatch?.language ?: config.language
     val matchFormat = activeMatch?.matchFormat ?: config.matchFormat
@@ -1006,7 +1018,7 @@ fun DuelMatchScreen(
             },
             onDismiss = {
                 showPostMatchSheet = false
-                onBack()
+                com.shohlabs.langlearn.ads.AdsManager.showInterstitialIfDue(activity) { onBack() }
             },
         )
     }

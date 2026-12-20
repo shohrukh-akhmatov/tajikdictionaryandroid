@@ -1,11 +1,21 @@
 package com.shohlabs.langlearn.ads
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InterstitialPacingTest {
     private val minGapMs = AdConfig.minSecondsBetweenInterstitials * 1000
+
+    @Test
+    fun saferLaunchPacingDefaults() {
+        assertEquals(300L, AdConfig.minSecondsBetweenInterstitials)
+        assertEquals(3, AdConfig.maxInterstitialsPerDay)
+        assertEquals(3, AdConfig.roundsPerInterstitial)
+        assertEquals(3, AdConfig.newUserGraceDays)
+        assertEquals(5, AdConfig.newUserGraceRounds)
+    }
 
     @Test
     fun notDueBeforeEnoughRounds() {
@@ -33,5 +43,16 @@ class InterstitialPacingTest {
         assertFalse(AdsManager.isInterstitialDue(rounds, null, 1_000_000L, interstitialsShownToday = AdConfig.maxInterstitialsPerDay))
         assertFalse(AdsManager.isInterstitialDue(rounds, null, 1_000_000L, adsSuppressed = true))
         assertTrue(AdsManager.isInterstitialDue(rounds, null, 1_000_000L, daysSinceInstall = 3, lifetimeRounds = 5, interstitialsShownToday = 0))
+    }
+
+    @Test
+    fun transitionInterstitialEligibilityChecksCapCooldownChildAndSuppression() {
+        val last = 1_000_000L
+        assertTrue(AdsManager.isTransitionInterstitialEligible(null, nowMs = last, interstitialsShownToday = 0))
+        assertFalse(AdsManager.isTransitionInterstitialEligible(last, nowMs = last + minGapMs - 1, interstitialsShownToday = 1))
+        assertTrue(AdsManager.isTransitionInterstitialEligible(last, nowMs = last + minGapMs, interstitialsShownToday = 1))
+        assertFalse(AdsManager.isTransitionInterstitialEligible(null, nowMs = last, interstitialsShownToday = AdConfig.maxInterstitialsPerDay))
+        assertFalse(AdsManager.isTransitionInterstitialEligible(null, nowMs = last, interstitialsShownToday = 0, isChildProfile = true))
+        assertFalse(AdsManager.isTransitionInterstitialEligible(null, nowMs = last, interstitialsShownToday = 0, adsSuppressed = true))
     }
 }

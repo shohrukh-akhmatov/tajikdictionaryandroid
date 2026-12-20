@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Spellcheck
 import com.shohlabs.langlearn.ui.share.ShareCardIconButton
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import androidx.compose.material.icons.filled.Style
@@ -83,9 +84,11 @@ import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.WordGameEngine
+import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.ParentGateDialog
 import com.shohlabs.langlearn.ui.components.SectionHeader
+import com.shohlabs.langlearn.ui.components.StudyAdGateCard
 import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import java.util.Locale
@@ -157,6 +160,10 @@ fun LearnScreen(
     var whoIsLearningChecked by rememberSaveable { mutableStateOf(false) }
     var showTrainingPlacementPrompt by remember { mutableStateOf(false) }
     var skippedPlacementOffer by rememberSaveable { mutableStateOf(false) }
+    var showSentenceCheck by rememberSaveable { mutableStateOf(false) }
+    var examPacksUnlocked by rememberSaveable { mutableStateOf(false) }
+    val readerRemaining by settings.remainingAllowanceFlow(StudyAllowance.TRANSLATIONS)
+        .collectAsStateWithLifecycle(initialValue = StudyAllowance.TRANSLATIONS.dailyBaseLimit)
     var pendingAdultAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val guardAdultAction: (() -> Unit) -> Unit = { action ->
         if (activeProfile.isChild) {
@@ -518,8 +525,15 @@ fun LearnScreen(
             LearnLinkRow(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 title = stringResource(R.string.reader_mode_title),
-                subtitle = stringResource(R.string.reader_mode_sub),
+                subtitle = stringResource(R.string.reader_allowance_left_fmt, readerRemaining),
                 onClick = onOpenReader,
+            )
+
+            LearnLinkRow(
+                icon = Icons.Filled.Spellcheck,
+                title = stringResource(R.string.sentence_check_title),
+                subtitle = stringResource(R.string.sentence_check_row_sub),
+                onClick = { showSentenceCheck = true },
             )
 
             LearnLinkRow(
@@ -544,6 +558,7 @@ fun LearnScreen(
             )
 
             // Exam Packs & Deadline Sprinter Plan
+            if (examPacksUnlocked || activeProfile.isChild) {
             AppCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -619,6 +634,15 @@ fun LearnScreen(
                         }
                     }
                 }
+            }
+            } else {
+                StudyAdGateCard(
+                    title = stringResource(R.string.exam_packs_title),
+                    message = stringResource(R.string.gate_exam_packs_msg),
+                    actionLabel = stringResource(R.string.study_gate_continue),
+                    isChildProfile = false,
+                    onContinue = { examPacksUnlocked = true },
+                )
             }
 
             // Multi-user Family & Learners Board (or 1-tap invite when only 1 profile exists)
@@ -767,6 +791,13 @@ fun LearnScreen(
                 }
             },
             onDismiss = { editingProfile = null },
+        )
+    }
+
+    if (showSentenceCheck) {
+        SentenceCheckSheet(
+            settings = settings,
+            onDismiss = { showSentenceCheck = false },
         )
     }
 

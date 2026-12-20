@@ -8,14 +8,14 @@ object AdConfig {
     const val roundsPerInterstitial = 3
 
     /** ...but never more often than this. */
-    const val minSecondsBetweenInterstitials = 180L
+    const val minSecondsBetweenInterstitials = 300L
 
     /** New-user grace period: no interstitials in the first 3 days OR first 5 finished rounds. */
     const val newUserGraceDays = 3
     const val newUserGraceRounds = 5
 
     /** Honest daily cap across sessions. */
-    const val maxInterstitialsPerDay = 4
+    const val maxInterstitialsPerDay = 3
 
     /** Debug only: make UMP behave as if the device were in the EEA, so the consent form shows. */
     const val forceEeaGeography = false

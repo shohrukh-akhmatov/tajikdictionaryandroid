@@ -41,19 +41,25 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.study.SentenceCheckCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiExplainSheet(
     detail: EntryDetail,
+    settings: SettingsRepository,
     preferredLanguage: Language,
     appLanguage: String,
     learnerLevel: String,
@@ -63,6 +69,8 @@ fun AiExplainSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    var roleplayUnlocked by remember { mutableStateOf(false) }
     var selectedAction by remember { mutableStateOf("explain") }
     var userInput by remember { mutableStateOf("") }
     var compareWith by remember { mutableStateOf("") }
@@ -192,7 +200,9 @@ fun AiExplainSheet(
                     onClick = {
                         selectedAction = "roleplay"
                         turnIndex = 0
-                        runQuery("roleplay")
+                        if (roleplayUnlocked || activeProfile.isChild) {
+                            runQuery("roleplay")
+                        }
                     },
                     label = { Text("Written Role-Play") },
                 )
@@ -219,24 +229,21 @@ fun AiExplainSheet(
                     },
                 )
             } else if (selectedAction == "correct") {
-                OutlinedTextField(
-                    value = userInput,
-                    onValueChange = { userInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = {
-                        Text(
-                            text = "Write a sentence using \"${detail.entry.headword}\"",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-                Button(
-                    onClick = { if (userInput.isNotBlank()) runQuery("correct") },
-                    enabled = userInput.isNotBlank() && !isLoading,
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text(stringResource(R.string.ai_action_correct)) }
+                SentenceCheckCard(settings = settings, word = detail.entry.headword)
             } else if (selectedAction == "roleplay") {
+                if (!roleplayUnlocked && !activeProfile.isChild) {
+                    StudyAdGateCard(
+                        title = stringResource(R.string.gate_roleplay_title),
+                        message = stringResource(R.string.gate_roleplay_msg),
+                        actionLabel = stringResource(R.string.study_gate_continue),
+                        isChildProfile = false,
+                        onContinue = {
+                            roleplayUnlocked = true
+                            turnIndex = 0
+                            runQuery("roleplay")
+                        },
+                    )
+                } else {
                 Text(
                     "Written contextual production practice",
                     style = MaterialTheme.typography.labelSmall,
@@ -284,8 +291,12 @@ fun AiExplainSheet(
                         ) { Text("Send") }
                     },
                 )
+                }
             }
 
+            val showResponseCard = selectedAction != "correct" &&
+                (selectedAction != "roleplay" || roleplayUnlocked || activeProfile.isChild)
+            if (showResponseCard) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -309,16 +320,9 @@ fun AiExplainSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        if (response!!.source == "offline_grounded" && (selectedAction == "explain" || selectedAction == "compare")) {
-                            TextButton(
-                                onClick = { runQuery(selectedAction, forceOnline = true) },
-                                enabled = !isLoading,
-                            ) {
-                                Text("Ask AI deeper")
-                            }
-                        }
                     }
                 }
+            }
             }
 
             Row(

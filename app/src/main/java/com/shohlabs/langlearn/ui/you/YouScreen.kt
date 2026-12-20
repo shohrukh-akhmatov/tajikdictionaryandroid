@@ -22,15 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,9 +89,6 @@ import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 fun YouScreen(
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onOpenWallet: () -> Unit,
-    onOpenReferral: () -> Unit,
-    onOpenPlus: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProgress: () -> Unit,
@@ -107,7 +101,6 @@ fun YouScreen(
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
-    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
     val immersionLevelRaw by settings.immersionLevel.collectAsStateWithLifecycle(initialValue = "SUPPORT")
     val activeImmersion = remember(immersionLevelRaw) { ImmersionMode.fromCode(immersionLevelRaw) }
@@ -118,13 +111,7 @@ fun YouScreen(
     var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
     val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
     val linkedBuddyCode by settings.linkedBuddyCode.collectAsStateWithLifecycle(initialValue = "")
-    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
-
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        val inst = settings.getOrCreateInstallId()
-        userData.syncPendingCoinTransactions(inst)
-    }
 
     val habit = remember(dailyStats, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
@@ -362,37 +349,6 @@ fun YouScreen(
                             }
                         }
                     }
-                }
-            }
-
-            item(key = "rewards_plus") {
-                AppCard {
-                    ListItem(
-                        colors = transparentRow,
-                        modifier = Modifier.clickable(onClick = onOpenWallet),
-                        leadingContent = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = LocalExtendedColors.current.accentAmber) },
-                        headlineContent = { Text(stringResource(R.string.wallet_title)) },
-                        supportingContent = { Text(stringResource(R.string.wallet_balance, coinBalance)) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        colors = transparentRow,
-                        modifier = Modifier.clickable { guardAdultAction(onOpenReferral) },
-                        leadingContent = { Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        headlineContent = { Text(stringResource(R.string.referral_title)) },
-                        supportingContent = { Text("Share & earn after first 5 prompts") },
-                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        colors = transparentRow,
-                        modifier = Modifier.clickable { guardAdultAction(onOpenPlus) },
-                        leadingContent = { Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-                        headlineContent = { Text(stringResource(R.string.plus_title)) },
-                        supportingContent = { Text(if (plusActive) "Active" else stringResource(R.string.plus_subtitle), maxLines = 1) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                    )
                 }
             }
 

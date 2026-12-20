@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.grammar
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.ads.AdsManager
 import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
@@ -68,7 +71,10 @@ import com.shohlabs.langlearn.domain.model.GrammarGradeResult
 import com.shohlabs.langlearn.domain.model.GrammarGrader
 import com.shohlabs.langlearn.domain.model.GrammarItem
 import com.shohlabs.langlearn.domain.model.GrammarItemType
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.StudyAccessRules
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.StudyAdGateCard
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -129,7 +135,9 @@ fun GrammarExercisePlayerScreen(
         value = loadSession(grammar, userData, settings, scopeType, targetId, shuffleSeed)
         sessionLoaded = true
     }
-    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
+    val activity = LocalActivity.current
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    var gateUnlocked by rememberSaveable(scopeType, targetId) { mutableStateOf(false) }
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val scope = rememberCoroutineScope()
     val sessionId = remember(scopeType, targetId, shuffleSeed) { java.util.UUID.randomUUID().toString() }
@@ -195,6 +203,25 @@ fun GrammarExercisePlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(stringResource(R.string.grammar_not_found), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+
+        val needsGate = StudyAccessRules.requiresGate(
+            scope = scopeType,
+            hasWriting = loaded.items.any { it.type == GrammarItemType.FREE_WRITE },
+        )
+        if (needsGate && !gateUnlocked && !activeProfile.isChild) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            ) {
+                StudyAdGateCard(
+                    title = barTitle,
+                    message = stringResource(R.string.gate_grammar_advanced_msg),
+                    actionLabel = stringResource(R.string.study_gate_continue),
+                    isChildProfile = false,
+                    onContinue = { gateUnlocked = true },
+                )
             }
             return@Scaffold
         }
@@ -338,7 +365,10 @@ fun GrammarExercisePlayerScreen(
                             Icon(Icons.Filled.Refresh, contentDescription = null)
                             Text(" " + stringResource(R.string.grammar_retake_btn))
                         }
-                        Button(onClick = onBack, modifier = Modifier.weight(1f)) {
+                        Button(
+                            onClick = { AdsManager.showInterstitialIfDue(activity) { onBack() } },
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Text(stringResource(R.string.grammar_done_btn))
                         }
                     }
@@ -671,7 +701,7 @@ fun GrammarExercisePlayerScreen(
                                         }
                                         Text(
                                             " " + stringResource(
-                                                if (coachLoading) R.string.grammar_asking_ai_coach else R.string.grammar_ask_ai_coach,
+                                                if (coachLoading) R.string.grammar_asking_ai_coach else R.string.grammar_check_writing_offline,
                                             ),
                                         )
                                     }
@@ -829,28 +859,14 @@ fun GrammarExercisePlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (lastGrade == null && hintTier < 2) {
-                                val canPayHint2 = hintTier == 0 || coinBalance >= 5
                                 OutlinedButton(
-                                    enabled = canPayHint2,
-                                    onClick = {
-                                        if (hintTier == 0) {
-                                            hintTier = 1
-                                        } else if (coinBalance >= 5) {
-                                            scope.launch {
-                                                val hintCost = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.hintCostCoins.coerceAtLeast(0)
-                                                userData.spendCoins(hintCost, "spend_hint_2", "Grammar hint tier 2: ${item.id}")
-                                            }
-                                            hintTier = 2
-                                        }
-                                    },
+                                    onClick = { hintTier += 1 },
                                 ) {
                                     Icon(Icons.Filled.Lightbulb, contentDescription = null)
                                     Text(
-                                        when {
-                                            hintTier == 0 -> " " + stringResource(R.string.grammar_hint_free)
-                                            coinBalance >= 5 -> " " + stringResource(R.string.grammar_hint_coins_fmt, 5)
-                                            else -> " " + stringResource(R.string.grammar_hint_need_coins)
-                                        },
+                                        " " + stringResource(
+                                            if (hintTier == 0) R.string.grammar_hint_btn else R.string.grammar_more_help_btn,
+                                        ),
                                     )
                                 }
                             }
@@ -915,6 +931,9 @@ fun GrammarExercisePlayerScreen(
                                             finished = true
                                             if (!completionPersisted) {
                                                 completionPersisted = true
+                                                if (!activeProfile.isChild) {
+                                                    AdsManager.recordFinishedRound()
+                                                }
                                                 scope.launch {
                                                     persistSessionCompletion(
                                                         loaded = loaded,

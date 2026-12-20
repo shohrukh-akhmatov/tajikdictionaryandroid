@@ -22,19 +22,31 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.reader.ReadingAssistance
+import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.SentenceExplainerAnalyzer
+import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.reader.ReaderAllowanceLabel
+import kotlinx.coroutines.launch
 
 private data class TokenLookupItem(
     val query: String,
@@ -51,14 +63,22 @@ fun SentenceExplainerSheet(
     onOpenGrammarTopic: (String) -> Unit,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    settings: SettingsRepository? = null,
+    enforceReaderAllowance: Boolean = false,
 ) {
+    val scope = rememberCoroutineScope()
     val patterns = remember(sentence) {
         SentenceExplainerAnalyzer.detectPatterns(sentence)
     }
     val tokens = remember(sentence) {
         SentenceExplainerAnalyzer.extractLookupTokens(sentence)
     }
-    val resolvedWords by produceState<List<TokenLookupItem>?>(initialValue = null, sentence, mode) {
+    val gatedMode = enforceReaderAllowance && settings != null
+    val resolvedWords by produceState<List<TokenLookupItem>?>(initialValue = null, sentence, mode, gatedMode) {
+        if (gatedMode) {
+            value = emptyList()
+            return@produceState
+        }
         val hits = ArrayList<TokenLookupItem>()
         val seenIds = HashSet<Long>()
         for (tok in tokens) {
@@ -70,6 +90,11 @@ fun SentenceExplainerSheet(
         }
         value = hits
     }
+    var selectedToken by remember(sentence) { mutableStateOf<String?>(null) }
+    var selectedResult by remember(sentence) { mutableStateOf<ReadingTranslationResult?>(null) }
+    var blockedResult by remember(sentence) { mutableStateOf<ReadingTranslationResult?>(null) }
+    var tokenNotFound by remember(sentence) { mutableStateOf(false) }
+    var loadingToken by remember(sentence) { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismissRequest, modifier = modifier) {
         Column(
@@ -153,45 +178,172 @@ fun SentenceExplainerSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            val words = resolvedWords
-            if (words == null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-            } else if (words.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.sentence_sheet_tap_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    words.forEach { item ->
-                        Surface(
-                            onClick = {
-                                onDismissRequest()
-                                onOpenEntry(item.match.id)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (gatedMode && settings != null) {
+                val activeProfile by settings.activeProfile
+                    .collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+                ReaderAllowanceLabel(settings = settings)
+                if (tokens.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.sentence_sheet_tap_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        tokens.forEach { token ->
+                            val isSelected = selectedToken == token
+                            Surface(
+                                onClick = {
+                                    selectedToken = token
+                                    selectedResult = null
+                                    blockedResult = null
+                                    tokenNotFound = false
+                                    loadingToken = true
+                                    scope.launch {
+                                        val res = runCatching {
+                                            ReadingAssistance.translate(dictionary, token, mode)
+                                        }.getOrNull()
+                                        if (selectedToken != token) return@launch
+                                        loadingToken = false
+                                        if (res == null) {
+                                            tokenNotFound = true
+                                        } else if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
+                                            selectedResult = res
+                                        } else {
+                                            blockedResult = res
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                },
+                            ) {
                                 Text(
-                                    text = item.match.headword,
+                                    text = token,
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 )
-                                Text(
-                                    text = item.match.preview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            }
+                        }
+                    }
+                    when {
+                        loadingToken -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        blockedResult != null -> {
+                            val pending = blockedResult!!
+                            StudyAdGateCard(
+                                title = stringResource(R.string.reader_limit_title),
+                                message = stringResource(R.string.reader_limit_body),
+                                actionLabel = stringResource(R.string.reader_unlock_more),
+                                isChildProfile = activeProfile.isChild,
+                                onContinue = {
+                                    scope.launch {
+                                        settings.grantBonusAllowance(StudyAllowance.TRANSLATIONS)
+                                        if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
+                                            selectedResult = pending
+                                            blockedResult = null
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        selectedResult != null -> {
+                            val res = selectedResult!!
+                            AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = res.detail.entry.headword,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = res.summary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            onDismissRequest()
+                                            onOpenEntry(res.detail.entry.id)
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.quick_lookup_open_full))
+                                    }
+                                }
+                            }
+                        }
+                        tokenNotFound -> {
+                            Text(
+                                text = stringResource(R.string.reader_word_not_found),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = stringResource(R.string.reader_tap_word_to_translate),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val words = resolvedWords
+                if (words == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (words.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.sentence_sheet_tap_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        words.forEach { item ->
+                            Surface(
+                                onClick = {
+                                    onDismissRequest()
+                                    onOpenEntry(item.match.id)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = item.match.headword,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = item.match.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

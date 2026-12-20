@@ -466,6 +466,11 @@ object AdsManager {
         )
     }
 
+    @MainThread
+    fun preloadInterstitial() {
+        if (::appContext.isInitialized) loadInterstitial()
+    }
+
     /** Call once per finished game round. */
     fun recordFinishedRound() {
         lifetimeCompletedRounds += 1
@@ -511,6 +516,46 @@ object AdsManager {
             return
         }
         interstitial = null
+        presentReadyInterstitial(activity, ready!!, onDone)
+    }
+
+    /**
+     * Shows a transition interstitial when the user explicitly continues past a daily limit or
+     * enters an ad-supported feature gate. Never traps offline/no-fill users and always respects
+     * child profiles, ad suppression, the daily cap, and the minimum cooldown.
+     */
+    @MainThread
+    fun showInterstitialForTransition(activity: Activity?, onContinue: () -> Unit) {
+        if (interstitialShowing) return
+        if (activity == null || isChildProfileActive || isAdsSuppressed || !_canShowAds.value) {
+            onContinue()
+            return
+        }
+        val ready = interstitial
+        val now = SystemClock.elapsedRealtime()
+        val dayIndex = java.time.LocalDate.now().toEpochDay()
+        val shownToday = loadDailyShownCount(dayIndex)
+        val maxPerDay = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.interstitialMaxPerDay.coerceAtLeast(0)
+        val eligible = isTransitionInterstitialEligible(
+            lastShownAtMs = lastInterstitialAtMs,
+            nowMs = now,
+            interstitialsShownToday = shownToday,
+            adsSuppressed = isAdsSuppressed,
+            isChildProfile = isChildProfileActive,
+            maxPerDay = maxPerDay,
+        )
+        val fresh = ready != null && now - ready.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS
+        if (!eligible || !fresh) {
+            if (::appContext.isInitialized && !fresh) loadInterstitial()
+            onContinue()
+            return
+        }
+        interstitial = null
+        presentReadyInterstitial(activity, ready!!, onContinue)
+    }
+
+    @MainThread
+    private fun presentReadyInterstitial(activity: Activity, ready: ReadyInterstitial, onDone: () -> Unit) {
         interstitialShowing = true
         var finished = false
         val finish = {
@@ -553,11 +598,21 @@ object AdsManager {
                 }
                 ready.ad.show(activity)
             }
-            null -> {
-                interstitialShowing = false
-                onDone()
-            }
         }
+    }
+
+    internal fun isTransitionInterstitialEligible(
+        lastShownAtMs: Long?,
+        nowMs: Long,
+        interstitialsShownToday: Int,
+        adsSuppressed: Boolean = false,
+        isChildProfile: Boolean = false,
+        maxPerDay: Int = AdConfig.maxInterstitialsPerDay,
+    ): Boolean {
+        if (adsSuppressed || isChildProfile) return false
+        if (interstitialsShownToday >= maxPerDay) return false
+        val last = lastShownAtMs ?: return true
+        return nowMs - last >= AdConfig.minSecondsBetweenInterstitials * 1000L
     }
 
     /** Every [AdConfig.roundsPerInterstitial] rounds, after grace period and within daily cap. */

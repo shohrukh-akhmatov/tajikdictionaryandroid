@@ -500,6 +500,11 @@ class TtsSpeaker(
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
+    fun stop() {
+        tts.stop()
+        audioPlayer?.stop()
+    }
+
     fun shutdown() {
         tts.stop()
         tts.shutdown()

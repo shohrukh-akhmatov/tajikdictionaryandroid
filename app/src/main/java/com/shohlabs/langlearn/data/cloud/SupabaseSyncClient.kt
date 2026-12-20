@@ -20,7 +20,7 @@ data class RemoteEconomyConfig(
     val dailyDueCap: Int = 25,
     val newUserAdGraceDays: Int = 3,
     val newUserAdGraceSessions: Int = 5,
-    val interstitialMaxPerDay: Int = 4,
+    val interstitialMaxPerDay: Int = 3,
     val duelLeaguesEnabled: Boolean = false,
 )
 

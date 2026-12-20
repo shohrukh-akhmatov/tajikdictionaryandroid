@@ -24,6 +24,7 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.StudyAllowance
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -77,6 +78,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val plusActiveKey = booleanPreferencesKey("plus_active_v2")
     private val adsRemovedKey = booleanPreferencesKey("ads_removed_v2")
     private val adFreeUntilEpochMsKey = longPreferencesKey("ad_free_until_epoch_ms_v2")
+    private val studyUsageDayKey = longPreferencesKey("study_daily_usage_day_v1")
+    private val studyUsageSentencesKey = intPreferencesKey("study_daily_usage_sentences_v1")
+    private val studyBonusSentencesKey = intPreferencesKey("study_daily_bonus_sentences_v1")
+    private val studyUsageTranslationsKey = intPreferencesKey("study_daily_usage_translations_v1")
+    private val studyBonusTranslationsKey = intPreferencesKey("study_daily_bonus_translations_v1")
     private val referralCodeKey = stringPreferencesKey("referral_code_v2")
     private val referredByCodeKey = stringPreferencesKey("referred_by_code_v2")
     private val referralPromptCountKey = intPreferencesKey("referral_prompt_count_v2")
@@ -224,6 +230,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
     val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
     val adsRemovedEffective: Flow<Boolean> = kotlinx.coroutines.flow.combine(
+        plusActive,
         store.data.map { it[adsRemovedKey] ?: false },
         adFreeUntilEpochMs,
         kotlinx.coroutines.flow.flow {
@@ -231,9 +238,90 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 emit(System.currentTimeMillis())
                 kotlinx.coroutines.delay(10_000L)
             }
+        },
+    ) { plus, permanent, expiry, now ->
+        plus || permanent || now < expiry
+    }
+
+    private fun usageKey(allowance: StudyAllowance): Preferences.Key<Int> = when (allowance) {
+        StudyAllowance.SENTENCES -> studyUsageSentencesKey
+        StudyAllowance.TRANSLATIONS -> studyUsageTranslationsKey
+    }
+
+    private fun bonusKey(allowance: StudyAllowance): Preferences.Key<Int> = when (allowance) {
+        StudyAllowance.SENTENCES -> studyBonusSentencesKey
+        StudyAllowance.TRANSLATIONS -> studyBonusTranslationsKey
+    }
+
+    private fun computeRemaining(prefs: Preferences, allowance: StudyAllowance, todayEpoch: Long): Int {
+        if (prefs[studyUsageDayKey] != todayEpoch) return allowance.dailyBaseLimit
+        val bonus = prefs[bonusKey(allowance)] ?: 0
+        val used = prefs[usageKey(allowance)] ?: 0
+        return (allowance.dailyBaseLimit + bonus - used).coerceAtLeast(0)
+    }
+
+    fun remainingAllowanceFlow(
+        allowance: StudyAllowance,
+        todayEpochProvider: () -> Long = { java.time.LocalDate.now().toEpochDay() },
+    ): Flow<Int> = kotlinx.coroutines.flow.combine(
+        store.data,
+        kotlinx.coroutines.flow.flow {
+            while (true) {
+                emit(todayEpochProvider())
+                kotlinx.coroutines.delay(60_000L)
+            }
+        },
+    ) { prefs, today ->
+        computeRemaining(prefs, allowance, today)
+    }
+
+    suspend fun remainingAllowance(
+        allowance: StudyAllowance,
+        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+    ): Int = computeRemaining(store.data.first(), allowance, todayEpoch)
+
+    suspend fun consumeAllowance(
+        allowance: StudyAllowance,
+        count: Int = 1,
+        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+    ): Boolean {
+        if (count <= 0) return false
+        var consumed = false
+        store.edit { prefs ->
+            if (prefs[studyUsageDayKey] != todayEpoch) {
+                prefs[studyUsageDayKey] = todayEpoch
+                prefs[studyUsageSentencesKey] = 0
+                prefs[studyBonusSentencesKey] = 0
+                prefs[studyUsageTranslationsKey] = 0
+                prefs[studyBonusTranslationsKey] = 0
+            }
+            val available = computeRemaining(prefs, allowance, todayEpoch)
+            if (count <= available) {
+                val key = usageKey(allowance)
+                prefs[key] = (prefs[key] ?: 0) + count
+                consumed = true
+            }
         }
-    ) { permanent, expiry, now ->
-        permanent || now < expiry
+        return consumed
+    }
+
+    suspend fun grantBonusAllowance(
+        allowance: StudyAllowance,
+        extra: Int = allowance.unlockBatchSize,
+        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+    ) {
+        if (extra <= 0) return
+        store.edit { prefs ->
+            if (prefs[studyUsageDayKey] != todayEpoch) {
+                prefs[studyUsageDayKey] = todayEpoch
+                prefs[studyUsageSentencesKey] = 0
+                prefs[studyBonusSentencesKey] = 0
+                prefs[studyUsageTranslationsKey] = 0
+                prefs[studyBonusTranslationsKey] = 0
+            }
+            val key = bonusKey(allowance)
+            prefs[key] = (prefs[key] ?: 0) + extra
+        }
     }
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
     val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }

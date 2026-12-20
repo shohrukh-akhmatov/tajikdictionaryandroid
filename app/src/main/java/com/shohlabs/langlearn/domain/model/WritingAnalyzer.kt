@@ -23,6 +23,7 @@ data class WritingIssue(
     val suggestion: String,
     val reason: String,
     val grammarTopicId: String,
+    val id: String = "",
 )
 
 data class WritingAnalysisResult(
@@ -118,6 +119,7 @@ object WritingAnalyzer {
     )
 
     private data class GrammarRule(
+        val id: String,
         val regex: Regex,
         val suggestion: String,
         val reason: String,
@@ -126,52 +128,81 @@ object WritingAnalyzer {
 
     private val GRAMMAR_RULES = listOf(
         GrammarRule(
+            id = "i_am_agree",
             regex = Regex("\\bi\\s+(?:am|was)\\s+agree\\b", RegexOption.IGNORE_CASE),
             suggestion = "I agree / I agreed",
             reason = "'Agree' is an action verb in English, not an adjective (avoid 'be + agree').",
             topicId = "A1-U01-T01",
         ),
         GrammarRule(
+            id = "uncountable_plural",
             regex = Regex("\\b(informations|advices|furnitures|equipments|homeworks)\\b", RegexOption.IGNORE_CASE),
             suggestion = "information / advice / furniture / equipment / homework",
             reason = "These English nouns are uncountable — never add plural '-s'.",
             topicId = "A1-U03-T02",
         ),
         GrammarRule(
+            id = "depend_from",
             regex = Regex("\\bdepend(?:s|ed|ing)?\\s+from\\b", RegexOption.IGNORE_CASE),
             suggestion = "depend on",
             reason = "English uses 'depend on' (Tajik/Russian learners often transfer 'from'/'от').",
             topicId = "B1-U09-T01",
         ),
         GrammarRule(
+            id = "double_comparative",
             regex = Regex("\\bmore\\s+(better|worse|easier|faster|bigger|smaller|harder)\\b", RegexOption.IGNORE_CASE),
             suggestion = "use either 'better/easier' without 'more'",
             reason = "Short adjectives ending in '-er' (and 'better/worse') do not take 'more'.",
             topicId = "A1-U08-T02",
         ),
         GrammarRule(
-            regex = Regex("\\b(he|she|it)\\s+(go|have|do|make|need|want|work|live)\\b", RegexOption.IGNORE_CASE),
+            id = "sv_3sg_base",
+            regex = Regex("(?<!does )(?<!did )(?<!can )(?<!will )(?<!should )(?<!would )(?<!could )(?<!yesterday )(?<!yesterday, )\\b(he|she|it)\\s+(go|have|do|make|need|want|like|work|live)\\b", RegexOption.IGNORE_CASE),
             suggestion = "add '-s/-es' (goes, has, does, works...)",
             reason = "Third-person singular Present Simple takes '-s'/'-es'.",
             topicId = "A1-U01-T02",
         ),
         GrammarRule(
-            regex = Regex("\\b(didn't|did not)\\s+(went|bought|saw|ate|came|took|made|had)\\b", RegexOption.IGNORE_CASE),
+            id = "double_past_did",
+            regex = Regex("\\bdid(?:n['’]t|\\s+not)?\\s+(?:(?:I|you|he|she|we|they)\\s+)?(went|bought|came|saw|ate|had|made|took|gave|spoke|wrote)\\b", RegexOption.IGNORE_CASE),
             suggestion = "use base verb after 'didn't' (didn't go, didn't buy...)",
             reason = "After auxiliary 'did/didn't', always return the main verb to its base form.",
             topicId = "A1-U06-T03",
         ),
         GrammarRule(
+            id = "article_a_an",
             regex = Regex("\\ba\\s+(apple|hour|umbrella|university-free|orange|elephant|honest|idea|example|airport|office)\\b", RegexOption.IGNORE_CASE),
             suggestion = "use 'an' before vowel sounds",
             reason = "Use 'an' instead of 'a' before a vowel sound.",
             topicId = "A1-U03-T01",
         ),
         GrammarRule(
+            id = "lowercase_i",
             regex = Regex("\\bi\\b"),
             suggestion = "capitalize 'I'",
             reason = "The pronoun 'I' is always capitalized in English.",
             topicId = "A0-U01-T01",
+        ),
+        GrammarRule(
+            id = "yesterday_go",
+            regex = Regex("\\byesterday,?\\s+(I|you|he|she|we|they)\\s+go(es)?\\b|\\b(I|you|he|she|we|they)\\s+go(es)?\\s+(to\\s+[\\p{L} ]+?)?yesterday\\b", RegexOption.IGNORE_CASE),
+            suggestion = "Use “went” for a completed trip yesterday.",
+            reason = "The past tense of “go” is “went”.",
+            topicId = "A1-U06-T01",
+        ),
+        GrammarRule(
+            id = "be_agreement",
+            regex = Regex("\\b(you|we|they)\\s+(is|am)\\b|\\b(he|she|it)\\s+(am|are)\\b|\\bI\\s+are\\b", RegexOption.IGNORE_CASE),
+            suggestion = "Use “I am”, “he/she/it is” or “you/we/they are”.",
+            reason = "The present form of “be” agrees with the subject.",
+            topicId = "A1-U01-T01",
+        ),
+        GrammarRule(
+            id = "modal_base",
+            regex = Regex("\\b(can|could|should|must|will|would)\\s+(to\\s+|goes\\b|went\\b|has\\b|does\\b|works\\b|plays\\b)", RegexOption.IGNORE_CASE),
+            suggestion = "Use the base verb after a modal, for example “she can go”.",
+            reason = "Modal verbs take the infinitive without “to”.",
+            topicId = "A1-U02-T01",
         ),
     )
 
@@ -236,6 +267,7 @@ object WritingAnalyzer {
                     suggestion = rule.suggestion,
                     reason = rule.reason,
                     grammarTopicId = rule.topicId,
+                    id = rule.id,
                 )
             }
         }
@@ -245,6 +277,7 @@ object WritingAnalyzer {
                 suggestion = "End the final sentence with '.', '!', or '?'",
                 reason = "Complete punctuation clarifies sentence boundaries.",
                 grammarTopicId = "A0-U01-T01",
+                id = "final_punctuation",
             )
         }
 

@@ -22,9 +22,6 @@ import com.shohlabs.langlearn.ui.mywords.MyWordsScreen
 import com.shohlabs.langlearn.ui.reader.ReaderScreen
 import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
 import com.shohlabs.langlearn.ui.today.TodayDashboardSection
-import com.shohlabs.langlearn.ui.wallet.PlusPaywallSheet
-import com.shohlabs.langlearn.ui.wallet.ReferralScreen
-import com.shohlabs.langlearn.ui.wallet.WalletScreen
 import com.shohlabs.langlearn.ui.you.YouScreen
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.School
@@ -259,7 +256,6 @@ fun TajikDictionaryRoot(
             TopTab.entries.toList()
         }
     }
-    var showPlusSheet by remember { mutableStateOf(false) }
     var pendingDictionarySegment by rememberSaveable { mutableStateOf<DictionarySegment?>(null) }
     var pendingGrammarUnitId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -412,8 +408,6 @@ fun TajikDictionaryRoot(
                     onInitialSegmentConsumed = { pendingDictionarySegment = null },
                     headerActions = {
                         HeaderProfileActions(
-                            userData = container.userData,
-                            onOpenWallet = { navController.navigate("wallet") },
                             onOpenYou = { navController.navigate("you") },
                             isChildProfile = activeProfile.isChild,
                         )
@@ -493,8 +487,6 @@ fun TajikDictionaryRoot(
                     onInitialUnitConsumed = { pendingGrammarUnitId = null },
                     headerActions = {
                         HeaderProfileActions(
-                            userData = container.userData,
-                            onOpenWallet = { navController.navigate("wallet") },
                             onOpenYou = { navController.navigate("you") },
                             isChildProfile = activeProfile.isChild,
                         )
@@ -514,9 +506,6 @@ fun TajikDictionaryRoot(
                 YouScreen(
                     userData = container.userData,
                     settings = container.settings,
-                    onOpenWallet = { navController.navigate("wallet") },
-                    onOpenReferral = { navController.navigate("referral") },
-                    onOpenPlus = { showPlusSheet = true },
                     onOpenHistory = {
                         pendingDictionarySegment = DictionarySegment.HISTORY
                         navController.navigate(TopTab.DICTIONARY.route) {
@@ -542,8 +531,6 @@ fun TajikDictionaryRoot(
                     onConsumeLessonId = { pendingWatchLessonId = "" },
                     headerActions = {
                         HeaderProfileActions(
-                            userData = container.userData,
-                            onOpenWallet = { navController.navigate("wallet") },
                             onOpenYou = { navController.navigate("you") },
                             isChildProfile = activeProfile.isChild,
                         )
@@ -563,8 +550,6 @@ fun TajikDictionaryRoot(
                     onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(
-                            userData = container.userData,
-                            onOpenWallet = { navController.navigate("wallet") },
                             onOpenYou = { navController.navigate("you") },
                             isChildProfile = activeProfile.isChild,
                         )
@@ -608,20 +593,8 @@ fun TajikDictionaryRoot(
             composable("fluency_sprint") {
                 FluencySprintScreen(
                     userData = container.userData,
+                    settings = container.settings,
                     onStartNormalPractice = { navController.navigate("game?source=smart&roundSize=5") },
-                    onBack = { navController.popBackStack() },
-                )
-            }
-            composable("wallet") {
-                WalletScreen(
-                    userData = container.userData,
-                    settings = container.settings,
-                    onBack = { navController.popBackStack() },
-                )
-            }
-            composable("referral") {
-                ReferralScreen(
-                    settings = container.settings,
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -655,8 +628,6 @@ fun TajikDictionaryRoot(
                     onOpenFluencySprint = { navController.navigate("fluency_sprint") },
                     headerActions = {
                         HeaderProfileActions(
-                            userData = container.userData,
-                            onOpenWallet = { navController.navigate("wallet") },
                             onOpenYou = { navController.navigate("you") },
                             isChildProfile = activeProfile.isChild,
                         )
@@ -877,6 +848,7 @@ fun TajikDictionaryRoot(
                 )
                 EntryDetailScreen(
                     viewModel = vm,
+                    settings = container.settings,
                     onBack = { navController.popBackStack() },
                     onEntryClick = openEntry,
                     onTopicClick = openTopic,
@@ -905,12 +877,6 @@ fun TajikDictionaryRoot(
                     navController.navigate("placement")
                 }
             },
-        )
-    }
-    if (showPlusSheet) {
-        PlusPaywallSheet(
-            settings = container.settings,
-            onDismiss = { showPlusSheet = false },
         )
     }
     }

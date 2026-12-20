@@ -23,7 +23,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.shohlabs.langlearn.BuildConfig
 import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.settings.SettingsRepository
-import com.shohlabs.langlearn.data.user.UserDataRepository
 
 enum class PlusProduct(
     val sku: String,
@@ -213,14 +212,6 @@ object BillingManager {
             plus = currentPlus || product.grantsPlus,
             adsRemoved = currentAdsRemoved || product.grantsAdsRemoved,
         )
-    }
-
-    suspend fun activate24hAdFreeWithCoins(userData: UserDataRepository, settings: SettingsRepository): Boolean {
-        val spent = userData.spendCoins(40, "spend_ad_free_24h", "24h Ad-Free Pass")
-        if (spent) {
-            settings.setAdFreeUntilEpochMs(System.currentTimeMillis() + 24L * 3_600_000L)
-        }
-        return spent
     }
 
     suspend fun restorePurchases(settings: SettingsRepository, context: Context? = null): Boolean {

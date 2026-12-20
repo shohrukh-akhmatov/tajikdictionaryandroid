@@ -51,6 +51,7 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
@@ -58,6 +59,7 @@ import com.shohlabs.langlearn.domain.model.WritingAnalysisResult
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import com.shohlabs.langlearn.domain.model.WritingTrack
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.StudyFeatureGateScreen
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -73,6 +75,19 @@ fun WritingStudioScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    var unlocked by rememberSaveable { mutableStateOf(false) }
+    if (!unlocked && !activeProfile.isChild) {
+        StudyFeatureGateScreen(
+            title = stringResource(R.string.writing_studio_title),
+            message = stringResource(R.string.gate_writing_studio_msg),
+            isChildProfile = false,
+            onBack = onBack,
+            onUnlocked = { unlocked = true },
+            modifier = modifier,
+        )
+        return
+    }
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val sessionId = remember { UUID.randomUUID().toString() }
 

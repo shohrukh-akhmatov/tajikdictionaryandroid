@@ -228,8 +228,6 @@ fun WordGameScreen(
     var firstTryCorrectCount by remember { mutableIntStateOf(0) }
     var totalAttempts by remember { mutableIntStateOf(0) }
     var newlyLearnedInRound by remember { mutableIntStateOf(0) }
-    var coinsEarnedInRound by remember { mutableIntStateOf(0) }
-    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
 
     fun skillForItem(item: GameRoundItem): LearningSkill = when {
@@ -269,7 +267,6 @@ fun WordGameScreen(
         firstTryCorrectCount = 0
         totalAttempts = 0
         newlyLearnedInRound = 0
-        coinsEarnedInRound = 0
         resetCardInputs()
 
         val completedRoundsNow = userData.dailyStats.first().sumOf { it.roundsCompleted }
@@ -475,24 +472,7 @@ fun WordGameScreen(
                         userData.addBonusXp(20)
                     }
                 }
-                val todayKey = WordGameEngine.dateKey(System.currentTimeMillis())
-                val granted = userData.grantLearningCoins(
-                    amount = 5,
-                    kind = "earn_learning_round",
-                    reason = "Completed practice round",
-                    idempotencyKey = "round_${todayKey}_$roundSessionId",
-                )
-                if (granted) coinsEarnedInRound += 5
-                val totalPrompts = settings.incrementReferralPromptCount(initialCount.coerceAtLeast(1))
                 val inst = settings.getOrCreateInstallId()
-                val refBy = settings.referredByCode.first()
-                if (totalPrompts >= 5 && refBy.isNotBlank()) {
-                    if (SupabaseSyncClient.activateQualifiedReferral(inst, refBy, totalPrompts)) {
-                        userData.grantLearningCoins(30, "earn_referral", "Referral welcome bonus", "ref_welcome_$refBy")
-                        coinsEarnedInRound += 30
-                    }
-                }
-                userData.syncPendingCoinTransactions(inst)
                 if (analyticsOptIn) {
                     SupabaseSyncClient.logAnonymousFunnelEvent(
                         installId = inst,
@@ -908,8 +888,7 @@ fun WordGameScreen(
                         ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
                     }
                     Text(
-                        stringResource(R.string.weekly_goal_days, weeklyHabit.completedDaysThisWeek, weeklyHabit.goalDays) +
-                            if (coinsEarnedInRound > 0) " · +$coinsEarnedInRound coins" else "",
+                        stringResource(R.string.weekly_goal_days, weeklyHabit.completedDaysThisWeek, weeklyHabit.goalDays),
                         style = MaterialTheme.typography.labelLarge,
                         color = LocalExtendedColors.current.success,
                         fontWeight = FontWeight.SemiBold,
@@ -1706,46 +1685,36 @@ fun WordGameScreen(
                                     ) { Text(if (progressiveHintTier >= 1) "Unlocked" else stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintTier >= 2 || coinBalance >= 5,
+                                        enabled = progressiveHintTier < 2,
                                         onClick = {
-                                            scope.launch {
-                                                val hintCost = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.hintCostCoins.coerceAtLeast(0)
-                                                if (progressiveHintTier >= 2 || userData.spendCoins(hintCost, "spend_hint_2", "Context hint")) {
-                                                    usedHint = true
-                                                    if (progressiveHintTier < 2) hintsUsedOnCard++
-                                                    progressiveHintTier = maxOf(progressiveHintTier, 2)
-                                                    progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
-                                                        tier = ProgressiveHintTier.COLLOCATION,
-                                                        posLabel = item.card.pos?.label,
-                                                        topic = item.card.topic,
-                                                        contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
-                                                        targetAnswer = item.buildTarget,
-                                                    )
-                                                }
-                                            }
+                                            usedHint = true
+                                            hintsUsedOnCard++
+                                            progressiveHintTier = maxOf(progressiveHintTier, 2)
+                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
+                                                tier = ProgressiveHintTier.COLLOCATION,
+                                                posLabel = item.card.pos?.label,
+                                                topic = item.card.topic,
+                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                targetAnswer = item.buildTarget,
+                                            )
                                         },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     ) { Text(if (progressiveHintTier >= 2) "Unlocked" else stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintTier >= 3 || coinBalance >= 5,
+                                        enabled = progressiveHintTier < 3,
                                         onClick = {
-                                            scope.launch {
-                                                val hintCost = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.hintCostCoins.coerceAtLeast(0)
-                                                if (progressiveHintTier >= 3 || userData.spendCoins(hintCost, "spend_hint_3", "Letter hint")) {
-                                                    usedHint = true
-                                                    if (progressiveHintTier < 3) hintsUsedOnCard++
-                                                    progressiveHintTier = maxOf(progressiveHintTier, 3)
-                                                    progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
-                                                        tier = ProgressiveHintTier.FORM,
-                                                        posLabel = item.card.pos?.label,
-                                                        topic = item.card.topic,
-                                                        contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
-                                                        targetAnswer = item.buildTarget,
-                                                    )
-                                                }
-                                            }
+                                            usedHint = true
+                                            hintsUsedOnCard++
+                                            progressiveHintTier = maxOf(progressiveHintTier, 3)
+                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
+                                                tier = ProgressiveHintTier.FORM,
+                                                posLabel = item.card.pos?.label,
+                                                topic = item.card.topic,
+                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                targetAnswer = item.buildTarget,
+                                            )
                                         },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),

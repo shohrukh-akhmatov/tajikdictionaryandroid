@@ -520,7 +520,6 @@ fun TodayScreen(
     onOpenSearch: () -> Unit,
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
-    onOpenWallet: () -> Unit,
     onOpenYou: () -> Unit = {},
     onOpenGrammarFsrsReview: () -> Unit = {},
     onOpenGrammarUnit: (String) -> Unit = {},
@@ -548,7 +547,6 @@ fun TodayScreen(
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
-    val coinBalance by userData.coinBalance.collectAsStateWithLifecycle(initialValue = 0)
     val grammarProgress by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
     val errorEvents by userData.errorEvents.collectAsStateWithLifecycle(initialValue = emptyList())
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
@@ -637,29 +635,6 @@ fun TodayScreen(
                             mode = mode,
                             onModeChange = { chosen -> scope.launch { settings.setMode(chosen) } },
                         )
-                        Surface(
-                            onClick = onOpenWallet,
-                            shape = RoundedCornerShape(999.dp),
-                            color = LocalExtendedColors.current.accentContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    Icons.Filled.MonetizationOn,
-                                    contentDescription = stringResource(R.string.wallet_title),
-                                    tint = LocalExtendedColors.current.accentAmber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    "$coinBalance",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
                         if (!activeProfile.isChild) {
                             Surface(
                                 onClick = onOpenYou,
