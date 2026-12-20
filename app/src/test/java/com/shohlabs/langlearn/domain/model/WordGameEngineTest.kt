@@ -295,6 +295,81 @@ class WordGameEngineTest {
     }
 
     @Test
+    fun dueQueueKeepsSameSentenceDueCardsBeforeStudyAhead() {
+        val now = 1_731_000_000_000L
+        val dueFirst = dueQueueCandidate(1L, "We {{read}} daily.", frequency = 90)
+        val dueSecond = dueQueueCandidate(2L, "we read {{daily}}.", frequency = 80)
+        val futureFirst = dueQueueCandidate(3L, "Open the {{door}}.")
+        val futureSecond = dueQueueCandidate(4L, "Take the {{bus}}.")
+        val progress = mapOf(
+            1L to dueQueueProgress(1L, now, now - 1),
+            2L to dueQueueProgress(2L, now, now),
+            3L to dueQueueProgress(3L, now, now + 1),
+            4L to dueQueueProgress(4L, now, now + 2),
+        )
+
+        val pool = listOf(futureSecond, dueSecond, futureFirst, dueFirst)
+        val expected = listOf(1L, 2L, 3L)
+        assertEquals(expected, WordGameEngine.buildDueRoundQueue(pool, progress, now, 3).map { it.entryId })
+        assertEquals(expected, WordGameEngine.buildDueRoundQueue(pool.reversed(), progress, now, 3).map { it.entryId })
+        assertEquals(listOf(1L, 2L), WordGameEngine.buildDueRoundQueue(pool, progress, now, 2).map { it.entryId })
+        assertTrue(WordGameEngine.buildDueRoundQueue(pool, progress, now, 0).isEmpty())
+    }
+
+    @Test
+    fun dueQueueUsesUniqueIdsAndPreservesSentencePreferenceWhenFilling() {
+        val now = 1_731_000_000_000L
+        val due = dueQueueCandidate(1L, "We {{read}} daily.")
+        val dueAlso = dueQueueCandidate(2L, "We read {{daily}}.", frequency = 80)
+        val futureDuplicateSentence = dueQueueCandidate(3L, "we read {{daily}}.")
+        val futureDistinct = dueQueueCandidate(4L, "Take the {{bus}}.")
+        val progress = mapOf(
+            1L to dueQueueProgress(1L, now, now - 1),
+            2L to dueQueueProgress(2L, now, now),
+            3L to dueQueueProgress(3L, now, now + 1),
+            4L to dueQueueProgress(4L, now, now + 2),
+        )
+        val pool = listOf(due, futureDuplicateSentence, dueAlso, due, futureDistinct, futureDistinct)
+        assertEquals(
+            listOf(1L, 2L, 4L),
+            WordGameEngine.buildDueRoundQueue(pool, progress, now, 3).map { it.entryId },
+        )
+        assertEquals(
+            listOf(1L, 2L, 3L),
+            WordGameEngine.buildDueRoundQueue(pool.filter { it.entryId != 4L }, progress, now, 3).map { it.entryId },
+        )
+    }
+
+    @Test
+    fun dueQueueWithoutDueCardsKeepsStudyAheadOrderAndEligibility() {
+        val now = 1_731_000_000_000L
+        val pool = listOf(
+            dueQueueCandidate(1L, "Open the {{door}}.", frequency = 90),
+            dueQueueCandidate(2L, "Take the {{bus}}.", frequency = 99),
+            dueQueueCandidate(3L, "Read a {{book}}.", frequency = 95),
+            dueQueueCandidate(4L, "See the {{lake}}."),
+            dueQueueCandidate(5L, "Walk to {{school}}."),
+            dueQueueCandidate(6L, "Buy some {{milk}}."),
+            dueQueueCandidate(7L, "Share some {{food}}."),
+        )
+        val progress = mapOf(
+            1L to dueQueueProgress(1L, now, now + 1),
+            2L to dueQueueProgress(2L, now, now + 2),
+            3L to dueQueueProgress(3L, now, now + 1),
+            4L to dueQueueProgress(4L, now, now - 200).copy(isSuspended = true),
+            5L to dueQueueProgress(5L, now, now - 400).copy(isKnownSkipped = true),
+            6L to dueQueueProgress(6L, now, now - 700).copy(lastReviewedAtMs = null),
+        )
+        assertEquals(listOf(3L, 1L, 2L), WordGameEngine.buildDueRoundQueue(pool, progress, now, 5).map { it.entryId })
+    }
+
+    private fun dueQueueCandidate(id: Long, cloze: String, frequency: Int = 90) =
+        WordCardCandidate(id, Language.TAJIK, "калима $id", "meaning $id", null, frequency, null, null, null, clozeEn = cloze)
+
+    private fun dueQueueProgress(id: Long, now: Long, nextReview: Long) =
+        WordProgressSnapshot(id, stabilityDays = 1.0, lastReviewedAtMs = now - WordGameEngine.DAY_MS, nextReviewAtMs = nextReview)
+
+    @Test
     fun placementSingleItemTierCanPassAndClassicFlashcardUpdatesMastery() {
         val q1 = PlacementQuestion(
             candidate = WordCardCandidate(10, Language.TAJIK, "салом", "привет", PartOfSpeech.INTERJECTION, 100, null, null, null),
