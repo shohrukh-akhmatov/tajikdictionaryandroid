@@ -41,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text as MaterialText
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,7 +64,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -644,15 +644,7 @@ fun DiagnosticInteractiveItem(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 item.blanks.forEachIndexed { index, blank ->
-                    val rawCue = blank.localizedCue(appLanguage)
-                    val cueText = " " + rawCue.lowercase().replace(Regex("[^\\p{L}\\p{N}']+"), " ").trim() + " "
-                    val cue = if (blank.role == "vocab" && blank.accepted.any { answer ->
-                        val normalized = answer.lowercase().replace(Regex("[^\\p{L}\\p{N}']+"), " ").trim()
-                        normalized.isNotEmpty() && cueText.contains(" $normalized ")
-                    }) "" else rawCue
-                    val labelText = if (cue.isNotBlank()) "${index + 1}. $cue" else {
-                        "${index + 1}. ${if (blank.role == "grammar") "Grammar" else "Word"}"
-                    }
+                    val cue = diagnosticBlankCue(blank, appLanguage)
                     val isLastBlank = index >= dualBlankCount - 1
                     OutlinedTextField(
                         value = blankInputs.getOrElse(index) { "" },
@@ -675,12 +667,9 @@ fun DiagnosticInteractiveItem(
                             },
                             onDone = { submitCurrent() },
                         ),
-                        label = {
-                            Text(
-                                text = labelText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        label = { Text(stringResource(R.string.diagnostic_blank_number, index + 1)) },
+                        supportingText = if (cue == null) null else {
+                            { MaterialText(cue) }
                         },
                     )
                 }
@@ -737,7 +726,7 @@ fun DiagnosticInteractiveItem(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = true)
+                BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = false)
                 OutlinedTextField(
                     value = singleInput,
                     onValueChange = { singleInput = it },

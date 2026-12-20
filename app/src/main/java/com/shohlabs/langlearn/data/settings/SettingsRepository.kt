@@ -11,13 +11,17 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
@@ -25,6 +29,7 @@ import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.StudyAllowance
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -62,6 +67,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val profileStatsJsonKey = stringPreferencesKey("profile_stats_json")
     private val askWhoIsLearningKey = booleanPreferencesKey("ask_who_is_learning")
     private val lastProfileSwitchMsKey = longPreferencesKey("last_profile_switch_ms")
+    private val savedRowsEpochKey = stringPreferencesKey("saved_rows_epoch_v1")
 
     // ZABONOMUZ v2 keys (Zero-Willpower, Accountless Sync, Ambient Learning, Ads & Plus)
     private val installIdKey = stringPreferencesKey("install_id_v2")
@@ -178,6 +184,49 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     val activeProfileId: Flow<String> = activeProfile.map { it.id }
+
+    /** Identity for a read of user-owned rows, independent of wall time and dictionary IDs. */
+    internal val savedRowsOrigin: Flow<SavedRowsOrigin> = store.data.map { prefs ->
+        SavedRowsOrigin(resolveActiveProfile(prefs).id, prefs[savedRowsEpochKey].orEmpty())
+    }.distinctUntilChanged()
+
+    private fun renewSavedRowsEpoch(prefs: MutablePreferences) {
+        prefs[savedRowsEpochKey] = UUID.randomUUID().toString()
+    }
+
+    // The lock order for scoped Room operations is repository writeMutex -> this fence.
+    // Plain profile transitions take only this fence; none acquires the repository lock.
+    private val savedRowsTransitionFence = Mutex()
+    private var unavailableRestoreEpoch: String? = null
+
+    internal suspend fun withCurrentSavedRows(origin: SavedRowsOrigin, action: suspend () -> Unit) {
+        savedRowsTransitionFence.withLock {
+            val current = try {
+                savedRowsOrigin.first()
+            } catch (_: IOException) {
+                return@withLock
+            }
+            if (current == origin && origin.epoch != unavailableRestoreEpoch) action()
+        }
+    }
+
+    internal suspend fun <T> withSavedRowsRestore(action: suspend () -> T): T =
+        savedRowsTransitionFence.withLock {
+            // Invalidate callbacks before any imported rows can change. No rows loaded during
+            // an unfinished restore may become authorized just because its caller was canceled.
+            val restoringEpoch = UUID.randomUUID().toString()
+            store.edit { it[savedRowsEpochKey] = restoringEpoch }
+            unavailableRestoreEpoch = restoringEpoch
+            try {
+                action()
+            } finally {
+                // The action can be canceled after Room committed. Revoke its epoch even then.
+                withContext(NonCancellable) {
+                    store.edit { renewSavedRowsEpoch(it) }
+                }
+                unavailableRestoreEpoch = null
+            }
+        }
 
     val profileStats: Flow<Map<String, ProfileStatsSnapshot>> = store.data.map { prefs ->
         FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey])
@@ -978,7 +1027,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         kind: ProfileKind = ProfileKind.ADULT,
         switchToNew: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
-    ): LearnerProfile? {
+    ): LearnerProfile? = savedRowsTransitionFence.withLock {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
         val cleanAvatar = avatar.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
@@ -1009,10 +1058,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (switchToNew) {
                 prefs[activeProfileIdKey] = newId
                 prefs[lastProfileSwitchMsKey] = nowMs
+                renewSavedRowsEpoch(prefs)
             }
             created = profile
         }
-        return created
+        created
     }
 
     suspend fun updateProfile(
@@ -1021,7 +1071,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         avatar: String,
         colorHex: String,
         kind: ProfileKind,
-    ) {
+    ): Unit = savedRowsTransitionFence.withLock {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
@@ -1037,17 +1087,21 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                     existing
                 }
             }
+            if (resolveActiveProfile(prefs).let { it.id == id && it.kind != kind }) {
+                renewSavedRowsEpoch(prefs)
+            }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
         }
     }
 
-    suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()) {
+    suspend fun switchProfile(id: String, nowMs: Long = System.currentTimeMillis()): Unit = savedRowsTransitionFence.withLock {
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val exists = current.any { it.id == id }
             if (exists) {
                 prefs[activeProfileIdKey] = id
                 prefs[lastProfileSwitchMsKey] = nowMs
+                renewSavedRowsEpoch(prefs)
             }
         }
     }
@@ -1056,7 +1110,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
      * Deletes the profile with [id] if at least one other profile remains.
      * Returns `true` if deleted, `false` if it was the only profile or was not found.
      */
-    suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean = savedRowsTransitionFence.withLock {
         var deleted = false
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
@@ -1079,10 +1133,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (prefs[activeProfileIdKey] == id || remaining.none { it.id == prefs[activeProfileIdKey] }) {
                 prefs[activeProfileIdKey] = remaining.first().id
                 prefs[lastProfileSwitchMsKey] = nowMs
+                renewSavedRowsEpoch(prefs)
             }
             deleted = true
         }
-        return deleted
+        deleted
     }
 
     suspend fun updateProfileStats(snapshot: ProfileStatsSnapshot) {
@@ -1149,6 +1204,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         incoming: LearnerProfile,
         settingsBackup: FavoritesBackup.ProfileSettingsBackup,
         makeActive: Boolean = false,
+    ): LearnerProfile? = withSavedRowsRestore {
+        upsertImportedProfileDuringRestore(incoming, settingsBackup, makeActive)
+    }
+
+    // Called only inside the complete restore fence; never reacquire that non-reentrant lock.
+    internal suspend fun upsertImportedProfileDuringRestore(
+        incoming: LearnerProfile,
+        settingsBackup: FavoritesBackup.ProfileSettingsBackup,
+        makeActive: Boolean,
     ): LearnerProfile? {
         var resolved: LearnerProfile? = null
         store.edit { prefs ->

@@ -466,12 +466,12 @@ fun TodayDashboardSection(
                 }
                 OutlinedButton(
                     onClick = onOpenFluencySprint,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("45s Fluency", maxLines = 1)
+                    Text(stringResource(R.string.fluency_home_start))
                 }
             }
             OutlinedButton(
@@ -1066,12 +1066,12 @@ fun TodayScreen(
                         }
                         OutlinedButton(
                             onClick = onOpenFluencySprint,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("45s Fluency", maxLines = 1)
+                            Text(stringResource(R.string.fluency_home_start))
                         }
                     }
                     OutlinedButton(

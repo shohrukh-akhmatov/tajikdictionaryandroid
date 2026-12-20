@@ -96,6 +96,71 @@ class WordGameEngineTest {
     }
 
     @Test
+    fun core07TypedClozeSyntheticAcceptance() {
+        // Synthetic CORE-07 fixture blob de21c30af2d5a83608a7c4087b13124bf3b6b452.
+        val primary = "mava"
+        val alternates = listOf("zeti mu'ra")
+        assertEquals(
+            "configured-alternate-normalizes",
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("  ZETI   MU’RA  ", primary, alternates),
+        )
+        assertEquals(
+            "unconfigured-alternate-is-not-exact",
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("zeti mu'ra", primary, emptyList()),
+        )
+        assertFalse(
+            "near-miss-is-not-exact",
+            WordGameEngine.checkTypedAnswer("zeti mu'va", primary, alternates) == AnswerCheckResult.Exact,
+        )
+        assertEquals(
+            "blank-is-not-exact",
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("  ", primary, alternates),
+        )
+    }
+
+    @Test
+    fun senseScopedAlternateAnswersAreIsolatedPerSense() {
+        // Polysemous Tajik headword "боз": Sense 1 ("again") vs Sense 2 ("open").
+        val sense1Primary = "again"
+        val sense1Alternates = listOf("once more", "anew")
+        val sense2Primary = "open"
+        val sense2Alternates = listOf("unlocked", "uncovered")
+
+        // Sense 1's alternate gloss is accepted when Sense 1's alternates are passed.
+        assertEquals(
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("once more", sense1Primary, sense1Alternates),
+        )
+        assertEquals(
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("  ANEW ", sense1Primary, sense1Alternates),
+        )
+
+        // Sense 1's alternate gloss ("once more") is rejected when Sense 2 is tested with Sense 2's alternates.
+        assertEquals(
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("once more", sense2Primary, sense2Alternates),
+        )
+        assertEquals(
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("again", sense2Primary, sense2Alternates),
+        )
+
+        // Conversely, Sense 2's own alternate gloss is accepted for Sense 2 and rejected for Sense 1.
+        assertEquals(
+            AnswerCheckResult.Exact,
+            WordGameEngine.checkTypedAnswer("unlocked", sense2Primary, sense2Alternates),
+        )
+        assertEquals(
+            AnswerCheckResult.Wrong,
+            WordGameEngine.checkTypedAnswer("unlocked", sense1Primary, sense1Alternates),
+        )
+    }
+
+    @Test
     fun buildsClozeAndComputesStreaksAndBadges() {
         assertEquals("____, дӯстам!", WordGameEngine.makeClozeSentence("Салом, дӯстам!", "салом"))
 

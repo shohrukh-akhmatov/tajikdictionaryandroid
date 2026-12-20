@@ -1,0 +1,4 @@
+<resources>
+    <string name="learn_progress_known_title">Known</string>
+    <string name="learn_progress_known_explanation">Counts words at the highest review stage or marked as known.</string>
+</resources>

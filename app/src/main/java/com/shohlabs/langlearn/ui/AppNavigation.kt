@@ -116,6 +116,8 @@ import com.shohlabs.langlearn.ui.study.WordGameScreen
 import com.shohlabs.langlearn.ui.study.WritingStudioScreen
 import com.shohlabs.langlearn.ui.watch.WatchHubScreen
 
+private const val LEARN_OPTIONS_ROUTE = "learn_options"
+
 private enum class TopTab(
     val route: String,
     val labelRes: Int,
@@ -598,41 +600,48 @@ fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable(TopTab.LEARN.route) {
-                LearnScreen(
-                    dictionary = container.dictionary,
-                    userData = container.userData,
-                    settings = container.settings,
-                    onStartGame = { source, roundSize, isStarter ->
-                        val base = when (source) {
-                            GameDeckSource.SmartMix -> "game?source=smart"
-                            GameDeckSource.WeeklySprint -> "game?source=weekly"
-                            GameDeckSource.DueReviews -> "game?source=due"
-                            GameDeckSource.WeakWords -> "game?source=weak"
-                            GameDeckSource.Saved -> "game?source=saved"
-                            is GameDeckSource.Topic -> "game?source=topic&topic=${Uri.encode(source.topic)}"
-                            is GameDeckSource.ExamPack -> "game?source=exam&topic=${Uri.encode(source.examTag)}"
-                        }
-                        navController.navigate("$base&roundSize=$roundSize&starter=$isStarter")
-                    },
-                    onOpenFlashcards = { topic ->
-                        val route = if (topic == null) "study" else "study?topic=${Uri.encode(topic)}"
-                        navController.navigate(route)
-                    },
-                    onOpenPlacement = { navController.navigate("placement") },
-                    onOpenProgress = { navController.navigate("progress") },
-                    onOpenListening = { navController.navigate("listening") },
-                    onOpenReader = { navController.navigate("reader") },
-                    onOpenWritingStudio = { navController.navigate("writing_studio") },
-                    onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
-                    onOpenFluencySprint = { navController.navigate("fluency_sprint") },
-                    headerActions = {
-                        HeaderProfileActions(
-                            onOpenYou = { navController.navigate("you") },
-                            isChildProfile = activeProfile.isChild,
-                        )
-                    },
-                )
+            listOf(TopTab.LEARN.route, LEARN_OPTIONS_ROUTE).forEach { learnRoute ->
+                composable(learnRoute) {
+                    LearnScreen(
+                        dictionary = container.dictionary,
+                        userData = container.userData,
+                        settings = container.settings,
+                        minimalLanding = learnRoute == TopTab.LEARN.route,
+                        onOpenLearningOptions = { navController.navigate(LEARN_OPTIONS_ROUTE) { launchSingleTop = true } },
+                        onBack = if (learnRoute == LEARN_OPTIONS_ROUTE) {
+                            { navController.popBackStack() }
+                        } else null,
+                        onStartGame = { source, roundSize, isStarter ->
+                            val base = when (source) {
+                                GameDeckSource.SmartMix -> "game?source=smart"
+                                GameDeckSource.WeeklySprint -> "game?source=weekly"
+                                GameDeckSource.DueReviews -> "game?source=due"
+                                GameDeckSource.WeakWords -> "game?source=weak"
+                                GameDeckSource.Saved -> "game?source=saved"
+                                is GameDeckSource.Topic -> "game?source=topic&topic=${Uri.encode(source.topic)}"
+                                is GameDeckSource.ExamPack -> "game?source=exam&topic=${Uri.encode(source.examTag)}"
+                            }
+                            navController.navigate("$base&roundSize=$roundSize&starter=$isStarter") { launchSingleTop = true }
+                        },
+                        onOpenFlashcards = { topic ->
+                            val route = if (topic == null) "study" else "study?topic=${Uri.encode(topic)}"
+                            navController.navigate(route)
+                        },
+                        onOpenPlacement = { navController.navigate("placement") },
+                        onOpenProgress = { navController.navigate("progress") },
+                        onOpenListening = { navController.navigate("listening") },
+                        onOpenReader = { navController.navigate("reader") },
+                        onOpenWritingStudio = { navController.navigate("writing_studio") },
+                        onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
+                        onOpenFluencySprint = { navController.navigate("fluency_sprint") },
+                        headerActions = {
+                            HeaderProfileActions(
+                                onOpenYou = { navController.navigate("you") },
+                                isChildProfile = activeProfile.isChild,
+                            )
+                        },
+                    )
+                }
             }
             composable("progress") {
                 LearnProgressScreen(

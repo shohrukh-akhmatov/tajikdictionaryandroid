@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ZABONOMUZ</string>
+    <string name="app_name">Zabono</string>
     <string name="process_text_label">ZABONOMUZ</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_saved">Saved</string>
@@ -10,10 +10,14 @@
     <string name="word_of_the_day">Word of the day</string>
     <string name="recent_searches">Recent searches</string>
     <string name="clear">Clear</string>
+    <string name="search_voice_action">Voice search</string>
     <string name="cancel">Cancel</string>
     <string name="remove">Remove</string>
     <string name="back">Back</string>
     <string name="favorite">Favorite</string>
+    <string name="entry_save_word_action">Save word</string>
+    <string name="entry_word_saved_status">Saved</string>
+    <string name="entry_remove_saved_word_action">Remove from saved words</string>
     <string name="listen">Listen</string>
     <string name="copy">Copy</string>
     <string name="share">Share</string>
@@ -520,6 +524,9 @@
     <string name="submit">Submit</string>
     <string name="save">Save</string>
     <string name="tab_watch">Watch</string>
+    <string name="watch_local_catalog_unavailable">Could not load the offline dialogues.</string>
+    <string name="watch_local_catalog_retry">Retry</string>
+    <string name="watch_local_catalog_empty">No offline dialogues are available.</string>
     <string name="tab_duels">Duels</string>
     <string name="dict_segment_explore">Explore</string>
     <string name="dict_segment_saved">Saved</string>
@@ -751,4 +758,7 @@
     <string name="gate_grammar_advanced_msg">Unlock free-writing exercises, unit tests, and level exit tests. Topic tests stay open.</string>
     <string name="gate_roleplay_title">Written Role-Play</string>
     <string name="gate_roleplay_msg">Unlock contextual written role-play scenarios for this word.</string>
+    <string name="learn_start_learning">Start learning</string>
+    <string name="learn_options">Learning options</string>
+    <string name="fluency_home_start">Start fluency practice</string>
 </resources>

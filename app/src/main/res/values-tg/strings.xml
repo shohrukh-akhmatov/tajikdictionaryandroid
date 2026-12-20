@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ЗАБОНОМУЗ</string>
+    <string name="app_name">Zabono</string>
     <string name="process_text_label">ЗАБОНОМУЗ</string>
     <string name="tab_dictionary">Луғат</string>
     <string name="tab_saved">Захирашуда</string>
@@ -10,10 +10,14 @@
     <string name="word_of_the_day">Калимаи рӯз</string>
     <string name="recent_searches">Ҷустуҷӯҳои охир</string>
     <string name="clear">Пок кардан</string>
+    <string name="search_voice_action">Ҷустуҷӯ бо овоз</string>
     <string name="cancel">Бекор кардан</string>
     <string name="remove">Ҳазф</string>
     <string name="back">Бозгашт</string>
     <string name="favorite">Захира</string>
+    <string name="entry_save_word_action">Калимаро захира кунед</string>
+    <string name="entry_word_saved_status">Захира шуд</string>
+    <string name="entry_remove_saved_word_action">Калимаро аз рӯйхати захирашудаҳо хориҷ кунед</string>
     <string name="listen">Шунидан</string>
     <string name="copy">Нусхабардорӣ</string>
     <string name="share">Мубодила</string>
@@ -520,6 +524,9 @@
     <string name="submit">Фиристодан</string>
     <string name="save">Захира</string>
     <string name="tab_watch">Тамошо</string>
+    <string name="watch_local_catalog_unavailable">Муколамаҳои офлайнро бор карда натавонистем.</string>
+    <string name="watch_local_catalog_retry">Аз нав кӯшиш кардан</string>
+    <string name="watch_local_catalog_empty">Муколамаҳои офлайн дастрас нестанд.</string>
     <string name="tab_duels">Рақобат</string>
     <string name="dict_segment_explore">Муоина</string>
     <string name="dict_segment_saved">Захирашуда</string>
@@ -751,4 +758,7 @@
     <string name="gate_grammar_advanced_msg">Навиштани озод, тестҳои бахшҳо ва тестҳои сатҳро кушоед. Тестҳои мавзӯъ кушода мемонанд.</string>
     <string name="gate_roleplay_title">Муколамаи хаттӣ</string>
     <string name="gate_roleplay_msg">Сенарияҳои хаттии муколамаро барои ин калима кушоед.</string>
+    <string name="learn_start_learning">Оғози омӯзиш</string>
+    <string name="learn_options">Имконоти омӯзиш</string>
+    <string name="fluency_home_start">Оғози машқи равонгӯӣ</string>
 </resources>

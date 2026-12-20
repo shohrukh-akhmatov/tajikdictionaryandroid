@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bolt
@@ -49,6 +50,7 @@ import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
@@ -74,6 +76,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -81,6 +84,8 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.WordGameEngine
@@ -122,13 +127,20 @@ fun LearnScreen(
     onOpenFluencySprint: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
+    minimalLanding: Boolean = false,
+    onOpenLearningOptions: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
-    val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = true)
-    val profiles by settings.profiles.collectAsStateWithLifecycle(initialValue = listOf(LearnerProfile.defaultProfile()))
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    val dailyStatsSnapshot by userData.dailyStats.collectAsStateWithLifecycle(initialValue = null)
+    val dailyStats = dailyStatsSnapshot.orEmpty()
+    val placementSnapshot by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = null)
+    val hasCompletedPlacement = placementSnapshot ?: true
+    val profilesSnapshot by settings.profiles.collectAsStateWithLifecycle(initialValue = null)
+    val profiles = profilesSnapshot ?: listOf(LearnerProfile.defaultProfile())
+    val activeProfileSnapshot by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
+    val activeProfile = activeProfileSnapshot ?: LearnerProfile.defaultProfile()
     val completedRounds = remember(dailyStats) { dailyStats.sumOf { it.roundsCompleted } }
     var preferredRoundSize by rememberSaveable { mutableStateOf<Int?>(null) }
     val activeRoundSize = remember(completedRounds, activeProfile.kind, preferredRoundSize) {
@@ -139,17 +151,20 @@ fun LearnScreen(
         )
     }
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val askWhoIsLearning by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = true)
-    val lastProfileSwitchMs by settings.lastProfileSwitchMs.collectAsStateWithLifecycle(initialValue = System.currentTimeMillis())
+    val askWhoIsLearningSnapshot by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = null)
+    val lastProfileSwitchSnapshot by settings.lastProfileSwitchMs.collectAsStateWithLifecycle(initialValue = null)
+    val askWhoIsLearning = askWhoIsLearningSnapshot ?: true
+    val lastProfileSwitchMs = lastProfileSwitchSnapshot ?: System.currentTimeMillis()
 
-    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = com.shohlabs.langlearn.domain.model.DictionaryMode.TJ_EN)
+    val studyModeSnapshot by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    val studyMode = studyModeSnapshot ?: DictionaryMode.TJ_EN
+    val supportsTrainingPlacement = !minimalLanding || studyModeSnapshot?.partner == Language.ENGLISH
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
-    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode) {
-        value = dictionary.topics(studyMode)
+    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode, minimalLanding) {
+        if (!minimalLanding) value = dictionary.topics(studyMode)
     }
-    val summary = rememberGamificationSummary(dictionary, userData, settings)
-    val levelTitle = levelTitle(summary.level)
+    val summary = if (minimalLanding) null else rememberGamificationSummary(dictionary, userData, settings)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -173,14 +188,29 @@ fun LearnScreen(
         }
     }
 
-    LaunchedEffect(profiles.size, askWhoIsLearning, lastProfileSwitchMs, activeProfile.isChild) {
-        if (!whoIsLearningChecked && profiles.size >= 2 && !activeProfile.isChild) {
-            whoIsLearningChecked = true
-            val elapsed = System.currentTimeMillis() - lastProfileSwitchMs
-            if (askWhoIsLearning && elapsed > LearnerProfile.WHO_IS_LEARNING_COOLDOWN_MS) {
-                showProfileSwitcher = true
-            }
+    fun requiresProfileConfirmation(): Boolean {
+        if (whoIsLearningChecked || profiles.size < 2 || activeProfile.isChild) return false
+        whoIsLearningChecked = true
+        val elapsed = System.currentTimeMillis() - lastProfileSwitchMs
+        return askWhoIsLearning && elapsed > LearnerProfile.WHO_IS_LEARNING_COOLDOWN_MS
+    }
+
+    fun startLearning(source: GameDeckSource) {
+        if (minimalLanding && requiresProfileConfirmation()) {
+            showProfileSwitcher = true
+        } else if (supportsTrainingPlacement && !hasCompletedPlacement && completedRounds == 0 && !skippedPlacementOffer) {
+            showTrainingPlacementPrompt = true
+        } else {
+            onStartGame(source, activeRoundSize, completedRounds == 0)
         }
+    }
+
+    LaunchedEffect(minimalLanding, profiles.size, askWhoIsLearning, lastProfileSwitchMs, activeProfile.isChild) {
+        if (!minimalLanding && requiresProfileConfirmation()) showProfileSwitcher = true
+    }
+
+    LaunchedEffect(supportsTrainingPlacement) {
+        if (!supportsTrainingPlacement) showTrainingPlacementPrompt = false
     }
 
     Scaffold(
@@ -191,23 +221,55 @@ fun LearnScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
-                title = { Text(stringResource(R.string.tab_learn), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(if (minimalLanding) R.string.tab_learn else R.string.learn_options),
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        }
+                    }
+                },
                 actions = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ProfileHeaderChip(
-                            activeProfile = activeProfile,
-                            profileCount = profiles.size,
-                            onClick = { guardAdultAction { showProfileSwitcher = true } },
-                        )
-                        headerActions()
+                    if (minimalLanding) {
+                        IconButton(onClick = onOpenLearningOptions) {
+                            Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.learn_options))
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProfileHeaderChip(
+                                activeProfile = activeProfile,
+                                profileCount = profiles.size,
+                                onClick = { guardAdultAction { showProfileSwitcher = true } },
+                            )
+                            headerActions()
+                        }
                     }
                 },
             )
         },
     ) { padding ->
+        if (minimalLanding) {
+            val ready = studyModeSnapshot != null && dailyStatsSnapshot != null &&
+                activeProfileSnapshot != null && placementSnapshot != null && profilesSnapshot != null &&
+                askWhoIsLearningSnapshot != null && lastProfileSwitchSnapshot != null
+            LearnLandingContent(
+                language = studyModeSnapshot?.partner,
+                enabled = ready,
+                onStart = { startLearning(GameDeckSource.SmartMix) },
+                modifier = Modifier.padding(padding),
+            )
+            return@Scaffold
+        }
+        val fullSummary = checkNotNull(summary)
+        val levelTitle = levelTitle(fullSummary.level)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -240,7 +302,7 @@ fun LearnScreen(
                                     .size(42.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (summary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
+                                        if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
                                         else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -248,17 +310,17 @@ fun LearnScreen(
                                 Icon(
                                     Icons.Filled.LocalFireDepartment,
                                     contentDescription = null,
-                                    tint = if (summary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
+                                    tint = if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(24.dp),
                                 )
                             }
                             Column {
                                 Text(
-                                    stringResource(R.string.game_streak_days, summary.currentStreakDays),
+                                    stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
-                                    stringResource(R.string.game_best_streak, summary.longestStreakDays),
+                                    stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -267,17 +329,17 @@ fun LearnScreen(
 
                         Spacer(Modifier.weight(1f))
                         if (!activeProfile.isChild) {
-                            ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) })
+                            ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
                         }
 
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                stringResource(R.string.game_level_badge, summary.level, levelTitle),
+                                stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                "${summary.totalXp} XP",
+                                "${fullSummary.totalXp} XP",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -292,15 +354,15 @@ fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "${summary.todayReviewed} / ${summary.dailyGoal}",
+                                "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (summary.todayReviewed >= summary.dailyGoal) MaterialTheme.colorScheme.primary
+                                color = if (fullSummary.todayReviewed >= fullSummary.dailyGoal) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         LinearProgressIndicator(
-                            progress = { min(summary.todayReviewed, summary.dailyGoal).toFloat() / max(1, summary.dailyGoal).toFloat() },
+                            progress = { min(fullSummary.todayReviewed, fullSummary.dailyGoal).toFloat() / max(1, fullSummary.dailyGoal).toFloat() },
                             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         )
@@ -314,13 +376,13 @@ fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "${summary.xpInCurrentLevel} / ${summary.xpForNextLevel} XP",
+                                "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         LinearProgressIndicator(
-                            progress = { summary.xpInCurrentLevel.toFloat() / max(1, summary.xpForNextLevel).toFloat() },
+                            progress = { fullSummary.xpInCurrentLevel.toFloat() / max(1, fullSummary.xpForNextLevel).toFloat() },
                             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         )
@@ -348,8 +410,8 @@ fun LearnScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (summary.dueNowCount > 0) {
-                                    stringResource(R.string.game_due_reviews, summary.dueNowCount)
+                                if (fullSummary.dueNowCount > 0) {
+                                    stringResource(R.string.game_due_reviews, fullSummary.dueNowCount)
                                 } else {
                                     stringResource(R.string.game_trainer_sub)
                                 },
@@ -357,13 +419,13 @@ fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (summary.dueNowCount > 0) {
+                        if (fullSummary.dueNowCount > 0) {
                             Surface(
                                 color = LocalExtendedColors.current.accentAmber,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
-                                    "${summary.dueNowCount}",
+                                    "${fullSummary.dueNowCount}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
@@ -386,11 +448,11 @@ fun LearnScreen(
                                 onClick = { selectedSource = GameDeckSource.SmartMix },
                             )
                         }
-                        if (summary.dueNowCount > 0) {
+                        if (fullSummary.dueNowCount > 0) {
                             item(key = "due_reviews") {
                                 TrainerDeckChip(
                                     selected = selectedSource == GameDeckSource.DueReviews,
-                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${summary.dueNowCount})",
+                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${fullSummary.dueNowCount})",
                                     onClick = { selectedSource = GameDeckSource.DueReviews },
                                 )
                             }
@@ -476,13 +538,7 @@ fun LearnScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Button(
-                            onClick = {
-                                if (!hasCompletedPlacement && completedRounds == 0 && !skippedPlacementOffer) {
-                                    showTrainingPlacementPrompt = true
-                                } else {
-                                    onStartGame(selectedSource, activeRoundSize, completedRounds == 0)
-                                }
-                            },
+                            onClick = { startLearning(selectedSource) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -649,7 +705,7 @@ fun LearnScreen(
             FamilyLearnersCard(
                 profiles = profiles,
                 activeProfile = activeProfile,
-                activeSummary = summary,
+                activeSummary = fullSummary,
                 statsByProfile = profileStats,
                 onSelectProfile = { targetId ->
                     guardAdultAction { scope.launch { settings.switchProfile(targetId) } }
@@ -676,11 +732,15 @@ fun LearnScreen(
                 )
             }
 
-            val unlocked = summary.badges.count { it.unlocked }
+            val unlocked = fullSummary.badges.count { it.unlocked }
+            val estimatedWords = stringResource(
+                R.string.learn_teaser_estimated_word_count,
+                fullSummary.estimatedKnownWords.toString(),
+            )
             LearnLinkRow(
                 icon = Icons.Filled.BarChart,
                 title = stringResource(R.string.progress_link_title),
-                subtitle = "${summary.cefrLevel.code} · ${summary.estimatedKnownWords} ${stringResource(R.string.progress_link_words)} · \uD83C\uDFC5 $unlocked/${summary.badges.size}",
+                subtitle = "${estimatedWords} · \uD83C\uDFC5 $unlocked/${fullSummary.badges.size}",
                 onClick = onOpenProgress,
             )
 
@@ -688,7 +748,7 @@ fun LearnScreen(
         }
     }
 
-    if (showTrainingPlacementPrompt) {
+    if (supportsTrainingPlacement && showTrainingPlacementPrompt) {
         AlertDialog(
             onDismissRequest = { showTrainingPlacementPrompt = false },
             title = { Text(stringResource(R.string.onboarding_level_title)) },
@@ -708,7 +768,8 @@ fun LearnScreen(
                     onClick = {
                         showTrainingPlacementPrompt = false
                         skippedPlacementOffer = true
-                        onStartGame(selectedSource, activeRoundSize, completedRounds == 0)
+                        val source = if (minimalLanding) GameDeckSource.SmartMix else selectedSource
+                        onStartGame(source, activeRoundSize, completedRounds == 0)
                     },
                 ) {
                     Text(stringResource(R.string.training_start_from_beginning))
@@ -809,6 +870,49 @@ fun LearnScreen(
             },
             onDismiss = { pendingAdultAction = null },
         )
+    }
+}
+
+@Composable
+private fun LearnLandingContent(
+    language: Language?,
+    enabled: Boolean,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        language?.let { selected ->
+            val label = when (selected) {
+                Language.TAJIK -> R.string.lang_tajik
+                Language.RUSSIAN -> R.string.lang_russian
+                Language.ENGLISH -> R.string.lang_english
+                Language.UZBEK -> R.string.lang_uzbek
+            }
+            Text(
+                text = stringResource(R.string.study_language),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(label),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Button(
+            onClick = onStart,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text(stringResource(R.string.learn_start_learning), textAlign = TextAlign.Center)
+        }
     }
 }
 

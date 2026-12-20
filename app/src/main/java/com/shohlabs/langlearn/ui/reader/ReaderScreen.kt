@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.UploadFile
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.reader.EpubTextExtractor
@@ -935,12 +939,19 @@ private fun GradedStoryDetailView(
                             val picked = selectedAnswers[q.id] == optIdx
                             OutlinedButton(
                                 onClick = { if (!quizSubmitted) selectedAnswers[q.id] = optIdx },
-                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !quizSubmitted,
+                                modifier = Modifier.fillMaxWidth().semantics { selected = picked },
                                 shape = RoundedCornerShape(10.dp),
                             ) {
+                                Icon(
+                                    imageVector = if (picked) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = if (picked) "● $opt" else "○ $opt",
-                                    modifier = Modifier.fillMaxWidth(),
+                                    text = opt,
+                                    modifier = Modifier.weight(1f),
                                     fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal,
                                 )
                             }

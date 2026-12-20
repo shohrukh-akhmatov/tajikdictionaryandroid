@@ -5,9 +5,13 @@ import android.content.SharedPreferences
 import androidx.room.withTransaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +41,7 @@ import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.domain.model.WordProgressSnapshot
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import java.io.IOException
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.max
@@ -76,6 +81,68 @@ class UserDataRepository(
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
+
+    internal fun observeSavedRows(): Flow<SavedRowsBatch?> {
+        val settings = settingsRef ?: return flowOf(null)
+        return settings.savedRowsOrigin.flatMapLatest { origin ->
+            // Bind the origin before subscribing to DAO flows, never from a separate UI observer.
+            val originDb = databaseForProfile(origin.profileId)
+            activeDbFlow.flatMapLatest { activeDb ->
+                if (activeDb !== originDb) {
+                    flowOf<SavedRowsBatch?>(null)
+                } else {
+                    combine(
+                        originDb.favorites().observeAll(),
+                        originDb.flashcards().observeAll(),
+                    ) { favorites, flashcards ->
+                        val batch: SavedRowsBatch? = SavedRowsBatch(origin, favorites, flashcards)
+                        batch
+                    }.onStart { emit(null) }
+                }
+            }
+        }.catch { failure ->
+            if (failure is IOException) emit(null) else throw failure
+        }
+    }
+
+    internal fun observeSavedRowsOrigin(): Flow<SavedRowsOrigin?> {
+        val origins: Flow<SavedRowsOrigin?> = settingsRef?.savedRowsOrigin ?: flowOf(null)
+        return origins.catch { failure ->
+            if (failure is IOException) emit(null) else throw failure
+        }
+    }
+
+    internal suspend fun withAuthorizedSavedRows(origin: SavedRowsOrigin, action: () -> Unit) {
+        writeMutex.withLock {
+            if (activeProfileId != origin.profileId) return@withLock
+            settingsRef?.withCurrentSavedRows(origin) { action() }
+        }
+    }
+
+    internal suspend fun removeFavoriteFromSavedRows(origin: SavedRowsOrigin, row: FavoriteEntity) {
+        writeMutex.withLock {
+            val settings = settingsRef ?: return@withLock
+            if (activeProfileId != origin.profileId) return@withLock
+            settings.withCurrentSavedRows(origin) {
+                val favoritesDao = databaseForProfile(origin.profileId).favorites()
+                if (favoritesDao.get(row.entryId) != row) return@withCurrentSavedRows
+                favoritesDao.delete(row.entryId)
+                settings.recordDeletedFavoriteId(origin.profileId, row.entryId)
+            }
+        }
+    }
+
+    internal suspend fun setSuspendedFromSavedRows(origin: SavedRowsOrigin, row: FlashcardEntity) {
+        writeMutex.withLock {
+            val settings = settingsRef ?: return@withLock
+            if (activeProfileId != origin.profileId) return@withLock
+            settings.withCurrentSavedRows(origin) {
+                val cards = databaseForProfile(origin.profileId).flashcards()
+                if (cards.get(row.entryId) != row) return@withCurrentSavedRows
+                writeSuspendedState(cards, row, row.isSuspended == 0)
+            }
+        }
+    }
 
     val readerDocuments: Flow<List<ReaderDocumentEntity>> = activeDbFlow.flatMapLatest { it.readerDocuments().observeAll() }
 
@@ -679,14 +746,19 @@ class UserDataRepository(
         }
 
     suspend fun setFlashcardSuspended(entryId: Long, suspended: Boolean) = writeMutex.withLock {
-        val existing = db.flashcards().get(entryId) ?: return@withLock
+        val cards = db.flashcards()
+        val existing = cards.get(entryId) ?: return@withLock
+        writeSuspendedState(cards, existing, suspended)
+    }
+
+    private suspend fun writeSuspendedState(cards: FlashcardsDao, existing: FlashcardEntity, suspended: Boolean) {
         val restoredState = when {
             existing.isKnownSkipped -> VocabState.KNOWN.code
             existing.stabilityDays >= 21.0 && (existing.productionReps >= 1 || existing.contextReps >= 1) -> VocabState.KNOWN.code
             existing.repetitions > 0 -> VocabState.REVIEW.code
             else -> VocabState.LEARNING.code
         }
-        db.flashcards().upsert(
+        cards.upsert(
             existing.copy(
                 isSuspended = if (suspended) 1 else 0,
                 vocabState = if (suspended) VocabState.SUSPENDED.code else restoredState,
@@ -980,26 +1052,32 @@ class UserDataRepository(
         json: String,
         settings: SettingsRepository,
     ): Int = writeMutex.withLock {
+        settings.withSavedRowsRestore { importProfilesBackupLocked(json, settings) }
+    }
+
+    private suspend fun importProfilesBackupLocked(json: String, settings: SettingsRepository): Int {
         val trimmed = json.trim()
         val isMultiFormat = trimmed.contains("\"profiles\"")
         if (!isMultiFormat) {
             val decoded = FavoritesBackup.decodeFull(json)
-            val count = importIntoDbLocked(db, decoded.favorites, decoded.flashcards, decoded.dailyLogs)
+            val activeId = settings.activeProfileId.first()
+            val targetDb = databaseForProfile(activeId)
+            val count = importIntoDbLocked(targetDb, decoded.favorites, decoded.flashcards, decoded.dailyLogs)
             decoded.placement?.let { p ->
                 settings.applyPlacementBackup(p.cefrLevel, p.ceilingFreq, p.baselineWords)
             }
             decoded.diagnosticPlacement?.let { d ->
                 settings.applyDiagnosticBackup(d)
             }
-            refreshProfileStatsLocked(settings.activeProfileId.first(), db, settings)
-            return@withLock count
+            refreshProfileStatsLocked(activeId, targetDb, settings)
+            return count
         }
 
         val multi = FavoritesBackup.decodeProfiles(json)
         var totalImported = 0
         for (entry in multi.profiles) {
             val shouldMakeActive = entry.profile.id == multi.activeProfileId
-            val targetProfile = settings.upsertImportedProfile(
+            val targetProfile = settings.upsertImportedProfileDuringRestore(
                 incoming = entry.profile,
                 settingsBackup = entry.settings,
                 makeActive = shouldMakeActive,
@@ -1047,7 +1125,7 @@ class UserDataRepository(
         }
         val activeId = settings.activeProfileId.first()
         switchProfileLocked(activeId)
-        totalImported
+        return totalImported
     }
 
     suspend fun computeAndSaveActiveProfileStats(settings: SettingsRepository) = writeMutex.withLock {

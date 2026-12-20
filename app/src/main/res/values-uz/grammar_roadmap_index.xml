@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_roadmap_index_unavailable">Grammatika rejasi mavjud emas.</string>
+    <string name="grammar_roadmap_index_retry">Qayta urinish</string>
+</resources>

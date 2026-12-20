@@ -1,0 +1,6 @@
+<resources>
+    <string name="topic_entries_loading">Калимаҳо бор мешаванд…</string>
+    <string name="topic_entries_empty">Барои ин мавзӯъ калимае ёфт нашуд.</string>
+    <string name="topic_entries_read_failed">Калимаҳои ин мавзӯъ бор нашуданд.</string>
+    <string name="topic_entries_retry">Боз кӯшиш кунед</string>
+</resources>

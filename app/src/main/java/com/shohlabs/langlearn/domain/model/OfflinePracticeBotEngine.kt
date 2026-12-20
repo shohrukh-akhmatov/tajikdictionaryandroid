@@ -26,15 +26,26 @@ class OfflinePracticeBotEngine(
         } else {
             listOf("a", "b", "c", "d", "e", "f", "g", "h", "l", "m", "n", "p", "r", "s", "t")
         }
-        val letter = starterLetters[random.nextInt(starterLetters.size)]
-        return pickReply(
-            lang = lang,
-            requiredLetter = letter,
-            usedLemmaIds = emptySet(),
-            difficulty = difficulty,
-            minLength = 3,
+        return selectPracticeBotOpening(
+            starterLetters = starterLetters,
+            firstIndex = random.nextInt(starterLetters.size),
             topicFilter = topicFilter,
-        ) ?: engine.allEntries(lang).firstOrNull()
+            pick = { letter ->
+                pickReply(
+                    lang = lang,
+                    requiredLetter = letter,
+                    usedLemmaIds = emptySet(),
+                    difficulty = difficulty,
+                    minLength = 3,
+                    topicFilter = topicFilter,
+                )
+            },
+            additionalLetters = {
+                engine.remainingCountByLetter(lang, emptySet(), 3, topicFilter)
+                    .filterValues { count -> count > 0 }.keys
+            },
+            neutralFallback = { engine.allEntries(lang).firstOrNull() },
+        )
     }
 
     fun pickReply(
@@ -63,4 +74,28 @@ class OfflinePracticeBotEngine(
         val window = slice.take(minOf(slice.size, 24))
         return window[random.nextInt(window.size)]
     }
+}
+
+internal fun hasSpecificDuelTopic(topicFilter: String): Boolean {
+    val topic = topicFilter.trim().lowercase()
+    return topic.isNotEmpty() && topic != "all"
+}
+
+internal fun <T : Any> selectPracticeBotOpening(
+    starterLetters: List<String>,
+    firstIndex: Int,
+    topicFilter: String,
+    pick: (String) -> T?,
+    additionalLetters: () -> Set<String>,
+    neutralFallback: () -> T?,
+): T? {
+    if (!hasSpecificDuelTopic(topicFilter)) return pick(starterLetters[firstIndex]) ?: neutralFallback()
+    for (offset in starterLetters.indices) {
+        val letter = starterLetters[(firstIndex + offset) % starterLetters.size]
+        pick(letter)?.let { return it }
+    }
+    for (letter in additionalLetters()) {
+        if (letter !in starterLetters) pick(letter)?.let { return it }
+    }
+    return null
 }

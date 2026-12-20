@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.core.text
 
 import com.shohlabs.langlearn.domain.model.Language
+import java.text.Normalizer
 
 /**
  * Guesses which dictionary languages a raw query can belong to (docs/DATA_AND_SEARCH.md §4.1).
@@ -14,7 +15,8 @@ object LanguageDetector {
         val s = rawQuery.lowercase()
         return when {
             s.any { it in 'a'..'z' } -> setOf(Language.ENGLISH)
-            s.any { it in tajikOnly } -> setOf(Language.TAJIK)
+            // Compose only for Tajik markers: preserve the existing ASCII and fallback checks.
+            Normalizer.normalize(s, Normalizer.Form.NFC).any { it in tajikOnly } -> setOf(Language.TAJIK)
             s.any { it in russianOnly } -> setOf(Language.RUSSIAN)
             s.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.CYRILLIC } ->
                 setOf(Language.TAJIK, Language.RUSSIAN)
