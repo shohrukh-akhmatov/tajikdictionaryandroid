@@ -471,14 +471,12 @@
     <string name="detail_synthetic_tts">Sunʼiy nutq (TTS)</string>
     <string name="detail_suggest_example">Misol taklif qilish</string>
     <string name="detail_suggest_example_hint">Ushbu soʻz bilan qisqa tabiiy gap yozing</string>
-    <string name="detail_explain_ai">AI bilan tushuntirish</string>
+    <string name="detail_explain_ai">O‘quv yordami</string>
     <string name="ai_assistant_title">Oflayn o\'quv yordamchi</string>
     <string name="ai_grounded_badge">Tasdiqlangan lugʻat asosida</string>
     <string name="ai_action_explain">Oddiy tushuntirish</string>
     <string name="ai_action_compare">Soʻzlarni solishtirish</string>
     <string name="ai_action_correct">Gapimni tekshirish</string>
-    <string name="ai_memory_title">AI oʻrganish xotirasi</string>
-    <string name="ai_memory_clear">AI xotirasini tozalash</string>
     <string name="practice_i_was_right">Javobim toʻgʻri edi</string>
     <string name="practice_appeal_sent">Qabul qilindi! Tekshiruvga yuborildi.</string>
     <string name="hint_tier_1">Turkum</string>
@@ -499,7 +497,6 @@
     <string name="referral_title">Doʻst taklif qilish (30 + 30 tanga)</string>
     <string name="referral_rule">Doʻstingiz birinchi 5 ta mashqni tugatgandan soʻng ikkalangiz ham 30 tadan tanga olasiz. Oddiy bosishga tanga berilmaydi.</string>
     <string name="plus_title">ZABONOMUZ Plus</string>
-    <string name="plus_subtitle">Reklamasiz, koʻproq AI, oflayn audio, imtihon toʻplamlari va oilaviy reja.</string>
     <string name="plus_remove_ads_only">Bir martalik: faqat reklamani oʻchirish</string>
     <string name="plus_restore">Xaridlarni tiklash</string>
     <string name="ad_badge_label">Reklama</string>
@@ -610,7 +607,7 @@
     <string name="grammar_free_write_status_fmt">%1$d / %2$d so‘z · O‘z-o‘zini tekshirish (yolg‘iz mavzuni yopmaydi)</string>
     <string name="grammar_hide_model_answer">Namuna javobni yashirish</string>
     <string name="grammar_show_model_answer">Namuna javobni ko‘rsatish</string>
-    <string name="grammar_ask_ai_coach">AI yozuv murabbiyidan so‘rash</string>
+    <string name="grammar_ask_ai_coach">Matnni oflayn tekshirish</string>
     <string name="grammar_asking_ai_coach">Murabbiy fikri olinmoqda…</string>
     <string name="grammar_confidence_prompt">Qanchalik ishonchingiz komil? (ixtiyoriy)</string>
     <string name="grammar_conf_certain">Ishonchim komil</string>
@@ -728,7 +725,6 @@
     <string name="grammar_more_help_btn">Yana yordam</string>
     <string name="grammar_check_writing_offline">Oflayn tekshirish</string>
     <string name="study_gate_continue">Davom etish</string>
-    <string name="study_gate_ad_note">Android\'da bepul · qisqa reklama chiqishi mumkin</string>
     <string name="study_gate_child_tomorrow">Ko\'proq bepul tekshiruvlar uchun ertaga keling.</string>
     <string name="sentence_check_title">Inglizcha grammatika tekshiruvi</string>
     <string name="sentence_check_row_sub">Kuniga 3 ta bepul gap · oflayn</string>
@@ -742,12 +738,10 @@
     <string name="sentence_check_enter_english">Tekshirish uchun inglizcha gap kiriting.</string>
     <string name="sentence_check_batch_too_large_fmt">Bu matnda %1$d ta gap bor. Uni qisqartiring yoki yana tekshiruv oching. Limit sarflanmadi.</string>
     <string name="sentence_check_limit_title">Kunlik limit tugadi</string>
-    <string name="sentence_check_limit_body">Bugungi bepul gap tekshiruvlari tugadi. Yana 3 tasini oching yoki ertaga keling.</string>
-    <string name="sentence_check_unlock_more">Yana 3 tasini ochish</string>
+    <string name="sentence_check_limit_body">Plus bilan ko‘proq gap tekshiring yoki ertaga qayting.</string>
     <string name="reader_allowance_left_fmt">Tarjima uchun bosing · %1$d ta qoldi</string>
     <string name="reader_limit_title">Kunlik tarjima limiti tugadi</string>
-    <string name="reader_limit_body">Bugungi bepul tarjimalar tugadi. Bepul o\'qishda davom eting yoki yana 20 tasini oching.</string>
-    <string name="reader_unlock_more">Yana 20 tasini ochish</string>
+    <string name="reader_limit_body">Bepul o‘qing. Ko‘proq tarjima uchun Plus tanlang yoki ertaga qayting.</string>
     <string name="reader_word_not_found">Bu so\'zning tarjimasi topilmadi. Limit sarflanmadi.</string>
     <string name="reader_tap_word_to_translate">Tarjima qilish uchun yuqoridagi so\'zni bosing.</string>
     <string name="exam_packs_title">Imtihon to\'plamlari va sprint</string>
@@ -763,4 +757,20 @@
     <string name="fluency_home_start">Ravonlik mashqini boshlash</string>
     <string name="dictionary_language_title">Lugʻat tili</string>
     <string name="dictionary_language_subtitle">Til juftligini tanlang</string>
+    <string name="jahon_plans">Jahon tariflari</string>
+    <string name="plans_parent">Obunani boshqarishni ota-onangizdan so‘rang.</string>
+    <string name="plan_free">Bepul · 1 profil, kuniga 3 ta inglizcha gap va 20 ta tarjima.</string>
+    <string name="plan_ad_free">Reklamasiz</string>
+    <string name="plan_no_ads">Hozir barcha tariflar reklamasiz.</string>
+    <string name="plan_plus">Reklamasiz, onlayn zaxiralash, inglizcha grammatikani oflayn cheksiz tekshirish, bosib tarjima qilish, yozish, dialog, diktant va murakkab testlar.</string>
+    <string name="plan_pro">Plus imkoniyatlari va bu telefonda alohida natijalarga ega 3 tagacha profil.</string>
+    <string name="plan_included">Mavjud</string>
+    <string name="plan_unavailable">Tariflar mavjud emas. Google Play ulanishini tekshiring.</string>
+    <string name="plan_month">Oyiga %1$s</string>
+    <string name="plan_year">Yiliga %1$s</string>
+    <string name="plan_restore">Xaridlarni tiklash</string>
+    <string name="plan_refreshed">Xaridlar tekshirildi.</string>
+    <string name="plan_unlimited">Cheksiz · oflayn</string>
+    <string name="plan_backup">Jahon Plus bilan onlayn zaxiralash va tiklash.</string>
+    <string name="plan_restore_pro">Qo‘shimcha profillarni tiklash uchun Jahon Pro kerak.</string>
 </resources>

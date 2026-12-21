@@ -1,12 +1,18 @@
 package com.shohlabs.langlearn.domain.model
 
+enum class StudyPlan {
+    FREE, AD_FREE, PLUS, PRO;
+
+    val includesPlus get() = this >= PLUS
+    val profileLimit get() = if (this == PRO) LearnerProfile.MAX_PROFILES else 1
+}
+
 enum class StudyAllowance(
     val key: String,
     val dailyBaseLimit: Int,
-    val unlockBatchSize: Int,
 ) {
-    SENTENCES("sentences", 3, 3),
-    TRANSLATIONS("translations", 20, 20),
+    SENTENCES("sentences", 3),
+    TRANSLATIONS("translations", 20),
 }
 
 object StudyAccessRules {

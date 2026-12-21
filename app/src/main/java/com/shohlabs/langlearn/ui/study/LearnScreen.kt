@@ -93,7 +93,7 @@ import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.ParentGateDialog
 import com.shohlabs.langlearn.ui.components.SectionHeader
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import java.util.Locale
@@ -109,6 +109,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.domain.model.GamificationSummary
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.StudyPlan
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,6 +170,7 @@ fun LearnScreen(
     val context = LocalContext.current
 
     var selectedSource by remember { mutableStateOf<GameDeckSource>(GameDeckSource.SmartMix) }
+    val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     var showProfileSwitcher by rememberSaveable { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
@@ -176,7 +178,7 @@ fun LearnScreen(
     var showTrainingPlacementPrompt by remember { mutableStateOf(false) }
     var skippedPlacementOffer by rememberSaveable { mutableStateOf(false) }
     var showSentenceCheck by rememberSaveable { mutableStateOf(false) }
-    var examPacksUnlocked by rememberSaveable { mutableStateOf(false) }
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val readerRemaining by settings.remainingAllowanceFlow(StudyAllowance.TRANSLATIONS)
         .collectAsStateWithLifecycle(initialValue = StudyAllowance.TRANSLATIONS.dailyBaseLimit)
     var pendingAdultAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -189,7 +191,7 @@ fun LearnScreen(
     }
 
     fun requiresProfileConfirmation(): Boolean {
-        if (whoIsLearningChecked || profiles.size < 2 || activeProfile.isChild) return false
+        if (plan != StudyPlan.PRO || whoIsLearningChecked || profiles.size < 2 || activeProfile.isChild) return false
         whoIsLearningChecked = true
         val elapsed = System.currentTimeMillis() - lastProfileSwitchMs
         return askWhoIsLearning && elapsed > LearnerProfile.WHO_IS_LEARNING_COOLDOWN_MS
@@ -246,7 +248,7 @@ fun LearnScreen(
                         ) {
                             ProfileHeaderChip(
                                 activeProfile = activeProfile,
-                                profileCount = profiles.size,
+                                profileCount = minOf(profiles.size, plan.profileLimit),
                                 onClick = { guardAdultAction { showProfileSwitcher = true } },
                             )
                             headerActions()
@@ -581,14 +583,14 @@ fun LearnScreen(
             LearnLinkRow(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 title = stringResource(R.string.reader_mode_title),
-                subtitle = stringResource(R.string.reader_allowance_left_fmt, readerRemaining),
+                subtitle = if (plusActive) stringResource(R.string.plan_unlimited) else stringResource(R.string.reader_allowance_left_fmt, readerRemaining),
                 onClick = onOpenReader,
             )
 
             LearnLinkRow(
                 icon = Icons.Filled.Spellcheck,
                 title = stringResource(R.string.sentence_check_title),
-                subtitle = stringResource(R.string.sentence_check_row_sub),
+                subtitle = if (plusActive) stringResource(R.string.plan_unlimited) else stringResource(R.string.sentence_check_row_sub),
                 onClick = { showSentenceCheck = true },
             )
 
@@ -614,7 +616,7 @@ fun LearnScreen(
             )
 
             // Exam Packs & Deadline Sprinter Plan
-            if (examPacksUnlocked || activeProfile.isChild) {
+            if (plusActive) {
             AppCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -692,17 +694,15 @@ fun LearnScreen(
                 }
             }
             } else {
-                StudyAdGateCard(
+                StudyGateCard(
                     title = stringResource(R.string.exam_packs_title),
                     message = stringResource(R.string.gate_exam_packs_msg),
-                    actionLabel = stringResource(R.string.study_gate_continue),
-                    isChildProfile = false,
-                    onContinue = { examPacksUnlocked = true },
+                    settings = settings,
                 )
             }
 
             // Multi-user Family & Learners Board (or 1-tap invite when only 1 profile exists)
-            FamilyLearnersCard(
+            if (plan == StudyPlan.PRO) FamilyLearnersCard(
                 profiles = profiles,
                 activeProfile = activeProfile,
                 activeSummary = fullSummary,
@@ -780,7 +780,9 @@ fun LearnScreen(
 
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
-            profiles = profiles,
+            settings = settings,
+            profileLimit = plan.profileLimit,
+            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
@@ -804,7 +806,7 @@ fun LearnScreen(
         )
     }
 
-    if (showAddProfileDialog) {
+    if (showAddProfileDialog && plan == StudyPlan.PRO) {
         ProfileEditorDialog(
             initialProfile = null,
             existingCount = profiles.size,

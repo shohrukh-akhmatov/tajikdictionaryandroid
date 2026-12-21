@@ -53,10 +53,8 @@ val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
 val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
     releaseKeyAlias != null && releaseKeyPassword != null
-// A release with at least one network configured enables ads (Yandex -> Google waterfall).
+// All placements are disabled until banner locations are chosen.
 val hasGoogleProd = admobAppId.isNotBlank() && admobUnits.values.any(String::isNotBlank)
-val hasYandexProd = yandexUnits.values.any(String::isNotBlank)
-val productionAdsConfigured = hasGoogleProd || hasYandexProd
 
 android {
     namespace = "com.shohlabs.langlearn"
@@ -85,7 +83,7 @@ android {
     buildTypes {
         debug {
             manifestPlaceholders["admobAppId"] = googleTestAppId
-            buildConfigField("boolean", "ADS_ENABLED", "true")
+            buildConfigField("boolean", "ADS_ENABLED", "false")
             buildConfigField("String", "ADMOB_APP_ID", quoted(googleTestAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(admobTestDeviceIds))
             for (kind in adUnitKinds) {
@@ -98,7 +96,7 @@ android {
                 throw GradleException("Release build has AdMob configured but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
             }
             manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { googleTestAppId }
-            buildConfigField("boolean", "ADS_ENABLED", productionAdsConfigured.toString())
+            buildConfigField("boolean", "ADS_ENABLED", "false")
             buildConfigField("String", "ADMOB_APP_ID", quoted(admobAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(""))
             for (kind in adUnitKinds) {

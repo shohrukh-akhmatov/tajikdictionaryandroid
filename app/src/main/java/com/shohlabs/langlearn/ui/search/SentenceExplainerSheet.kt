@@ -39,12 +39,11 @@ import com.shohlabs.langlearn.data.reader.ReadingAssistance
 import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.SentenceExplainerAnalyzer
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.reader.ReaderAllowanceLabel
 import kotlinx.coroutines.launch
 
@@ -178,9 +177,8 @@ fun SentenceExplainerSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            if (gatedMode && settings != null) {
-                val activeProfile by settings.activeProfile
-                    .collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+            if (gatedMode) {
+                val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
                 ReaderAllowanceLabel(settings = settings)
                 if (tokens.isEmpty()) {
                     Text(
@@ -242,26 +240,15 @@ fun SentenceExplainerSheet(
                                 CircularProgressIndicator()
                             }
                         }
-                        blockedResult != null -> {
-                            val pending = blockedResult!!
-                            StudyAdGateCard(
+                        blockedResult != null && !plusActive -> {
+                            StudyGateCard(
                                 title = stringResource(R.string.reader_limit_title),
                                 message = stringResource(R.string.reader_limit_body),
-                                actionLabel = stringResource(R.string.reader_unlock_more),
-                                isChildProfile = activeProfile.isChild,
-                                onContinue = {
-                                    scope.launch {
-                                        settings.grantBonusAllowance(StudyAllowance.TRANSLATIONS)
-                                        if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
-                                            selectedResult = pending
-                                            blockedResult = null
-                                        }
-                                    }
-                                },
+                                settings = settings,
                             )
                         }
-                        selectedResult != null -> {
-                            val res = selectedResult!!
+                        selectedResult != null || blockedResult != null -> {
+                            val res = selectedResult ?: blockedResult!!
                             AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),

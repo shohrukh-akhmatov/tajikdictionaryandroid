@@ -1,6 +1,5 @@
 package com.shohlabs.langlearn.ui.grammar
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,7 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.ads.AdsManager
+
 import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
@@ -71,10 +70,9 @@ import com.shohlabs.langlearn.domain.model.GrammarGradeResult
 import com.shohlabs.langlearn.domain.model.GrammarGrader
 import com.shohlabs.langlearn.domain.model.GrammarItem
 import com.shohlabs.langlearn.domain.model.GrammarItemType
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.StudyAccessRules
 import com.shohlabs.langlearn.ui.components.AppCard
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -135,9 +133,7 @@ fun GrammarExercisePlayerScreen(
         value = loadSession(grammar, userData, settings, scopeType, targetId, shuffleSeed)
         sessionLoaded = true
     }
-    val activity = LocalActivity.current
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    var gateUnlocked by rememberSaveable(scopeType, targetId) { mutableStateOf(false) }
+    val gateUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val scope = rememberCoroutineScope()
     val sessionId = remember(scopeType, targetId, shuffleSeed) { java.util.UUID.randomUUID().toString() }
@@ -211,16 +207,14 @@ fun GrammarExercisePlayerScreen(
             scope = scopeType,
             hasWriting = loaded.items.any { it.type == GrammarItemType.FREE_WRITE },
         )
-        if (needsGate && !gateUnlocked && !activeProfile.isChild) {
+        if (needsGate && !gateUnlocked) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             ) {
-                StudyAdGateCard(
+                StudyGateCard(
                     title = barTitle,
                     message = stringResource(R.string.gate_grammar_advanced_msg),
-                    actionLabel = stringResource(R.string.study_gate_continue),
-                    isChildProfile = false,
-                    onContinue = { gateUnlocked = true },
+                    settings = settings,
                 )
             }
             return@Scaffold
@@ -366,7 +360,7 @@ fun GrammarExercisePlayerScreen(
                             Text(" " + stringResource(R.string.grammar_retake_btn))
                         }
                         Button(
-                            onClick = { AdsManager.showInterstitialIfDue(activity) { onBack() } },
+                            onClick = { onBack() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(stringResource(R.string.grammar_done_btn))
@@ -674,7 +668,7 @@ fun GrammarExercisePlayerScreen(
                                         onClick = {
                                             coachLoading = true
                                             scope.launch {
-                                                coachResponse = SupabaseSyncClient.askAiAssistant(
+                                                coachResponse = SupabaseSyncClient.offlineStudyFeedback(
                                                     action = "grammar_write_coach",
                                                     headword = loaded.title,
                                                     targetLang = "en",
@@ -931,9 +925,6 @@ fun GrammarExercisePlayerScreen(
                                             finished = true
                                             if (!completionPersisted) {
                                                 completionPersisted = true
-                                                if (!activeProfile.isChild) {
-                                                    AdsManager.recordFinishedRound()
-                                                }
                                                 scope.launch {
                                                     persistSessionCompletion(
                                                         loaded = loaded,

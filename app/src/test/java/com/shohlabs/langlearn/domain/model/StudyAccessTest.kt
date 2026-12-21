@@ -4,6 +4,8 @@ import com.shohlabs.langlearn.data.reader.ReadingAssistance
 import com.shohlabs.langlearn.data.settings.InMemoryPreferences
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import com.shohlabs.langlearn.billing.PlusProduct
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,21 +31,56 @@ class StudyAccessTest {
     }
 
     @Test
-    fun bonusAllowanceGrantsAdditionalBatchAndResetsNextDay() = runBlocking {
+    fun paidChecksPreserveFreeBalanceAndAdFreeDoesNotGrantPlus() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
-        val day1 = 20_010L
-        val day2 = 20_011L
-        assertTrue(settings.consumeAllowance(StudyAllowance.SENTENCES, count = 3, todayEpoch = day1))
-        assertEquals(0, settings.remainingAllowance(StudyAllowance.SENTENCES, todayEpoch = day1))
-        settings.grantBonusAllowance(StudyAllowance.SENTENCES, todayEpoch = day1)
-        assertEquals(3, settings.remainingAllowance(StudyAllowance.SENTENCES, todayEpoch = day1))
-        assertTrue(settings.consumeAllowance(StudyAllowance.SENTENCES, count = 3, todayEpoch = day1))
-        assertFalse(settings.consumeAllowance(StudyAllowance.SENTENCES, count = 1, todayEpoch = day1))
-        assertEquals(3, settings.remainingAllowance(StudyAllowance.SENTENCES, todayEpoch = day2))
+        settings.updatePurchases(StudyPlan.AD_FREE, false)
+        assertTrue(settings.adsRemovedEffective.first())
+        assertFalse(settings.plusActive.first())
+        assertTrue(settings.consumeAllowance(StudyAllowance.SENTENCES, count = 3))
+        assertFalse(settings.consumeAllowance(StudyAllowance.SENTENCES))
+        for (tier in listOf(StudyPlan.PLUS, StudyPlan.PRO)) {
+            settings.updatePurchases(tier, null)
+            assertTrue(settings.consumeAllowance(StudyAllowance.SENTENCES, count = 100))
+            assertTrue(settings.consumeAllowance(StudyAllowance.TRANSLATIONS, count = 100))
+        }
+        settings.updatePurchases(StudyPlan.FREE, true)
+        assertFalse(settings.consumeAllowance(StudyAllowance.SENTENCES))
+        assertTrue(settings.adsRemovedEffective.first())
+        assertFalse(settings.plusActive.first())
     }
 
     @Test
-    fun readerTranslationQuota20AndBonus20() = runBlocking {
+    fun proAllowsThreeProfilesAndDowngradeKeepsData() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        val first = settings.activeProfile.first()
+        for (tier in listOf(StudyPlan.FREE, StudyPlan.AD_FREE, StudyPlan.PLUS)) {
+            settings.updatePurchases(tier, false)
+            assertNull(settings.addProfile("Learner", "", ""))
+        }
+        settings.updatePurchases(StudyPlan.PRO, null)
+        settings.addProfile("Second", "", "")!!
+        val third = settings.addProfile("Third", "", "")!!
+        assertNull(settings.addProfile("Fourth", "", ""))
+        settings.updatePurchases(StudyPlan.PLUS, null)
+        settings.switchProfile(first.id)
+        assertEquals(third.id, settings.activeProfile.first().id)
+        assertEquals(3, settings.profiles.first().size)
+        settings.updatePurchases(StudyPlan.PRO, null)
+        settings.switchProfile(first.id)
+        assertEquals(first.id, settings.activeProfile.first().id)
+    }
+
+    @Test
+    fun subscriptionRankingAndLegacyProducts() {
+        assertEquals(StudyPlan.PRO, PlusProduct.highestPlan(listOf("zabonomuz_plus_family")))
+        assertEquals(StudyPlan.FREE, PlusProduct.highestPlan(listOf("zabonomuz_remove_ads")))
+        assertEquals(StudyPlan.AD_FREE, PlusProduct.highestPlan(listOf("jahon_adfree_monthly")))
+        assertEquals(StudyPlan.PLUS, PlusProduct.highestPlan(listOf("zabonomuz_plus_yearly", "jahon_adfree_yearly")))
+        assertEquals(StudyPlan.PRO, PlusProduct.highestPlan(listOf("jahon_pro_monthly", "zabonomuz_plus_yearly")))
+    }
+
+    @Test
+    fun readerTranslationQuota20AndDailyReset() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
         val day1 = 20_020L
         val day2 = 20_021L
@@ -53,10 +90,6 @@ class StudyAccessTest {
         assertFalse(settings.consumeAllowance(StudyAllowance.TRANSLATIONS, count = 1, todayEpoch = day1))
         assertEquals(0, settings.remainingAllowance(StudyAllowance.TRANSLATIONS, todayEpoch = day1))
         assertEquals(3, settings.remainingAllowance(StudyAllowance.SENTENCES, todayEpoch = day1))
-        settings.grantBonusAllowance(StudyAllowance.TRANSLATIONS, todayEpoch = day1)
-        assertEquals(20, settings.remainingAllowance(StudyAllowance.TRANSLATIONS, todayEpoch = day1))
-        assertTrue(settings.consumeAllowance(StudyAllowance.TRANSLATIONS, count = 1, todayEpoch = day1))
-        assertEquals(19, settings.remainingAllowance(StudyAllowance.TRANSLATIONS, todayEpoch = day1))
         assertEquals(20, settings.remainingAllowance(StudyAllowance.TRANSLATIONS, todayEpoch = day2))
     }
 
@@ -69,6 +102,18 @@ class StudyAccessTest {
         for (scope in listOf("practice", "topic_test", "unit_review", "fsrs_review")) {
             assertFalse(StudyAccessRules.requiresGate(scope = scope, hasWriting = false))
             assertTrue(StudyAccessRules.requiresGate(scope = scope, hasWriting = true))
+        }
+    }
+
+    @Test
+    fun offlineWrittenFeedbackUsesHarper() = runBlocking {
+        for (action in listOf("grammar_write_coach", "roleplay")) {
+            val result = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.offlineStudyFeedback(
+                action = action, headword = "house", targetLang = "en", baseLang = "tg",
+                pos = null, translations = emptyList(), example = null, learnerLevel = "A2", learnerGoal = "everyday",
+                userInput = "She has a beautifull house.",
+            )
+            assertTrue(result.text, result.text.contains("→ beautiful"))
         }
     }
 

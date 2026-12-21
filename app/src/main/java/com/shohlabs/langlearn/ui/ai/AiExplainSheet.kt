@@ -50,8 +50,7 @@ import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
-import com.shohlabs.langlearn.domain.model.LearnerProfile
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.study.SentenceCheckCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
@@ -69,8 +68,8 @@ fun AiExplainSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    var roleplayUnlocked by remember { mutableStateOf(false) }
+    val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    val roleplayUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     var selectedAction by remember { mutableStateOf("explain") }
     var userInput by remember { mutableStateOf("") }
     var compareWith by remember { mutableStateOf("") }
@@ -92,8 +91,9 @@ fun AiExplainSheet(
         }
     }
 
-    fun runQuery(action: String, forceOnline: Boolean = false) {
-        if (!forceOnline && (action == "explain" || action == "compare" || action == "explain_mistake")) {
+    fun runQuery(action: String) {
+        if (action == "roleplay" && !roleplayUnlocked) return
+        if (action == "explain" || action == "compare" || action == "explain_mistake") {
             response = SupabaseSyncClient.offlineGroundedFallback(
                 action = action,
                 headword = detail.entry.headword,
@@ -112,10 +112,10 @@ fun AiExplainSheet(
         }
         isLoading = true
         scope.launch {
-            response = SupabaseSyncClient.askAiAssistant(
+            response = SupabaseSyncClient.offlineStudyFeedback(
                 action = action,
                 headword = detail.entry.headword,
-                targetLang = detail.entry.language.code,
+                targetLang = if (action == "roleplay") studyMode?.partner?.code ?: "en" else detail.entry.language.code,
                 baseLang = appLanguage,
                 pos = detail.entry.pos?.label,
                 translations = translations,
@@ -131,6 +131,9 @@ fun AiExplainSheet(
         }
     }
 
+    LaunchedEffect(roleplayUnlocked) {
+        if (selectedAction == "roleplay" && roleplayUnlocked) runQuery("roleplay")
+    }
     LaunchedEffect(detail.entry.id) {
         runQuery("explain")
     }
@@ -200,7 +203,7 @@ fun AiExplainSheet(
                     onClick = {
                         selectedAction = "roleplay"
                         turnIndex = 0
-                        if (roleplayUnlocked || activeProfile.isChild) {
+                        if (roleplayUnlocked) {
                             runQuery("roleplay")
                         }
                     },
@@ -231,17 +234,11 @@ fun AiExplainSheet(
             } else if (selectedAction == "correct") {
                 SentenceCheckCard(settings = settings, word = detail.entry.headword)
             } else if (selectedAction == "roleplay") {
-                if (!roleplayUnlocked && !activeProfile.isChild) {
-                    StudyAdGateCard(
+                if (!roleplayUnlocked) {
+                    StudyGateCard(
                         title = stringResource(R.string.gate_roleplay_title),
                         message = stringResource(R.string.gate_roleplay_msg),
-                        actionLabel = stringResource(R.string.study_gate_continue),
-                        isChildProfile = false,
-                        onContinue = {
-                            roleplayUnlocked = true
-                            turnIndex = 0
-                            runQuery("roleplay")
-                        },
+                        settings = settings,
                     )
                 } else {
                 Text(
@@ -295,7 +292,7 @@ fun AiExplainSheet(
             }
 
             val showResponseCard = selectedAction != "correct" &&
-                (selectedAction != "roleplay" || roleplayUnlocked || activeProfile.isChild)
+                (selectedAction != "roleplay" || roleplayUnlocked)
             if (showResponseCard) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -306,7 +303,7 @@ fun AiExplainSheet(
                     if (isLoading) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text("Thinking with dictionary facts…", style = MaterialTheme.typography.bodyMedium)
+                            Text("Checking offline…", style = MaterialTheme.typography.bodyMedium)
                         }
                     } else if (response != null) {
                         Text(

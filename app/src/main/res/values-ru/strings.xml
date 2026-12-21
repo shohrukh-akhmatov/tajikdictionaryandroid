@@ -471,14 +471,12 @@
     <string name="detail_synthetic_tts">Синтез речи (TTS)</string>
     <string name="detail_suggest_example">Предложить пример</string>
     <string name="detail_suggest_example_hint">Напишите короткое естественное предложение с этим словом</string>
-    <string name="detail_explain_ai">Объяснить с ИИ</string>
+    <string name="detail_explain_ai">Помощь в учёбе</string>
     <string name="ai_assistant_title">Офлайн-помощник</string>
     <string name="ai_grounded_badge">На основе проверенного словаря</string>
     <string name="ai_action_explain">Объяснить просто</string>
     <string name="ai_action_compare">Сравнить слова</string>
     <string name="ai_action_correct">Проверить предложение</string>
-    <string name="ai_memory_title">Память ИИ-помощника</string>
-    <string name="ai_memory_clear">Очистить память ИИ</string>
     <string name="practice_i_was_right">Я ответил верно</string>
     <string name="practice_appeal_sent">Принято! Отправлено на проверку.</string>
     <string name="hint_tier_1">Категория</string>
@@ -499,7 +497,6 @@
     <string name="referral_title">Пригласи друга (30 + 30 монет)</string>
     <string name="referral_rule">Вы и ваш друг получите по 30 монет после его первых 5 заданий. Переходы по ссылке монеты не дают.</string>
     <string name="plus_title">ZABONOMUZ Plus</string>
-    <string name="plus_subtitle">Без рекламы, больше ИИ, офлайн-аудио, экзаменационные пакеты и семейный план.</string>
     <string name="plus_remove_ads_only">Разовая покупка: убрать рекламу</string>
     <string name="plus_restore">Восстановить покупки</string>
     <string name="ad_badge_label">Реклама</string>
@@ -610,7 +607,7 @@
     <string name="grammar_free_write_status_fmt">%1$d / %2$d слов · Самопроверка (одно задание не засчитывает тему)</string>
     <string name="grammar_hide_model_answer">Скрыть образец</string>
     <string name="grammar_show_model_answer">Показать образец</string>
-    <string name="grammar_ask_ai_coach">Проверить с ИИ-тренером</string>
+    <string name="grammar_ask_ai_coach">Проверить текст офлайн</string>
     <string name="grammar_asking_ai_coach">Получаем отзыв тренера…</string>
     <string name="grammar_confidence_prompt">Насколько вы уверены? (необязательно)</string>
     <string name="grammar_conf_certain">Уверен</string>
@@ -728,7 +725,6 @@
     <string name="grammar_more_help_btn">Ещё подсказка</string>
     <string name="grammar_check_writing_offline">Проверить офлайн</string>
     <string name="study_gate_continue">Продолжить</string>
-    <string name="study_gate_ad_note">Бесплатно на Android · может появиться короткая реклама</string>
     <string name="study_gate_child_tomorrow">Возвращайтесь завтра за новыми бесплатными проверками.</string>
     <string name="sentence_check_title">Проверка грамматики</string>
     <string name="sentence_check_row_sub">3 бесплатных предложения в день · офлайн</string>
@@ -742,12 +738,10 @@
     <string name="sentence_check_enter_english">Введите предложение на английском.</string>
     <string name="sentence_check_batch_too_large_fmt">В тексте %1$d предложений. Сократите его или откройте ещё проверки. Попытки не списаны.</string>
     <string name="sentence_check_limit_title">Дневной лимит исчерпан</string>
-    <string name="sentence_check_limit_body">Вы использовали бесплатные проверки на сегодня. Откройте ещё 3 или возвращайтесь завтра.</string>
-    <string name="sentence_check_unlock_more">Открыть ещё 3</string>
+    <string name="sentence_check_limit_body">Проверьте больше предложений с Plus или вернитесь завтра.</string>
     <string name="reader_allowance_left_fmt">Нажмите для перевода · осталось %1$d</string>
     <string name="reader_limit_title">Лимит переводов исчерпан</string>
-    <string name="reader_limit_body">Вы использовали бесплатные переводы на сегодня. Читайте дальше бесплатно или откройте ещё 20.</string>
-    <string name="reader_unlock_more">Открыть ещё 20</string>
+    <string name="reader_limit_body">Читайте бесплатно. Для новых переводов выберите Plus или вернитесь завтра.</string>
     <string name="reader_word_not_found">Перевод этого слова не найден. Попытка не списана.</string>
     <string name="reader_tap_word_to_translate">Нажмите на слово выше, чтобы перевести его.</string>
     <string name="exam_packs_title">Экзаменационные наборы и спринт</string>
@@ -763,4 +757,20 @@
     <string name="fluency_home_start">Начать тренировку беглости</string>
     <string name="dictionary_language_title">Язык словаря</string>
     <string name="dictionary_language_subtitle">Выберите языковую пару</string>
+    <string name="jahon_plans">Тарифы Jahon</string>
+    <string name="plans_parent">Попросите родителей управлять подпиской.</string>
+    <string name="plan_free">Бесплатно · 1 профиль, проверка 3 английских предложений и 20 переводов при чтении в день.</string>
+    <string name="plan_ad_free">Убрать рекламу</string>
+    <string name="plan_no_ads">Сейчас во всех тарифах нет рекламы.</string>
+    <string name="plan_plus">Без рекламы, резервные копии онлайн, неограниченные проверки английской грамматики офлайн и перевод по нажатию, письмо, диалоги, диктанты и сложные тесты.</string>
+    <string name="plan_pro">Всё из Plus и до 3 профилей на этом телефоне с отдельным прогрессом.</string>
+    <string name="plan_included">Уже доступно</string>
+    <string name="plan_unavailable">Тарифы недоступны. Проверьте подключение к Google Play.</string>
+    <string name="plan_month">%1$s в месяц</string>
+    <string name="plan_year">%1$s в год</string>
+    <string name="plan_restore">Восстановить покупки</string>
+    <string name="plan_refreshed">Покупки проверены.</string>
+    <string name="plan_unlimited">Без ограничений · офлайн</string>
+    <string name="plan_backup">Резервное копирование и восстановление онлайн с Jahon Plus.</string>
+    <string name="plan_restore_pro">Для восстановления дополнительных профилей нужен Jahon Pro.</string>
 </resources>

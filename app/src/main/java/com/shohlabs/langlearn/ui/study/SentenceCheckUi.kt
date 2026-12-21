@@ -40,7 +40,7 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SentenceCheck
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.WritingIssue
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
@@ -114,23 +114,15 @@ fun SentenceCheckCard(
             placeholder = { Text(stringResource(R.string.sentence_check_placeholder)) },
         )
         Text(
-            text = stringResource(R.string.sentence_check_left_fmt, remaining),
+            text = if (remaining == Int.MAX_VALUE) stringResource(R.string.plan_unlimited) else stringResource(R.string.sentence_check_left_fmt, remaining),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
         if (remaining == 0) {
-            StudyAdGateCard(
+            StudyGateCard(
                 title = stringResource(R.string.sentence_check_limit_title),
                 message = stringResource(R.string.sentence_check_limit_body),
-                actionLabel = stringResource(R.string.sentence_check_unlock_more),
-                isChildProfile = activeProfile.isChild,
-                onContinue = {
-                    scope.launch {
-                        settings.grantBonusAllowance(StudyAllowance.SENTENCES)
-                        message = null
-                        needsBatchUnlock = false
-                    }
-                },
+                settings = settings,
             )
         } else {
             val batchTemplate = stringResource(R.string.sentence_check_batch_too_large_fmt)
@@ -150,9 +142,9 @@ fun SentenceCheckCard(
                         return@Button
                     }
                     val draftSnapshot = draft
+                    isChecking = true
                     scope.launch {
                         if (settings.consumeAllowance(StudyAllowance.SENTENCES, count = sentences.size)) {
-                            isChecking = true
                             message = null
                             needsBatchUnlock = false
                             val results = withContext(HarperGrammarBridge.grammarDispatcher) {
@@ -161,11 +153,11 @@ fun SentenceCheckCard(
                             if (draft == draftSnapshot) {
                                 checked = results
                             }
-                            isChecking = false
                         } else {
                             message = String.format(batchTemplate, sentences.size)
                             needsBatchUnlock = true
                         }
+                        isChecking = false
                     }
                 },
                 shape = RoundedCornerShape(12.dp),
@@ -188,19 +180,11 @@ fun SentenceCheckCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (needsBatchUnlock && remaining > 0 && !activeProfile.isChild) {
-            StudyAdGateCard(
+        if (needsBatchUnlock && remaining in 1 until Int.MAX_VALUE && !activeProfile.isChild) {
+            StudyGateCard(
                 title = stringResource(R.string.sentence_check_limit_title),
                 message = stringResource(R.string.sentence_check_limit_body),
-                actionLabel = stringResource(R.string.sentence_check_unlock_more),
-                isChildProfile = false,
-                onContinue = {
-                    scope.launch {
-                        settings.grantBonusAllowance(StudyAllowance.SENTENCES)
-                        message = null
-                        needsBatchUnlock = false
-                    }
-                },
+                settings = settings,
             )
         }
         checked.forEach { (sentence, issues) ->

@@ -97,14 +97,13 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.PosBadge
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -136,7 +135,6 @@ fun ReaderScreen(
     val chunkCards by userData.chunkCards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
     val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
     val wordSize by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
@@ -640,22 +638,13 @@ fun ReaderScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 val blocked = blockedLookup
-                val current = activeLookup
-                if (blocked != null) {
-                    StudyAdGateCard(
+                val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+                val current = activeLookup ?: blocked
+                if (blocked != null && !plusActive) {
+                    StudyGateCard(
                         title = stringResource(R.string.reader_limit_title),
                         message = stringResource(R.string.reader_limit_body),
-                        actionLabel = stringResource(R.string.reader_unlock_more),
-                        isChildProfile = activeProfile.isChild,
-                        onContinue = {
-                            scope.launch {
-                                settings.grantBonusAllowance(StudyAllowance.TRANSLATIONS)
-                                if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
-                                    activeLookup = blocked
-                                    blockedLookup = null
-                                }
-                            }
-                        },
+                        settings = settings,
                     )
                 } else if (current != null) {
                     val detail = current.detail

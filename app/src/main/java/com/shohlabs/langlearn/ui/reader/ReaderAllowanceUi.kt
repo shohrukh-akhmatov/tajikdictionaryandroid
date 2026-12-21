@@ -19,7 +19,7 @@ fun ReaderAllowanceLabel(
     val left by settings.remainingAllowanceFlow(StudyAllowance.TRANSLATIONS)
         .collectAsStateWithLifecycle(initialValue = StudyAllowance.TRANSLATIONS.dailyBaseLimit)
     Text(
-        text = stringResource(R.string.reader_allowance_left_fmt, left),
+        text = if (left == Int.MAX_VALUE) stringResource(R.string.plan_unlimited) else stringResource(R.string.reader_allowance_left_fmt, left),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
         modifier = modifier,

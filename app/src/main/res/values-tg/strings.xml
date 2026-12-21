@@ -471,14 +471,12 @@
     <string name="detail_synthetic_tts">Овози синтетикӣ (TTS)</string>
     <string name="detail_suggest_example">Пешниҳоди мисол</string>
     <string name="detail_suggest_example_hint">Бо ин калима як ҷумлаи кӯтоҳ нависед</string>
-    <string name="detail_explain_ai">Шарҳ бо Ёвари ЗИ</string>
+    <string name="detail_explain_ai">Ёрӣ дар омӯзиш</string>
     <string name="ai_assistant_title">Ёвари омӯзиш (офлайн)</string>
     <string name="ai_grounded_badge">Дар асоси луғати тасдиқшуда</string>
     <string name="ai_action_explain">Сода шарҳ додан</string>
     <string name="ai_action_compare">Муқоисаи калимаҳо</string>
     <string name="ai_action_correct">Санҷиши ҷумла</string>
-    <string name="ai_memory_title">Хотираи ёвари ЗИ</string>
-    <string name="ai_memory_clear">Тоза кардани хотираи ЗИ</string>
     <string name="practice_i_was_right">Ҷавобам дуруст буд</string>
     <string name="practice_appeal_sent">Қабул шуд! Барои баррасӣ фиристода шуд.</string>
     <string name="hint_tier_1">Гурӯҳ</string>
@@ -499,7 +497,6 @@
     <string name="referral_title">Даъвати дӯст (30 + 30 танга)</string>
     <string name="referral_rule">Шумо ва дӯстатон пас аз 5 машқи аввали ӯ 30 танга мегиред. Пахши оддии пайванд танга намедиҳад.</string>
     <string name="plus_title">ZABONOMUZ Plus</string>
-    <string name="plus_subtitle">Бе реклама, ЗИ бештар, аудиои офлайн, имтиҳонҳо ва нақшаи оилавӣ.</string>
     <string name="plus_remove_ads_only">Якдафъаина: танҳо бе реклама</string>
     <string name="plus_restore">Барқарорсозии харидҳо</string>
     <string name="ad_badge_label">Реклама</string>
@@ -610,7 +607,7 @@
     <string name="grammar_free_write_status_fmt">%1$d / %2$d калима · Худсанҷӣ (танҳо мавзӯъро хатм намекунад)</string>
     <string name="grammar_hide_model_answer">Пинҳони намуна</string>
     <string name="grammar_show_model_answer">Намоиши намуна</string>
-    <string name="grammar_ask_ai_coach">Санҷиш бо мураббии ИИ</string>
+    <string name="grammar_ask_ai_coach">Санҷиши матн офлайн</string>
     <string name="grammar_asking_ai_coach">Гирифтани тавсия…</string>
     <string name="grammar_confidence_prompt">Чӣ қадар бовар доред? (ихтиёрӣ)</string>
     <string name="grammar_conf_certain">Боварам комил</string>
@@ -728,7 +725,6 @@
     <string name="grammar_more_help_btn">Кӯмаки бештар</string>
     <string name="grammar_check_writing_offline">Санҷиши офлайн</string>
     <string name="study_gate_continue">Идома додан</string>
-    <string name="study_gate_ad_note">Ройгон дар Android · шояд рекламаи кӯтоҳ нишон дода шавад</string>
     <string name="study_gate_child_tomorrow">Барои санҷишҳои бештари ройгон фардо баргардед.</string>
     <string name="sentence_check_title">Санҷиши грамматикаи англисӣ</string>
     <string name="sentence_check_row_sub">3 ҷумлаи ройгон дар як рӯз · офлайн</string>
@@ -742,12 +738,10 @@
     <string name="sentence_check_enter_english">Ҷумлаи англисиро ворид кунед.</string>
     <string name="sentence_check_batch_too_large_fmt">Ин матн %1$d ҷумла дорад. Онро кӯтоҳ кунед ё санҷишҳои бештар кушоед. Ягон санҷиш сарф нашуд.</string>
     <string name="sentence_check_limit_title">Ҳадди рӯзона ба анҷом расид</string>
-    <string name="sentence_check_limit_body">Санҷишҳои ройгони имрӯза истифода шуданд. 3 тои дигар кушоед ё фардо баргардед.</string>
-    <string name="sentence_check_unlock_more">3 тои дигар кушодан</string>
+    <string name="sentence_check_limit_body">Бо Plus ҷумлаҳои бештарро санҷед ё фардо баргардед.</string>
     <string name="reader_allowance_left_fmt">Барои тарҷума пахш кунед · %1$d боқӣ монд</string>
     <string name="reader_limit_title">Ҳадди тарҷумаҳои рӯзона ба анҷом расид</string>
-    <string name="reader_limit_body">Тарҷумаҳои ройгони имрӯза истифода шуданд. Ройгон хонданро идома диҳед ё 20 тои дигар кушоед.</string>
-    <string name="reader_unlock_more">20 тои дигар кушодан</string>
+    <string name="reader_limit_body">Ройгон хонед. Барои тарҷумаи бештар Plus-ро интихоб кунед ё фардо баргардед.</string>
     <string name="reader_word_not_found">Тарҷумаи ин калима ёфт нашуд. Ягон кӯшиш сарф нашуд.</string>
     <string name="reader_tap_word_to_translate">Барои тарҷума калимаеро аз боло пахш кунед.</string>
     <string name="exam_packs_title">Бастаҳои имтиҳонӣ ва спринт</string>
@@ -763,4 +757,20 @@
     <string name="fluency_home_start">Оғози машқи равонгӯӣ</string>
     <string name="dictionary_language_title">Забони луғат</string>
     <string name="dictionary_language_subtitle">Ҷуфти забонро интихоб кунед</string>
+    <string name="jahon_plans">Тарофаҳои Jahon</string>
+    <string name="plans_parent">Аз волидон хоҳиш кунед, ки обунаро идора кунанд.</string>
+    <string name="plan_free">Ройгон · 1 профил, санҷиши 3 ҷумлаи англисӣ ва 20 тарҷума ҳангоми хониш дар як рӯз.</string>
+    <string name="plan_ad_free">Бе реклама</string>
+    <string name="plan_no_ads">Ҳоло ҳамаи тарофаҳо бе рекламаанд.</string>
+    <string name="plan_plus">Бе реклама, нусхаи эҳтиётии онлайн, санҷиши бемаҳдуди грамматикаи англисӣ офлайн, тарҷума бо ламс, навиштан, муколама, имло ва санҷишҳои пешрафта.</string>
+    <string name="plan_pro">Ҳамаи имкониятҳои Plus ва то 3 профил дар ин телефон бо пешрафти алоҳида.</string>
+    <string name="plan_included">Дастрас аст</string>
+    <string name="plan_unavailable">Тарофаҳо дастрас нестанд. Пайвастшавӣ ба Google Play-ро санҷед.</string>
+    <string name="plan_month">%1$s дар як моҳ</string>
+    <string name="plan_year">%1$s дар як сол</string>
+    <string name="plan_restore">Барқарор кардани харидҳо</string>
+    <string name="plan_refreshed">Харидҳо санҷида шуданд.</string>
+    <string name="plan_unlimited">Бемаҳдуд · офлайн</string>
+    <string name="plan_backup">Нусхабардорӣ ва барқарорсозии онлайн бо Jahon Plus.</string>
+    <string name="plan_restore_pro">Барои барқарор кардани профилҳои иловагӣ Jahon Pro лозим аст.</string>
 </resources>

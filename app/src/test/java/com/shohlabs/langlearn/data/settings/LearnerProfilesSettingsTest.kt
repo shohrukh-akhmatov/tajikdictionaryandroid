@@ -24,6 +24,11 @@ class LearnerProfilesSettingsTest {
 
     private val settings = SettingsRepository(InMemoryPreferences())
 
+    @org.junit.Before
+    fun enableMultiProfileAccess() = runBlocking {
+        settings.updatePurchases(com.shohlabs.langlearn.domain.model.StudyPlan.PRO, false)
+    }
+
     @Test
     fun startsWithSingleDefaultProfile() = runBlocking {
         val profiles = settings.profiles.first()

@@ -73,6 +73,8 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.StudyPlan
+import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
@@ -101,12 +103,8 @@ fun YouScreen(
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
-    val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
     val immersionLevelRaw by settings.immersionLevel.collectAsStateWithLifecycle(initialValue = "SUPPORT")
     val activeImmersion = remember(immersionLevelRaw) { ImmersionMode.fromCode(immersionLevelRaw) }
-    val learnerGoalTag by settings.learnerGoalTag.collectAsStateWithLifecycle(initialValue = "")
-    val recurringMistakes by settings.recurringMistakes.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val recurringFocus = remember(recurringMistakes) { SettingsRepository.recurringFocusWords(recurringMistakes) }
     val ifThenPlanSaved by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
     var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
     val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
@@ -154,6 +152,7 @@ fun YouScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var restoreInput by remember { mutableStateOf("") }
@@ -190,7 +189,7 @@ fun YouScreen(
                 actions = {
                     ProfileHeaderChip(
                         activeProfile = activeProfile,
-                        profileCount = profiles.size,
+                        profileCount = minOf(profiles.size, plan.profileLimit),
                         onClick = { guardAdultAction { showProfileSwitcher = true } },
                     )
                 },
@@ -352,7 +351,12 @@ fun YouScreen(
                 }
             }
 
+            item(key = "plans") { PlansButton(settings) }
             item(key = "accountless_sync") {
+                if (!plan.includesPlus) {
+                    Text(stringResource(R.string.plan_backup))
+                    return@item
+                }
                 SectionHeader(title = stringResource(R.string.sync_code_title))
                 Spacer(Modifier.height(6.dp))
                 AppCard {
@@ -543,59 +547,6 @@ fun YouScreen(
                 }
             }
 
-            item(key = "ai_memory") {
-                AppCard {
-                    ListItem(
-                        colors = transparentRow,
-                        leadingContent = { Icon(Icons.Filled.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-                        headlineContent = { Text(stringResource(R.string.ai_memory_title)) },
-                        supportingContent = {
-                            val goalPart = if (learnerGoalTag.isBlank()) "Goal: General · Level personalization on device" else "Goal: $learnerGoalTag"
-                            val focusPart = if (recurringFocus.isEmpty()) "" else "\nFocus words: ${recurringFocus.joinToString(", ")}"
-                            Text(goalPart + focusPart)
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = aiMemoryEnabled,
-                                onCheckedChange = { enabled -> scope.launch { settings.setAiMemoryEnabled(enabled) } },
-                            )
-                        },
-                    )
-                    FlowRow(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf("everyday", "travel", "work", "exam", "study").forEach { tag ->
-                            FilterChip(
-                                selected = learnerGoalTag.equals(tag, ignoreCase = true),
-                                onClick = {
-                                    scope.launch {
-                                        settings.setLearnerGoalTag(if (learnerGoalTag.equals(tag, ignoreCase = true)) "" else tag)
-                                    }
-                                },
-                                label = { Text(tag.replaceFirstChar { it.uppercase() }) },
-                            )
-                        }
-                    }
-                    if (learnerGoalTag.isNotBlank() || recurringFocus.isNotEmpty()) {
-                        HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    settings.setLearnerGoalTag("")
-                                    settings.clearRecurringMistakes()
-                                    settings.setAiMemoryEnabled(true)
-                                }
-                                Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            Text(stringResource(R.string.ai_memory_clear))
-                        }
-                    }
-                }
-            }
-
             item(key = "study_buddy") {
                 SectionHeader(title = "1-on-1 Study Buddy")
                 Spacer(Modifier.height(6.dp))
@@ -750,7 +701,9 @@ fun YouScreen(
 
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
-            profiles = profiles,
+            settings = settings,
+            profileLimit = plan.profileLimit,
+            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { id ->
@@ -769,7 +722,7 @@ fun YouScreen(
         )
     }
 
-    if (showRestoreDialog) {
+    if (showRestoreDialog && plan.includesPlus) {
         AlertDialog(
             onDismissRequest = { showRestoreDialog = false },
             title = { Text(stringResource(R.string.sync_code_title)) },
@@ -790,14 +743,16 @@ fun YouScreen(
                         syncBusy = true
                         scope.launch {
                             val result = SupabaseSyncClient.pullSyncSnapshotResult(code)
-                            val count = when (result) {
+                            val imported = when (result) {
                                 is SupabaseSyncClient.PullSnapshotResult.Found ->
-                                    runCatching { userData.importProfilesBackup(result.payload, settings) }.getOrNull()
+                                    runCatching { userData.importProfilesBackup(result.payload, settings) }
                                 else -> null
                             }
+                            val count = imported?.getOrNull()
                             if (count != null) settings.setSyncCode(code)
                             syncBusy = false
                             val message = when {
+                                imported?.exceptionOrNull() is UserDataRepository.ProfileLimitException -> context.getString(R.string.plan_restore_pro)
                                 count != null -> "Restored $count words"
                                 result is SupabaseSyncClient.PullSnapshotResult.Failed -> "Offline — could not reach sync service"
                                 else -> "Sync code not found"

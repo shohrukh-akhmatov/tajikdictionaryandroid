@@ -447,6 +447,8 @@ fun FamilyLearnersCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSwitcherSheet(
+    settings: com.shohlabs.langlearn.data.settings.SettingsRepository,
+    profileLimit: Int,
     profiles: List<LearnerProfile>,
     activeProfile: LearnerProfile,
     statsByProfile: Map<String, ProfileStatsSnapshot>,
@@ -482,7 +484,7 @@ fun ProfileSwitcherSheet(
                     color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Text(
-                        stringResource(R.string.profile_limit_badge, profiles.size, LearnerProfile.MAX_PROFILES),
+                        stringResource(R.string.profile_limit_badge, profiles.size, profileLimit),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -580,7 +582,10 @@ fun ProfileSwitcherSheet(
                 }
             }
 
-            if (profiles.size < LearnerProfile.MAX_PROFILES) {
+            if (profileLimit == 1) {
+                Text(stringResource(R.string.plan_pro))
+                com.shohlabs.langlearn.ui.components.PlansButton(settings, "Jahon Pro")
+            } else if (profiles.size < profileLimit) {
                 Button(
                     onClick = onAddProfileClick,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -597,7 +602,7 @@ fun ProfileSwitcherSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        stringResource(R.string.profile_limit_reached, LearnerProfile.MAX_PROFILES),
+                        stringResource(R.string.profile_limit_reached, profileLimit),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp),
@@ -619,7 +624,7 @@ fun ProfileSwitcherSheet(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    stringResource(R.string.profile_cloud_note),
+                    stringResource(R.string.plan_backup),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

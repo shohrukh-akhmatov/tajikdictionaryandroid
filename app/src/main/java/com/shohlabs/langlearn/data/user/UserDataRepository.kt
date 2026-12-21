@@ -1055,6 +1055,8 @@ class UserDataRepository(
         settings.withSavedRowsRestore { importProfilesBackupLocked(json, settings) }
     }
 
+    class ProfileLimitException : IOException()
+
     private suspend fun importProfilesBackupLocked(json: String, settings: SettingsRepository): Int {
         val trimmed = json.trim()
         val isMultiFormat = trimmed.contains("\"profiles\"")
@@ -1074,6 +1076,7 @@ class UserDataRepository(
         }
 
         val multi = FavoritesBackup.decodeProfiles(json)
+        if (multi.profiles.size > settings.studyPlan.first().profileLimit) throw ProfileLimitException()
         var totalImported = 0
         for (entry in multi.profiles) {
             val shouldMakeActive = entry.profile.id == multi.activeProfileId
@@ -1081,7 +1084,7 @@ class UserDataRepository(
                 incoming = entry.profile,
                 settingsBackup = entry.settings,
                 makeActive = shouldMakeActive,
-            ) ?: continue
+            ) ?: throw ProfileLimitException()
             val targetDb = databaseForProfile(targetProfile.id)
             val incomingTombstones = buildMap<Long, Long> {
                 entry.deletedFavoriteIds.forEach { id -> put(id, Long.MAX_VALUE) }

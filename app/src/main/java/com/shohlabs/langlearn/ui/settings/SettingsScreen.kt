@@ -89,6 +89,8 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.StudyPlan
+import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -133,6 +135,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
@@ -185,15 +188,18 @@ fun SettingsScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val count = withContext(Dispatchers.IO) {
+            val imported = withContext(Dispatchers.IO) {
                 runCatching {
                     val json = context.contentResolver.openInputStream(uri)?.use { input ->
                         input.bufferedReader(Charsets.UTF_8).readText()
                     } ?: error("Empty file")
                     userData.importProfilesBackup(json, settings)
-                }.getOrNull()
+                }
             }
-            val msg = if (count != null) {
+            val count = imported.getOrNull()
+            val msg = if (imported.exceptionOrNull() is UserDataRepository.ProfileLimitException) {
+                context.getString(R.string.plan_restore_pro)
+            } else if (count != null) {
                 context.getString(R.string.backup_imported, count)
             } else {
                 context.getString(R.string.backup_failed)
@@ -347,13 +353,13 @@ fun SettingsScreen(
                     },
                     headlineContent = { Text(activeProfile.localizedDisplayName(), fontWeight = FontWeight.SemiBold) },
                     supportingContent = {
-                        Text(stringResource(R.string.profile_limit_badge, profiles.size, LearnerProfile.MAX_PROFILES))
+                        Text(stringResource(R.string.profile_limit_badge, minOf(profiles.size, plan.profileLimit), plan.profileLimit))
                     },
                     trailingContent = {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                     },
                 )
-                if (profiles.size >= 2) {
+                if (plan == StudyPlan.PRO && profiles.size >= 2) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -560,13 +566,14 @@ fun SettingsScreen(
                 )
             }
 
+            PlansButton(settings)
             SectionHeader(title = stringResource(R.string.settings_backup))
             AppCard {
                 ListItem(
                     colors = transparentRow,
                     leadingContent = { Icon(Icons.Filled.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                    headlineContent = { Text(stringResource(R.string.backup_cloud_status_title)) },
-                    supportingContent = { Text(stringResource(R.string.backup_cloud_status_sub, LearnerProfile.MAX_PROFILES)) },
+                    headlineContent = { Text(stringResource(R.string.sync_code_title)) },
+                    supportingContent = { Text(stringResource(R.string.plan_backup)) },
                 )
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -731,7 +738,9 @@ fun SettingsScreen(
 
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
-            profiles = profiles,
+            settings = settings,
+            profileLimit = plan.profileLimit,
+            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
@@ -752,7 +761,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showAddProfileDialog) {
+    if (showAddProfileDialog && plan == StudyPlan.PRO) {
         ProfileEditorDialog(
             initialProfile = null,
             existingCount = profiles.size,

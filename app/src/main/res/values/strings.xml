@@ -471,14 +471,12 @@
     <string name="detail_synthetic_tts">Synthetic speech</string>
     <string name="detail_suggest_example">Suggest an example</string>
     <string name="detail_suggest_example_hint">Write a short natural sentence using this word</string>
-    <string name="detail_explain_ai">Explain with AI</string>
+    <string name="detail_explain_ai">Study help</string>
     <string name="ai_assistant_title">Offline Study Coach</string>
     <string name="ai_grounded_badge">Grounded in verified dictionary</string>
     <string name="ai_action_explain">Explain simply</string>
     <string name="ai_action_compare">Compare words</string>
     <string name="ai_action_correct">Check my sentence</string>
-    <string name="ai_memory_title">AI learning memory</string>
-    <string name="ai_memory_clear">Clear AI memory</string>
     <string name="practice_i_was_right">I was right</string>
     <string name="practice_appeal_sent">Accepted! Sent for dictionary review.</string>
     <string name="hint_tier_1">Category</string>
@@ -499,7 +497,6 @@
     <string name="referral_title">Invite a Learner (30 + 30 Coins)</string>
     <string name="referral_rule">You and your friend each receive 30 coins after they finish their first 5-prompt session. Raw link clicks earn 0 coins.</string>
     <string name="plus_title">ZABONOMUZ Plus</string>
-    <string name="plus_subtitle">Zero ads, larger AI allowance, offline audio packs, exam packs &amp; Family plan.</string>
     <string name="plus_remove_ads_only">One-time: Remove Ads only</string>
     <string name="plus_restore">Restore purchases</string>
     <string name="ad_badge_label">Ad</string>
@@ -610,7 +607,7 @@
     <string name="grammar_free_write_status_fmt">%1$d / %2$d words · Self-check practice (does not grant permanent mastery alone)</string>
     <string name="grammar_hide_model_answer">Hide Model Answer</string>
     <string name="grammar_show_model_answer">Show Model Answer</string>
-    <string name="grammar_ask_ai_coach">Ask AI Writing Coach</string>
+    <string name="grammar_ask_ai_coach">Check writing offline</string>
     <string name="grammar_asking_ai_coach">Getting coach feedback…</string>
     <string name="grammar_confidence_prompt">How sure are you? (optional)</string>
     <string name="grammar_conf_certain">Certain</string>
@@ -728,7 +725,6 @@
     <string name="grammar_more_help_btn">More help</string>
     <string name="grammar_check_writing_offline">Check writing offline</string>
     <string name="study_gate_continue">Continue</string>
-    <string name="study_gate_ad_note">Free on Android · a short ad may appear</string>
     <string name="study_gate_child_tomorrow">Come back tomorrow for more free checks.</string>
     <string name="sentence_check_title">English grammar check</string>
     <string name="sentence_check_row_sub">3 free sentences per day · offline</string>
@@ -742,12 +738,10 @@
     <string name="sentence_check_enter_english">Enter an English sentence to check.</string>
     <string name="sentence_check_batch_too_large_fmt">This passage has %1$d sentences. Shorten it or unlock more checks. No checks were used.</string>
     <string name="sentence_check_limit_title">Daily limit reached</string>
-    <string name="sentence_check_limit_body">You used today\'s free sentence checks. Unlock 3 more for today or come back tomorrow.</string>
-    <string name="sentence_check_unlock_more">Unlock 3 more</string>
+    <string name="sentence_check_limit_body">Check more sentences with Plus or come back tomorrow.</string>
     <string name="reader_allowance_left_fmt">Tap to translate · %1$d left today</string>
     <string name="reader_limit_title">Daily translation limit reached</string>
-    <string name="reader_limit_body">You used today\'s free reader translations. Read on for free, or unlock 20 more for today.</string>
-    <string name="reader_unlock_more">Unlock 20 more</string>
+    <string name="reader_limit_body">Keep reading free. Translate more with Plus or come back tomorrow.</string>
     <string name="reader_word_not_found">No translation found for that word. No tap was used.</string>
     <string name="reader_tap_word_to_translate">Tap a word above to translate it.</string>
     <string name="exam_packs_title">Exam Packs &amp; Sprinter</string>
@@ -763,4 +757,20 @@
     <string name="fluency_home_start">Start fluency practice</string>
     <string name="dictionary_language_title">Dictionary language</string>
     <string name="dictionary_language_subtitle">Choose your language pair</string>
+    <string name="jahon_plans">Jahon plans</string>
+    <string name="plans_parent">Ask a parent to manage subscriptions.</string>
+    <string name="plan_free">Free · 1 profile, 3 English sentences and 20 reader translations per day.</string>
+    <string name="plan_ad_free">Remove Ads</string>
+    <string name="plan_no_ads">All plans are currently ad-free.</string>
+    <string name="plan_plus">Ad-free study, online backup, unlimited offline English grammar checks and tap-to-translate, writing, role-play, dictation and advanced tests.</string>
+    <string name="plan_pro">Everything in Plus and up to 3 profiles on this phone, each with separate progress.</string>
+    <string name="plan_included">Included</string>
+    <string name="plan_unavailable">Plans are unavailable. Check your Google Play connection.</string>
+    <string name="plan_month">%1$s / month</string>
+    <string name="plan_year">%1$s / year</string>
+    <string name="plan_restore">Restore purchases</string>
+    <string name="plan_refreshed">Purchases checked.</string>
+    <string name="plan_unlimited">Unlimited · offline</string>
+    <string name="plan_backup">Online backup and restore with Jahon Plus.</string>
+    <string name="plan_restore_pro">Restoring additional profiles requires Jahon Pro.</string>
 </resources>

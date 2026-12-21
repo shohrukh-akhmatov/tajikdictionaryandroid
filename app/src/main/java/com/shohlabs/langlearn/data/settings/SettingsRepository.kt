@@ -29,6 +29,7 @@ import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.StudyAllowance
+import com.shohlabs.langlearn.domain.model.StudyPlan
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
@@ -81,14 +82,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val autoLearnAllLookupsKey = booleanPreferencesKey("auto_learn_all_lookups_v2")
     private val aiMemoryEnabledKey = booleanPreferencesKey("ai_memory_enabled_v2")
     private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
+    private val planKey = stringPreferencesKey("study_plan_v3")
     private val plusActiveKey = booleanPreferencesKey("plus_active_v2")
     private val adsRemovedKey = booleanPreferencesKey("ads_removed_v2")
     private val adFreeUntilEpochMsKey = longPreferencesKey("ad_free_until_epoch_ms_v2")
     private val studyUsageDayKey = longPreferencesKey("study_daily_usage_day_v1")
     private val studyUsageSentencesKey = intPreferencesKey("study_daily_usage_sentences_v1")
-    private val studyBonusSentencesKey = intPreferencesKey("study_daily_bonus_sentences_v1")
     private val studyUsageTranslationsKey = intPreferencesKey("study_daily_usage_translations_v1")
-    private val studyBonusTranslationsKey = intPreferencesKey("study_daily_bonus_translations_v1")
     private val referralCodeKey = stringPreferencesKey("referral_code_v2")
     private val referredByCodeKey = stringPreferencesKey("referred_by_code_v2")
     private val referralPromptCountKey = intPreferencesKey("referral_prompt_count_v2")
@@ -275,11 +275,16 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[learnerGoalTagKey] else null
         scoped ?: fallback ?: ""
     }
-    val plusActive: Flow<Boolean> = store.data.map { prefs -> prefs[plusActiveKey] ?: false }
+    private fun plan(prefs: Preferences): StudyPlan =
+        StudyPlan.entries.firstOrNull { it.name == prefs[planKey] }
+            ?: if (prefs[plusActiveKey] == true) StudyPlan.PLUS else StudyPlan.FREE
+
+    val studyPlan = store.data.map(::plan)
+    val plusActive: Flow<Boolean> = studyPlan.map { it.includesPlus }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
     val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
     val adsRemovedEffective: Flow<Boolean> = kotlinx.coroutines.flow.combine(
-        plusActive,
+        studyPlan.map { it != StudyPlan.FREE },
         store.data.map { it[adsRemovedKey] ?: false },
         adFreeUntilEpochMs,
         kotlinx.coroutines.flow.flow {
@@ -297,16 +302,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         StudyAllowance.TRANSLATIONS -> studyUsageTranslationsKey
     }
 
-    private fun bonusKey(allowance: StudyAllowance): Preferences.Key<Int> = when (allowance) {
-        StudyAllowance.SENTENCES -> studyBonusSentencesKey
-        StudyAllowance.TRANSLATIONS -> studyBonusTranslationsKey
-    }
-
     private fun computeRemaining(prefs: Preferences, allowance: StudyAllowance, todayEpoch: Long): Int {
+        if (plan(prefs).includesPlus) return Int.MAX_VALUE
         if (prefs[studyUsageDayKey] != todayEpoch) return allowance.dailyBaseLimit
-        val bonus = prefs[bonusKey(allowance)] ?: 0
         val used = prefs[usageKey(allowance)] ?: 0
-        return (allowance.dailyBaseLimit + bonus - used).coerceAtLeast(0)
+        return (allowance.dailyBaseLimit - used).coerceAtLeast(0)
     }
 
     fun remainingAllowanceFlow(
@@ -337,12 +337,14 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         if (count <= 0) return false
         var consumed = false
         store.edit { prefs ->
+            if (plan(prefs).includesPlus) {
+                consumed = true
+                return@edit
+            }
             if (prefs[studyUsageDayKey] != todayEpoch) {
                 prefs[studyUsageDayKey] = todayEpoch
                 prefs[studyUsageSentencesKey] = 0
-                prefs[studyBonusSentencesKey] = 0
                 prefs[studyUsageTranslationsKey] = 0
-                prefs[studyBonusTranslationsKey] = 0
             }
             val available = computeRemaining(prefs, allowance, todayEpoch)
             if (count <= available) {
@@ -354,24 +356,6 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         return consumed
     }
 
-    suspend fun grantBonusAllowance(
-        allowance: StudyAllowance,
-        extra: Int = allowance.unlockBatchSize,
-        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
-    ) {
-        if (extra <= 0) return
-        store.edit { prefs ->
-            if (prefs[studyUsageDayKey] != todayEpoch) {
-                prefs[studyUsageDayKey] = todayEpoch
-                prefs[studyUsageSentencesKey] = 0
-                prefs[studyBonusSentencesKey] = 0
-                prefs[studyUsageTranslationsKey] = 0
-                prefs[studyBonusTranslationsKey] = 0
-            }
-            val key = bonusKey(allowance)
-            prefs[key] = (prefs[key] ?: 0) + extra
-        }
-    }
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
     val referredByCode: Flow<String> = store.data.map { prefs -> prefs[referredByCodeKey].orEmpty() }
     val referralPromptCount: Flow<Int> = store.data.map { prefs -> prefs[referralPromptCountKey] ?: 0 }
@@ -481,10 +465,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[learnerGoalTagKey] = goal
         }
     }
-    suspend fun setPlusEntitlement(plus: Boolean, adsRemoved: Boolean) {
-        store.edit {
-            it[plusActiveKey] = plus
-            it[adsRemovedKey] = adsRemoved
+    suspend fun updatePurchases(subscription: StudyPlan?, lifetimeAdsRemoved: Boolean?) {
+        store.edit { prefs ->
+            if (subscription != null) {
+                prefs[planKey] = subscription.name
+                prefs[plusActiveKey] = subscription.includesPlus
+            }
+            if (lifetimeAdsRemoved != null) prefs[adsRemovedKey] = lifetimeAdsRemoved
         }
     }
     suspend fun setAdFreeUntilEpochMs(untilEpochMs: Long) {
@@ -1034,7 +1021,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         var created: LearnerProfile? = null
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size >= LearnerProfile.MAX_PROFILES) return@edit
+            if (current.size >= plan(prefs).profileLimit) return@edit
             var uniqueName = cleanName
             var suffix = 2
             while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
@@ -1098,7 +1085,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val exists = current.any { it.id == id }
-            if (exists) {
+            if (exists && (plan(prefs) == StudyPlan.PRO || resolveActiveProfile(prefs).id == id)) {
                 prefs[activeProfileIdKey] = id
                 prefs[lastProfileSwitchMsKey] = nowMs
                 renewSavedRowsEpoch(prefs)
@@ -1217,7 +1204,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         var resolved: LearnerProfile? = null
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
-            val matchIndex = current.indexOfFirst { it.id == incoming.id }
+            val singleSlot = plan(prefs) != StudyPlan.PRO
+            val matchIndex = if (singleSlot && current.size == 1) 0 else current.indexOfFirst { it.id == incoming.id }
+            if (singleSlot && current.getOrNull(matchIndex)?.id != resolveActiveProfile(prefs).id) return@edit
             val target: LearnerProfile = if (matchIndex >= 0) {
                 val existing = current[matchIndex]
                 val merged = existing.copy(
@@ -1228,7 +1217,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 )
                 current[matchIndex] = merged
                 merged
-            } else if (current.size < LearnerProfile.MAX_PROFILES) {
+            } else if (current.size < plan(prefs).profileLimit) {
                 current += incoming
                 incoming
             } else {
@@ -1275,7 +1264,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
                 prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank.coerceAtLeast(0)
             }
-            if (makeActive) {
+            if (makeActive && plan(prefs) == StudyPlan.PRO) {
                 prefs[activeProfileIdKey] = target.id
             }
             resolved = target

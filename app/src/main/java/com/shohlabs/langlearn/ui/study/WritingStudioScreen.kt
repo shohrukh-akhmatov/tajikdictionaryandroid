@@ -54,7 +54,6 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
@@ -78,15 +77,13 @@ fun WritingStudioScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    var unlocked by rememberSaveable { mutableStateOf(false) }
-    if (!unlocked && !activeProfile.isChild) {
+    val unlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    if (!unlocked) {
         StudyFeatureGateScreen(
             title = stringResource(R.string.writing_studio_title),
             message = stringResource(R.string.gate_writing_studio_msg),
-            isChildProfile = false,
+            settings = settings,
             onBack = onBack,
-            onUnlocked = { unlocked = true },
             modifier = modifier,
         )
         return

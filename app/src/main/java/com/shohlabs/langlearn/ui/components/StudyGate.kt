@@ -1,6 +1,5 @@
 package com.shohlabs.langlearn.ui.components
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,30 +19,23 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.ads.AdsManager
+import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 
 @Composable
-fun StudyAdGateCard(
+fun StudyGateCard(
     title: String,
     message: String,
-    actionLabel: String,
-    isChildProfile: Boolean,
-    onContinue: () -> Unit,
+    settings: SettingsRepository,
     modifier: Modifier = Modifier,
 ) {
-    val activity = LocalActivity.current
-    LaunchedEffect(isChildProfile) {
-        if (!isChildProfile) AdsManager.preloadInterstitial()
-    }
     AppCard(
         modifier = modifier.fillMaxWidth(),
         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -74,25 +66,7 @@ fun StudyAdGateCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (isChildProfile) {
-                Text(
-                    text = stringResource(R.string.study_gate_child_tomorrow),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Button(
-                    onClick = { AdsManager.showInterstitialForTransition(activity, onContinue) },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(actionLabel)
-                }
-                Text(
-                    text = stringResource(R.string.study_gate_ad_note),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            PlansButton(settings, "Jahon Plus")
         }
     }
 }
@@ -102,15 +76,10 @@ fun StudyAdGateCard(
 fun StudyFeatureGateScreen(
     title: String,
     message: String,
-    isChildProfile: Boolean,
+    settings: SettingsRepository,
     onBack: () -> Unit,
-    onUnlocked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (isChildProfile) {
-        LaunchedEffect(Unit) { onUnlocked() }
-        return
-    }
     Scaffold(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
@@ -132,12 +101,10 @@ fun StudyFeatureGateScreen(
                 .padding(padding)
                 .padding(16.dp),
         ) {
-            StudyAdGateCard(
+            StudyGateCard(
                 title = title,
                 message = message,
-                actionLabel = stringResource(R.string.study_gate_continue),
-                isChildProfile = false,
-                onContinue = onUnlocked,
+                settings = settings,
             )
         }
     }

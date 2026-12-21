@@ -41,14 +41,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.LocalActivity
+
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.ads.AdsManager
+
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -72,8 +71,6 @@ fun FluencySprintScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val activity = LocalActivity.current
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // Strictly draw only fluent/well-stabilized words — never NEW or RELEARNING.
@@ -119,9 +116,6 @@ fun FluencySprintScreen(
             isFinished = true
             if (!xpAwarded) {
                 xpAwarded = true
-                if (!activeProfile.isChild) {
-                    AdsManager.recordFinishedRound()
-                }
                 scope.launch { userData.recordRoundCompleted(bonusXp = 15) }
             }
             return@LaunchedEffect
@@ -250,7 +244,7 @@ fun FluencySprintScreen(
                         Text(stringResource(R.string.fluency_sprint_again))
                     }
                     OutlinedButton(
-                        onClick = { AdsManager.showInterstitialIfDue(activity) { onBack() } },
+                        onClick = { onBack() },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.fluency_done))

@@ -2,7 +2,7 @@ package com.shohlabs.langlearn.ui.study
 
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
-import androidx.activity.compose.LocalActivity
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -86,7 +86,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.ads.AdsManager
+
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
@@ -424,9 +424,6 @@ fun WordGameScreen(
     fun finishRoundIfQueueEmpty(remaining: List<GameRoundItem>) {
         if (remaining.isEmpty()) {
             roundFinished = true
-            if (!activeProfile.isChild) {
-                AdsManager.recordFinishedRound()
-            }
             scope.launch {
                 sessionXp += 20
                 userData.recordRoundCompleted(20)
@@ -967,14 +964,9 @@ fun WordGameScreen(
                         )
                     })
                     Spacer(Modifier.height(8.dp))
-                    val activity = LocalActivity.current
                     OutlinedButton(
                         onClick = {
-                            if (activeProfile.isChild) {
-                                onBack()
-                            } else {
-                                AdsManager.showInterstitialIfDue(activity) { onBack() }
-                            }
+                            onBack()
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.game_done)) }
@@ -1478,7 +1470,7 @@ fun WordGameScreen(
                                             onClick = {
                                                 mistakeAiLoading = true
                                                 scope.launch {
-                                                    val resp = SupabaseSyncClient.askAiAssistant(
+                                                    val resp = SupabaseSyncClient.offlineStudyFeedback(
                                                         action = "explain_mistake",
                                                         headword = item.card.headword,
                                                         targetLang = mode.partner.code,
@@ -1496,7 +1488,7 @@ fun WordGameScreen(
                                                 }
                                             },
                                         ) {
-                                            Text(if (mistakeAiLoading) "Checking..." else "Ask AI for deeper contrast")
+                                            Text(if (mistakeAiLoading) "Checking..." else "Compare these words offline")
                                         }
                                     }
                                 }
@@ -1756,7 +1748,7 @@ fun WordGameScreen(
                                                 onClick = {
                                                     mistakeAiLoading = true
                                                     scope.launch {
-                                                        val resp = SupabaseSyncClient.askAiAssistant(
+                                                        val resp = SupabaseSyncClient.offlineStudyFeedback(
                                                             action = "explain_mistake",
                                                             headword = item.card.headword,
                                                             targetLang = mode.partner.code,
@@ -1774,7 +1766,7 @@ fun WordGameScreen(
                                                     }
                                                 },
                                             ) {
-                                                Text(if (mistakeAiLoading) "Checking..." else "Ask AI for deeper contrast")
+                                                Text(if (mistakeAiLoading) "Checking..." else "Compare these words offline")
                                             }
                                         }
                                     }

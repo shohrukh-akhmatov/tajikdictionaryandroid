@@ -1,6 +1,10 @@
 package com.shohlabs.langlearn.ui
 
 import android.net.Uri
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
+import com.shohlabs.langlearn.billing.BillingManager
+import com.shohlabs.langlearn.BuildConfig
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -275,6 +279,9 @@ fun TajikDictionaryRoot(
         }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        activity?.let { scope.launch { BillingManager.restorePurchases(container.settings, it) } }
+    }
     val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
     val installTsMs by container.settings.installTimestampMs.collectAsStateWithLifecycle(initialValue = 0L)
@@ -309,7 +316,7 @@ fun TajikDictionaryRoot(
         showOnboarding = showOnboarding,
         isChildProfile = activeProfile.isChild,
     )
-    val visiblePlacement = bannerPlacement?.takeIf { !isImeVisible() }
+    val visiblePlacement = bannerPlacement?.takeIf { BuildConfig.ADS_ENABLED && !adsRemoved && !isImeVisible() }
 
     Box(Modifier.fillMaxSize()) {
     KeyboardDismissRoot { dismissModifier ->

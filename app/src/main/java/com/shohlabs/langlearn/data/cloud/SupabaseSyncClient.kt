@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.data.cloud
 
+import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -323,7 +324,7 @@ object SupabaseSyncClient {
     suspend fun pullSyncSnapshot(syncCode: String): String? =
         (pullSyncSnapshotResult(syncCode) as? PullSnapshotResult.Found)?.payload
 
-    suspend fun askAiAssistant(
+    suspend fun offlineStudyFeedback(
         action: String,
         headword: String,
         targetLang: String,
@@ -341,23 +342,33 @@ object SupabaseSyncClient {
         grammarRule: String? = null,
         rubric: List<String> = emptyList(),
         modelAnswer: String? = null,
-    ): AiAssistantResponse = offlineGroundedFallback(
-        action = action,
-        headword = headword,
-        pos = pos,
-        translations = translations,
-        example = example,
-        baseLang = baseLang,
-        targetLang = targetLang,
-        learnerLevel = learnerLevel,
-        learnerGoal = learnerGoal,
-        userInput = userInput,
-        compareWith = compareWith,
-        scenario = scenario ?: "cafe",
-        rubric = rubric,
-        modelAnswer = modelAnswer,
-        grammarRule = grammarRule,
-    )
+    ): AiAssistantResponse {
+        val feedback = if (targetLang == "en" && (action == "roleplay" || action == "grammar_write_coach") &&
+            !userInput.isNullOrBlank()
+        ) {
+            WritingAnalyzer.analyzeAsync(userInput).issues.joinToString("\n") {
+                "• ${it.original} → ${it.suggestion.ifEmpty { it.reason }}"
+            }.ifEmpty { "No common English mistakes found." }
+        } else ""
+        return offlineGroundedFallback(
+            action = action,
+            headword = headword,
+            pos = pos,
+            translations = translations,
+            example = example,
+            baseLang = baseLang,
+            targetLang = targetLang,
+            learnerLevel = learnerLevel,
+            learnerGoal = learnerGoal,
+            userInput = userInput,
+            compareWith = compareWith,
+            scenario = scenario ?: "cafe",
+            rubric = rubric,
+            modelAnswer = modelAnswer,
+            grammarRule = grammarRule,
+            feedback = feedback,
+        )
+    }
 
     suspend fun upsertStudyBuddyProfile(
         installId: String,
@@ -469,6 +480,7 @@ object SupabaseSyncClient {
         rubric: List<String> = emptyList(),
         modelAnswer: String? = null,
         grammarRule: String? = null,
+        feedback: String = "",
     ): AiAssistantResponse {
         val meanings = if (translations.isEmpty()) "—" else translations.joinToString(", ")
         val text = when {
@@ -479,7 +491,7 @@ object SupabaseSyncClient {
                 } else ""
                 val ruleLine = grammarRule?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nRule reminder: ${it.take(180)}" }.orEmpty()
                 val modelLine = modelAnswer?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nModel pattern: $it" }.orEmpty()
-                "Draft ($words words) received for $headword ($learnerLevel).$checklist$ruleLine$modelLine"
+                "Draft ($words words) received for $headword ($learnerLevel).\n$feedback$checklist$ruleLine$modelLine"
             }
             action == "roleplay" -> {
                 val promptLine = if (targetLang == "ru") {
@@ -487,8 +499,8 @@ object SupabaseSyncClient {
                 } else {
                     "Hello! How can I help you today?"
                 }
-                val praise = if (!userInput.isNullOrBlank()) "✓ Good line: \"$userInput\".\n\n" else ""
-                "${praise}✍️ WRITTEN ROLE-PLAY — ${scenario.uppercase()}\nPartner: \"$promptLine\"\n💡 Try answering with 1 short written sentence using \"$headword\"."
+                val review = if (feedback.isEmpty()) "" else "$feedback\n\n"
+                "${review}✍️ WRITTEN ROLE-PLAY — ${scenario.uppercase()}\nPartner: \"$promptLine\"\n💡 Try answering with 1 short written sentence using \"$headword\"."
             }
             action == "explain_mistake" -> {
                 val expected = compareWith?.trim()?.takeIf { it.isNotEmpty() } ?: translations.firstOrNull() ?: headword
@@ -521,8 +533,8 @@ object SupabaseSyncClient {
             source = "offline_grounded",
             label = when (action) {
                 "roleplay" -> "Written Role-Play Coach"
-                "grammar_write_coach" -> "AI Writing Coach (Offline)"
-                else -> "AI Assistant (Offline Verified)"
+                "grammar_write_coach" -> "Offline Writing Coach"
+                else -> "Offline Study Coach"
             },
             text = text,
         )

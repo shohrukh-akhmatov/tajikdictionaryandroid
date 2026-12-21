@@ -47,7 +47,7 @@
   TORFL-Work), optional exam “Sprinter” deadline plan, 12-question placement test, CEFR estimate, seven-day chart,
   badges and XP levels.
 - Round mechanics: recognition (multiple choice) first, typing/cloze later, two correct answers to graduate a missed
-  card, progressive 3-tier hints (tier 1 free, tiers 2–3 cost coins), mistake diagnosis, AI “explain my mistake”,
+  card, progressive 3-tier hints (tier 1 free, tiers 2–3 cost coins), mistake diagnosis, offline mistake explanations,
   session summary and share card.
 - FSRS scheduler (`domain/model/FsrsScheduler.kt`) is shared in design with iOS and `spec/fsrs_vectors.json`;
   skill-separated counters (recognition / production / context / listening) decide when a word becomes `KNOWN`.
@@ -61,13 +61,27 @@
 - Ambient: scheduled 3-second micro-lesson notifications aligned to a routine anchor, with quiet hours and
   lock-screen privacy; a trial reminder 2 days before a 7-day trial converts.
 
-**Accounts, sync, monetization**
-- Accountless: a random `install_id`, no login. Optional 12-character sync code uploads/downloads a full
-  `ProfileBackup v1` snapshot to Supabase; local file export/import also exists.
-- Google Play Billing: Plus monthly/yearly/family and one-time Remove Ads; a 24-hour ad-free pass can be bought
-  with coins. Purchases are local entitlements (no server receipt validation).
-- Ads: Google UMP consent first, then a Yandex → Google waterfall for banner / entry banner / interstitial;
-  pacing (every 3rd round, ≥180 s apart, 4/day, new-user grace), hidden for child profiles and Plus/Remove Ads.
+**Launch plans**
+
+| Tier | Monthly USD | Yearly USD | Monthly product | Yearly product |
+|---|---:|---:|---|---|
+| Remove Ads | $0.99 | $9.99 | `jahon_adfree_monthly` | `jahon_adfree_yearly` |
+| Jahon Plus | $1.99 | $19.99 | `zabonomuz_plus_monthly` | `zabonomuz_plus_yearly` |
+| Jahon Pro | $3.99 | $39.99 | `jahon_pro_monthly` | `jahon_pro_yearly` |
+
+- Store prices above are USD targets. Checkout uses the localized price returned by the store.
+- All ad placements are disabled at launch, including duels, rematches and profile switching.
+  Standalone ad removal stays unavailable for purchase until ads are enabled.
+- Free and Remove Ads include one learner, three English sentences and 20 tap translations per local day.
+  Reading, basic lessons, vocabulary and ordinary dictionary lookups remain free.
+- Plus adds online backup and restore via sync code, unlimited Harper English checks and reader taps,
+  writing, written role-play, dictation, exam packs and advanced tests. File backups remain free.
+- Pro adds up to three learners per phone with separate progress. A downgrade retains all data and
+  restricts access to the active learner. Restoring multiple learners requires Pro.
+- Legacy family purchases restore Pro. Legacy lifetime ad removal restores ad removal only.
+- Offline study help uses dictionary data, templates and Harper. No AI model or provider key is used.
+- Configure a monthly or yearly auto-renewing base plan for each matching product in Google Play.
+  The app refreshes subscription and legacy lifetime purchases independently on resume and restore.
 - Referrals and 1-on-1 study buddies through Supabase RPCs; anonymous funnel telemetry is opt-in and off by default.
 
 **OS integration**
@@ -285,7 +299,7 @@ Public anon key, no user accounts. Tables: `remote_config`, `coin_accounts`, `co
 `study_buddy_profiles`, `study_buddy_links`, `anonymous_funnel_events`, `economy_rules`.
 RPCs used: `get_or_create_referral_code`, `track_referral_event`, `activate_qualified_referral`,
 `record_coin_transaction`, `submit_content_feedback`, `push/pull_sync_snapshot`,
-`upsert_study_buddy_profile`, `link_study_buddy`, `send_buddy_nudge`; plus the `ai-assistant` Edge Function.
+`upsert_study_buddy_profile`, `link_study_buddy`, `send_buddy_nudge`.
 
 ## 6. Build, run, test
 
@@ -320,8 +334,7 @@ python shared\tools\build_dictionary.py --check
 python shared\tools\build_dictionary.py
 ```
 
-`app/build.gradle.kts` reads ad IDs from `local.properties` first, then `Config/AdUnits.properties`. A release with no
-production ID sets `ADS_ENABLED=false`; debug always uses Google test / Yandex demo units. There is no CI, no
+`ADS_ENABLED` is false in all builds. There is no CI, no
 signing config, and no release keystore in the repo.
 
 ## 7. Function dependency map — “which function depends where”
@@ -438,7 +451,7 @@ StudyScreen :109
 |---|---|
 | Sync backup | `YouScreen` Backup → `userData.exportAllProfiles` :642 → `SupabaseSyncClient.pushSyncSnapshot` :202 → `push_sync_snapshot` RPC |
 | Sync restore | `YouScreen` Restore → `pullSyncSnapshot` :211 → `userData.importProfilesBackup` :665 (tombstones + per-profile merge) |
-| Plus purchase | `PlusPaywallSheet` → `BillingManager.launchPurchase` :121 → Play → `handlePurchases` :101 → `unlockProduct` :177 → `settings.setPlusEntitlement` :222 → `AdsManager.isAdsSuppressed` |
+| Subscription purchase | `PlansButton` → `BillingManager.launchPurchase` → Play → `restorePurchases` → `settings.updatePurchases` |
 | Coin sync | `grantLearningCoins` :361 → `coin_ledger` (`synced=0`) → `syncPendingCoinTransactions` :389 → `recordCoinTransactionDetailed` :151 → mark `synced` |
 | Ads | `AdsManager.start` :130 → UMP consent → SDK init → `PinnedBanner` :60 → `reduceBannerWaterfall` :282 (Yandex first, Google fallback) |
 | WOTD widget | `WordOfTheDayWidget.onUpdate` :21 → `dictionary.illustratedWordOfTheDay` → `RemoteViews` |
@@ -489,10 +502,10 @@ StudyScreen :109
 | Post-update re-link | `data/user/UserDataRepository.kt:801`, `PreviewMatcher.kt` | transactional, homograph-safe |
 | Backup export/import | `UserDataRepository.kt:642`,`:665`, `FavoritesBackup.kt:12` | `ProfileBackup v1` |
 | Settings (theme/lang/font/TTS/backup/privacy) | `ui/settings/SettingsScreen.kt:103` | 4 languages, UMP privacy row |
-| Wallet / referral / Plus | `ui/wallet/WalletAndReferralScreens.kt:70`,`:199`,`:326` | coin balance, codes, paywall |
-| You tab (sync/buddy/If-Then/AI memory) | `ui/you/YouScreen.kt:89` | sync code, buddy, analytics opt-in |
-| AI explain/compare/correct/role-play | `ui/ai/AiExplainSheet.kt:54`, `ui/detail/EntryDetailScreen.kt`, `WordGameScreen.kt:1347` | grounded prompt + offline fallback |
-| Billing / entitlements | `billing/BillingManager.kt:46`,`:121`,`:177` | Plus + Remove Ads |
+| Plans | `ui/components/JahonPlans.kt` | Localized Google Play offers |
+| You tab (sync/buddy/If-Then) | `ui/you/YouScreen.kt:89` | sync code, buddy, analytics opt-in |
+| Offline study help | `ui/ai/AiExplainSheet.kt:54`, `ui/detail/EntryDetailScreen.kt`, `WordGameScreen.kt:1347` | grounded prompt + offline fallback |
+| Billing / entitlements | `billing/BillingManager.kt:46`,`:121`,`:177` | Remove Ads, Plus and Pro |
 | Ads consent/waterfall/pacing | `ads/AdsManager.kt:130`, `WaterfallBanner.kt:60`,`:282`, `AdConfig.kt` | child/Plus suppression |
 | Share cards (PNG + QR + challenge) | `ui/share/ShareCards.kt:126`, `ShareCardUi.kt:391` | 1080×1350, challenge code |
 | WOTD widget | `widget/WordOfTheDayWidget.kt:21` | illustrated on tap |
@@ -568,8 +581,7 @@ StudyScreen :109
 - Only 376 illustrated words; Picture Cards is a small curated deck.
 - 2,322 examples for 18,649 Tajik entries at the pinned commit; cloze content is 445 cards.
 - Tajik TTS depends on an installed voice; no bundled audio pack.
-- AI assistant needs a deployed Edge Function + provider key; offline mode is a deterministic grounded fallback.
-- No server receipt validation for billing; entitlements are local and restore-only.
+- No server receipt validation for billing; entitlements are reconciled on the device with Google Play.
 
 ## 11. Related projects
 

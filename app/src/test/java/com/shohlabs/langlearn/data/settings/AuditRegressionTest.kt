@@ -145,6 +145,7 @@ class AuditRegressionTest {
     @Test
     fun importedPlacementIsStoredUnderImportedStudyMode() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
+        settings.updatePurchases(com.shohlabs.langlearn.domain.model.StudyPlan.PRO, false)
         val incoming = LearnerProfile(
             id = "p_imported",
             name = "Imported",
@@ -166,6 +167,21 @@ class AuditRegressionTest {
         assertEquals(DictionaryMode.UZ_EN, settings.studyMode.first())
         assertEquals(CefrLevel.B1, settings.placementLevel.first())
         assertTrue(settings.hasCompletedPlacement.first())
+    }
+
+    @Test
+    fun singleProfileImportRetainsOneUsableSlot() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        val active = settings.activeProfile.first()
+        val restored = settings.upsertImportedProfile(
+            active.copy(id = "p_external", name = "Imported"),
+            FavoritesBackup.ProfileSettingsBackup(studyMode = DictionaryMode.UZ_EN.name, dailyGoal = 10),
+            makeActive = true,
+        )
+        assertEquals(active.id, restored?.id)
+        assertEquals("Imported", settings.activeProfile.first().name)
+        assertEquals(1, settings.profiles.first().size)
+        assertEquals(DictionaryMode.UZ_EN, settings.studyMode.first())
     }
 
     @Test

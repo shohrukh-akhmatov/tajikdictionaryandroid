@@ -15,6 +15,11 @@ class WeeklyChallengesSettingsTest {
 
     private val settings = SettingsRepository(InMemoryPreferences())
 
+    @org.junit.Before
+    fun enableMultiProfileAccess() = runBlocking {
+        settings.updatePurchases(com.shohlabs.langlearn.domain.model.StudyPlan.PRO, false)
+    }
+
     @Test
     fun senderTagIsStableNonZero24BitAndIsolatedPerProfile() = runBlocking {
         val first = settings.senderTag.first()

@@ -3,7 +3,7 @@ package com.shohlabs.langlearn.ui.study
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import androidx.activity.compose.LocalActivity
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,18 +63,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.ads.AdsManager
+
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
-import com.shohlabs.langlearn.ui.components.StudyAdGateCard
+import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 
 enum class ListeningModeTab {
@@ -95,9 +94,7 @@ fun ListeningSessionScreen(
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val activity = LocalActivity.current
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    var dictationUnlocked by rememberSaveable { mutableStateOf(false) }
+    val dictationUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     var installId by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         installId = settings.getOrCreateInstallId()
@@ -237,14 +234,12 @@ fun ListeningSessionScreen(
                 Text(stringResource(R.string.study_done_title), style = MaterialTheme.typography.titleLarge)
             }
         } else if (selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ) {
-            if (!dictationUnlocked && !activeProfile.isChild) {
+            if (!dictationUnlocked) {
                 Box(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-                    StudyAdGateCard(
+                    StudyGateCard(
                         title = stringResource(R.string.gate_dictation_title),
                         message = stringResource(R.string.gate_dictation_msg),
-                        actionLabel = stringResource(R.string.study_gate_continue),
-                        isChildProfile = false,
-                        onContinue = { dictationUnlocked = true },
+                        settings = settings,
                     )
                 }
             } else {
@@ -277,9 +272,6 @@ fun ListeningSessionScreen(
                     onNext = {
                         if (currentIndex < cards.lastIndex) {
                             currentIndex += 1
-                        } else if (!activeProfile.isChild) {
-                            AdsManager.recordFinishedRound()
-                            AdsManager.showInterstitialIfDue(activity) { onBack() }
                         } else {
                             onBack()
                         }
