@@ -15,4 +15,15 @@
     <string name="private_call_check_status">Check challenge status</string>
     <string name="private_call_check_cancel">Check cancellation</string>
     <string name="private_call_cancel">Cancel private challenge</string>
+    <string name="invitation_terms">English Classic. 30 seconds per turn, unrated. Play fairly and respectfully. Accepting marks you ready.</string>
+    <string name="invitation_accept">Accept challenge</string>
+    <string name="invitation_lookup">Check acceptance</string>
+    <string name="invitation_taken">This challenge was already taken.</string>
+    <string name="participant_join">Join and confirm readiness</string>
+    <string name="participant_decline">Decline challenge</string>
+    <string name="participant_start">Request match start</string>
+    <string name="participant_lookup">Check match start</string>
+    <string name="participant_both">Both players confirmed readiness.</string>
+    <string name="participant_wait">Ready. Waiting for the other player.</string>
+    <string name="participant_history">Start confirmed. Live turns are unavailable.</string>
 </resources>

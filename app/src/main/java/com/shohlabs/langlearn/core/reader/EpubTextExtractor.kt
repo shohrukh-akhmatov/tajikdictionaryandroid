@@ -80,16 +80,23 @@ object EpubTextExtractor {
     private fun invalid(): Nothing = throw IllegalArgumentException("Invalid or unsupported EPUB file.")
     private fun tooLarge(): Nothing = throw IllegalArgumentException("EPUB exceeds the supported size.")
 
-    private fun readSource(input: InputStream): ByteArray {
+    internal fun extractPlainText(input: InputStream): String {
+        val text = strictUtf8(readSource(input, 4 * 1024 * 1024))
+        if (text.length > MAX_TOTAL_CHARS) tooLarge()
+        if (text.isBlank() || '\u0000' in text) invalid()
+        return text
+    }
+
+    private fun readSource(input: InputStream, limit: Int = MAX_SOURCE_BYTES): ByteArray {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var total = 0
         while (true) {
             // Read one byte past the cap to distinguish exact limit from truncation.
-            val n = input.read(buffer, 0, minOf(buffer.size, MAX_SOURCE_BYTES - total + 1))
+            val n = input.read(buffer, 0, minOf(buffer.size, limit - total + 1))
             if (n == -1) return out.toByteArray()
             if (n <= 0) invalid()
-            if (n > MAX_SOURCE_BYTES - total) tooLarge()
+            if (n > limit - total) tooLarge()
             out.write(buffer, 0, n)
             total += n
         }

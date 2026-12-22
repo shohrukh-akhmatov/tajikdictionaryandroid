@@ -1,0 +1,5 @@
+<resources>
+    <string name="practice_rest">Bugun 50 ta mashqni bajardingiz. Uyqu eslab qolishga yordam beradi. Dam oling yoki davom eting.</string>
+    <string name="practice_change_goal">Kunlik maqsadni %1$d taga oʻzgartirish</string>
+    <string name="practice_keep_goal">Maqsadimni saqlash</string>
+</resources>

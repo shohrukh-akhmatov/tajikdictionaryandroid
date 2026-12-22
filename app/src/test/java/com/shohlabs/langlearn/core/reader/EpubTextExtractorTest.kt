@@ -13,6 +13,19 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class EpubTextExtractorTest {
+    @Test
+    fun plainTextIsCompleteStrictAndBounded() {
+        val boundary = "🙂".repeat(250_000)
+        assertEquals(boundary, EpubTextExtractor.extractPlainText(boundary.byteInputStream()))
+        for (bytes in listOf((boundary + "x").toByteArray(), "a\u0000b".toByteArray(),
+            " \n".toByteArray(), byteArrayOf(65, -61), ByteArray(4 * 1024 * 1024 + 1) { 65 })) {
+            try {
+                EpubTextExtractor.extractPlainText(bytes.inputStream())
+                fail("Unexpected text prefix")
+            } catch (_: IllegalArgumentException) { /* rejected */ }
+        }
+    }
+
 
     private fun buildEpubBytes(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()

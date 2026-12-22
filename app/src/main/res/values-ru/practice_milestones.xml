@@ -1,0 +1,5 @@
+<resources>
+    <string name="practice_rest">Сегодня уже 50 заданий. Сон помогает запоминать. Можно отдохнуть или продолжить.</string>
+    <string name="practice_change_goal">Изменить цель на %1$d заданий в день</string>
+    <string name="practice_keep_goal">Оставить мою цель</string>
+</resources>

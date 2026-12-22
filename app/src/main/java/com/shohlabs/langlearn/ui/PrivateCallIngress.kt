@@ -37,7 +37,11 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     }
 
     private var observed: Observation<O>? = null
-    private var preview: Preview<O>? = null
+    private val incoming = MutableStateFlow<Preview<O>?>(null)
+    val destinationPreview: StateFlow<Preview<O>?> = incoming
+    private var preview: Preview<O>?
+        get() = incoming.value
+        set(value) { incoming.value = value }
     private var heldCapability: PrivateChallengeCapability? = null
     private val _offer = MutableStateFlow<Offer<O>?>(null)
     val offer: StateFlow<Offer<O>?> = _offer
@@ -63,6 +67,7 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     private fun clearIncoming() {
         _offer.value = null
         preview = null
+        claimed = null
         heldCapability = null
     }
 
@@ -77,8 +82,7 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
             _offer.value = null
             val p = preview
             if (p == null || p.offer.owner !== owner || p.destination !== route) {
-                preview = null
-                heldCapability = null
+                clearIncoming()
             }
             observed = null
         }
@@ -162,7 +166,18 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
             observed?.owner === owner && observed?.route === route && nowMs() < it.offer.deadlineMs
     }
 
-    /** Future trusted preview consumer only; no production Hub calls this yet.
+    private var claimed: Preview<O>? = null
+
+    /** Transfer custody once, keeping the original route revocation and expiry checks. */
+    fun claimForAcceptance(expected: Preview<O>, owner: O, route: Any): PrivateChallengeCapability? {
+        if (previewFor(owner, route) !== expected || claimed === expected) return null
+        val capability = heldCapability ?: return null
+        heldCapability = null
+        claimed = expected
+        return capability
+    }
+
+    /** Consume a preview without retaining the destination (test-only).
      * Requires the already-admitted destination and original owner; no claim. */
     fun takePreview(expected: Preview<O>, owner: O, route: Any): PrivateChallengeCapability? {
         if (!_foreground.value || preview !== expected || expected.offer.owner !== owner ||

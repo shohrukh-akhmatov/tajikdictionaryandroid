@@ -7,6 +7,14 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class BackupMigrationPreflightTest {
+    @Test fun boundedPickerRejectsInvalidUtf8AndStopsAtFirstExcessByte() {
+        assertTrue(FavoritesBackup.inspectStream("[]".byteInputStream()))
+        assertTrue(!FavoritesBackup.inspectStream(byteArrayOf(91, -1, 93).inputStream()))
+        val oversized = ByteArray(QualifiedFavoriteBackup.MAX_BYTES + 2) { 32 }.inputStream()
+        assertTrue(!FavoritesBackup.inspectStream(oversized))
+        assertEquals(1, oversized.available())
+    }
+
     private val qualified = """{"format":"jahon-qualified-favorite-operations","version":3,"qualifiedFavoriteVersion":2,"learnerIncarnation":"11111111-1111-1111-1111-111111111111","operations":[],"legacyUnresolved":["old:42"]}"""
     private val legacyProfiles = """{"format":"tajikdictionary.profile-backup","version":1,"exportedAt":1700000000000,"activeProfileId":"learner-A","profiles":[{"profile":{"id":"learner-A","kind":"adult","createdAt":1},"favorites":[{"entryId":42,"lang":"tg","headword":"old-word","preview":"old meaning","addedAt":100}],"progress":[{"entryId":42,"lang":"tg","headword":"old-word","preview":"old meaning","repetitions":7,"masteryStage":2,"stabilityDays":4.5,"nextReviewAt":1700000001000,"productionReps":3,"isSuspended":0}],"dailyLogs":[{"dateKey":"2026-12-01","wordsReviewed":4}],"deletedFavoriteIds":[42,43],"deletedFavoriteTombstones":{"42":99},"futureField":{"unknown":"retain exactly","n":1.25e2}},{"profile":{"id":"learner-B","kind":"child","createdAt":2},"favorites":[{"entryId":42,"lang":"tg","headword":"other-word","preview":"other meaning","addedAt":200}]}],"futureRoot":{"x":"keep"}}"""
 

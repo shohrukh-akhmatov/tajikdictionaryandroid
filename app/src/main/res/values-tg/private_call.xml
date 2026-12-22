@@ -15,4 +15,15 @@
     <string name="private_call_check_status">Санҷиши ҳолати даъват</string>
     <string name="private_call_check_cancel">Санҷиши бекоркунӣ</string>
     <string name="private_call_cancel">Бекор кардани даъвати хусусӣ</string>
+    <string name="invitation_terms">Англисӣ, бозии классикӣ. Барои ҳар навбат 30 сония, бе рейтинг. Боинсофона бозӣ кунед ва рақибро эҳтиром кунед. Бо қабули даъват омодагии худро тасдиқ мекунед.</string>
+    <string name="invitation_accept">Қабули даъват</string>
+    <string name="invitation_lookup">Санҷидани қабули даъват</string>
+    <string name="invitation_taken">Бозигари дигар аллакай даъватро қабул кард.</string>
+    <string name="participant_join">Пайвастан ва тасдиқи омодагӣ</string>
+    <string name="participant_decline">Рад кардани даъват</string>
+    <string name="participant_start">Дархости оғози бозӣ</string>
+    <string name="participant_lookup">Санҷидани оғози бозӣ</string>
+    <string name="participant_both">Ҳар ду бозигар омодагиро тасдиқ карданд.</string>
+    <string name="participant_wait">Омодагӣ тасдиқ шуд. Бозигари дигарро интизорем.</string>
+    <string name="participant_history">Оғоз тасдиқ шуд. Бозӣ дар вақти воқеӣ дастрас нест.</string>
 </resources>

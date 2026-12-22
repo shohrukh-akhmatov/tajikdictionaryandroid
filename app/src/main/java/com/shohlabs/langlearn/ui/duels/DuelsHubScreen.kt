@@ -152,7 +152,11 @@ private data class LegacyLeagueSnapshot(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DuelsHubScreen(
+internal fun DuelsHubScreen(
+    privateIngress: com.shohlabs.langlearn.ui.PrivateCallIngress<com.shohlabs.langlearn.ui.PrivateCallMountedOwner>?,
+    privateOwner: com.shohlabs.langlearn.ui.PrivateCallMountedOwner?,
+    privateRoute: Any,
+    privateCurrent: (com.shohlabs.langlearn.ui.PrivateCallMountedOwner) -> Boolean,
     duelEngine: DuelWordEngine,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
@@ -239,6 +243,11 @@ fun DuelsHubScreen(
     // Private creator state is mounted above the lazy row, never a public queue or match config.
     val privateCallPanel = PrivateCallHubState(settings, hallOwner, hubPresentation, renderedVisit,
         duelEngine.lexiconVersion, ::currentHubVisit)
+    val invitation = rememberInvitation(privateIngress, privateOwner, privateRoute, userData,
+        renderedVisit, duelEngine.lexiconVersion) { owner ->
+        privateCurrent(owner) && currentHubVisit(renderedVisit) && selectedLang == "en" &&
+            owner.frame === settings.practicePresentation.value && owner.receipt.settingsOwner == hallOwner
+    }
 
     fun selectSegment(next: DuelsSegment) {
         if (hubVisit.beforeChange(segment, next)) segment = next
@@ -501,7 +510,7 @@ fun DuelsHubScreen(
                                         )
                                         FilterChip(
                                             selected = selectedLang == "ru",
-                                            onClick = { selectedLang = "ru"; selectedTopic = "" },
+                                            onClick = { if (selectedLang != "ru") hubVisit.retire(); selectedLang = "ru"; selectedTopic = "" },
                                             label = { Text("Русский (RU)") },
                                         )
                                     }
@@ -584,7 +593,10 @@ fun DuelsHubScreen(
                         }
 
                         if (hallOwner != null) {
-                            item(key = "private_link_challenge") { PrivateCallSection(privateCallPanel) }
+                            item(key = "private_link_challenge") {
+                                if (invitation != null) InvitationSection(invitation)
+                                else PrivateCallSection(privateCallPanel)
+                            }
                             item(key = "public_champions_hall") {
                                 AppCard {
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

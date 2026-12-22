@@ -538,7 +538,6 @@ internal fun TajikDictionaryRoot(
                                         val destination = navController.currentBackStackEntry
                                         if (!privateCallIngress.finishDestination(preview, destination,
                                                 destination?.destination?.route == TopTab.DUELS.route)) return@launch
-                                        Toast.makeText(context, R.string.app_link_unavailable, Toast.LENGTH_SHORT).show()
                                     } catch (failure: RuntimeException) {
                                         privateCallIngress.discardPreview(preview)
                                     }
@@ -777,6 +776,10 @@ internal fun TajikDictionaryRoot(
             composable(TopTab.DUELS.route) { entry ->
                 val sourceSnapshot = rememberWordGameSourceSnapshot(container.userData, container.settings)
                 DuelsHubScreen(
+                    privateIngress = privateCallIngress,
+                    privateOwner = privateMounted,
+                    privateRoute = entry,
+                    privateCurrent = { owner -> mountedPrivateCurrent(owner) && privateRouteCurrent(entry) },
                     duelEngine = container.duelEngine,
                     dictionary = container.dictionary,
                     userData = container.userData,

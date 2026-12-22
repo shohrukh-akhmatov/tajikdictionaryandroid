@@ -1,0 +1,7 @@
+<resources>
+    <string name="backup_local_only">Ҷойи сабти файли JSON-ро интихоб кунед. Нусхабардории худкор ба абр дастрас нест.</string>
+    <string name="backup_check">Санҷидани файли эҳтиётӣ</string>
+    <string name="backup_held">Файли аслиро нигоҳ доред. То мутобиқсозии боэътимоди калимаҳо барқароркунӣ дастрас нест. Маълумот тағйир наёфт.</string>
+    <string name="backup_json_saved">Файли JSON содир шуд</string>
+    <string name="backup_export_json">Содир кардани профилҳо ба JSON</string>
+</resources>

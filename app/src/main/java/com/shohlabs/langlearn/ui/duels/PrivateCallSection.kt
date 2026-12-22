@@ -1,5 +1,10 @@
 package com.shohlabs.langlearn.ui.duels
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.ui.PrivateCallIngress
+import com.shohlabs.langlearn.ui.PrivateCallMountedOwner
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.duels.PrivateCallWire.ParticipantReply
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
@@ -166,6 +171,8 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
             PrivateCallAction.LOOKUP_CREATE -> {
                 val recovery = previous as? PrivateCallPhase.CreateUnknown ?: return null
                 if (recovery.knownCallId != null && !recovery.waitingConfirmed) return null
+                // Consume the status proof before dispatch, even if this lookup is cancelled.
+                phase = recovery.copy(waitingConfirmed = false)
                 PrivateCallOperation.LOOKUP_CREATE to recovery.request
             }
             PrivateCallAction.CHECK, PrivateCallAction.SHARE -> {
@@ -226,6 +233,9 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
         val prior = pending.prior
         if (prior is PrivateCallPhase.Waiting) pending.prior = PrivateCallPhase.CreateUnknown(prior.request, prior.receipt.callId, prior.receipt.expiresAtMs)
         when (pending.operation) {
+            PrivateCallOperation.STATUS, PrivateCallOperation.JOIN, PrivateCallOperation.CHECK_JOIN,
+            PrivateCallOperation.DECLINE, PrivateCallOperation.CHECK_DECLINE, PrivateCallOperation.START,
+            PrivateCallOperation.CHECK_START, PrivateCallOperation.ACCEPT, PrivateCallOperation.LOOKUP_ACCEPT -> return
             PrivateCallOperation.CREATE, PrivateCallOperation.LOOKUP_CREATE -> {
                 val request = pending.request as PrivateCallRequest.Create
                 phase = when (reply) {
@@ -371,7 +381,15 @@ internal fun PrivateCallHubState(
     }
 
     val available = rendered != null && controller.fits(rendered) && current(rendered)
-    return PrivateCallPanel(available, controller.phase.display(), controller.busy, ::perform)
+    val phase = controller.phase as? PrivateCallPhase.Reserved
+    val participant = if (available && rendered != null && phase?.confirmed == true) {
+        rememberParticipant(phase.receipt, "creator", hubVisit, lexiconVersion, rendered.service) { action ->
+            admit(rendered) {
+                if (controller.phase === phase && !controller.busy) action()
+            }
+        }
+    } else null
+    return PrivateCallPanel(available, controller.phase.display(), controller.busy, participant, ::perform)
 }
 
 private fun sendPrivateCallShare(context: Context, url: String) {
@@ -403,6 +421,7 @@ internal class PrivateCallPanel(
     val available: Boolean,
     val phase: PrivateCallDisplay,
     val busy: Boolean,
+    val participant: ParticipantPanel?,
     val perform: (PrivateCallAction) -> Unit,
 )
 
@@ -416,6 +435,10 @@ internal fun PrivateCallSection(panel: PrivateCallPanel) {
                 return@Column
             }
             Text(stringResource(R.string.private_call_description), style = MaterialTheme.typography.bodySmall)
+            if (panel.participant != null) {
+                ParticipantControls(panel.participant)
+                return@Column
+            }
             if (panel.busy) CircularProgressIndicator()
             fun enabled() = !panel.busy
             when (panel.phase) {
@@ -478,6 +501,282 @@ internal fun PrivateCallSection(panel: PrivateCallPanel) {
                 }
                 PrivateCallDisplay.UNAVAILABLE -> Text(stringResource(R.string.private_call_unavailable))
             }
+        }
+    }
+}
+
+/** Process-local, one invitation per rendered visit. A lost response is lookup-only. */
+internal class Invitation(val version: String) {
+    private val requestId = UUID.randomUUID().toString()
+    private var token: PrivateChallengeCapability? = null
+    var busy by mutableStateOf(false)
+        private set
+    var result by mutableStateOf<PrivateCallReply?>(null)
+        private set
+    var revision by mutableStateOf(Any())
+        private set
+
+    fun retire() {
+        token = null
+        result = PrivateCallReply.Unavailable
+        busy = false
+        revision = Any()
+    }
+
+    suspend fun submit(rendered: Any, service: PrivateCallService, take: () -> PrivateChallengeCapability?,
+                       admit: suspend (() -> Unit) -> Unit) {
+        val attempt = Any()
+        var operation = PrivateCallOperation.ACCEPT
+        admit {
+            if (!busy && revision === rendered && (result == null || result == PrivateCallReply.Unknown)) {
+                if (result == null) token = take() else operation = PrivateCallOperation.LOOKUP_ACCEPT
+                if (token == null) retire() else {
+                    revision = attempt
+                    busy = true
+                    result = PrivateCallReply.Unknown
+                }
+            }
+        }
+        if (revision !== attempt) return
+        var dispatched = false
+        try {
+            val body = PrivateCallWire.acceptance(token ?: return, requestId, version) ?: return
+            val bytes = try {
+                service.exchange(operation, body) {
+                    withContext(Dispatchers.Main.immediate) {
+                        var allowed = false
+                        admit {
+                            if (revision === attempt && busy && !dispatched) {
+                                dispatched = true
+                                allowed = true
+                            }
+                        }
+                        allowed
+                    }
+                }
+            } finally { body.fill(0) }
+            val reply = try { if (dispatched) PrivateCallWire.decode(operation, bytes) else null }
+                finally { bytes.fill(0) }
+            admit {
+                if (revision === attempt && reply != null) {
+                    result = reply
+                    if (reply != PrivateCallReply.Unknown) token = null
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
+            // No transport error text or blind second acceptance.
+        } finally {
+            if (revision === attempt) {
+                busy = false
+                revision = Any()
+            }
+        }
+    }
+}
+
+internal class InvitationPanel(val reply: PrivateCallReply?, val busy: Boolean,
+                               val participant: ParticipantPanel? = null, val click: () -> Unit)
+
+@Composable
+internal fun rememberInvitation(
+    ingress: PrivateCallIngress<PrivateCallMountedOwner>?, owner: PrivateCallMountedOwner?,
+    route: Any, userData: UserDataRepository, visit: Any, version: String,
+    current: (PrivateCallMountedOwner) -> Boolean,
+): InvitationPanel? {
+    if (ingress == null || owner == null) return null
+    val preview = ingress.destinationPreview.collectAsStateWithLifecycle().value ?: return null
+    if (preview.offer.owner !== owner || preview.destination !== route) return null
+    val service = LocalPrivateCallService.current
+    val liveService by rememberUpdatedState(service)
+    val live by rememberUpdatedState(current)
+    val state = remember(preview, visit, version, service) { Invitation(version) }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(state) {
+        onDispose {
+            state.retire()
+            ingress.discardPreview(preview)
+        }
+    }
+    if (service == null || !current(owner) || !PrivateCallWire.validId(version)) {
+        return InvitationPanel(PrivateCallReply.Unavailable, false) {}
+    }
+    val revision = state.revision
+    val reservation = state.result as? PrivateCallReply.Reserved
+    val participant = if (reservation != null) {
+        rememberParticipant(reservation, "acceptor", visit, version, service) { action ->
+            userData.withCurrentLearnOwnerReceipt(owner.receipt) {
+                if (liveService === service && live(owner) && ingress.previewFor(owner, route) === preview &&
+                    state.result === reservation && !state.busy) action()
+            }
+        }
+    } else null
+    return InvitationPanel(state.result, state.busy, participant) {
+        scope.launch {
+            state.submit(revision, service, { ingress.claimForAcceptance(preview, owner, route) }) { action ->
+                userData.withCurrentLearnOwnerReceipt(owner.receipt) {
+                    if (liveService === service && live(owner) && ingress.previewFor(owner, route) === preview) action()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InvitationSection(panel: InvitationPanel) {
+    AppCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.private_call_title), style = MaterialTheme.typography.titleMedium)
+            when (panel.reply) {
+                null -> {
+                    Text(stringResource(R.string.invitation_terms))
+                    Button(onClick = panel.click) { Text(stringResource(R.string.invitation_accept)) }
+                }
+                PrivateCallReply.Unknown -> {
+                    if (panel.busy) CircularProgressIndicator() else {
+                        Text(stringResource(R.string.private_call_status_unknown))
+                        Button(onClick = panel.click) { Text(stringResource(R.string.invitation_lookup)) }
+                    }
+                }
+                PrivateCallReply.Taken -> Text(stringResource(R.string.invitation_taken))
+                is PrivateCallReply.Reserved -> panel.participant?.let { ParticipantControls(it) }
+                else -> Text(stringResource(R.string.private_call_unavailable))
+            }
+        }
+    }
+}
+
+/** A pending mutation is consumed before transport. Only its exact lookup can follow
+ * an ambiguous acknowledgement. A ready receipt requires a new status observation. */
+internal class ParticipantSession {
+    private var pending: Pair<PrivateCallOperation, String?>? = null
+    private var observed = -1L
+    private var countdown: Pair<Long, Long>? = null
+    private var retired = false
+    var revision by mutableStateOf(Any())
+        private set
+    var reply by mutableStateOf<ParticipantReply?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+
+    fun retire() { retired = true; revision = Any() }
+
+    fun actions(): List<PrivateCallOperation> {
+        if (retired || busy || reply == ParticipantReply.Closed || reply is ParticipantReply.Started) return emptyList()
+        pending?.let { return listOf(it.first) }
+        val status = reply as? ParticipantReply.Status
+        return buildList {
+            add(PrivateCallOperation.STATUS)
+            if (status != null) {
+                if (!status.ready) add(PrivateCallOperation.JOIN)
+                if (status.countdown != null) add(PrivateCallOperation.START)
+                add(PrivateCallOperation.DECLINE)
+            } else if (reply == ParticipantReply.Unknown) add(PrivateCallOperation.CHECK_START)
+        }
+    }
+
+    suspend fun send(rendered: Any, op: PrivateCallOperation, r: PrivateCallReply.Reserved, slot: String,
+                     version: String, service: PrivateCallService, admit: suspend (() -> Unit) -> Unit) {
+        val attempt = Any()
+        admit {
+            if (revision === rendered && op in actions()) {
+                pending = when (op) {
+                    PrivateCallOperation.JOIN -> PrivateCallOperation.CHECK_JOIN to UUID.randomUUID().toString()
+                    PrivateCallOperation.DECLINE -> PrivateCallOperation.CHECK_DECLINE to UUID.randomUUID().toString()
+                    PrivateCallOperation.START -> PrivateCallOperation.CHECK_START to null
+                    else -> pending
+                }
+                busy = true
+                reply = ParticipantReply.Unknown
+                revision = attempt
+            }
+        }
+        if (revision !== attempt) return
+        var dispatched = false
+        try {
+            val body = PrivateCallWire.participantBody(r, pending?.second) ?: return
+            val bytes = service.exchange(op, body) {
+                withContext(Dispatchers.Main.immediate) {
+                    var allowed = false
+                    admit {
+                        if (revision === attempt && !dispatched) {
+                            allowed = true
+                            dispatched = true
+                        }
+                    }
+                    allowed
+                }
+            }
+            val result = PrivateCallWire.participantReply(op, bytes, r, slot, version) ?: return
+            admit {
+                if (dispatched && revision === attempt && result != ParticipantReply.Unknown) {
+                    val window = countdown
+                    if (result is ParticipantReply.Status) {
+                        if (result.observed < observed || window != null &&
+                            (result.countdown != window.first || result.expires != window.second)) return@admit
+                        observed = result.observed
+                        if (result.countdown != null && result.expires != null) countdown = result.countdown to result.expires
+                    }
+                    if (result is ParticipantReply.Started && window != null &&
+                        result.started !in window.first until window.second) return@admit
+                    pending = null
+                    reply = result
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Retain lookup only.
+        } finally {
+            if (revision === attempt) {
+                busy = false
+                revision = Any()
+            }
+        }
+    }
+}
+
+internal class ParticipantPanel(val reply: ParticipantReply?, val busy: Boolean,
+                                val actions: List<PrivateCallOperation>, val click: (PrivateCallOperation) -> Unit)
+
+@Composable
+private fun rememberParticipant(r: PrivateCallReply.Reserved, slot: String, visit: Any, version: String,
+                                service: PrivateCallService, admit: suspend (() -> Unit) -> Unit): ParticipantPanel {
+    val session = remember(r, slot, visit, version, service) { ParticipantSession() }
+    DisposableEffect(session) { onDispose { session.retire() } }
+    val scope = rememberCoroutineScope()
+    val revision = session.revision
+    return ParticipantPanel(session.reply, session.busy, session.actions()) { op ->
+        scope.launch { session.send(revision, op, r, slot, version, service, admit) }
+    }
+}
+
+@Composable
+private fun ParticipantControls(panel: ParticipantPanel) {
+    if (panel.busy) {
+        CircularProgressIndicator()
+        return
+    }
+    Text(stringResource(when (val value = panel.reply) {
+        ParticipantReply.Closed -> R.string.private_call_closed
+        is ParticipantReply.Started -> R.string.participant_history
+        ParticipantReply.Unknown, ParticipantReply.Unavailable -> R.string.private_call_status_unknown
+        is ParticipantReply.Status -> when {
+            value.countdown != null -> R.string.participant_both
+            value.ready -> R.string.participant_wait
+            else -> R.string.private_call_reserved
+        }
+        else -> R.string.private_call_reserved
+    }))
+    for (op in panel.actions) {
+        Button(onClick = { panel.click(op) }) {
+            Text(stringResource(when (op) {
+                PrivateCallOperation.JOIN -> R.string.participant_join
+                PrivateCallOperation.DECLINE -> R.string.participant_decline
+                PrivateCallOperation.START -> R.string.participant_start
+                PrivateCallOperation.CHECK_START -> R.string.participant_lookup
+                else -> R.string.private_call_check_status
+            }))
         }
     }
 }

@@ -584,10 +584,15 @@ class UserDataRepository(
 
     val readerDocuments: Flow<List<ReaderDocumentEntity>> = activeDbFlow.flatMapLatest { it.readerDocuments().observeAll() }
 
-    suspend fun insertReaderDocument(doc: ReaderDocumentEntity) {
-        val db = activeDbFlow.first()
-        db.readerDocuments().insert(doc)
-    }
+    internal suspend fun insertReaderDocument(
+        receipt: LearnOwnerReceipt, doc: ReaderDocumentEntity, current: () -> Boolean,
+    ): Boolean = withOwnedLearningTransaction(receipt, null, null) { db ->
+        val dao = db.readerDocuments()
+        if (dao.get(doc.id) != null || !current()) return@withOwnedLearningTransaction false
+        dao.insert(doc)
+        check(dao.get(doc.id) == doc && current())
+        true
+    } == true
 
     suspend fun deleteReaderDocument(id: String) {
         val db = activeDbFlow.first()
@@ -1323,6 +1328,7 @@ class UserDataRepository(
         val assessment: Confidence?,
         val explicitRatingOverride: FsrsRating? = null,
         val error: OwnedWordGameError? = null,
+        val lastInQueue: Boolean = false,
     ) {
         val entryId = candidate.entryId
         val language = candidate.language
@@ -1345,6 +1351,8 @@ class UserDataRepository(
             val xp: Int,
             val newlyLearned: Boolean,
             val independentCorrect: Boolean,
+            val completedItemDay: DailyStatsEntity? = null,
+            val completedDay: DailyStatsEntity? = null,
         ) : OwnedWordGameGradeOutcome
     }
 
@@ -1363,6 +1371,18 @@ class UserDataRepository(
         private var shown: WordGameGradeExercise? = null
         private var queued: WordGameGradeOperation? = null
         private var admittedRound: Any? = null
+        private var completedRound: Any? = null
+
+        @Synchronized
+        fun advanceRound(expected: Any, next: Any): Boolean {
+            if (mutableState.value != State.ACTIVE || completedRound !== expected ||
+                admittedRound !== expected || next === expected || queued != null || shown != null
+            ) return false
+            completedRound = null
+            admittedRound = next
+            alreadyShownItems.clear()
+            return true
+        }
         private val alreadyShownItems = java.util.Collections.newSetFromMap(
             java.util.IdentityHashMap<com.shohlabs.langlearn.domain.model.GameRoundItem, Boolean>(),
         )
@@ -1383,7 +1403,7 @@ class UserDataRepository(
         @Synchronized
         fun show(round: Any, item: com.shohlabs.langlearn.domain.model.GameRoundItem, card: FlashcardEntity): WordGameGradeExercise? {
             if (mutableState.value != State.ACTIVE || shown != null || queued != null ||
-                (admittedRound != null && admittedRound !== round) || alreadyShownItems.contains(item) ||
+                completedRound != null || (admittedRound != null && admittedRound !== round) || alreadyShownItems.contains(item) ||
                 card.entryId != item.card.entryId || card.lang != item.card.language.code ||
                 card.headword != item.card.headword || card.preview != item.card.preview ||
                 card.isSuspended != 0 || card.isKnownSkipped
@@ -1448,6 +1468,7 @@ class UserDataRepository(
         @Synchronized
         fun publish(operation: WordGameGradeOperation, ack: OwnedWordGameGradeOutcome.Committed, action: () -> Unit): Boolean {
             if (!canPublish(operation, ack)) return false
+            if (ack.completedDay != null) completedRound = operation.exercise.round
             operation.published = true
             queued = null
             // Synchronous UI state changes only; no I/O or lock re-entry.
@@ -1523,13 +1544,29 @@ class UserDataRepository(
             !withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {}
         ) return@withLock false
         val observed = try {
-            visit.receipt.mountedStore.database.flashcards().get(ack.savedCard.entryId)
+            val database = visit.receipt.mountedStore.database
+            if (ack.completedItemDay != null && database.dailyStats().get(ack.completedItemDay.dateKey) != ack.completedItemDay) {
+                return@withLock false
+            }
+            database.flashcards().get(ack.savedCard.entryId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             return@withLock false
         }
         if (observed != ack.savedCard) return@withLock false
+        ack.completedItemDay?.let { day ->
+            try {
+                visit.receipt.settingsAttachment.settings?.recordCompletedItem(
+                    visit.receipt.settingsOwner, visit.dictionaryOrigin, ack.savedCard.entryId,
+                    ack.independentCorrect, day.dateKey,
+                ) { visit.canPublish(operation, ack) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The optional local benefit is independent of the acknowledged grade.
+            }
+        }
         var published = false
         withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {
             published = visit.publish(operation, ack, action)
@@ -1683,12 +1720,19 @@ class UserDataRepository(
                 val dateKey = WordGameEngine.dateKey(now)
                 val today = stats.get(dateKey) ?: DailyStatsEntity(dateKey, 0, 0, 0, 0)
                 val activeSecs = max(1, ((min(60_000L, request.responseMs) + 500L) / 1000L).toInt())
+                // A terminal mounted answer and its round count have one commit point.
+                // Explicit Hard and guessed answers re-enter the queue.
+                val item = operation?.exercise?.item
+                val completesItem = item != null && request.isCorrect &&
+                    request.assessment != Confidence.GUESSED && request.explicitRatingOverride != FsrsRating.HARD &&
+                    item.requiredCorrectInRound > 0 && item.correctInRound == item.requiredCorrectInRound - 1
                 val daily = today.copy(
-                    wordsReviewed = today.wordsReviewed + 1,
-                    wordsLearned = today.wordsLearned + if (newlyLearned) 1 else 0,
-                    xpEarned = today.xpEarned + eval.xpAwarded,
-                    studySeconds = today.studySeconds + activeSecs,
-                    correctReviews = today.correctReviews + if (independentCorrect) 1 else 0,
+                    roundsCompleted = if (completesItem && request.lastInQueue) Math.addExact(today.roundsCompleted, 1) else today.roundsCompleted,
+                    wordsReviewed = Math.addExact(today.wordsReviewed, 1),
+                    wordsLearned = Math.addExact(today.wordsLearned, if (newlyLearned) 1 else 0),
+                    xpEarned = Math.addExact(today.xpEarned, eval.xpAwarded),
+                    studySeconds = Math.addExact(today.studySeconds, activeSecs),
+                    correctReviews = Math.addExact(today.correctReviews, if (independentCorrect) 1 else 0),
                 )
                 stats.upsert(daily)
                 check(stats.get(dateKey) == daily)
@@ -1709,7 +1753,9 @@ class UserDataRepository(
                     dao.trimToRollingCap()
                     check(dao.getAll().any { it == event })
                 }
-                OwnedWordGameGradeOutcome.Committed(updated, eval.xpAwarded, newlyLearned, independentCorrect)
+                OwnedWordGameGradeOutcome.Committed(updated, eval.xpAwarded, newlyLearned,
+                    independentCorrect, daily.takeIf { completesItem },
+                    daily.takeIf { completesItem && request.lastInQueue })
             } ?: OwnedWordGameGradeOutcome.Denied
         } catch (cancelled: CancellationException) {
             // The consumed request cannot be used again; commit may be unknown.

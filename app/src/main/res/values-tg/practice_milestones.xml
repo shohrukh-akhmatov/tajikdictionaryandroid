@@ -1,0 +1,5 @@
+<resources>
+    <string name="practice_rest">Имрӯз 50 супоришро иҷро кардед. Хоб ба хотира кумак мекунад. Истироҳат кунед ё идома диҳед.</string>
+    <string name="practice_change_goal">Ҳадафи рӯзонаро ба %1$d расондан</string>
+    <string name="practice_keep_goal">Нигоҳ доштани ҳадаф</string>
+</resources>

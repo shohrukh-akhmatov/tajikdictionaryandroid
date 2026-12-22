@@ -385,52 +385,58 @@ fun SettingsScreen(
         }
     }
 
+    // Process-only picker receipt. Recreated or replaced screens cannot adopt an old result.
+    var backupOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val owner = backupOwner
+        backupOwner = null
+        if (uri == null || owner == null || owner.kind != ProfileKind.ADULT) return@rememberLauncherForActivityResult
         scope.launch {
-            val payload = userData.exportAllProfiles(settings)
-            val favs = userData.favorites.first()
-            val cards = userData.flashcards.first()
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
+            val ok = try {
+                if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@launch
+                val payload = userData.exportAllProfiles(settings).toByteArray(Charsets.UTF_8)
+                withContext(Dispatchers.IO) {
+                    if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@withContext false
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(payload)
+                        out.flush()
                     } != null
-                }.getOrDefault(false)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { false }
+            if (settings.withCurrentGeneralLearningOwnership(owner) {}) {
+                snackbarHostState.showSnackbar(context.getString(
+                    if (ok) R.string.backup_json_saved else R.string.backup_failed,
+                ))
             }
-            val msg = if (ok) {
-                context.getString(R.string.backup_exported, favs.size + cards.size)
-            } else {
-                context.getString(R.string.backup_failed)
-            }
-            snackbarHostState.showSnackbar(msg)
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val owner = backupOwner
+        backupOwner = null
+        if (uri == null || owner == null || owner.kind != ProfileKind.ADULT) return@rememberLauncherForActivityResult
         scope.launch {
-            val imported = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: error("Empty file")
-                    userData.importProfilesBackup(json, settings)
-                }
+            if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@launch
+            val valid = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FavoritesBackup.inspectStream(input)
+                    } == true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { false }
             }
-            val count = imported.getOrNull()
-            val msg = if (imported.exceptionOrNull() is UserDataRepository.ProfileLimitException) {
-                context.getString(R.string.plan_restore_pro)
-            } else if (count != null) {
-                context.getString(R.string.backup_imported, count)
-            } else {
-                context.getString(R.string.backup_failed)
+            if (settings.withCurrentGeneralLearningOwnership(owner) {}) {
+                snackbarHostState.showSnackbar(context.getString(
+                    if (valid) R.string.backup_held else R.string.backup_failed,
+                ))
             }
-            snackbarHostState.showSnackbar(msg)
         }
     }
 
@@ -816,7 +822,7 @@ fun SettingsScreen(
                     colors = transparentRow,
                     leadingContent = { Icon(Icons.Filled.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.sync_code_title)) },
-                    supportingContent = { Text(stringResource(R.string.plan_backup)) },
+                    supportingContent = { Text(stringResource(R.string.backup_local_only)) },
                 )
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -825,9 +831,16 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable { exportLauncher.launch("zabonomuz-profiles.json") },
+                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT) {
+                        val owner = renderedExternalOwner ?: return@clickable
+                        if (backupOwner == null && externalResumed() && externalGate.visit === renderedExternalVisit &&
+                            !externalGate.busy && settings.practicePresentation.value === externalFrame) {
+                            backupOwner = owner
+                            exportLauncher.launch("zabonomuz-profiles.json")
+                        }
+                    },
                     leadingContent = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                    headlineContent = { Text(stringResource(R.string.backup_export_profiles_title)) },
+                    headlineContent = { Text(stringResource(R.string.backup_export_json)) },
                     supportingContent = { Text(stringResource(R.string.backup_export_profiles_sub)) },
                 )
                 HorizontalDivider(
@@ -837,12 +850,17 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable {
-                        importLauncher.launch(arrayOf("application/json", "text/*"))
+                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT) {
+                        val owner = renderedExternalOwner ?: return@clickable
+                        if (backupOwner == null && externalResumed() && externalGate.visit === renderedExternalVisit &&
+                            !externalGate.busy && settings.practicePresentation.value === externalFrame) {
+                            backupOwner = owner
+                            importLauncher.launch(arrayOf("application/json", "text/*"))
+                        }
                     },
                     leadingContent = { Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                    headlineContent = { Text(stringResource(R.string.backup_import_profiles_title)) },
-                    supportingContent = { Text(stringResource(R.string.backup_import_profiles_sub)) },
+                    headlineContent = { Text(stringResource(R.string.backup_check)) },
+                    supportingContent = { Text(stringResource(R.string.backup_held)) },
                 )
             }
 

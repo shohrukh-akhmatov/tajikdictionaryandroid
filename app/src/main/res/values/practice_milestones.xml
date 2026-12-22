@@ -1,0 +1,5 @@
+<resources>
+    <string name="practice_rest">50 items today. Sleep helps memory. Rest or keep practising.</string>
+    <string name="practice_change_goal">Change daily goal to %1$d</string>
+    <string name="practice_keep_goal">Keep my goal</string>
+</resources>

@@ -23,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.shohlabs.langlearn.data.duels.PrivateCallWire.ParticipantReply
 
 class PrivateCallCreatorTest {
     // Exact creator DTO records extracted without rewriting from the actual
@@ -220,6 +221,196 @@ class PrivateCallCreatorTest {
         val closed = requireNotNull(controller.begin(next, PrivateCallAction.CHECK, controller.revision))
         controller.finish(closed, PrivateCallReply.Closed) { error("closed share") }
         assertEquals(PrivateCallPhase.Closed, controller.phase)
+    }
+
+    @Test fun abandonedTokenLookupConsumesWaitingProofAndIgnoresLateReply() = runBlocking {
+        val lease = lease()
+        var ids = 0
+        val controller = PrivateCallController { "r-${++ids}" }
+        val create = requireNotNull(controller.begin(lease, PrivateCallAction.CREATE, controller.revision))
+        controller.finish(create, receipt()) { error("automatic share") }
+        controller.retire()
+        val next = PrivateCallLease(lease.owner, lease.frame, Any(), lease.lexiconVersion, lease.service)
+        fun begin(action: PrivateCallAction) = controller.begin(next, action, controller.revision)
+        fun confirm() {
+            val status = requireNotNull(begin(PrivateCallAction.CHECK))
+            controller.finish(status, PrivateCallReply.Waiting(receipt().callId, receipt().expiresAtMs)) {
+                error("unexpected share")
+            }
+        }
+        confirm()
+        val lost = requireNotNull(begin(PrivateCallAction.LOOKUP_CREATE))
+        controller.abandon(lost)
+        controller.finish(lost, receipt()) { error("late share") }
+        assertNull(begin(PrivateCallAction.LOOKUP_CREATE))
+        assertNull(begin(PrivateCallAction.CREATE))
+        assertNull(begin(PrivateCallAction.SHARE))
+        confirm()
+        val retry = requireNotNull(begin(PrivateCallAction.LOOKUP_CREATE))
+        assertEquals(create.request, retry.request)
+        assertEquals(1, ids)
+        controller.finish(retry, receipt()) { error("unexpected share") }
+        assertTrue(controller.phase is PrivateCallPhase.Waiting)
+    }
+
+    @Test fun explicitAcceptanceLostAckUsesExactLookupOnlyAndRejectsLateDispatch() = runBlocking {
+        val invitation = Invitation("synthetic-en-v1")
+        val token = receipt().capability
+        val sent = mutableListOf<Pair<PrivateCallOperation, String>>()
+        val service = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray {
+                assertTrue(currentLocalAdmission())
+                assertTrue(!currentLocalAdmission())
+                sent.add(operation to request.decodeToString())
+                if (sent.size == 1) error("lost acknowledgement")
+                return """{"status":"reserved","matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"readyDeadlineMs":25000}""".toByteArray()
+            }
+        }
+        val first = invitation.revision
+        invitation.submit(first, service, { token }) { it() }
+        assertEquals(PrivateCallReply.Unknown, invitation.result)
+        invitation.submit(first, service, { error("stale") }) { it() }
+        invitation.submit(invitation.revision, service, { error("reminted") }) { it() }
+        assertEquals(PrivateCallReply.Reserved("qf6pLf443hErFZbgLSlelw", 1, 25000), invitation.result)
+        invitation.submit(invitation.revision, service, { error("duplicate") }) { it() }
+        assertEquals(listOf(PrivateCallOperation.ACCEPT, PrivateCallOperation.LOOKUP_ACCEPT), sent.map { it.first })
+        assertEquals(sent.first().second, sent.last().second)
+        assertTrue(sent.first().second.contains(token.wireValue()))
+        val taken = """{"status":"taken"}""".toByteArray()
+        assertEquals(PrivateCallReply.Taken, PrivateCallWire.decode(PrivateCallOperation.ACCEPT, taken))
+        assertNull(PrivateCallWire.decode(PrivateCallOperation.LOOKUP_ACCEPT, taken))
+        assertNull(PrivateCallWire.decode(PrivateCallOperation.ACCEPT, """{"status":"taken","uid":"x"}""".toByteArray()))
+    }
+
+    @Test fun actualParticipantAndAcceptanceBytesMatchAndRejectRebinding() {
+        val version = "synthetic-en-v1"
+        fun verify(op: PrivateCallOperation, slot: String, id: String, requestId: String?,
+                   request: String, response: String, expected: ParticipantReply) {
+            val reservation = PrivateCallReply.Reserved(id, 1, 25000)
+            assertEquals(request, PrivateCallWire.participantBody(reservation, requestId)?.decodeToString())
+            fun read(text: String, r: PrivateCallReply.Reserved = reservation, side: String = slot) =
+                PrivateCallWire.participantReply(op, text.toByteArray(), r, side, version)
+            assertEquals(expected, read(response))
+            assertNull(read(response.dropLast(1) + ""","uid":"x"}"""))
+            if ("generation" in response) assertNull(read(response, reservation.copy(generation = 2)))
+            if ("participantSlot" in response) assertNull(read(response, side = if (slot == "creator") "acceptor" else "creator"))
+            if ("selfReady" in response) assertNull(read(response.replace("true", "1").replace("false", "0")))
+            if ("startedAtMs" in response) assertNull(read(response.replace("42000", "42001")))
+        }
+        verify(PrivateCallOperation.STATUS, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"reserved","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"creator","selfReady":false,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000}""",
+            ParticipantReply.Status(false, true, 10000))
+        verify(PrivateCallOperation.STATUS, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"reserved","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"acceptor","selfReady":true,"otherReady":false,"observedAtMs":10000,"readyDeadlineMs":25000}""",
+            ParticipantReply.Status(true, false, 10000))
+        verify(PrivateCallOperation.STATUS, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unknown"}""",
+            ParticipantReply.Unknown)
+        verify(PrivateCallOperation.START, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unavailable"}""",
+            ParticipantReply.Unavailable)
+        verify(PrivateCallOperation.CHECK_START, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unknown"}""",
+            ParticipantReply.Unknown)
+        verify(PrivateCallOperation.STATUS, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"countdown","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"creator","selfReady":true,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000,"countdownDeadlineMs":12000,"reservationExpiresAtMs":14000}""",
+            ParticipantReply.Status(true, true, 10000, 12000, 14000))
+        verify(PrivateCallOperation.STATUS, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"countdown","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"acceptor","selfReady":true,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000,"countdownDeadlineMs":12000,"reservationExpiresAtMs":14000}""",
+            ParticipantReply.Status(true, true, 10000, 12000, 14000))
+        verify(PrivateCallOperation.START, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unavailable"}""",
+            ParticipantReply.Unavailable)
+        verify(PrivateCallOperation.START, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"started","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"creator","firstSlot":"creator","firstLetter":"A","startedAtMs":12000,"deadlineMs":42000,"lexiconVersion":"synthetic-en-v1","language":"en","format":"classic","timing":"fixed-live","turnDurationMs":30000}""",
+            ParticipantReply.Started("creator", 'A', 12000, 42000))
+        verify(PrivateCallOperation.START, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"started","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"acceptor","firstSlot":"creator","firstLetter":"A","startedAtMs":12000,"deadlineMs":42000,"lexiconVersion":"synthetic-en-v1","language":"en","format":"classic","timing":"fixed-live","turnDurationMs":30000}""",
+            ParticipantReply.Started("creator", 'A', 12000, 42000))
+        verify(PrivateCallOperation.CHECK_START, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"started","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"creator","firstSlot":"creator","firstLetter":"A","startedAtMs":12000,"deadlineMs":42000,"lexiconVersion":"synthetic-en-v1","language":"en","format":"classic","timing":"fixed-live","turnDurationMs":30000}""",
+            ParticipantReply.Started("creator", 'A', 12000, 42000))
+        verify(PrivateCallOperation.CHECK_START, "acceptor", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"started","matchId":"ZT37556FpnL95yIXCEGaPA","generation":1,"participantSlot":"acceptor","firstSlot":"creator","firstLetter":"A","startedAtMs":12000,"deadlineMs":42000,"lexiconVersion":"synthetic-en-v1","language":"en","format":"classic","timing":"fixed-live","turnDurationMs":30000}""",
+            ParticipantReply.Started("creator", 'A', 12000, 42000))
+        verify(PrivateCallOperation.START, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unavailable"}""",
+            ParticipantReply.Unavailable)
+        verify(PrivateCallOperation.CHECK_START, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unknown"}""",
+            ParticipantReply.Unknown)
+        verify(PrivateCallOperation.STATUS, "creator", "ZT37556FpnL95yIXCEGaPA", null,
+            """{"matchId":"ZT37556FpnL95yIXCEGaPA","generation":1}""", """{"status":"unknown"}""",
+            ParticipantReply.Unknown)
+        verify(PrivateCallOperation.STATUS, "creator", "MvxxQkNo_3Z1nxMUBGjZkQ", null,
+            """{"matchId":"MvxxQkNo_3Z1nxMUBGjZkQ","generation":1}""", """{"status":"closed"}""",
+            ParticipantReply.Closed)
+        verify(PrivateCallOperation.STATUS, "acceptor", "MvxxQkNo_3Z1nxMUBGjZkQ", null,
+            """{"matchId":"MvxxQkNo_3Z1nxMUBGjZkQ","generation":1}""", """{"status":"closed"}""",
+            ParticipantReply.Closed)
+        verify(PrivateCallOperation.STATUS, "creator", "MvxxQkNo_3Z1nxMUBGjZkQ", null,
+            """{"matchId":"MvxxQkNo_3Z1nxMUBGjZkQ","generation":1}""", """{"status":"unknown"}""",
+            ParticipantReply.Unknown)
+        verify(PrivateCallOperation.JOIN, "creator", "qf6pLf443hErFZbgLSlelw", "ready-1",
+            """{"matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"requestId":"ready-1"}""", """{"status":"ready","matchId":"qf6pLf443hErFZbgLSlelw","generation":1}""",
+            ParticipantReply.Ready)
+        verify(PrivateCallOperation.CHECK_JOIN, "creator", "qf6pLf443hErFZbgLSlelw", "ready-1",
+            """{"matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"requestId":"ready-1"}""", """{"status":"ready","matchId":"qf6pLf443hErFZbgLSlelw","generation":1}""",
+            ParticipantReply.Ready)
+        verify(PrivateCallOperation.DECLINE, "creator", "qf6pLf443hErFZbgLSlelw", "decline-1",
+            """{"matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"requestId":"decline-1"}""", """{"status":"declined"}""",
+            ParticipantReply.Closed)
+        verify(PrivateCallOperation.CHECK_DECLINE, "creator", "qf6pLf443hErFZbgLSlelw", "decline-1",
+            """{"matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"requestId":"decline-1"}""", """{"status":"declined"}""",
+            ParticipantReply.Closed)
+        fun accept(op: PrivateCallOperation, token: String, id: String, body: String, reply: String, expected: PrivateCallReply) {
+            assertEquals(body, PrivateCallWire.acceptance(requireNotNull(PrivateChallengeCapability.parse(token)), id, version)?.decodeToString())
+            assertEquals(expected, PrivateCallWire.decode(op, reply.toByteArray()))
+        }
+        accept(PrivateCallOperation.ACCEPT, "EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA", "accept-1",
+            """{"token":"EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA","requestId":"accept-1","lexiconVersion":"synthetic-en-v1"}""", """{"status":"reserved","matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"readyDeadlineMs":25000}""", PrivateCallReply.Reserved("qf6pLf443hErFZbgLSlelw", 1, 25000))
+        accept(PrivateCallOperation.ACCEPT, "EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA", "accept-1",
+            """{"token":"EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA","requestId":"accept-1","lexiconVersion":"synthetic-en-v1"}""", """{"status":"reserved","matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"readyDeadlineMs":25000}""", PrivateCallReply.Reserved("qf6pLf443hErFZbgLSlelw", 1, 25000))
+        accept(PrivateCallOperation.LOOKUP_ACCEPT, "EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA", "accept-1",
+            """{"token":"EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA","requestId":"accept-1","lexiconVersion":"synthetic-en-v1"}""", """{"status":"reserved","matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"readyDeadlineMs":25000}""", PrivateCallReply.Reserved("qf6pLf443hErFZbgLSlelw", 1, 25000))
+        accept(PrivateCallOperation.ACCEPT, "EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA", "accept-other",
+            """{"token":"EpZNqnYcTSgbfx8gV12YL5U_ypl_nULo4uKIuOmmucA","requestId":"accept-other","lexiconVersion":"synthetic-en-v1"}""", """{"status":"taken"}""", PrivateCallReply.Taken)
+    }
+
+    @Test fun participantLostJoinAckOnlyAllowsSameLookupAndRetirementStopsFurtherDispatch() = runBlocking {
+        val state = ParticipantSession()
+        val calls = mutableListOf<Pair<PrivateCallOperation, String>>()
+        val r = PrivateCallReply.Reserved("m", 1, 25000)
+        val service = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray {
+                assertTrue(currentLocalAdmission())
+                assertTrue(!currentLocalAdmission())
+                calls.add(operation to request.decodeToString())
+                return when (operation) {
+                    PrivateCallOperation.STATUS -> """{"status":"reserved","matchId":"m","generation":1,"participantSlot":"creator","selfReady":false,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000}""".toByteArray()
+                    PrivateCallOperation.CHECK_JOIN -> """{"status":"ready","matchId":"m","generation":1}""".toByteArray()
+                    else -> error("lost")
+                }
+            }
+        }
+        suspend fun tap(op: PrivateCallOperation, revision: Any = state.revision) =
+            state.send(revision, op, r, "creator", "v1", service) { it() }
+        val old = state.revision
+        tap(PrivateCallOperation.JOIN)
+        tap(PrivateCallOperation.STATUS)
+        tap(PrivateCallOperation.JOIN, old)
+        tap(PrivateCallOperation.JOIN)
+        tap(PrivateCallOperation.DECLINE)
+        assertEquals(listOf(PrivateCallOperation.CHECK_JOIN), state.actions())
+        tap(PrivateCallOperation.CHECK_JOIN)
+        assertEquals(ParticipantReply.Ready, state.reply)
+        assertEquals(listOf(PrivateCallOperation.STATUS), state.actions())
+        assertEquals(calls[1].second, calls[2].second)
+        state.retire()
+        tap(PrivateCallOperation.STATUS)
+        assertEquals(3, calls.size)
     }
 
     private class MemoryStore : DataStore<Preferences> {

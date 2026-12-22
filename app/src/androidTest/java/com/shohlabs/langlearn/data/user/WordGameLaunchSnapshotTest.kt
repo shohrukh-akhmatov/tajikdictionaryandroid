@@ -553,6 +553,7 @@ class WordGameLaunchSnapshotTest {
         confidence: UserDataRepository.Confidence? = null,
         candidate: com.shohlabs.langlearn.domain.model.WordCardCandidate = gradeCandidate(row),
         origin: com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin? = null,
+        lastInQueue: Boolean = false,
     ) = UserDataRepository.OwnedWordGameGradeRequest(
         receipt = receipt, dictionaryOrigin = origin, expectedCard = row,
         candidate = candidate, isCorrect = correct, usedHintOrNearMiss = hint,
@@ -560,6 +561,7 @@ class WordGameLaunchSnapshotTest {
         skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
         assessment = confidence,
         error = if (correct) null else UserDataRepository.OwnedWordGameError("round-fixture", "fixture", "wrong"),
+        lastInQueue = lastInQueue,
     )
 
     @Test
@@ -744,6 +746,66 @@ class WordGameLaunchSnapshotTest {
             choices = listOf("fixture", "different"), tiles = emptyList(), clozeSentence = null,
             isNewWord = false,
         )
+
+    @Test
+    fun readerRejectsRetirementAndDuplicateIdWithoutReplacement() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val doc = ReaderDocumentEntity("example", "Book", "txt", "китоб", updatedAtMs = 42L)
+            assertFalse(userData.insertReaderDocument(receipt, doc) { false })
+            assertNull(db.readerDocuments().get(doc.id))
+            var checks = 0
+            try {
+                userData.insertReaderDocument(receipt, doc) { ++checks == 1 }
+                org.junit.Assert.fail("Retired import must roll back")
+            } catch (_: IllegalStateException) { assertEquals(2, checks) }
+            assertNull(db.readerDocuments().get(doc.id))
+            assertTrue(userData.insertReaderDocument(receipt, doc) { true })
+            assertFalse(userData.insertReaderDocument(receipt, doc.copy(bodyText = "different")) { true })
+            assertEquals(doc, db.readerDocuments().get(doc.id))
+        } finally { db.close() }
+    }
+
+    @Test
+    fun terminalAnswerCommitsOnceAndOnlyPublishedRoundCanAdvance() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null)
+            val round = Any()
+            val item = gradeItem(original)
+            assertNull(visit.show(round, item, original))
+            visit.activate()
+            val exercise = requireNotNull(visit.show(round, item, original))
+            val operation = requireNotNull(visit.begin(exercise, gradeRequest(receipt, original, lastInQueue = true)))
+            val ack = userData.recordMountedOwnedWordGameGrade(operation) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertEquals(1, requireNotNull(ack.completedDay).roundsCompleted)
+            val next = Any()
+            assertFalse(visit.advanceRound(round, next))
+            assertTrue(userData.withCurrentMountedGradeAcknowledgement(operation, ack) {})
+            assertFalse(userData.withCurrentMountedGradeAcknowledgement(operation, ack) {})
+            assertTrue(visit.retireShown(exercise))
+            assertNull(visit.show(round, gradeItem(ack.savedCard), ack.savedCard))
+            assertFalse(visit.advanceRound(Any(), next))
+            assertTrue(visit.advanceRound(round, next))
+            assertFalse(visit.advanceRound(round, Any()))
+            requireNotNull(visit.show(next, gradeItem(ack.savedCard), ack.savedCard))
+            assertEquals(1, db.dailyStats().getAll().single().roundsCompleted)
+        } finally {
+            db.close()
+        }
+    }
 
     @Test
     fun mountedGradePublishesOnlyExactAckAndRetiresRenderedExercise() = runBlocking {

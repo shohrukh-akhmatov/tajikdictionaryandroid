@@ -116,8 +116,6 @@ import com.shohlabs.langlearn.ui.components.WordIllustration
 import com.shohlabs.langlearn.ui.components.keyboardDismissExempt
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.localizedTopicName
-import com.shohlabs.langlearn.ui.share.ShareCardButton
-import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -254,6 +252,7 @@ private fun AdmittedWordGameScreen(
     var initialCount by remember { mutableIntStateOf(0) }
     var graduatedCount by remember { mutableIntStateOf(0) }
     var roundFinished by remember { mutableStateOf(false) }
+    var terminalGrade by remember { mutableStateOf(false) }
     var roundVersion by remember { mutableIntStateOf(0) }
     var roundGeneration by remember { mutableIntStateOf(0) }
     var gradeRound by remember { mutableStateOf(Any()) }
@@ -282,7 +281,7 @@ private fun AdmittedWordGameScreen(
     var consecutiveMisses by remember { mutableIntStateOf(0) }
     var mistakeExplanation by remember { mutableStateOf<String?>(null) }
     var showSentenceTranslation by remember { mutableStateOf(false) }
-    val roundSessionId = remember { java.util.UUID.randomUUID().toString() }
+    val roundSessionId = remember(roundVersion) { java.util.UUID.randomUUID().toString() }
     var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId) {
         mutableStateOf<UserDataRepository.Confidence?>(null)
     }
@@ -379,7 +378,7 @@ private fun AdmittedWordGameScreen(
         }
         val priorityCardIds = if (roundVersion == 0) ticket.priorityCardIds else emptyList()
         roundGeneration += 1
-        gradeRound = Any()
+        terminalGrade = false
         isLoading = true
         roundFinished = false
         graduatedCount = 0
@@ -615,9 +614,9 @@ private fun AdmittedWordGameScreen(
 
     fun finishRoundIfQueueEmpty(remaining: List<GameRoundItem>) {
         if (remaining.isEmpty()) {
-            // Round completion, weekly rewards, sharing and analytics have no
-            // owned durable writer yet. Do not report or award false completion.
-            holdGradeSession()
+            if (terminalGrade && graduatedCount == initialCount && !launchUnavailable) {
+                roundFinished = true
+            } else holdGradeSession()
         } else {
             cardPresentedAtMs = System.currentTimeMillis()
             showNextGradeExercise()
@@ -650,6 +649,7 @@ private fun AdmittedWordGameScreen(
             assessment = selectedConfidence,
             explicitRatingOverride = ratingOverride,
             error = error,
+            lastInQueue = queue.size == 1,
         )
         val operation = gradeVisit.begin(exercise, request) ?: return
         gradePending = true
@@ -664,6 +664,14 @@ private fun AdmittedWordGameScreen(
                 val published = userData.withCurrentMountedGradeAcknowledgement(operation, result) {
                     if (isCurrentGradeExercise(exercise, item) && gradePending) {
                         ownedRows = ownedRows + (result.savedCard.entryId to result.savedCard)
+                        result.completedDay?.let { day ->
+                            val rows = roundSnapshot.rows
+                            roundSnapshot = roundSnapshot.copy(rows = rows.copy(
+                                flashcards = rows.flashcards.map { ownedRows[it.entryId] ?: it },
+                                dailyStats = rows.dailyStats.filterNot { it.dateKey == day.dateKey } + day,
+                            ))
+                            terminalGrade = true
+                        }
                         gradePending = false
                         sessionXp += result.xp
                         if (result.newlyLearned) newlyLearnedInRound += 1
@@ -741,9 +749,10 @@ private fun AdmittedWordGameScreen(
         exercise: UserDataRepository.WordGameGradeExercise,
         item: GameRoundItem,
         wasSpellingPractice: Boolean,
+        immediate: Boolean = false,
     ) {
         scope.launch {
-            delay(if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) 500L else 1000L)
+            if (!immediate) delay(if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) 500L else 1000L)
             if (!isCurrentGradeExercise(exercise, item) || !cardPhase.isFinished || gradePending) return@launch
             val advanced = userData.withCurrentMountedGradeExercise(exercise) {
                 if (isCurrentGradeExercise(exercise, item) && cardPhase.isFinished && !gradePending) {
@@ -807,7 +816,7 @@ private fun AdmittedWordGameScreen(
             lastAttempt = ""
             lastAttemptWasNearMiss = false
             positiveFeedback = true
-            cardPhase = CardPhase.Confirmed(word = word, xp = ack.xp, wasSpellingPractice = false)
+            cardPhase = CardPhase.Confirmed(word = word, xp = ack.xp, wasSpellingPractice = reinsertWithoutCredit)
         }
     }
 
@@ -958,6 +967,12 @@ private fun AdmittedWordGameScreen(
             }
 
             roundFinished -> {
+                val renderedRound = gradeRound
+                val renderedSnapshot = roundSnapshot
+                val progress by remember(renderedSnapshot.settings.owner) {
+                    settings.milestones(renderedSnapshot.settings.owner)
+                }.collectAsStateWithLifecycle(initialValue = null)
+                var dismissed by remember(renderedRound) { mutableStateOf(false) }
                 val summary = remember(flashcards, dailyStats, dailyGoal, lexiconStats, placementLevel, placementBaselineWords) {
                     WordGameEngine.computeSummary(
                         progress = flashcards.map { it.toSnapshot() },
@@ -1051,18 +1066,6 @@ private fun AdmittedWordGameScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                        ) {
-                            Text(
-                                "${summary.cefrLevel.code} · ${"%.1f".format(Locale.US, summary.textRecognitionPercent)}%",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
                         if (summary.todayReviewed >= dailyGoal) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -1078,6 +1081,32 @@ private fun AdmittedWordGameScreen(
                             }
                         }
                     }
+                    progress?.let { shown ->
+                        val today = java.time.LocalDate.now()
+                        if (shown.day == today && shown.items.size == 50) {
+                            Text(stringResource(R.string.practice_rest))
+                        }
+                        val target = shown.suggestion(today, dailyGoal)
+                        if (!dismissed && target != null) {
+                            OutlinedButton(onClick = {
+                                if (dismissed || gradeRound !== renderedRound || !roundFinished) return@OutlinedButton
+                                dismissed = true
+                                scope.launch {
+                                    try {
+                                        settings.acceptPracticeGoal(renderedSnapshot.settings, ticket.dictionaryOrigin, shown, target) {
+                                            gradeRound === renderedRound && roundFinished && !isLoading &&
+                                                gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE
+                                        }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        // Do not claim a goal change or retry an uncertain acknowledgement.
+                                    }
+                                }
+                            }) { Text(stringResource(R.string.practice_change_goal, target)) }
+                            TextButton(onClick = { dismissed = true }) { Text(stringResource(R.string.practice_keep_goal)) }
+                        }
+                    }
                     if (newlyLearnedInRound > 0) {
                         Spacer(Modifier.height(10.dp))
                         Text(
@@ -1088,7 +1117,15 @@ private fun AdmittedWordGameScreen(
                     }
                     Spacer(Modifier.height(28.dp))
                     Button(
-                        onClick = { roundVersion += 1 },
+                        onClick = {
+                            val next = Any()
+                            if (roundFinished && gradeVisit.advanceRound(renderedRound, next)) {
+                                gradeRound = next
+                                isLoading = true
+                                roundFinished = false
+                                roundVersion += 1
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -1099,17 +1136,6 @@ private fun AdmittedWordGameScreen(
                             },
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    ShareCardButton(content = { ctx ->
-                        ShareCardsContent.round(
-                            ctx,
-                            xp = sessionXp,
-                            accuracy = accuracy,
-                            newWords = graduatedCount,
-                            streakDays = summary.currentStreakDays,
-                            cefr = summary.cefrLevel.code,
-                        )
-                    })
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
@@ -1631,7 +1657,11 @@ private fun AdmittedWordGameScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { advanceAfterConfirmed(confirmed.wasSpellingPractice) },
+                                    .clickable {
+                                        renderedGrade?.let {
+                                            scheduleAdvance(it, item, confirmed.wasSpellingPractice, immediate = true)
+                                        }
+                                    },
                             ) {
                                 Row(
                                     modifier = Modifier.padding(14.dp),

@@ -2,6 +2,9 @@ package com.shohlabs.langlearn.ui.reader
 
 import android.content.ClipboardManager
 import android.provider.OpenableColumns
+import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -178,7 +181,13 @@ fun ReaderScreen(
     val renderedSentenceReaderMode = readerMode
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    fun retireSentenceRoute(privateSourceChanged: Boolean = false) {
+    // Never save a picked URI or reconstruct its owner when the result arrives.
+    var pendingImport by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+    var importGeneration by remember { mutableStateOf(Any()) }
+    var importing by remember { mutableStateOf(false) }
+
+    fun retireSentenceRoute(privateSourceChanged: Boolean = false, pickerPause: Boolean = false) {
+        if (!pickerPause) importGeneration = Any()
         if (privateSourceChanged && sentenceMountedOwner == null) sentenceOwnerCaptureClosed = true
         sentenceVisit?.revoke()
         sentenceVisit = null
@@ -213,7 +222,7 @@ fun ReaderScreen(
     }
     DisposableEffect(lifecycle, settings, dictionary) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) retireSentenceRoute()
+            if (event == Lifecycle.Event.ON_PAUSE) retireSentenceRoute(pickerPause = pendingImport != null)
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -251,67 +260,80 @@ fun ReaderScreen(
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val callback = pendingImport
+        pendingImport = null
+        callback?.invoke(uri)
+    }
+
+    fun beginImport() {
+        val origin = renderedSentenceOrigin ?: return
+        val mounted = sentenceMountedOwner ?: return
+        if (importing || sentenceRoute !== renderedSentenceRoute || mounted.learner != origin.owner.learner ||
+            mounted.createdAtMs != origin.owner.createdAtMs || mounted.kind != origin.owner.kind ||
+            mounted.registered != origin.owner.registered || mounted.settingsIdentity !== origin.owner.settingsIdentity
+        ) return
+        val generation = importGeneration
+        fun current() = generation === importGeneration && readerTab == 1 && readerMode == renderedSentenceReaderMode &&
+            sentenceOrigin == origin && settings.practicePresentation.value === renderedSentenceFrame &&
+            renderedSentenceFrame.allows(origin.owner)
+        if (!current() || lifecycle.currentState != Lifecycle.State.RESUMED) return
+        importing = true
         scope.launch {
-            val type = context.contentResolver.getType(uri).orEmpty().lowercase()
-            val displayName = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    }
-                }.getOrNull()
-            }?.takeIf { it.isNotBlank() } ?: "Imported Document"
-
-            val isEpub = type == "application/epub+zip" || displayName.lowercase().endsWith(".epub")
-            val format = if (isEpub) "epub" else "txt"
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        if (isEpub) {
-                            EpubTextExtractor.extract(stream)
-                        } else {
-                            val reader = stream.bufferedReader(Charsets.UTF_8)
-                            val buf = CharArray(300_000)
-                            var total = 0
-                            while (total < buf.size) {
-                                val n = reader.read(buf, total, buf.size - total)
-                                if (n < 0) break
-                                total += n
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(origin.owner) ?: return@launch
+                if (!current() || lifecycle.currentState != Lifecycle.State.RESUMED) return@launch
+                pendingImport = { uri ->
+                    if (uri == null) importing = false
+                    else scope.launch importResult@{
+                        try {
+                            lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+                            if (!current()) return@importResult
+                            val doc = withContext(Dispatchers.IO) {
+                                val resolver = context.contentResolver
+                                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                                    if (it.moveToFirst()) it.getString(0) else null
+                                }.orEmpty()
+                                val epub = resolver.getType(uri) == "application/epub+zip" || name.endsWith(".epub", true)
+                                val content = requireNotNull(resolver.openInputStream(uri)).use {
+                                    if (epub) EpubTextExtractor.extract(it) else EpubTextExtractor.extractPlainText(it)
+                                }
+                                val words = Regex("\\S+").findAll(content)
+                                var total = 0
+                                val known = words.count {
+                                    total++
+                                    TextNormalizer.searchKey(it.value) in knownKeys
+                                }
+                                ReaderDocumentEntity(UUID.randomUUID().toString(),
+                                    name.substringBeforeLast('.').take(40).ifBlank { if (epub) "EPUB" else "TXT" },
+                                    if (epub) "epub" else "txt", content, totalTokens = total,
+                                    knownTokens = known, updatedAtMs = System.currentTimeMillis())
                             }
-                            String(buf, 0, total)
+                            if (current() && userData.insertReaderDocument(receipt, doc, ::current)) {
+                                userData.withCurrentLearnOwnerReceipt(receipt) {
+                                    if (current()) {
+                                        retireSentenceRoute(privateSourceChanged = true)
+                                        activeSavedDocId = doc.id
+                                        text = doc.bodyText
+                                    }
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (current()) Toast.makeText(context, R.string.reader_import_failed, Toast.LENGTH_LONG).show()
+                        } finally {
+                            importing = false
                         }
-                    }.orEmpty()
-                }
-            }
-
-            result.onSuccess { imported ->
-                val cleaned = imported.trim()
-                if (cleaned.isNotBlank()) {
-                    val docTokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    val knownHits = docTokens.count { tok ->
-                        val k = TextNormalizer.searchKey(tok)
-                        k in knownKeys
                     }
-                    val entity = ReaderDocumentEntity(
-                        id = UUID.randomUUID().toString(),
-                        title = displayName.substringBeforeLast('.').take(40).ifBlank { displayName },
-                        format = format,
-                        bodyText = cleaned,
-                        scrollOffset = 0,
-                        totalTokens = docTokens.size,
-                        knownTokens = knownHits,
-                        updatedAtMs = System.currentTimeMillis(),
-                    )
-                    userData.insertReaderDocument(entity)
-                    retireSentenceRoute(privateSourceChanged = true)
-                    activeSavedDocId = entity.id
-                    text = cleaned
-                    Toast.makeText(context, "Saved '${entity.title}' to Library", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Document contains no readable text", Toast.LENGTH_SHORT).show()
                 }
-            }.onFailure { err ->
-                Toast.makeText(context, err.message ?: "Could not read file", Toast.LENGTH_LONG).show()
+                filePicker.launch(arrayOf("text/plain", "text/markdown", "application/epub+zip"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingImport = null
+                if (current()) Toast.makeText(context, R.string.reader_import_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                if (pendingImport == null) importing = false
             }
         }
     }
@@ -587,7 +609,8 @@ fun ReaderScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { filePicker.launch(arrayOf("text/plain", "text/markdown", "application/epub+zip")) },
+                        onClick = ::beginImport,
+                        enabled = !importing,
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))

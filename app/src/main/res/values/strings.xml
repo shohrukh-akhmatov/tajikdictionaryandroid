@@ -779,4 +779,5 @@
     <string name="plan_unlimited">Unlimited · offline</string>
     <string name="plan_backup">Online backup and restore with Jahon Plus.</string>
     <string name="plan_restore_pro">Restoring additional profiles requires Jahon Pro.</string>
+    <string name="reader_import_failed">Could not confirm the import. Check your library.</string>
 </resources>

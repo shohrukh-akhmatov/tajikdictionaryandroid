@@ -152,6 +152,25 @@ object FavoritesBackup {
         }
     }
 
+    /** Bounded byte read. Do not decode with replacement characters or route to a legacy merge. */
+    internal fun inspectStream(input: java.io.InputStream): Boolean {
+        val limit = QualifiedFavoriteBackup.MAX_BYTES
+        val buffer = ByteArray(65536)
+        val bytes = java.io.ByteArrayOutputStream()
+        while (bytes.size() <= limit) {
+            val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - bytes.size()))
+            if (n == -1) {
+                return try {
+                    preflightMigration(bytes.toByteArray())
+                    true
+                } catch (_: IllegalArgumentException) { false }
+            }
+            if (n <= 0) return false
+            bytes.write(buffer, 0, n)
+        }
+        return false
+    }
+
     internal fun preflightMigration(bytes: ByteArray): MigrationPreflight {
         if (bytes.isEmpty() || bytes.size > QualifiedFavoriteBackup.MAX_BYTES) rejectMigration()
         val original = bytes.copyOf()

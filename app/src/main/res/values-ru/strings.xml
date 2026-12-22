@@ -779,4 +779,5 @@
     <string name="plan_unlimited">Без ограничений · офлайн</string>
     <string name="plan_backup">Резервное копирование и восстановление онлайн с Jahon Plus.</string>
     <string name="plan_restore_pro">Для восстановления дополнительных профилей нужен Jahon Pro.</string>
+    <string name="reader_import_failed">Не удалось подтвердить импорт. Проверьте библиотеку.</string>
 </resources>

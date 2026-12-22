@@ -15,4 +15,15 @@
     <string name="private_call_check_status">Duel holatini tekshirish</string>
     <string name="private_call_check_cancel">Bekor qilinganini tekshirish</string>
     <string name="private_call_cancel">Shaxsiy duelni bekor qilish</string>
+    <string name="invitation_terms">Ingliz tili, klassik oʻyin. Har yurish uchun 30 soniya, reytingsiz. Halol oʻynang va raqibni hurmat qiling. Taklifni qabul qilib, tayyorligingizni tasdiqlaysiz.</string>
+    <string name="invitation_accept">Taklifni qabul qilish</string>
+    <string name="invitation_lookup">Qabul qilinganini tekshirish</string>
+    <string name="invitation_taken">Taklifni boshqa oʻyinchi qabul qilgan.</string>
+    <string name="participant_join">Qoʻshilish va tayyorlikni tasdiqlash</string>
+    <string name="participant_decline">Taklifni rad etish</string>
+    <string name="participant_start">Oʻyinni boshlashni soʻrash</string>
+    <string name="participant_lookup">Oʻyin boshlanganini tekshirish</string>
+    <string name="participant_both">Ikkala oʻyinchi ham tayyorligini tasdiqladi.</string>
+    <string name="participant_wait">Tayyorlik tasdiqlandi. Ikkinchi oʻyinchini kutyapmiz.</string>
+    <string name="participant_history">Boshlanish tasdiqlandi. Jonli oʻyin mavjud emas.</string>
 </resources>

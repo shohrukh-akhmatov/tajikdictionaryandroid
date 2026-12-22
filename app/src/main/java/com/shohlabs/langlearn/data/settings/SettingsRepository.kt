@@ -1250,7 +1250,65 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val studyPlan = store.data.map(::plan)
     val plusActive: Flow<Boolean> = studyPlan.map { it.includesPlus }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
-    val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs -> prefs[adFreeUntilEpochMsKey] ?: 0L }
+    private fun milestoneKey(owner: PracticeOwnership) = stringPreferencesKey(
+        "practice_milestones_v1_${owner.kind.name}_${owner.createdAtMs}_${owner.learner.profileId}",
+    )
+
+    internal fun milestones(owner: PracticeOwnership): Flow<PracticeMilestones?> = store.data.map { prefs ->
+        if (admittedGeneralLearningOwner(prefs) == owner) {
+            prefs[milestoneKey(owner)]?.let(PracticeMilestones::decode)
+        } else null
+    }
+
+    // Called only after the matching mounted Room grade has committed and been read back.
+    // A benefit failure must never replay or roll back the grade.
+    internal suspend fun recordCompletedItem(
+        owner: PracticeOwnership, origin: DictionaryStudyOrigin?, id: Long,
+        unaided: Boolean, dayKey: String, current: () -> Boolean,
+    ) = savedRowsTransitionFence.withLock {
+        val key = milestoneKey(owner)
+        store.edit { prefs ->
+            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
+            val now = System.currentTimeMillis()
+            val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            if (today.toString() != dayKey || launch.owner != owner || practiceRestoreUnconfirmed ||
+                owner.kind != ProfileKind.ADULT || !mutablePracticePresentation.value.allows(owner) ||
+                (origin != null && admittedDictionaryStudyOrigin(prefs) != origin) || !current()
+            ) return@edit
+            val raw = prefs[key]
+            val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
+                else PracticeMilestones.decode(raw) ?: return@edit
+            val next = prior.record(today, now, id, unaided, launch.dailyGoal)
+            if (next != prior) prefs[key] = next.encode()
+        }
+        Unit
+    }
+
+    internal suspend fun acceptPracticeGoal(
+        launch: WordGameLaunchSettings, origin: DictionaryStudyOrigin?, shown: PracticeMilestones,
+        target: Int, current: () -> Boolean,
+    ) = savedRowsTransitionFence.withLock {
+        val owner = launch.owner
+        store.edit { prefs ->
+            if (practiceRestoreUnconfirmed || resolveWordGameLaunchSettings(prefs) != launch ||
+                !mutablePracticePresentation.value.allows(owner) || owner.kind != ProfileKind.ADULT ||
+                (origin != null && admittedDictionaryStudyOrigin(prefs) != origin) ||
+                prefs[milestoneKey(owner)] != shown.encode() ||
+                shown.suggestion(java.time.LocalDate.now(), launch.dailyGoal) != target || !current()
+            ) return@edit
+            val id = owner.learner.profileId
+            prefs[dailyGoalKeyFor(id)] = target
+            if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[dailyGoalKey] = target
+            prefs[milestoneKey(owner)] = shown.copy(goal = target, previous = emptyList()).encode()
+        }
+        Unit
+    }
+
+    val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs ->
+        val owner = admittedGeneralLearningOwner(prefs)
+        val local = owner?.let { prefs[milestoneKey(it)] }?.let(PracticeMilestones::decode)
+        maxOf(prefs[adFreeUntilEpochMsKey] ?: 0L, local?.untilMs ?: 0L)
+    }
     val adsRemovedEffective: Flow<Boolean> = kotlinx.coroutines.flow.combine(
         studyPlan.map { it != StudyPlan.FREE },
         store.data.map { it[adsRemovedKey] ?: false },

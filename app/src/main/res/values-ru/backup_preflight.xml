@@ -1,0 +1,7 @@
+<resources>
+    <string name="backup_local_only">Выберите, куда сохранить JSON-файл. Автоматическое облачное копирование недоступно.</string>
+    <string name="backup_check">Проверить файл резервной копии</string>
+    <string name="backup_held">Сохраните исходный файл. Восстановление недоступно до безопасного сопоставления слов. Данные не изменены.</string>
+    <string name="backup_json_saved">JSON-файл экспортирован</string>
+    <string name="backup_export_json">Экспорт профилей в JSON</string>
+</resources>

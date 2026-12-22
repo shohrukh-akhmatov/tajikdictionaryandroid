@@ -15,4 +15,15 @@
     <string name="private_call_check_status">Проверить статус вызова</string>
     <string name="private_call_check_cancel">Проверить отмену</string>
     <string name="private_call_cancel">Отменить закрытый вызов</string>
+    <string name="invitation_terms">Английский, классика. 30 секунд на ход, без рейтинга. Играйте честно и уважайте соперника. Приняв вызов, вы подтверждаете готовность.</string>
+    <string name="invitation_accept">Принять вызов</string>
+    <string name="invitation_lookup">Проверить принятие</string>
+    <string name="invitation_taken">Вызов уже принят другим игроком.</string>
+    <string name="participant_join">Присоединиться и подтвердить готовность</string>
+    <string name="participant_decline">Отклонить вызов</string>
+    <string name="participant_start">Запросить начало матча</string>
+    <string name="participant_lookup">Проверить начало матча</string>
+    <string name="participant_both">Оба игрока подтвердили готовность.</string>
+    <string name="participant_wait">Готовность подтверждена. Ждём второго игрока.</string>
+    <string name="participant_history">Начало подтверждено. Ходы в реальном времени недоступны.</string>
 </resources>

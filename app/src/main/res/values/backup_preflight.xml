@@ -1,0 +1,7 @@
+<resources>
+    <string name="backup_local_only">Choose where to save a JSON file. Automatic cloud backup is unavailable.</string>
+    <string name="backup_check">Check backup file</string>
+    <string name="backup_held">Keep the original file. Restore is unavailable until saved words can be matched safely. No data was changed.</string>
+    <string name="backup_json_saved">JSON file exported</string>
+    <string name="backup_export_json">Export profiles as JSON</string>
+</resources>

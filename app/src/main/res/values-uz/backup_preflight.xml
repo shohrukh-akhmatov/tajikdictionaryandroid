@@ -1,0 +1,7 @@
+<resources>
+    <string name="backup_local_only">JSON fayli qayerga saqlanishini tanlang. Avtomatik bulutli nusxalash mavjud emas.</string>
+    <string name="backup_check">Zaxira faylini tekshirish</string>
+    <string name="backup_held">Asl faylni saqlang. Soʻzlar ishonchli moslashtirilmaguncha tiklash mumkin emas. Maʼlumotlar oʻzgarmadi.</string>
+    <string name="backup_json_saved">JSON fayli eksport qilindi</string>
+    <string name="backup_export_json">Profillarni JSON formatida eksport qilish</string>
+</resources>
