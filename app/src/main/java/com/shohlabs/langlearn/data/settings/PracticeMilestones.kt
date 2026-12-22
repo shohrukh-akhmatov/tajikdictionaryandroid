@@ -2,6 +2,92 @@ package com.shohlabs.langlearn.data.settings
 
 import java.time.LocalDate
 
+internal enum class QualifiedPracticeActivity(val wireName: String) {
+    WORD_GAME("word_game"),
+    LOOKUP_TO_USE("lookup_to_use"),
+    GRAMMAR("grammar"),
+    FLUENCY("fluency");
+
+    companion object {
+        fun fromWire(value: String): QualifiedPracticeActivity? =
+            entries.firstOrNull { it.wireName == value }
+    }
+}
+
+/**
+ * Durable qualified practice receipt emitted ONLY after a committed
+ * learning transaction or verified activity persistence. Never constructed
+ * from unconfirmed UI callbacks or imported/legacy totals.
+ */
+internal data class QualifiedPracticeReceipt(
+    val receiptId: String,
+    val activityKind: QualifiedPracticeActivity,
+    val ownerId: String,
+    val itemId: Long,
+    val unaided: Boolean,
+    val completedAtEpochMs: Long,
+    val localDayKey: String,
+    val isoWeekKey: String,
+    val verifiedDurable: Boolean = true,
+) {
+    fun isValidFor(expectedOwnerId: String): Boolean {
+        val validId = receiptId.isNotEmpty() && receiptId.length <= 128 &&
+            receiptId.none { it == '|' || it == ',' || it == ';' || it == '\n' || it == '\r' }
+        val validDay = runCatching { LocalDate.parse(localDayKey) }.isSuccess
+        val validWeek = isoWeekKey.length in 7..10 && isoWeekKey.contains("-W")
+        return verifiedDurable && validId && ownerId == expectedOwnerId &&
+            ownerId.isNotBlank() && itemId > 0L && completedAtEpochMs > 0L &&
+            validDay && validWeek
+    }
+
+    fun encode(): String = listOf(
+        receiptId,
+        activityKind.wireName,
+        ownerId,
+        itemId.toString(),
+        if (unaided) "1" else "0",
+        completedAtEpochMs.toString(),
+        localDayKey,
+        isoWeekKey,
+    ).joinToString(";")
+
+    companion object {
+        fun isoWeekKeyOf(day: LocalDate): String {
+            val thursday = day.plusDays((4 - day.dayOfWeek.value).toLong())
+            val weekYear = thursday.year
+            val week = ((thursday.dayOfYear - 1) / 7) + 1
+            return "%04d-W%02d".format(weekYear, week)
+        }
+
+        fun decode(raw: String): QualifiedPracticeReceipt? = runCatching {
+            val parts = raw.split(';')
+            require(parts.size == 8)
+            val activity = QualifiedPracticeActivity.fromWire(parts[1]) ?: return null
+            val unaided = when (parts[4]) {
+                "1" -> true
+                "0" -> false
+                else -> return null
+            }
+            val receipt = QualifiedPracticeReceipt(
+                receiptId = parts[0],
+                activityKind = activity,
+                ownerId = parts[2],
+                itemId = parts[3].toLong(),
+                unaided = unaided,
+                completedAtEpochMs = parts[5].toLong(),
+                localDayKey = parts[6],
+                isoWeekKey = parts[7],
+                verifiedDurable = true,
+            )
+            require(receipt.itemId > 0L && receipt.completedAtEpochMs > 0L &&
+                receipt.ownerId.isNotBlank() && receipt.receiptId.isNotBlank())
+            LocalDate.parse(receipt.localDayKey)
+            require(receipt.isoWeekKey.contains("-W"))
+            receipt
+        }.getOrNull()
+    }
+}
+
 /** Only acknowledged completions enter this local record. Never infer a grant from an
  * imported aggregate, exposure, or an unanswered prompt. Retain at most 50 IDs today. */
 internal data class PracticeMilestones(
@@ -12,9 +98,15 @@ internal data class PracticeMilestones(
     val independent: Int,
     val goal: Int,
     val previous: List<Pair<Int, Int>>,
+    val lastObservedEpochMs: Long = 0L,
+    val missedSessions: Int = 0,
+    val missedDays: Int = 0,
+    val appliedReceiptIds: Set<String> = emptySet(),
 ) {
     fun record(today: LocalDate, now: Long, id: Long, unaided: Boolean, target: Int): PracticeMilestones {
         if (today < day || now <= 0 || now > Long.MAX_VALUE - DAY_MS || id <= 0 || target <= 0) return this
+        // Backward clock manipulation floor: never let a rolled-back clock re-grant or extend expiry.
+        if (lastObservedEpochMs > 0L && now < lastObservedEpochMs) return this
         val fresh = today > day
         if (!fresh && (id in items || items.size >= 50)) return this
         val sameWeek = today.minusDays(today.dayOfWeek.value - 1L) == day.minusDays(day.dayOfWeek.value - 1L)
@@ -22,24 +114,102 @@ internal data class PracticeMilestones(
         val days = priorDays + if (fresh || items.isEmpty()) 1 else 0
         val ids = (if (fresh) emptySet() else items) + id
         val earned = (days == 3 && priorDays < 3) || ids.size == 50
+        val dayGap = (today.toEpochDay() - day.toEpochDay()).toInt()
         val history = when {
-            target != goal || today.toEpochDay() - day.toEpochDay() > 1 -> emptyList()
+            target != goal || dayGap > 1 -> emptyList()
             fresh && items.isNotEmpty() -> (previous + (items.size to independent)).takeLast(2)
             else -> previous
         }
-        return PracticeMilestones(today, days, if (earned) maxOf(untilMs, now + DAY_MS) else untilMs,
-            ids, (if (fresh) 0 else independent) + if (unaided) 1 else 0, target, history)
+        val nextMissedDays = if (dayGap > 1) missedDays + (dayGap - 1) else missedDays
+        val nextFloor = maxOf(lastObservedEpochMs, now)
+        return PracticeMilestones(
+            day = today,
+            weekDays = days,
+            untilMs = if (earned) maxOf(untilMs, now + DAY_MS) else untilMs,
+            items = ids,
+            independent = (if (fresh) 0 else independent) + if (unaided) 1 else 0,
+            goal = target,
+            previous = history,
+            lastObservedEpochMs = nextFloor,
+            missedSessions = missedSessions,
+            missedDays = nextMissedDays,
+            appliedReceiptIds = appliedReceiptIds,
+        )
     }
+
+    /**
+     * Applies a verified durable receipt exactly once (idempotent by receiptId).
+     * Rejects unverified callbacks, wrong owners, and rolled-back timestamps.
+     */
+    fun applyQualifiedReceipt(
+        receipt: QualifiedPracticeReceipt,
+        expectedOwnerId: String,
+        target: Int,
+    ): PracticeMilestones {
+        if (!receipt.isValidFor(expectedOwnerId)) return this
+        if (receipt.receiptId in appliedReceiptIds) return this
+        val receiptDay = runCatching { LocalDate.parse(receipt.localDayKey) }.getOrNull() ?: return this
+        if (receipt.isoWeekKey != QualifiedPracticeReceipt.isoWeekKeyOf(receiptDay)) return this
+        if (lastObservedEpochMs > 0L && receipt.completedAtEpochMs < lastObservedEpochMs) return this
+        val updated = record(receiptDay, receipt.completedAtEpochMs, receipt.itemId, receipt.unaided, target)
+        if (updated === this && receiptDay < day) return this
+        val boundedApplied = (updated.appliedReceiptIds + receipt.receiptId).toList().takeLast(MAX_APPLIED_RECEIPTS).toSet()
+        return updated.copy(
+            lastObservedEpochMs = maxOf(updated.lastObservedEpochMs, receipt.completedAtEpochMs),
+            missedSessions = 0, // Completing a verified session resets consecutive missed sessions only.
+            appliedReceiptIds = boundedApplied,
+        )
+    }
+
+    /** Tracks a genuinely missed planned session (distinct from calendar-day gaps). Never resets progress. */
+    fun recordMissedPlannedSession(nowEpochMs: Long): PracticeMilestones {
+        if (nowEpochMs <= 0L || (lastObservedEpochMs > 0L && nowEpochMs < lastObservedEpochMs)) return this
+        return copy(
+            lastObservedEpochMs = maxOf(lastObservedEpochMs, nowEpochMs),
+            missedSessions = (missedSessions + 1).coerceAtMost(99),
+        )
+    }
+
+    /** Tracks calendar days elapsed without practice without incrementing missedSessions or resetting progress. */
+    fun observeCalendarDays(today: LocalDate, nowEpochMs: Long): PracticeMilestones {
+        if (today <= day || nowEpochMs <= 0L || (lastObservedEpochMs > 0L && nowEpochMs < lastObservedEpochMs)) return this
+        val gap = (today.toEpochDay() - day.toEpochDay()).toInt()
+        return copy(
+            lastObservedEpochMs = maxOf(lastObservedEpochMs, nowEpochMs),
+            missedDays = if (gap > 0) (missedDays + gap).coerceAtMost(3650) else missedDays,
+        )
+    }
+
+    /** Consent-gated lower-goal suggestion strictly for 3+ consecutive missed planned sessions. */
+    fun missedSessionsSuggestion(): Int? {
+        if (missedSessions < 3) return null
+        return GOAL_LADDER.lastOrNull { it < goal }
+    }
+
+    /** Applies a goal change ONLY on explicit user consent and ONLY to a valid ladder step. */
+    fun applyConsentedGoalChange(requestedGoal: Int, userConsented: Boolean): PracticeMilestones {
+        if (!userConsented || requestedGoal !in GOAL_LADDER) return this
+        return copy(goal = requestedGoal, missedSessions = 0, previous = emptyList())
+    }
+
+    /** Exact 24h grant active check using monotonic floor (backward clock skew cannot extend expiry). */
+    fun isGrantActive(nowEpochMs: Long): Boolean {
+        val effectiveNow = maxOf(nowEpochMs, lastObservedEpochMs)
+        return untilMs > 0L && effectiveNow < untilMs
+    }
+
+    /** Effective ad-free state: child profiles always remain ad-free without milestone gating. */
+    fun isEffectiveAdFree(nowEpochMs: Long, isChild: Boolean, hasPaidAdFree: Boolean): Boolean =
+        isChild || hasPaidAdFree || isGrantActive(nowEpochMs)
 
     fun suggestion(today: LocalDate, target: Int): Int? {
         if (today != day || target != goal || previous.size != 2 || items.isEmpty()) return null
         val days = previous + (items.size to independent)
         val count = days.sumOf { it.first }
         val correct = days.sumOf { it.second }
-        val ladder = listOf(5, 10, 15, 25, 35, 50)
         return when {
-            days.all { it.first >= goal } && correct * 100 >= count * 80 -> ladder.firstOrNull { it > goal }
-            days.all { it.first < goal } || correct * 100 < count * 65 -> ladder.lastOrNull { it < goal }
+            days.all { it.first >= goal } && correct * 100 >= count * 80 -> GOAL_LADDER.firstOrNull { it > goal }
+            days.all { it < goal } || correct * 100 < count * 65 -> GOAL_LADDER.lastOrNull { it < goal }
             else -> null
         }
     }
@@ -49,6 +219,12 @@ internal data class PracticeMilestones(
 
     companion object {
         const val DAY_MS = 86_400_000L
+        const val MAX_APPLIED_RECEIPTS = 256
+        val GOAL_LADDER = listOf(5, 10, 15, 25, 35, 50)
+
+        fun clampToLadder(goal: Int): Int =
+            GOAL_LADDER.minByOrNull { kotlin.math.abs(it - goal) } ?: 5
+
         fun empty(day: LocalDate, goal: Int) = PracticeMilestones(day, 0, 0, emptySet(), 0, goal, emptyList())
 
         fun decode(raw: String): PracticeMilestones? = runCatching {
@@ -65,6 +241,58 @@ internal data class PracticeMilestones(
                 value.independent in 0..value.items.size && prior.size <= 2 &&
                 prior.all { it.first in 1..50 && it.second in 0..it.first } && value.encode() == raw)
             value
+        }.getOrNull()
+    }
+}
+
+/**
+ * Durable owner-scoped pending receipt journal closing the crash gap between
+ * a committed learning grade and the separate milestone projection write.
+ */
+internal data class PendingPracticeReceiptJournal(
+    val ownerId: String,
+    val pending: List<QualifiedPracticeReceipt> = emptyList(),
+) {
+    fun enqueue(receipt: QualifiedPracticeReceipt): PendingPracticeReceiptJournal {
+        if (!receipt.isValidFor(ownerId)) return this
+        if (pending.any { it.receiptId == receipt.receiptId }) return this
+        val next = (pending + receipt).takeLast(MAX_PENDING)
+        return copy(pending = next)
+    }
+
+    /**
+     * Replays all pending receipts onto [milestones] idempotently and returns
+     * the updated milestones plus the remaining journal (cleared ONLY when
+     * persistence is confirmed by the caller).
+     */
+    fun replayOnto(
+        milestones: PracticeMilestones,
+        target: Int,
+        persistConfirmed: Boolean,
+    ): Pair<PracticeMilestones, PendingPracticeReceiptJournal> {
+        var current = milestones
+        for (receipt in pending) {
+            current = current.applyQualifiedReceipt(receipt, ownerId, target)
+        }
+        return if (persistConfirmed) {
+            current to copy(pending = emptyList())
+        } else {
+            milestones to this
+        }
+    }
+
+    fun encode(): String = (listOf(ownerId) + pending.map { it.encode() }).joinToString("\n")
+
+    companion object {
+        const val MAX_PENDING = 64
+
+        fun decode(raw: String, expectedOwnerId: String): PendingPracticeReceiptJournal? = runCatching {
+            val lines = raw.split('\n')
+            require(lines.isNotEmpty() && lines[0] == expectedOwnerId)
+            val receipts = lines.drop(1).filter { it.isNotEmpty() }.mapNotNull { QualifiedPracticeReceipt.decode(it) }
+                .filter { it.isValidFor(expectedOwnerId) }
+                .takeLast(MAX_PENDING)
+            PendingPracticeReceiptJournal(expectedOwnerId, receipts)
         }.getOrNull()
     }
 }
