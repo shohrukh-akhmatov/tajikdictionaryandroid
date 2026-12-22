@@ -209,17 +209,33 @@ internal data class PracticeMilestones(
         val correct = days.sumOf { it.second }
         return when {
             days.all { it.first >= goal } && correct * 100 >= count * 80 -> GOAL_LADDER.firstOrNull { it > goal }
-            days.all { it < goal } || correct * 100 < count * 65 -> GOAL_LADDER.lastOrNull { it < goal }
+            days.all { it.first < goal } || correct * 100 < count * 65 -> GOAL_LADDER.lastOrNull { it < goal }
             else -> null
         }
     }
 
-    fun encode() = listOf(day, weekDays, untilMs, independent, goal,
-        previous.joinToString(",") { "${it.first}:${it.second}" }, items.sorted().joinToString(",")).joinToString("|")
+    fun encode(): String {
+        val base = listOf(
+            day, weekDays, untilMs, independent, goal,
+            previous.joinToString(",") { "${it.first}:${it.second}" },
+            items.sorted().joinToString(","),
+        )
+        val hasExtended = lastObservedEpochMs > 0L || missedSessions > 0 || missedDays > 0 || appliedReceiptIds.isNotEmpty()
+        return if (!hasExtended) {
+            base.joinToString("|")
+        } else {
+            (base + listOf(
+                lastObservedEpochMs,
+                missedSessions,
+                missedDays,
+                appliedReceiptIds.sorted().joinToString(","),
+            )).joinToString("|")
+        }
+    }
 
     companion object {
         const val DAY_MS = 86_400_000L
-        const val MAX_APPLIED_RECEIPTS = 256
+        const val MAX_APPLIED_RECEIPTS = 64
         val GOAL_LADDER = listOf(5, 10, 15, 25, 35, 50)
 
         fun clampToLadder(goal: Int): Int =
@@ -228,18 +244,41 @@ internal data class PracticeMilestones(
         fun empty(day: LocalDate, goal: Int) = PracticeMilestones(day, 0, 0, emptySet(), 0, goal, emptyList())
 
         fun decode(raw: String): PracticeMilestones? = runCatching {
-            require(raw.length in 1..1200)
+            require(raw.length in 1..16_384)
             val parts = raw.split('|')
-            require(parts.size == 7)
+            require(parts.size == 7 || parts.size == 11)
             val prior = parts[5].split(',').filter { it.isNotEmpty() }.map {
                 it.substringBefore(':').toInt() to it.substringAfter(':').toInt()
             }
-            val value = PracticeMilestones(LocalDate.parse(parts[0]), parts[1].toInt(), parts[2].toLong(),
-                parts[6].split(',').map { it.toLong() }.toSet(), parts[3].toInt(), parts[4].toInt(), prior)
-            require(value.day.year in 1..9999 && value.weekDays in 1..value.day.dayOfWeek.value &&
-                value.untilMs >= 0 && value.goal > 0 && value.items.size in 1..50 && value.items.all { it > 0 } &&
-                value.independent in 0..value.items.size && prior.size <= 2 &&
-                prior.all { it.first in 1..50 && it.second in 0..it.first } && value.encode() == raw)
+            val lastObserved = if (parts.size == 11) parts[7].toLong() else 0L
+            val missedSess = if (parts.size == 11) parts[8].toInt() else 0
+            val missedDayCount = if (parts.size == 11) parts[9].toInt() else 0
+            val applied = if (parts.size == 11) {
+                parts[10].split(',').filter { it.isNotEmpty() }.toSet()
+            } else emptySet()
+            val value = PracticeMilestones(
+                day = LocalDate.parse(parts[0]),
+                weekDays = parts[1].toInt(),
+                untilMs = parts[2].toLong(),
+                items = parts[6].split(',').map { it.toLong() }.toSet(),
+                independent = parts[3].toInt(),
+                goal = parts[4].toInt(),
+                previous = prior,
+                lastObservedEpochMs = lastObserved,
+                missedSessions = missedSess,
+                missedDays = missedDayCount,
+                appliedReceiptIds = applied,
+            )
+            require(
+                value.day.year in 1..9999 && value.weekDays in 1..value.day.dayOfWeek.value &&
+                    value.untilMs >= 0 && value.goal > 0 && value.items.size in 1..50 && value.items.all { it > 0 } &&
+                    value.independent in 0..value.items.size && prior.size <= 2 &&
+                    prior.all { it.first in 1..50 && it.second in 0..it.first } &&
+                    value.lastObservedEpochMs >= 0L && value.missedSessions in 0..99 &&
+                    value.missedDays in 0..3650 && value.appliedReceiptIds.size <= MAX_APPLIED_RECEIPTS &&
+                    value.appliedReceiptIds.all { it.isNotEmpty() && it.length <= 128 && it.none { c -> c == '|' || c == ',' } } &&
+                    value.encode() == raw,
+            )
             value
         }.getOrNull()
     }

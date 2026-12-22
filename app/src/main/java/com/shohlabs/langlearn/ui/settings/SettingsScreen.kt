@@ -852,7 +852,17 @@ fun SettingsScreen(
                     colors = transparentRow,
                     modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT) {
                         val owner = renderedExternalOwner ?: return@clickable
-                        if (backupOwner == null && externalResumed() && externalGate.visit === renderedExternalVisit &&
+                        // Cloud restore remains strictly gated behind CloudRestoreAdmission;
+                        // local file check only, never merging or overwriting stored data.
+                        val cloudRestoreAllowed = com.shohlabs.langlearn.data.referrals.CloudRestoreAdmission.canRestoreFromCloud(
+                            plan = plan,
+                            profileKind = owner.kind,
+                            explicitConsentConfirmed = false,
+                            sameOwnerVerified = false,
+                            freshReadbackVerified = false,
+                        )
+                        if (!cloudRestoreAllowed && backupOwner == null && externalResumed() &&
+                            externalGate.visit === renderedExternalVisit &&
                             !externalGate.busy && settings.practicePresentation.value === externalFrame) {
                             backupOwner = owner
                             importLauncher.launch(arrayOf("application/json", "text/*"))

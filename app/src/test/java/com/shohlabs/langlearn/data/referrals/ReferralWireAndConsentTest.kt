@@ -47,11 +47,20 @@ class ReferralWireAndConsentTest {
 
         val status = ReferralWire.decode(
             ReferralOperation.GET_OWNER_STATUS,
-            """{"status":"ok","termsVersion":"referrals-7plus7-v1","rewardedThisMonth":0,"monthlyLimit":5,"bonusDaysThisYear":0,"annualBonusDayLimit":60,"entries":[]}""".toByteArray(),
+            """{"status":"ok","termsVersion":"referrals-7plus7-v1","rewardedThisMonth":0,"monthlyLimit":5,"bonusDaysThisYear":0,"annualBonusDayLimit":60,"entries":[{"attributionId":"ref-0000000000000001","role":"invitee","status":"pending","reason":null,"qualifiedCount":0,"requiredCount":5,"bonusDaysGranted":0,"updatedAtMs":1767261600000}]}""".toByteArray(),
         )
         assertTrue(status is ReferralReply.OwnerStatus)
-        assertEquals(5, (status as ReferralReply.OwnerStatus).monthlyLimit)
-        assertEquals(60, status.annualBonusDayLimit)
+        val ownerStatus = status as ReferralReply.OwnerStatus
+        assertEquals(5, ownerStatus.monthlyLimit)
+        assertEquals(60, ownerStatus.annualBonusDayLimit)
+        assertEquals(1, ownerStatus.entries.size)
+        assertEquals("ref-0000000000000001", ownerStatus.entries[0].attributionId)
+        assertEquals("invitee", ownerStatus.entries[0].role)
+        assertEquals(ReferralStatusKind.PENDING, ownerStatus.entries[0].status)
+        assertNull(ownerStatus.entries[0].reason)
+        assertEquals(0, ownerStatus.entries[0].qualifiedCount)
+        assertEquals(5, ownerStatus.entries[0].requiredCount)
+        assertEquals(0, ownerStatus.entries[0].bonusDaysGranted)
     }
 
     @Test fun consentGateExcludesChildMissingProviderAndUndisclosedTerms() {

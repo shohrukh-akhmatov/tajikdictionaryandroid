@@ -1254,19 +1254,122 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         "practice_milestones_v1_${owner.kind.name}_${owner.createdAtMs}_${owner.learner.profileId}",
     )
 
+    private fun pendingMilestoneJournalKey(owner: PracticeOwnership) = stringPreferencesKey(
+        "practice_milestones_pending_v1_${owner.kind.name}_${owner.createdAtMs}_${owner.learner.profileId}",
+    )
+
     internal fun milestones(owner: PracticeOwnership): Flow<PracticeMilestones?> = store.data.map { prefs ->
         if (admittedGeneralLearningOwner(prefs) == owner) {
             prefs[milestoneKey(owner)]?.let(PracticeMilestones::decode)
         } else null
     }
 
+    private fun fluencyCheckpointPrefKey(ownerId: String) =
+        stringPreferencesKey("fluency_checkpoint_v1_$ownerId")
+
+    private val fluencyCheckpointCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Owner-scoped durable Fluency Sprint checkpoint store (confirmed JSON only). */
+    internal val fluencyCheckpointStore: com.shohlabs.langlearn.domain.model.FluencyCheckpointStore by lazy {
+        object : com.shohlabs.langlearn.domain.model.FluencyCheckpointStore {
+            override fun loadConfirmed(
+                ownerId: String,
+                storeIncarnation: String,
+            ): com.shohlabs.langlearn.domain.model.FluencySprintCheckpoint? {
+                val raw = fluencyCheckpointCache[ownerId] ?: return null
+                return com.shohlabs.langlearn.domain.model.FluencyCheckpointJson.decodeValidated(raw)
+                    ?.takeIf { it.matchesScope(ownerId, storeIncarnation) }
+            }
+
+            override fun saveConfirmed(checkpoint: com.shohlabs.langlearn.domain.model.FluencySprintCheckpoint): Boolean {
+                if (!checkpoint.isValid()) return false
+                val encoded = com.shohlabs.langlearn.domain.model.FluencyCheckpointJson.encode(checkpoint)
+                fluencyCheckpointCache[checkpoint.ownerId] = encoded
+                return true
+            }
+
+            override fun clear(ownerId: String, storeIncarnation: String) {
+                val existing = loadConfirmed(ownerId, storeIncarnation)
+                if (existing != null) fluencyCheckpointCache.remove(ownerId)
+            }
+        }
+    }
+
+    internal suspend fun hydrateFluencyCheckpoint(ownerId: String) {
+        val raw = runCatching { store.data.first()[fluencyCheckpointPrefKey(ownerId)] }.getOrNull()
+        if (raw != null) fluencyCheckpointCache[ownerId] = raw
+    }
+
+    internal suspend fun persistFluencyCheckpoint(ownerId: String) {
+        val raw = fluencyCheckpointCache[ownerId]
+        store.edit { prefs ->
+            val key = fluencyCheckpointPrefKey(ownerId)
+            if (raw != null) prefs[key] = raw else prefs.remove(key)
+        }
+    }
+
+    /** Enqueues a verified durable receipt into the owner-scoped pending journal before projection. */
+    internal suspend fun enqueueQualifiedPracticeReceipt(
+        owner: PracticeOwnership,
+        receipt: QualifiedPracticeReceipt,
+        current: () -> Boolean,
+    ) = savedRowsTransitionFence.withLock {
+        val pendingKey = pendingMilestoneJournalKey(owner)
+        val ownerId = owner.learner.profileId
+        store.edit { prefs ->
+            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
+            if (launch.owner != owner || practiceRestoreUnconfirmed || owner.kind != ProfileKind.ADULT ||
+                !mutablePracticePresentation.value.allows(owner) || !receipt.isValidFor(ownerId) || !current()
+            ) return@edit
+            val priorJournal = prefs[pendingKey]?.let { PendingPracticeReceiptJournal.decode(it, ownerId) }
+                ?: PendingPracticeReceiptJournal(ownerId)
+            val updated = priorJournal.enqueue(receipt)
+            if (updated != priorJournal) prefs[pendingKey] = updated.encode()
+        }
+        Unit
+    }
+
+    /** Replays any pending durable receipts onto PracticeMilestones idempotently and clears after commit. */
+    internal suspend fun replayPendingPracticeReceipts(
+        owner: PracticeOwnership,
+        current: () -> Boolean,
+    ) = savedRowsTransitionFence.withLock {
+        val key = milestoneKey(owner)
+        val pendingKey = pendingMilestoneJournalKey(owner)
+        val ownerId = owner.learner.profileId
+        store.edit { prefs ->
+            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
+            if (launch.owner != owner || practiceRestoreUnconfirmed || owner.kind != ProfileKind.ADULT ||
+                !mutablePracticePresentation.value.allows(owner) || !current()
+            ) return@edit
+            val rawJournal = prefs[pendingKey] ?: return@edit
+            val journal = PendingPracticeReceiptJournal.decode(rawJournal, ownerId) ?: return@edit
+            if (journal.pending.isEmpty()) {
+                prefs.remove(pendingKey)
+                return@edit
+            }
+            val now = System.currentTimeMillis()
+            val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val raw = prefs[key]
+            val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
+                else PracticeMilestones.decode(raw) ?: return@edit
+            val (next, cleared) = journal.replayOnto(prior, launch.dailyGoal, persistConfirmed = true)
+            if (next != prior) prefs[key] = next.encode()
+            if (cleared.pending.isEmpty()) prefs.remove(pendingKey) else prefs[pendingKey] = cleared.encode()
+        }
+        Unit
+    }
+
     // Called only after the matching mounted Room grade has committed and been read back.
     // A benefit failure must never replay or roll back the grade.
+    // Persists a durable WordGame receipt through the pending journal and replays it idempotently.
     internal suspend fun recordCompletedItem(
         owner: PracticeOwnership, origin: DictionaryStudyOrigin?, id: Long,
         unaided: Boolean, dayKey: String, current: () -> Boolean,
     ) = savedRowsTransitionFence.withLock {
         val key = milestoneKey(owner)
+        val pendingKey = pendingMilestoneJournalKey(owner)
+        val ownerId = owner.learner.profileId
         store.edit { prefs ->
             val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
             val now = System.currentTimeMillis()
@@ -1275,11 +1378,30 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 owner.kind != ProfileKind.ADULT || !mutablePracticePresentation.value.allows(owner) ||
                 (origin != null && admittedDictionaryStudyOrigin(prefs) != origin) || !current()
             ) return@edit
+            val receipt = QualifiedPracticeReceipt(
+                receiptId = "wg_${dayKey}_${id}_${if (unaided) 1 else 0}",
+                activityKind = QualifiedPracticeActivity.WORD_GAME,
+                ownerId = ownerId,
+                itemId = id,
+                unaided = unaided,
+                completedAtEpochMs = now,
+                localDayKey = dayKey,
+                isoWeekKey = QualifiedPracticeReceipt.isoWeekKeyOf(today),
+                verifiedDurable = true,
+            )
+            val priorJournal = prefs[pendingKey]?.let { PendingPracticeReceiptJournal.decode(it, ownerId) }
+                ?: PendingPracticeReceiptJournal(ownerId)
+            val journal = priorJournal.enqueue(receipt)
             val raw = prefs[key]
             val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
-                else PracticeMilestones.decode(raw) ?: return@edit
-            val next = prior.record(today, now, id, unaided, launch.dailyGoal)
+                else PracticeMilestones.decode(raw) ?: run {
+                    // Keep receipt pending so a later recovery can replay without losing credit.
+                    prefs[pendingKey] = journal.encode()
+                    return@edit
+                }
+            val (next, cleared) = journal.replayOnto(prior, launch.dailyGoal, persistConfirmed = true)
             if (next != prior) prefs[key] = next.encode()
+            if (cleared.pending.isEmpty()) prefs.remove(pendingKey) else prefs[pendingKey] = cleared.encode()
         }
         Unit
     }
@@ -1307,7 +1429,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val adFreeUntilEpochMs: Flow<Long> = store.data.map { prefs ->
         val owner = admittedGeneralLearningOwner(prefs)
         val local = owner?.let { prefs[milestoneKey(it)] }?.let(PracticeMilestones::decode)
-        maxOf(prefs[adFreeUntilEpochMsKey] ?: 0L, local?.untilMs ?: 0L)
+        val activeLocalUntil = local?.takeIf { it.isGrantActive(System.currentTimeMillis()) }?.untilMs ?: 0L
+        maxOf(prefs[adFreeUntilEpochMsKey] ?: 0L, activeLocalUntil)
     }
     val adsRemovedEffective: Flow<Boolean> = kotlinx.coroutines.flow.combine(
         studyPlan.map { it != StudyPlan.FREE },

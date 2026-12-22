@@ -130,4 +130,26 @@ class PracticeMilestonesTest {
         assertTrue(PracticeMilestones.empty(monday, 5).isEffectiveAdFree(dayMs, isChild = true, hasPaidAdFree = false))
         assertFalse(PracticeMilestones.empty(monday, 5).isEffectiveAdFree(dayMs, isChild = false, hasPaidAdFree = false))
     }
+
+    @Test fun encodeDecodeSupportsLegacySevenPartAndExtendedElevenPartRoundTrip() {
+        // Legacy 7-part string decodes cleanly with zero defaults for new fields.
+        val legacyRaw = "2026-12-21|1|0|1|5||1"
+        val legacy = requireNotNull(PracticeMilestones.decode(legacyRaw))
+        assertEquals(legacyRaw, legacy.encode())
+        assertEquals(0L, legacy.lastObservedEpochMs)
+        assertEquals(0, legacy.missedSessions)
+        assertEquals(0, legacy.missedDays)
+        assertTrue(legacy.appliedReceiptIds.isEmpty())
+
+        // Extended 11-part round-trip preserves clock floor, missedSessions, missedDays, and receipt IDs.
+        val week = QualifiedPracticeReceipt.isoWeekKeyOf(monday)
+        val r = QualifiedPracticeReceipt("wg-1", QualifiedPracticeActivity.WORD_GAME, "guest", 1L, true, 5 * dayMs, monday.toString(), week)
+        val extended = legacy.applyQualifiedReceipt(r, "guest", 5)
+            .observeCalendarDays(monday.plusDays(2), 7 * dayMs)
+            .recordMissedPlannedSession(7 * dayMs + 1000L)
+        val encoded = extended.encode()
+        assertEquals(11, encoded.split('|').size)
+        val decoded = requireNotNull(PracticeMilestones.decode(encoded))
+        assertEquals(extended, decoded)
+    }
 }

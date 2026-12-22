@@ -722,6 +722,8 @@ internal fun TajikDictionaryRoot(
                                 onOpenWritingStudio = { navController.navigate("writing_studio") },
                                 onOpenPronunciationLab = { navController.navigate("pronunciation_lab") },
                                 onOpenFluencySprint = { navController.navigate("fluency_sprint") },
+                                fluencyCheckpointStore = container.settings.fluencyCheckpointStore,
+                                fluencyStoreIncarnation = rememberWordGameSourceSnapshot(container.userData, container.settings)?.settings?.owner?.learner?.epoch,
                             )
                         }
                     } else {
@@ -877,6 +879,10 @@ internal fun TajikDictionaryRoot(
             }
             composable("fluency_sprint") { entry ->
                 val sourceSnapshot = rememberWordGameSourceSnapshot(container.userData, container.settings)
+                val fluencyOwner = sourceSnapshot?.settings?.owner?.learner
+                LaunchedEffect(fluencyOwner?.profileId) {
+                    fluencyOwner?.profileId?.let { container.settings.hydrateFluencyCheckpoint(it) }
+                }
                 FluencySprintScreen(
                     userData = container.userData,
                     settings = container.settings,
@@ -884,6 +890,9 @@ internal fun TajikDictionaryRoot(
                         sourceSnapshot?.let { openWordGame(entry, it, GameDeckSource.SmartMix, roundSize = 5) }
                     },
                     normalPracticeAvailable = sourceSnapshot != null,
+                    ownerId = fluencyOwner?.profileId,
+                    storeIncarnation = fluencyOwner?.epoch,
+                    checkpointStore = container.settings.fluencyCheckpointStore,
                     onBack = { navController.popBackStack() },
                 )
             }

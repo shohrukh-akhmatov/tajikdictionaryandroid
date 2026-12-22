@@ -165,6 +165,28 @@ internal fun reduceEntryDetailSaveOutcome(
     )
 }
 
+/**
+ * Pure Save & Learn → Today handoff helper. Produces a [com.shohlabs.langlearn.domain.model.LookupToUseSaveReceipt]
+ * ONLY when a confirmed owned save matches the exact current owner and store incarnation.
+ */
+internal fun createLookupToUseSaveReceipt(
+    capture: EntryDetailActionCapture,
+    feedback: EntryDetailSaveFeedback,
+    lessonKey: com.shohlabs.langlearn.domain.model.LookupToUseLessonKey,
+    savedAtMs: Long,
+): com.shohlabs.langlearn.domain.model.LookupToUseSaveReceipt? {
+    if (feedback.status != EntryDetailSaveStatus.SAVED || !feedback.navigateToLearnAllowed || savedAtMs <= 0L) {
+        return null
+    }
+    return com.shohlabs.langlearn.domain.model.LookupToUseSaveReceipt(
+        ownerId = capture.profileId,
+        storeIncarnation = capture.storeIncarnation,
+        lessonKey = lessonKey,
+        confirmed = true,
+        savedAtMs = savedAtMs,
+    )
+}
+
 data class EntryDetailUiState(
     val detail: EntryDetail? = null,
     val isLoading: Boolean = true,

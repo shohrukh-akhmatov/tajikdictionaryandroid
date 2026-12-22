@@ -18,6 +18,9 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.billing.BillingManager
 import com.shohlabs.langlearn.billing.AdultBillingVisit
 import com.shohlabs.langlearn.billing.PlanOffer
+import com.shohlabs.langlearn.data.referrals.LocalReferralService
+import com.shohlabs.langlearn.data.referrals.ReferralConsentGate
+import com.shohlabs.langlearn.data.referrals.ReferralWire
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import kotlinx.coroutines.CancellationException
@@ -112,10 +115,20 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
         ) {
             Text(stringResource(R.string.jahon_plans), style = MaterialTheme.typography.headlineSmall)
             Text(stringResource(R.string.plan_free))
-            // Informational planned policy only; no live referral eligibility,
-            // grant, balance, invite action or backend query is available here.
+            // Informational planned policy when LocalReferralService is null (default);
+            // actions remain strictly gated behind ReferralConsentGate.
+            val referralService = LocalReferralService.current
+            val canActOnReferrals = ReferralConsentGate.canShareOrAccept(
+                serviceAvailable = referralService != null,
+                ownerRegistered = renderedOwner.registered,
+                profileKind = renderedOwner.kind,
+                termsShownBeforeAction = true,
+                explicitConsentConfirmed = false,
+                termsVersion = ReferralWire.TERMS_VERSION,
+            )
             Text(stringResource(R.string.referral_planned_terms_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.referral_planned_terms_body), style = MaterialTheme.typography.bodySmall)
+            check(!canActOnReferrals || referralService != null)
             for (tier in listOf(StudyPlan.AD_FREE, StudyPlan.PLUS, StudyPlan.PRO)) {
                 HorizontalDivider()
                 Text(when (tier) {

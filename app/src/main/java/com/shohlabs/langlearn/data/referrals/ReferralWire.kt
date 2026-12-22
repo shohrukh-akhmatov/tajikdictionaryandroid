@@ -152,9 +152,41 @@ internal object ReferralWire {
                 if (terms != TERMS_VERSION || monthlyLimit != MONTHLY_INVITER_CAP || annualLimit != ANNUAL_BONUS_DAY_CAP) {
                     return ReferralReply.Unknown
                 }
-                ReferralReply.OwnerStatus(terms, monthly, monthlyLimit, annual, annualLimit, emptyList())
+                val parsedEntries = parseStatusEntries(text) ?: return ReferralReply.Unknown
+                ReferralReply.OwnerStatus(terms, monthly, monthlyLimit, annual, annualLimit, parsedEntries)
             }
         }
+    }
+
+    private fun parseStatusEntries(json: String): List<ReferralStatusEntry>? {
+        val marker = "\"entries\":["
+        val startIdx = json.indexOf(marker)
+        if (startIdx < 0) return null
+        val contentStart = startIdx + marker.length
+        val endIdx = json.indexOf(']', contentStart)
+        if (endIdx < 0) return null
+        val body = json.substring(contentStart, endIdx).trim()
+        if (body.isEmpty()) return emptyList()
+        val entries = mutableListOf<ReferralStatusEntry>()
+        val objRegex = Regex("\\{([^{}]*)\\}")
+        val matches = objRegex.findAll(body).toList()
+        if (matches.isEmpty() || matches.size > 64) return null
+        for (match in matches) {
+            val inner = match.groupValues[1]
+            val s = strField.findAll(inner).associate { it.groupValues[1] to it.groupValues[2] }
+            val n = numField.findAll(inner).associate { it.groupValues[1] to it.groupValues[2].toLongOrNull() }
+            val attrId = s["attributionId"]?.takeIf(::validId) ?: return null
+            val role = s["role"]?.takeIf { it == "inviter" || it == "invitee" } ?: return null
+            val kind = s["status"]?.let(ReferralStatusKind::fromWire) ?: return null
+            val reason = s["reason"]?.takeIf(::validId)
+            val qualified = n["qualifiedCount"]?.toInt() ?: return null
+            val required = n["requiredCount"]?.toInt() ?: return null
+            val bonusDays = n["bonusDaysGranted"]?.toInt() ?: return null
+            val updatedAt = n["updatedAtMs"] ?: return null
+            if (required != REQUIRED_QUALIFIED_PROMPTS || qualified < 0 || bonusDays < 0 || updatedAt < 0L) return null
+            entries.add(ReferralStatusEntry(attrId, role, kind, reason, qualified, required, bonusDays, updatedAt))
+        }
+        return entries
     }
 }
 
