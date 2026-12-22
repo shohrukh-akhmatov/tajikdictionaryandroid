@@ -50,6 +50,7 @@ import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.study.SentenceCheckCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -69,7 +70,8 @@ fun AiExplainSheet(
 ) {
     val scope = rememberCoroutineScope()
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
-    val roleplayUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val roleplayUnlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     var selectedAction by remember { mutableStateOf("explain") }
     var userInput by remember { mutableStateOf("") }
     var compareWith by remember { mutableStateOf("") }

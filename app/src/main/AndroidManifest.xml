@@ -49,6 +49,20 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/duel" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/r" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/c" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/w" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/download" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/champions" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/grammar" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/watch" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/lookup" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/grammar" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/watch" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/duel" />

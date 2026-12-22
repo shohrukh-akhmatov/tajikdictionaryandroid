@@ -372,7 +372,7 @@ internal fun PrivateCallHubState(
                 var dispatchAdmitted = false
                 val response = try {
                     expected.service.exchange(request.operation, bytes) {
-                        withContext(Dispatchers.Main.immediate) {
+                        withMainImmediateOrCurrent {
                             var granted = false
                             admit(expected) {
                                 if (!dispatchAdmitted && controller.isCurrent(request)) {
@@ -411,6 +411,15 @@ internal fun PrivateCallHubState(
         }
     } else null
     return PrivateCallPanel(available, controller.phase.display(), controller.busy, participant, ::perform)
+}
+
+internal suspend fun <T> withMainImmediateOrCurrent(block: suspend () -> T): T {
+    val main = try {
+        Dispatchers.Main.immediate.also { it.isDispatchNeeded(kotlin.coroutines.EmptyCoroutineContext) }
+    } catch (_: Throwable) {
+        null
+    }
+    return if (main != null) withContext(main) { block() } else block()
 }
 
 private fun sendPrivateCallShare(context: Context, url: String) {
@@ -567,7 +576,7 @@ internal class Invitation(val version: String) {
             val body = PrivateCallWire.acceptance(token ?: return, requestId, version) ?: return
             val bytes = try {
                 service.exchange(operation, body) {
-                    withContext(Dispatchers.Main.immediate) {
+                    withMainImmediateOrCurrent {
                         var allowed = false
                         admit {
                             if (!retired && revision === attempt && busy && !dispatched) {
@@ -755,7 +764,7 @@ internal class ParticipantSession(private val newRequestId: () -> String = { UUI
         try {
             val body = PrivateCallWire.participantBody(r, pending?.second) ?: return
             val bytes = service.exchange(op, body) {
-                withContext(Dispatchers.Main.immediate) {
+                withMainImmediateOrCurrent {
                     var allowed = false
                     admit {
                         if (!retired && revision === attempt && !dispatched) {

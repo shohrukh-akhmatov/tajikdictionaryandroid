@@ -107,6 +107,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchMatchType
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
@@ -233,7 +234,7 @@ fun ReaderScreen(
 
     fun openTranslatedWord(result: ReadingTranslationResult) {
         scope.launch {
-            if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
+            if (StudyAccessPolicy.isStudyUnlimited || settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
                 activeLookup = result
                 blockedLookup = null
             } else {
@@ -732,7 +733,7 @@ fun ReaderScreen(
                 val blocked = blockedLookup
                 val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
                 val current = activeLookup ?: blocked
-                if (blocked != null && !plusActive) {
+                if (blocked != null && !plusActive && !StudyAccessPolicy.isStudyUnlimited) {
                     StudyGateCard(
                         title = stringResource(R.string.reader_limit_title),
                         message = stringResource(R.string.reader_limit_body),

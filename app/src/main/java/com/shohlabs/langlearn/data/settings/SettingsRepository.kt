@@ -49,6 +49,7 @@ import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import java.io.IOException
@@ -1250,6 +1251,71 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         true
     }
 
+    private fun resolveOpenWritingEntitlement(
+        prefs: Preferences,
+        frame: PracticePresentation,
+    ): PaidWritingEntitlement? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner)) return null
+        return PaidWritingEntitlement(owner, StudyPlan.PLUS, "open_access", frame)
+    }
+
+    /**
+     * Writing Studio admission respecting [StudyAccessPolicy]: delegates to
+     * [paidWritingEntitlement] when billing is active, or admits any valid
+     * current owner with full owner/presentation fences when billing is off.
+     */
+    internal val writingEntitlement: Flow<PaidWritingEntitlement?>
+        get() = if (StudyAccessPolicy.isBillingActive) {
+            paidWritingEntitlement
+        } else {
+            store.data
+                .combine(practicePresentation) { prefs, frame ->
+                    runCatching {
+                        resolveOpenWritingEntitlement(prefs, frame)?.takeIf {
+                            frame === practicePresentation.value
+                        }
+                    }.getOrNull()
+                }
+                .catch { error -> if (error is IOException) emit(null) else throw error }
+                .distinctUntilChanged()
+        }
+
+    internal suspend fun withCurrentWritingEntitlement(
+        expected: PaidWritingEntitlement,
+        expectedLearning: WordGameLaunchSettings? = null,
+        action: () -> Unit,
+    ): Boolean {
+        if (StudyAccessPolicy.isBillingActive) {
+            return withCurrentPaidWritingEntitlement(expected, expectedLearning, action)
+        }
+        return savedRowsTransitionFence.withLock {
+            val owner = expected.owner
+            if (practiceRestoreUnconfirmed ||
+                owner.settingsIdentity !== practiceSettingsIdentity ||
+                owner.learner.epoch == unavailableRestoreEpoch ||
+                (expectedLearning != null && expectedLearning.owner != owner)
+            ) return@withLock false
+            val current = try {
+                val prefs = store.data.first()
+                if (expectedLearning != null && resolveWordGameLaunchSettings(prefs) != expectedLearning) {
+                    return@withLock false
+                }
+                resolveOpenWritingEntitlement(prefs, mutablePracticePresentation.value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (current != expected || !mutablePracticePresentation.value.allows(owner)) {
+                return@withLock false
+            }
+            currentCoroutineContext().ensureActive()
+            action()
+            true
+        }
+    }
+
     val studyPlan = store.data.map(::plan)
     val plusActive: Flow<Boolean> = studyPlan.map { it.includesPlus }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
@@ -1518,6 +1584,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         visit: ReaderSentenceVisit,
         attempt: ReaderSentenceVisit.Attempt,
         todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+        enforceQuota: Boolean = true,
     ): ReaderTranslationAllowance = savedRowsTransitionFence.withLock {
         val caller = currentCoroutineContext()
         val expected = visit.origin
@@ -1534,7 +1601,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 ) return@edit
                 visit.admit(attempt) {
                     caller.ensureActive()
-                    if (plan(prefs).includesPlus) {
+                    if (!enforceQuota || plan(prefs).includesPlus) {
                         outcome = ReaderTranslationAllowance.ADMITTED
                     } else {
                         if (prefs[studyUsageDayKey] != todayEpoch) {

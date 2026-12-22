@@ -38,6 +38,7 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.HarperGrammarBridge
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SentenceCheck
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.WritingIssue
 import com.shohlabs.langlearn.ui.components.StudyGateCard
@@ -55,8 +56,9 @@ fun SentenceCheckCard(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val remaining by settings.remainingAllowanceFlow(StudyAllowance.SENTENCES)
+    val rawRemaining by settings.remainingAllowanceFlow(StudyAllowance.SENTENCES)
         .collectAsStateWithLifecycle(initialValue = StudyAllowance.SENTENCES.dailyBaseLimit)
+    val remaining = if (StudyAccessPolicy.isStudyUnlimited) Int.MAX_VALUE else rawRemaining
     val activeProfile by settings.activeProfile
         .collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
 
@@ -144,7 +146,7 @@ fun SentenceCheckCard(
                     val draftSnapshot = draft
                     isChecking = true
                     scope.launch {
-                        if (settings.consumeAllowance(StudyAllowance.SENTENCES, count = sentences.size)) {
+                        if (StudyAccessPolicy.isStudyUnlimited || settings.consumeAllowance(StudyAllowance.SENTENCES, count = sentences.size)) {
                             message = null
                             needsBatchUnlock = false
                             val results = withContext(HarperGrammarBridge.grammarDispatcher) {

@@ -1,0 +1,59 @@
+package com.shohlabs.langlearn.domain.model
+
+import com.shohlabs.langlearn.BuildConfig
+import com.shohlabs.langlearn.data.settings.InMemoryPreferences
+import com.shohlabs.langlearn.data.settings.ReaderSentenceVisit
+import com.shohlabs.langlearn.data.settings.ReaderTranslationAllowance
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StudyAccessPolicyTest {
+
+    @Test
+    fun withoutBillingStudyIsUnlimitedAndProfileLimitIsOne() = runBlocking {
+        assertFalse(BuildConfig.PLAY_BILLING_ENABLED)
+        assertTrue(StudyAccessPolicy.isStudyUnlimited)
+        assertFalse(StudyAccessPolicy.isBillingActive)
+        for (plan in StudyPlan.entries) {
+            assertEquals(1, StudyAccessPolicy.effectiveProfileLimit(plan))
+        }
+
+        val settings = SettingsRepository(InMemoryPreferences())
+        settings.setMode(DictionaryMode.TJ_EN)
+        val entitlement = settings.writingEntitlement.first()
+        assertNotNull(entitlement)
+        assertTrue(settings.withCurrentWritingEntitlement(entitlement!!) {})
+
+        // Open-access Writing Studio still enforces owner/presentation invalidation.
+        settings.setStudyMode(DictionaryMode.TJ_RU)
+        assertFalse(settings.withCurrentWritingEntitlement(entitlement) {})
+    }
+
+    @Test
+    fun readerTranslationWithoutQuotaAdmitsBeyondDailyCapWhileKeepingStaleFence() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        settings.setMode(DictionaryMode.TJ_EN)
+        val day = 26_000L
+        assertTrue(settings.consumeAllowance(StudyAllowance.TRANSLATIONS, StudyAllowance.TRANSLATIONS.dailyBaseLimit, day))
+        assertEquals(0, settings.remainingAllowance(StudyAllowance.TRANSLATIONS, day))
+
+        val origin = requireNotNull(settings.dictionaryStudyOrigin.first())
+        val visit = ReaderSentenceVisit(origin, settings.practicePresentation.value, "One two three.", DictionaryMode.TJ_EN)
+        val first = requireNotNull(visit.begin("one"))
+        assertEquals(
+            ReaderTranslationAllowance.ADMITTED,
+            settings.consumeReaderTranslationForOrigin(visit, first, day, enforceQuota = false),
+        )
+        // Replaying the same consumed attempt must still be rejected as STALE.
+        assertEquals(
+            ReaderTranslationAllowance.STALE,
+            settings.consumeReaderTranslationForOrigin(visit, first, day, enforceQuota = false),
+        )
+    }
+}

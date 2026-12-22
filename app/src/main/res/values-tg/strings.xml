@@ -788,6 +788,8 @@
     <string name="duels_length_hint">Бо пешфарз 45 сония барои навбат. Ҳар кас, ки даъват мефиристад ё дуэлро оғоз мекунад, вақтро интихоб мекунад.</string>
     <string name="duels_call_for_challenge">Ба рақобат даъват</string>
     <string name="duels_call_for_challenge_desc">Ҷустуҷӯи ҳарифи зинда (%1$dс/навбат). Пас аз 10 сония метавонед бо бот машқ кунед.</string>
+    <string name="duels_online_unavailable_try_bot">Ҷустуҷӯи онлайн муваққатан дастрас нест, то дуэлҳои Firebase пайваст шаванд. Машқ бо ботро санҷед!</string>
+    <string name="profile_single_device_note">Як ҳисоб барои як телефон. Шумо метавонед ном, аватар ва реҷаи Калонсол/Кӯдакро дар боло иваз кунед.</string>
     <string name="duels_searching_opponent">Ҷустуҷӯи ҳариф (%1$dс)…</string>
     <string name="duels_practice_with_bot">Машқ бо бот</string>
     <string name="duels_practice_bot_desc">Машқи офлайн (%1$dс/навбат). Ғалаба ва бохт ба рейтинг таъсир намерасонад.</string>

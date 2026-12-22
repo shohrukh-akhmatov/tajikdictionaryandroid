@@ -81,6 +81,7 @@ import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 
@@ -148,7 +149,8 @@ fun ListeningSessionScreen(
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val dictationUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val dictationUnlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     val lifecycleOwner = LocalLifecycleOwner.current
     val neutralMediaTitle = stringResource(R.string.listening_mode_title)
 

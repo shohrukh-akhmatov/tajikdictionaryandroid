@@ -505,7 +505,7 @@ class UserDataRepository(
             receipt.profileId != receipt.mountedStore.profileId
         ) return false
         var published = false
-        settings.withCurrentPaidWritingEntitlement(paid, expectedLearning) {
+        settings.withCurrentWritingEntitlement(paid, expectedLearning) {
             settingsAttachments.withCurrent(attachment) {
                 synchronized(dbsByProfile) {
                     callerContext.ensureActive()

@@ -19,3 +19,17 @@ object StudyAccessRules {
     fun requiresGate(scope: String, hasWriting: Boolean): Boolean =
         hasWriting || scope == "unit_test" || scope == "level_test"
 }
+
+/**
+ * Runtime access policy reflecting active Play Billing availability.
+ * Without a merchant account (`PLAY_BILLING_ENABLED == false`), all study
+ * features and daily quotas are unlocked while strictly keeping a single
+ * account/profile per device (`profileLimit == 1`).
+ */
+object StudyAccessPolicy {
+    val isBillingActive: Boolean get() = com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED
+    val isStudyUnlimited: Boolean get() = !isBillingActive
+
+    fun effectiveProfileLimit(plan: StudyPlan): Int =
+        if (isBillingActive) plan.profileLimit else 1
+}

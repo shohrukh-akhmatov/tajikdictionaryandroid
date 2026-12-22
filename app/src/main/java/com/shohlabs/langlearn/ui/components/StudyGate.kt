@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 
@@ -36,6 +37,7 @@ fun StudyGateCard(
     settings: SettingsRepository,
     modifier: Modifier = Modifier,
 ) {
+    if (StudyAccessPolicy.isStudyUnlimited) return
     AppCard(
         modifier = modifier.fillMaxWidth(),
         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -80,6 +82,7 @@ fun StudyFeatureGateScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (StudyAccessPolicy.isStudyUnlimited) return
     Scaffold(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,

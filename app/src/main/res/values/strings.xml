@@ -788,6 +788,8 @@
     <string name="duels_length_hint">Default is 45s per turn. Whoever calls for a challenge or starts a duel sets the turn length.</string>
     <string name="duels_call_for_challenge">Call for Challenge</string>
     <string name="duels_call_for_challenge_desc">Find a live opponent (%1$ds/turn). After 10 seconds you can practice with a bot while searching.</string>
+    <string name="duels_online_unavailable_try_bot">Online matchmaking is temporarily unavailable while Firebase duels are being connected. Try Practice with Bot!</string>
+    <string name="profile_single_device_note">One account per device. You can edit your name, avatar, and Adult/Child mode above.</string>
     <string name="duels_searching_opponent">Looking for opponent (%1$ds)…</string>
     <string name="duels_practice_with_bot">Practice with Bot</string>
     <string name="duels_practice_bot_desc">Offline practice (%1$ds/turn). Wins and losses do not affect your ranking.</string>

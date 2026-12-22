@@ -71,6 +71,7 @@ import com.shohlabs.langlearn.domain.model.GrammarGradeResult
 import com.shohlabs.langlearn.domain.model.GrammarGrader
 import com.shohlabs.langlearn.domain.model.GrammarItem
 import com.shohlabs.langlearn.domain.model.GrammarItemType
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAccessRules
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.StudyGateCard
@@ -144,7 +145,8 @@ fun GrammarExercisePlayerScreen(
         value = loadSession(grammar, userData, settings, scopeType, targetId, shuffleSeed)
         sessionLoaded = true
     }
-    val gateUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val gateUnlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val scope = rememberCoroutineScope()
     val sessionId = remember(scopeType, targetId, shuffleSeed) { java.util.UUID.randomUUID().toString() }

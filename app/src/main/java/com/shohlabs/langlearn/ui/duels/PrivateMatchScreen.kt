@@ -370,7 +370,7 @@ internal class PrivateMatchController(
             }
             val bytes = try {
                 service.exchange(operation, body) {
-                    withContext(Dispatchers.Main.immediate) {
+                    withMainImmediateOrCurrent {
                         var allowed = false
                         admit {
                             if (!retired && revision === attempt && !dispatched) {

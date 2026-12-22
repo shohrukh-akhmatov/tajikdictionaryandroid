@@ -105,6 +105,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.NotificationCadence
@@ -277,6 +278,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
+    val profileLimit = StudyAccessPolicy.effectiveProfileLimit(plan)
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
@@ -600,13 +602,13 @@ fun SettingsScreen(
                     },
                     headlineContent = { Text(activeProfile.localizedDisplayName(), fontWeight = FontWeight.SemiBold) },
                     supportingContent = {
-                        Text(stringResource(R.string.profile_limit_badge, minOf(profiles.size, plan.profileLimit), plan.profileLimit))
+                        Text(stringResource(R.string.profile_limit_badge, minOf(profiles.size, profileLimit), profileLimit))
                     },
                     trailingContent = {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                     },
                 )
-                if (plan == StudyPlan.PRO && profiles.size >= 2) {
+                if (profileLimit > 1 && profiles.size >= 2) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -1020,8 +1022,8 @@ fun SettingsScreen(
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
             settings = settings,
-            profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
+            profileLimit = profileLimit,
+            profiles = if (profileLimit > 1) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
@@ -1042,7 +1044,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showAddProfileDialog && plan == StudyPlan.PRO) {
+    if (showAddProfileDialog && profileLimit > 1) {
         ProfileEditorDialog(
             initialProfile = null,
             existingCount = profiles.size,

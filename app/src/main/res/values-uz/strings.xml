@@ -788,6 +788,8 @@
     <string name="duels_length_hint">Standart vaqt har yurishga 45s. Chaqiruv yuborgan yoki duel boshlagan o‘yinchi vaqtni belgilaydi.</string>
     <string name="duels_call_for_challenge">Chaqiruv yuborish</string>
     <string name="duels_call_for_challenge_desc">Jonli raqib qidirish (%1$ds/yurish). 10 soniyadan keyin qidiruv paytida bot bilan mashq qilish mumkin.</string>
+    <string name="duels_online_unavailable_try_bot">Firebase duellari ulanayotgani sababli onlayn qidiruv vaqtincha mavjud emas. Bot bilan mashqni sinab ko‘ring!</string>
+    <string name="profile_single_device_note">Bir qurilmaga bitta hisob. Yuqorida ism, avatar va Katta/Bolalar rejimini o‘zgartirishingiz mumkin.</string>
     <string name="duels_searching_opponent">Raqib qidirilmoqda (%1$ds)…</string>
     <string name="duels_practice_with_bot">Bot bilan mashq</string>
     <string name="duels_practice_bot_desc">Oflayn mashq (%1$ds/yurish). Natija reytingga ta’sir qilmaydi.</string>

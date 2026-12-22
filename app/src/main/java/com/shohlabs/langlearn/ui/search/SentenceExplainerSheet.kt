@@ -45,6 +45,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.SentenceExplainerAnalyzer
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.reader.ReaderAllowanceLabel
 import kotlinx.coroutines.launch
@@ -262,7 +263,11 @@ internal fun SentenceExplainerSheet(
                                                     tokenNotFound = true
                                                 }
                                             } else {
-                                                val outcome = ownerSettings.consumeReaderTranslationForOrigin(visit, attempt)
+                                                val outcome = ownerSettings.consumeReaderTranslationForOrigin(
+                                                    visit,
+                                                    attempt,
+                                                    enforceQuota = !StudyAccessPolicy.isStudyUnlimited,
+                                                )
                                                 // The visit collector publishes any admitted unknown even
                                                 // when this attempt coroutine is canceled or superseded.
                                                 if (outcome == ReaderTranslationAllowance.UNCONFIRMED && visit.isUnconfirmed()) return@launch

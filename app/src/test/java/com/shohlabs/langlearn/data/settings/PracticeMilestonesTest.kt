@@ -122,7 +122,7 @@ class PracticeMilestonesTest {
         assertNull(state.missedSessionsSuggestion())
 
         // 3 consecutive missed planned sessions trigger consent-gated suggestion without auto-change.
-        repeat(3) { i -> state = state.recordMissedPlannedSession(4 * dayMs + (i + 1) * 1000L) }
+        repeat(3) { i -> state = state.recordMissedPlannedSession(day3Ms + dayMs + (i + 1) * 1000L) }
         assertEquals(3, state.missedSessions)
         assertEquals(10, state.missedSessionsSuggestion())
         assertEquals(15, state.goal)

@@ -364,7 +364,12 @@ internal fun DuelsHubScreen(
             } else if (res.status == "queued") {
                 setQueueing(true)
             } else {
-                Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
+                val msg = if (res.error == null || res.error == "OFFLINE") {
+                    context.getString(R.string.duels_online_unavailable_try_bot)
+                } else {
+                    res.error
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -852,7 +857,12 @@ internal fun DuelsHubScreen(
                                                             friendInviteCode = res.code,
                                                         ))
                                                     } else {
-                                                        Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
+                                                        val msg = if (res.error == null || res.error == "OFFLINE") {
+                                                            context.getString(R.string.duels_online_unavailable_try_bot)
+                                                        } else {
+                                                            res.error
+                                                        }
+                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                                     }
                                                 }
                                             },

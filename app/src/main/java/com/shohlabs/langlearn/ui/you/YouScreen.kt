@@ -67,6 +67,7 @@ import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.VocabState
@@ -140,6 +141,7 @@ fun YouScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
+    val profileLimit = StudyAccessPolicy.effectiveProfileLimit(plan)
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -173,7 +175,7 @@ fun YouScreen(
                 actions = {
                     ProfileHeaderChip(
                         activeProfile = activeProfile,
-                        profileCount = minOf(profiles.size, plan.profileLimit),
+                        profileCount = minOf(profiles.size, profileLimit),
                         onClick = { guardAdultAction { showProfileSwitcher = true } },
                     )
                 },
@@ -508,8 +510,8 @@ fun YouScreen(
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
             settings = settings,
-            profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
+            profileLimit = profileLimit,
+            profiles = if (profileLimit > 1) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { id ->

@@ -83,7 +83,7 @@ private fun handleAmbientIntent(
                     val cadence = NotificationCadence.fromCode(settings.notificationCadence.first())
                     AmbientLessonScheduler.schedule(context, enabled, anchor, cadence)
                     val trialStart = settings.trialStartEpochMs.first()
-                    if (trialStart > 0L && !settings.plusActive.first()) {
+                    if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED && trialStart > 0L && !settings.plusActive.first()) {
                         AmbientLessonScheduler.scheduleTrialReminder(
                             context,
                             trialStart + 5L * AmbientLessonScheduler.DAY_MS,
@@ -129,6 +129,7 @@ private fun handleAmbientIntent(
                 }
 
                 AmbientLessonScheduler.ACTION_TRIAL_REMINDER -> {
+                    if (!com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) return@launch
                     if (settings.plusActive.first()) return@launch
                     val trialStart = settings.trialStartEpochMs.first()
                     if (trialStart > 0L && System.currentTimeMillis() > trialStart + 7L * AmbientLessonScheduler.DAY_MS) {

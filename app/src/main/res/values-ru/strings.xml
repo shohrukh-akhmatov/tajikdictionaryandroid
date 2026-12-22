@@ -788,6 +788,8 @@
     <string name="duels_length_hint">По умолчанию 45 секунд на ход. Тот, кто бросает вызов или начинает дуэль, задаёт длительность.</string>
     <string name="duels_call_for_challenge">Бросить вызов</string>
     <string name="duels_call_for_challenge_desc">Поиск живого соперника (%1$dс/ход). Через 10 секунд можно потренироваться с ботом во время поиска.</string>
+    <string name="duels_online_unavailable_try_bot">Онлайн-поиск временно недоступен, пока подключаются дуэли через Firebase. Попробуйте тренировку с ботом!</string>
+    <string name="profile_single_device_note">Один аккаунт на устройство. Вы можете изменить имя, аватар и режим (Взрослый/Ребёнок) выше.</string>
     <string name="duels_searching_opponent">Поиск соперника (%1$dс)…</string>
     <string name="duels_practice_with_bot">Тренировка с ботом</string>
     <string name="duels_practice_bot_desc">Офлайн-тренировка (%1$dс/ход). Победы и поражения не влияют на рейтинг.</string>

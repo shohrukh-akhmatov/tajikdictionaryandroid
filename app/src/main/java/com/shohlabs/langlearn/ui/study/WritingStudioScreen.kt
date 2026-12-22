@@ -66,6 +66,7 @@ import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import com.shohlabs.langlearn.domain.model.WritingTrack
 import com.shohlabs.langlearn.domain.model.WritingPrompt
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyFeatureGateScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -132,7 +133,8 @@ fun WritingStudioScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val unlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val unlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     if (!unlocked) {
         StudyFeatureGateScreen(
             title = stringResource(R.string.writing_studio_title),
@@ -143,7 +145,7 @@ fun WritingStudioScreen(
         )
         return
     }
-    val entitled by settings.paidWritingEntitlement.collectAsStateWithLifecycle(initialValue = null)
+    val entitled by settings.writingEntitlement.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val current = entitled
     if (current == null || settings.practicePresentation.value !== frame || !frame.allows(current.owner)) {
@@ -189,7 +191,7 @@ private fun AdmittedWritingStudio(
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val gate = remember(paid) { WritingAdvisoryGate<WritingAdvisoryInput>() }
-    val livePaid by settings.paidWritingEntitlement.collectAsStateWithLifecycle(initialValue = null)
+    val livePaid by settings.writingEntitlement.collectAsStateWithLifecycle(initialValue = null)
     val observedRows by remember(userData) {
         userData.observeSavedRows().map { batch ->
             batch?.let { it.origin to it.flashcards.sortedBy(FlashcardEntity::entryId) }
