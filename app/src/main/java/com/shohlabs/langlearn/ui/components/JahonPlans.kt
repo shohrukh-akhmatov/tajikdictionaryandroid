@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.string.jahon_plans)) {
+    if (!BuildConfig.PLAY_BILLING_ENABLED) return
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val activity = LocalActivity.current

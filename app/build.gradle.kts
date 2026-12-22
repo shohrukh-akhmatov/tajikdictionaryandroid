@@ -62,6 +62,8 @@ android {
     compileSdk = 37
 
     defaultConfig {
+        // No Google merchant account: Play subscriptions are disabled on Android.
+        buildConfigField("boolean", "PLAY_BILLING_ENABLED", "false")
         applicationId = "com.shohlabs.langlearn"
         minSdk = 26
         targetSdk = 37

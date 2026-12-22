@@ -507,7 +507,7 @@ internal fun TajikDictionaryRoot(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        activity?.let { scope.launch { BillingManager.restorePurchases(container.settings, it) } }
+        if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) activity?.let { scope.launch { BillingManager.restorePurchases(container.settings, it) } }
     }
     val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)

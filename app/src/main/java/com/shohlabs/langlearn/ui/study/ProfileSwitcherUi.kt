@@ -583,8 +583,10 @@ fun ProfileSwitcherSheet(
             }
 
             if (profileLimit == 1) {
-                Text(stringResource(R.string.plan_pro))
-                com.shohlabs.langlearn.ui.components.PlansButton(settings, "Jahon Pro")
+                if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) {
+                    Text(stringResource(R.string.plan_pro))
+                    com.shohlabs.langlearn.ui.components.PlansButton(settings, "Jahon Pro")
+                }
             } else if (profiles.size < profileLimit) {
                 Button(
                     onClick = onAddProfileClick,
