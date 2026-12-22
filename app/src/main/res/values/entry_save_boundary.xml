@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="entry_save_failed">Could not save changes. Please try again.</string>
+    <string name="entry_save_unconfirmed">Save could not be confirmed yet. Check your saved words before retrying.</string>
+</resources>

@@ -16,6 +16,7 @@ import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.media.MediaCatalogRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.PreOpenStorageInventory
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.UserDatabase
 import com.shohlabs.langlearn.data.user.toSnapshot
@@ -24,11 +25,32 @@ import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.WordGameEngine
+import java.io.File
 
 /** Manual dependency container — manages shared dictionary + multi-learner profile session. */
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Read-only pre-open storage snapshot captured without invoking `Context.getDatabasePath(...)`
+     * or opening any Room/SQLite database. Admission callers may inspect this safely.
+     */
+    val preOpenInventory: PreOpenStorageInventory by lazy {
+        val dataDir = appContext.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let(::File)
+        val databasesDir = dataDir?.let { File(it, "databases") }
+        val filesDir = dataDir?.let { File(it, "files") }
+        val knownBackupDirs = listOfNotNull(
+            filesDir?.let { File(it, "backups") },
+            filesDir?.let { File(it, "favorites_backups") },
+            filesDir?.let { File(it, "profile_backups") },
+        )
+        PreOpenStorageInventory.scan(
+            databasesDir = databasesDir,
+            filesDir = filesDir,
+            knownLegacyBackupDirs = knownBackupDirs,
+        )
+    }
 
     val dictionary: DictionaryRepository by lazy { DictionaryRepository(DictionaryDatabase(appContext)) }
     val wordImages: WordImageCatalog by lazy { WordImageCatalog.fromAssets(appContext) }
@@ -38,6 +60,8 @@ class AppContainer(context: Context) {
     val mediaCatalog: MediaCatalogRepository by lazy { MediaCatalogRepository.fromAssets(appContext) }
     val duelEngine: DuelWordEngine by lazy { DuelWordEngine.fromAssets(appContext) }
     val userData: UserDataRepository by lazy {
+        // Capture pre-open storage inventory strictly before UserDatabase.create runs.
+        preOpenInventory
         UserDataRepository(
             initialDb = UserDatabase.create(appContext, LearnerProfile.DEFAULT_PROFILE_ID),
             initialSettings = settings,

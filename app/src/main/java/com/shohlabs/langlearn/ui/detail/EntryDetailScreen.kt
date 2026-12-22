@@ -57,6 +57,7 @@ import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,7 +118,25 @@ fun EntryDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val canonicalPreview by viewModel.canonicalPreview.collectAsStateWithLifecycle()
+    val saveFeedback by viewModel.saveFeedback.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    LaunchedEffect(saveFeedback.eventId) {
+        if (saveFeedback.eventId == 0L) return@LaunchedEffect
+        when (saveFeedback.status) {
+            EntryDetailSaveStatus.SAVED -> when (saveFeedback.action) {
+                EntryDetailSaveAction.QUEUE_PRACTICE ->
+                    Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
+                EntryDetailSaveAction.MARK_KNOWN ->
+                    Toast.makeText(context, context.getString(R.string.detail_known_toast), Toast.LENGTH_SHORT).show()
+                else -> Unit
+            }
+            EntryDetailSaveStatus.UNKNOWN ->
+                Toast.makeText(context, context.getString(R.string.entry_save_unconfirmed), Toast.LENGTH_SHORT).show()
+            EntryDetailSaveStatus.FAILED ->
+                Toast.makeText(context, context.getString(R.string.entry_save_failed), Toast.LENGTH_SHORT).show()
+            else -> Unit
+        }
+    }
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
     var spotlightShare by remember { mutableStateOf<ShareCardContent?>(null) }
@@ -250,10 +269,7 @@ fun EntryDetailScreen(
                                 )
                             }
                             Button(
-                                onClick = {
-                                    viewModel.queueForPractice()
-                                    Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
-                                },
+                                onClick = { viewModel.queueForPractice() },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -305,14 +321,8 @@ fun EntryDetailScreen(
                     onShare = { spotlightShare = buildSpotlight(detail) },
                     onOpenAi = { showAiSheet = true },
                     onSuggestExample = { showSuggestDialog = true },
-                    onQueueForPractice = {
-                        viewModel.queueForPractice()
-                        Toast.makeText(context, context.getString(R.string.detail_queued_toast), Toast.LENGTH_SHORT).show()
-                    },
-                    onMarkKnown = {
-                        viewModel.markAsKnown()
-                        Toast.makeText(context, context.getString(R.string.detail_known_toast), Toast.LENGTH_SHORT).show()
-                    },
+                    onQueueForPractice = { viewModel.queueForPractice() },
+                    onMarkKnown = { viewModel.markAsKnown() },
                     onEntryClick = onEntryClick,
                     onTopicClick = onTopicClick,
                     modifier = Modifier.padding(padding),

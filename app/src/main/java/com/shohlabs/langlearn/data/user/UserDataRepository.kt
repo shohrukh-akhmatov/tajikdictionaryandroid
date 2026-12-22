@@ -58,6 +58,54 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * Pure helper for queueing a flashcard for practice without resetting an existing
+ * card's FSRS schedule (repetitions, interval, ease, stability, difficulty, mastery,
+ * lapses, lastReviewedAt, or skill/confidence counters).
+ */
+internal fun queueCardPreservingSchedule(
+    existing: FlashcardEntity?,
+    entryId: Long,
+    language: Language,
+    headword: String,
+    preview: String,
+    nowMs: Long,
+): FlashcardEntity = if (existing != null) {
+    val restoredState = if (existing.isKnownSkipped || existing.isSuspended != 0 ||
+        existing.vocabState == VocabState.KNOWN.code || existing.vocabState == VocabState.SUSPENDED.code
+    ) {
+        if (existing.stabilityDays >= 4.0 && existing.repetitions >= 2) VocabState.REVIEW.code
+        else VocabState.LEARNING.code
+    } else {
+        existing.vocabState
+    }
+    existing.copy(
+        lang = language.code,
+        headword = headword,
+        preview = preview,
+        isKnownSkipped = false,
+        isSuspended = 0,
+        vocabState = restoredState,
+    )
+} else {
+    FlashcardEntity(
+        entryId = entryId,
+        lang = language.code,
+        headword = headword,
+        preview = preview,
+        repetitions = 0,
+        intervalDays = 0,
+        easeFactor = 2.5,
+        nextReviewAt = nowMs,
+        masteryStage = 0,
+        stabilityDays = 0.25,
+        lapses = 0,
+        lastReviewedAt = null,
+        isKnownSkipped = false,
+        vocabState = VocabState.LEARNING.code,
+    )
+}
+
 internal data class TodayDueRows(
     val selection: Pair<SavedRowsOrigin, Int>,
     val cards: List<WordProgressSnapshot>,
@@ -1994,6 +2042,161 @@ class UserDataRepository(
         markEntryKnownLocked(entryId, language, headword, preview)
     }
 
+    internal sealed interface EntryDetailMutationOutcome {
+        data object Committed : EntryDetailMutationOutcome
+        data object Denied : EntryDetailMutationOutcome
+        data object Unknown : EntryDetailMutationOutcome
+    }
+
+    /**
+     * Owner-bound favorite toggle with exact Room readback verification.
+     * Never mutates numeric IDs or reports success on denied/unknown commits.
+     */
+    internal suspend fun setFavoriteOwned(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin?,
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+        favorite: Boolean,
+    ): EntryDetailMutationOutcome {
+        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
+        val outcome = try {
+            withOwnedLearningTransaction(receipt, origin, null) { database ->
+                val dao = database.favorites()
+                if (favorite) {
+                    val entity = FavoriteEntity(
+                        entryId = entryId,
+                        lang = language.code,
+                        headword = headword,
+                        preview = preview,
+                        addedAt = System.currentTimeMillis(),
+                    )
+                    dao.upsert(entity)
+                    check(dao.get(entryId) == entity)
+                } else {
+                    dao.delete(entryId)
+                    check(dao.get(entryId) == null)
+                }
+                EntryDetailMutationOutcome.Committed
+            } ?: EntryDetailMutationOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EntryDetailMutationOutcome.Unknown
+        }
+        if (outcome is EntryDetailMutationOutcome.Committed) {
+            // Sync legacy tombstone outside the Room/Settings transaction fence.
+            val settings = receipt.settingsAttachment.settings
+            if (settings != null && withCurrentLearnOwnerReceipt(receipt) {}) {
+                try {
+                    if (favorite) settings.clearDeletedFavoriteId(receipt.profileId, entryId)
+                    else settings.recordDeletedFavoriteId(receipt.profileId, entryId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Favorite row commit is already readback-verified.
+                }
+            }
+        }
+        return outcome
+    }
+
+    /**
+     * Owner-bound queue-for-practice write that preserves any existing flashcard's
+     * FSRS schedule and verifies exact Room readback before returning [EntryDetailMutationOutcome.Committed].
+     */
+    internal suspend fun queueWordForPracticeOwned(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin?,
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+    ): EntryDetailMutationOutcome {
+        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
+        return try {
+            withOwnedLearningTransaction(receipt, origin, null) { database ->
+                val cards = database.flashcards()
+                val existing = cards.get(entryId)
+                val updated = queueCardPreservingSchedule(
+                    existing = existing,
+                    entryId = entryId,
+                    language = language,
+                    headword = headword,
+                    preview = preview,
+                    nowMs = System.currentTimeMillis(),
+                )
+                cards.upsert(updated)
+                check(cards.get(entryId) == updated)
+                EntryDetailMutationOutcome.Committed
+            } ?: EntryDetailMutationOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EntryDetailMutationOutcome.Unknown
+        }
+    }
+
+    /**
+     * Owner-bound mark-known write with exact Room readback verification.
+     */
+    internal suspend fun markEntryKnownOwned(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin?,
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+    ): EntryDetailMutationOutcome {
+        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
+        return try {
+            withOwnedLearningTransaction(receipt, origin, null) { database ->
+                val cards = database.flashcards()
+                val existing = cards.get(entryId)
+                val now = System.currentTimeMillis()
+                val future = now + 180L * WordGameEngine.DAY_MS
+                val updated = existing?.copy(
+                    lang = language.code,
+                    headword = headword,
+                    preview = preview,
+                    repetitions = maxOf(1, existing.repetitions),
+                    intervalDays = 180,
+                    nextReviewAt = future,
+                    masteryStage = 4,
+                    stabilityDays = 180.0,
+                    lastReviewedAt = now,
+                    isKnownSkipped = true,
+                    isSuspended = 0,
+                    vocabState = VocabState.KNOWN.code,
+                ) ?: FlashcardEntity(
+                    entryId = entryId,
+                    lang = language.code,
+                    headword = headword,
+                    preview = preview,
+                    repetitions = 1,
+                    intervalDays = 180,
+                    easeFactor = 2.5,
+                    nextReviewAt = future,
+                    masteryStage = 4,
+                    stabilityDays = 180.0,
+                    lapses = 0,
+                    lastReviewedAt = now,
+                    isKnownSkipped = true,
+                    vocabState = VocabState.KNOWN.code,
+                )
+                cards.upsert(updated)
+                check(cards.get(entryId) == updated)
+                EntryDetailMutationOutcome.Committed
+            } ?: EntryDetailMutationOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EntryDetailMutationOutcome.Unknown
+        }
+    }
+
     suspend fun queueWordForPractice(
         entryId: Long,
         language: Language,
@@ -2004,34 +2207,13 @@ class UserDataRepository(
         val targetId = canonical.entryId
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(targetId)
-        val newCard = existing?.copy(
-            lang = canonical.language.code,
-            headword = canonical.headword,
-            preview = canonical.preview,
-            repetitions = 0,
-            intervalDays = 0,
-            nextReviewAt = now,
-            masteryStage = 0,
-            stabilityDays = 0.25,
-            lapses = 0,
-            isKnownSkipped = false,
-            isSuspended = 0,
-            vocabState = VocabState.LEARNING.code,
-        ) ?: FlashcardEntity(
+        val newCard = queueCardPreservingSchedule(
+            existing = existing,
             entryId = targetId,
-            lang = canonical.language.code,
+            language = canonical.language,
             headword = canonical.headword,
             preview = canonical.preview,
-            repetitions = 0,
-            intervalDays = 0,
-            easeFactor = 2.5,
-            nextReviewAt = now,
-            masteryStage = 0,
-            stabilityDays = 0.25,
-            lapses = 0,
-            lastReviewedAt = now,
-            isKnownSkipped = false,
-            vocabState = VocabState.LEARNING.code,
+            nowMs = now,
         )
         db.flashcards().upsert(newCard)
     }

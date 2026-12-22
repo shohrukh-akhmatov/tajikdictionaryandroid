@@ -958,6 +958,69 @@ class WordGameLaunchSnapshotTest {
         }
     }
 
+    @Test
+    fun progressiveHintsAreFreeAssistedGradesMapToHardAndMissedDaysApplyZeroPenalty() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(15).copy(
+                repetitions = 2, stabilityDays = 10.0, masteryStage = 2,
+                recognitionReps = 2, productionReps = 0, vocabState = "REVIEW",
+            )
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+
+            // All 3 progressive hint tiers advance sequentially without any coin debit.
+            var progress = com.shohlabs.langlearn.ui.study.WordGameProgressiveHintProgress()
+            for (tier in listOf(
+                com.shohlabs.langlearn.domain.model.ProgressiveHintTier.CATEGORY,
+                com.shohlabs.langlearn.domain.model.ProgressiveHintTier.COLLOCATION,
+                com.shohlabs.langlearn.domain.model.ProgressiveHintTier.FORM,
+            )) {
+                progress = requireNotNull(progress.reveal(tier, "clue-${tier.tier}", currentRenderedExercise = true))
+                assertTrue(progress.assistanceForGrade(false))
+            }
+            assertTrue(db.coinLedger().getAll().isEmpty())
+
+            // Assisted correct production grade maps to Hard without earning independent productive credit.
+            val assistedAck = userData.recordOwnedWordGameGrade(
+                gradeRequest(receipt, original, hint = progress.assistanceForGrade(false)),
+            ) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertFalse(assistedAck.independentCorrect)
+            assertFalse(assistedAck.newlyLearned)
+            assertEquals(original.recognitionReps, assistedAck.savedCard.recognitionReps)
+            assertEquals(0, assistedAck.savedCard.productionReps)
+            assertEquals(0, assistedAck.savedCard.formReps)
+
+            // Independent receptive review does not grant productive credit.
+            val receptive = com.shohlabs.langlearn.domain.model.FsrsScheduler.review(
+                current = assistedAck.savedCard.toFsrsState(),
+                rating = com.shohlabs.langlearn.domain.model.FsrsRating.GOOD,
+                elapsedDays = 1.0,
+                nowMs = 86_400_000L,
+                skill = com.shohlabs.langlearn.domain.model.LearningSkill.RECOGNITION,
+            )
+            assertEquals(original.recognitionReps + 1, receptive.state.recognitionReps)
+            assertEquals(0, receptive.state.productionReps)
+
+            // Missed days pause weekly habit via rest week without resetting or penalizing XP/cards.
+            val monday = LocalDate.of(2026, 12, 14)
+            val logs = listOf(
+                com.shohlabs.langlearn.domain.model.DailyStudySnapshot("2026-11-30", 3, 1, 20, 1),
+                com.shohlabs.langlearn.domain.model.DailyStudySnapshot("2026-12-02", 3, 1, 20, 1),
+                com.shohlabs.langlearn.domain.model.DailyStudySnapshot("2026-12-04", 3, 1, 20, 1),
+            )
+            val habit = com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine.computeWeeklyHabit(logs, goalDays = 3, today = monday)
+            assertEquals(1, habit.weeklyStreakWeeks)
+            assertTrue(habit.isPausedThisWeek)
+        } finally {
+            db.close()
+        }
+    }
+
     private class MemoryStore : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
         private val mutex = Mutex()

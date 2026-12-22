@@ -63,6 +63,108 @@ private data class QualifiedEntryPreviewReceipt(
     val proof: QualifiedDictionaryEntryProof,
 )
 
+/**
+ * Immutable save/study action identity captured when the learner taps Save,
+ * Add to Practice, or Mark as Known. Checked both at capture and before
+ * publishing any UI state transition or navigation callback.
+ */
+internal data class EntryDetailActionCapture(
+    val entryId: Long,
+    val profileId: String,
+    val storeIncarnation: String,
+    val mode: DictionaryMode,
+    val routeGeneration: Long,
+    val owner: PracticeOwnership,
+    val dictionaryOrigin: DictionaryStudyOrigin?,
+) {
+    fun matches(current: EntryDetailActionCapture?): Boolean =
+        current != null &&
+            entryId == current.entryId &&
+            profileId == current.profileId &&
+            storeIncarnation == current.storeIncarnation &&
+            mode == current.mode &&
+            routeGeneration == current.routeGeneration &&
+            sameEntryPreviewVisitOwner(owner, current.owner) &&
+            owner.mode == current.owner.mode &&
+            owner.studyModeEpoch == current.owner.studyModeEpoch &&
+            dictionaryOrigin == current.dictionaryOrigin
+}
+
+enum class EntryDetailSaveAction {
+    NONE,
+    FAVORITE,
+    QUEUE_PRACTICE,
+    MARK_KNOWN,
+}
+
+enum class EntryDetailSaveStatus {
+    IDLE,
+    PENDING,
+    SAVED,
+    FAILED,
+    UNKNOWN,
+}
+
+data class EntryDetailSaveFeedback(
+    val status: EntryDetailSaveStatus = EntryDetailSaveStatus.IDLE,
+    val action: EntryDetailSaveAction = EntryDetailSaveAction.NONE,
+    val isFavoriteCommitted: Boolean = false,
+    val navigateToLearnAllowed: Boolean = false,
+    val eventId: Long = 0L,
+    val messageKey: String? = null,
+)
+
+/**
+ * Pure reducer enforcing fail-closed UI ACK rules:
+ * - Only a Committed outcome whose captured identity still matches the current
+ *   (entryId, profileId, storeIncarnation, mode, routeGeneration) may transition
+ *   to SAVED or authorize navigation to Today/Learn.
+ * - Denied, Unknown, or stale outcomes never produce a green/saved state, never
+ *   navigate, and never duplicate credit.
+ */
+internal fun reduceEntryDetailSaveOutcome(
+    captured: EntryDetailActionCapture,
+    current: EntryDetailActionCapture?,
+    outcome: UserDataRepository.EntryDetailMutationOutcome,
+    targetIsFavorite: Boolean,
+    action: EntryDetailSaveAction = EntryDetailSaveAction.FAVORITE,
+    allowLearnNavigation: Boolean = false,
+    eventId: Long = 0L,
+): EntryDetailSaveFeedback = when {
+    !captured.matches(current) -> EntryDetailSaveFeedback(
+        status = EntryDetailSaveStatus.FAILED,
+        action = action,
+        isFavoriteCommitted = false,
+        navigateToLearnAllowed = false,
+        eventId = eventId,
+        messageKey = "entry_save_stale",
+    )
+    outcome is UserDataRepository.EntryDetailMutationOutcome.Committed -> EntryDetailSaveFeedback(
+        status = EntryDetailSaveStatus.SAVED,
+        action = action,
+        isFavoriteCommitted = if (action == EntryDetailSaveAction.FAVORITE) targetIsFavorite else false,
+        navigateToLearnAllowed = allowLearnNavigation,
+        eventId = eventId,
+        messageKey = null,
+    )
+    outcome is UserDataRepository.EntryDetailMutationOutcome.Unknown -> EntryDetailSaveFeedback(
+        status = EntryDetailSaveStatus.UNKNOWN,
+        action = action,
+        isFavoriteCommitted = false,
+        navigateToLearnAllowed = false,
+        eventId = eventId,
+        messageKey = "entry_save_unconfirmed",
+    )
+    else -> EntryDetailSaveFeedback(
+        status = EntryDetailSaveStatus.FAILED,
+        action = action,
+        isFavoriteCommitted = false,
+        navigateToLearnAllowed = false,
+        eventId = eventId,
+        messageKey = "entry_save_failed",
+    )
+}
+
 data class EntryDetailUiState(
     val detail: EntryDetail? = null,
     val isLoading: Boolean = true,
@@ -89,6 +191,15 @@ class EntryDetailViewModel(
     private val loaded = MutableStateFlow<Pair<EntryDetail?, Boolean>>(null to true)
     private val canonicalReceipt = MutableStateFlow<QualifiedEntryPreviewReceipt?>(null)
     private val previewGeneration = MutableStateFlow(0L)
+    private val routeGeneration = MutableStateFlow(0L)
+    private val latestOwner = MutableStateFlow<PracticeOwnership?>(null)
+    private val latestOrigin = MutableStateFlow<DictionaryStudyOrigin?>(null)
+    private val latestMode = MutableStateFlow<DictionaryMode?>(null)
+    private val saveFeedbackFlow = MutableStateFlow(EntryDetailSaveFeedback())
+    private val saveEventSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val actionInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val saveFeedback: StateFlow<EntryDetailSaveFeedback> = saveFeedbackFlow
 
     // A result that was valid before an origin/detail/frame change must not be
     // projected by a stale combined UI state. No writer consumes this receipt.
@@ -112,9 +223,11 @@ class EntryDetailViewModel(
             combine(loaded, settings.dictionaryStudyOrigin, settings.practicePresentation, ::Triple)
                 .collectLatest { (load, origin, frame) ->
                     // Retire even a canceled/failed request, including A -> B -> A.
-                    val generation = previewGeneration.value + 1L
+                    val generation = maxOf(previewGeneration.value, routeGeneration.value) + 1L
                     previewGeneration.value = generation
+                    routeGeneration.value = generation
                     canonicalReceipt.value = null
+                    latestOrigin.value = origin
                     if (!mounted) {
                         mounted = true
                         mountedOwner = origin?.owner?.takeIf {
@@ -182,7 +295,26 @@ class EntryDetailViewModel(
     init {
         observeCanonicalPreview()
         viewModelScope.launch {
+            settings.mode.collectLatest { mode ->
+                val previous = latestMode.value
+                latestMode.value = mode
+                if (previous != null && previous != mode) {
+                    routeGeneration.value = maxOf(routeGeneration.value, previewGeneration.value) + 1L
+                }
+            }
+        }
+        viewModelScope.launch {
+            settings.generalLearningOwnership.collectLatest { owner ->
+                val previous = latestOwner.value
+                latestOwner.value = owner
+                if (previous != null && previous != owner) {
+                    routeGeneration.value = maxOf(routeGeneration.value, previewGeneration.value) + 1L
+                }
+            }
+        }
+        viewModelScope.launch {
             val mode = settings.mode.first()
+            latestMode.value = mode
             val detail = dictionary.detail(entryId, mode)
             loaded.value = detail to false
             if (detail != null) {
@@ -196,61 +328,223 @@ class EntryDetailViewModel(
         }
     }
 
+    private fun currentActionCapture(expectedEntryId: Long): EntryDetailActionCapture? {
+        val loadedEntryId = loaded.value.first?.entry?.id ?: return null
+        if (loadedEntryId != expectedEntryId) return null
+        val owner = latestOwner.value ?: return null
+        val mode = latestMode.value ?: return null
+        val frame = settings.practicePresentation.value
+        if (!frame.allows(owner)) return null
+        val origin = latestOrigin.value?.takeIf { it.owner == owner && it.dictionaryMode == owner.mode }
+        return EntryDetailActionCapture(
+            entryId = loadedEntryId,
+            profileId = owner.learner.profileId,
+            storeIncarnation = owner.learner.epoch,
+            mode = mode,
+            routeGeneration = routeGeneration.value,
+            owner = owner,
+            dictionaryOrigin = origin,
+        )
+    }
+
     fun toggleFavorite() {
         val state = uiState.value
         val detail = state.detail ?: return
-        viewModelScope.launch {
-            userData.setFavorite(
-                entryId = detail.entry.id,
-                language = detail.entry.language,
-                headword = detail.entry.headword,
-                preview = previewFor(detail, state.mode),
-                favorite = !state.isFavorite,
+        val captured = currentActionCapture(detail.entry.id) ?: run {
+            saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                status = EntryDetailSaveStatus.FAILED,
+                action = EntryDetailSaveAction.FAVORITE,
+                eventId = saveEventSeq.incrementAndGet(),
+                messageKey = "entry_save_failed",
             )
+            return
+        }
+        if (!actionInFlight.compareAndSet(false, true)) return
+        val targetFavorite = !state.isFavorite
+        val preview = previewFor(detail, captured.mode)
+        saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
+            status = EntryDetailSaveStatus.PENDING,
+            action = EntryDetailSaveAction.FAVORITE,
+            navigateToLearnAllowed = false,
+        )
+        viewModelScope.launch {
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
+                val outcome = if (receipt == null) {
+                    UserDataRepository.EntryDetailMutationOutcome.Denied
+                } else {
+                    userData.setFavoriteOwned(
+                        receipt = receipt,
+                        origin = captured.dictionaryOrigin,
+                        entryId = detail.entry.id,
+                        language = detail.entry.language,
+                        headword = detail.entry.headword,
+                        preview = preview,
+                        favorite = targetFavorite,
+                    )
+                }
+                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
+                    captured = captured,
+                    current = currentActionCapture(detail.entry.id),
+                    outcome = outcome,
+                    targetIsFavorite = targetFavorite,
+                    action = EntryDetailSaveAction.FAVORITE,
+                    allowLearnNavigation = false,
+                    eventId = saveEventSeq.incrementAndGet(),
+                )
+            } catch (cancelled: CancellationException) {
+                saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                    status = EntryDetailSaveStatus.UNKNOWN,
+                    action = EntryDetailSaveAction.FAVORITE,
+                    eventId = saveEventSeq.incrementAndGet(),
+                    messageKey = "entry_save_unconfirmed",
+                )
+                throw cancelled
+            } finally {
+                actionInFlight.set(false)
+            }
         }
     }
 
     fun queueForPractice() {
         val state = uiState.value
         val detail = state.detail ?: return
-        viewModelScope.launch {
-            val studyMode = settings.studyMode.first()
-            userData.queueWordForPractice(
-                entryId = detail.entry.id,
-                language = detail.entry.language,
-                headword = detail.entry.headword,
-                preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, state.mode) },
+        val captured = currentActionCapture(detail.entry.id) ?: run {
+            saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                status = EntryDetailSaveStatus.FAILED,
+                action = EntryDetailSaveAction.QUEUE_PRACTICE,
+                eventId = saveEventSeq.incrementAndGet(),
+                messageKey = "entry_save_failed",
             )
+            return
+        }
+        if (!actionInFlight.compareAndSet(false, true)) return
+        val studyMode = captured.owner.mode
+        val preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, captured.mode) }
+        saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
+            status = EntryDetailSaveStatus.PENDING,
+            action = EntryDetailSaveAction.QUEUE_PRACTICE,
+            navigateToLearnAllowed = false,
+        )
+        viewModelScope.launch {
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
+                val outcome = if (receipt == null) {
+                    UserDataRepository.EntryDetailMutationOutcome.Denied
+                } else {
+                    userData.queueWordForPracticeOwned(
+                        receipt = receipt,
+                        origin = captured.dictionaryOrigin,
+                        entryId = detail.entry.id,
+                        language = detail.entry.language,
+                        headword = detail.entry.headword,
+                        preview = preview,
+                    )
+                }
+                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
+                    captured = captured,
+                    current = currentActionCapture(detail.entry.id),
+                    outcome = outcome,
+                    targetIsFavorite = false,
+                    action = EntryDetailSaveAction.QUEUE_PRACTICE,
+                    allowLearnNavigation = true,
+                    eventId = saveEventSeq.incrementAndGet(),
+                )
+            } catch (cancelled: CancellationException) {
+                saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                    status = EntryDetailSaveStatus.UNKNOWN,
+                    action = EntryDetailSaveAction.QUEUE_PRACTICE,
+                    eventId = saveEventSeq.incrementAndGet(),
+                    messageKey = "entry_save_unconfirmed",
+                )
+                throw cancelled
+            } finally {
+                actionInFlight.set(false)
+            }
         }
     }
 
     fun markAsKnown() {
         val state = uiState.value
         val detail = state.detail ?: return
-        viewModelScope.launch {
-            val studyMode = settings.studyMode.first()
-            userData.markEntryKnown(
-                entryId = detail.entry.id,
-                language = detail.entry.language,
-                headword = detail.entry.headword,
-                preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, state.mode) },
+        val captured = currentActionCapture(detail.entry.id) ?: run {
+            saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                status = EntryDetailSaveStatus.FAILED,
+                action = EntryDetailSaveAction.MARK_KNOWN,
+                eventId = saveEventSeq.incrementAndGet(),
+                messageKey = "entry_save_failed",
             )
+            return
+        }
+        if (!actionInFlight.compareAndSet(false, true)) return
+        val studyMode = captured.owner.mode
+        val preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, captured.mode) }
+        saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
+            status = EntryDetailSaveStatus.PENDING,
+            action = EntryDetailSaveAction.MARK_KNOWN,
+            navigateToLearnAllowed = false,
+        )
+        viewModelScope.launch {
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
+                val outcome = if (receipt == null) {
+                    UserDataRepository.EntryDetailMutationOutcome.Denied
+                } else {
+                    userData.markEntryKnownOwned(
+                        receipt = receipt,
+                        origin = captured.dictionaryOrigin,
+                        entryId = detail.entry.id,
+                        language = detail.entry.language,
+                        headword = detail.entry.headword,
+                        preview = preview,
+                    )
+                }
+                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
+                    captured = captured,
+                    current = currentActionCapture(detail.entry.id),
+                    outcome = outcome,
+                    targetIsFavorite = false,
+                    action = EntryDetailSaveAction.MARK_KNOWN,
+                    allowLearnNavigation = false,
+                    eventId = saveEventSeq.incrementAndGet(),
+                )
+            } catch (cancelled: CancellationException) {
+                saveFeedbackFlow.value = EntryDetailSaveFeedback(
+                    status = EntryDetailSaveStatus.UNKNOWN,
+                    action = EntryDetailSaveAction.MARK_KNOWN,
+                    eventId = saveEventSeq.incrementAndGet(),
+                    messageKey = "entry_save_unconfirmed",
+                )
+                throw cancelled
+            } finally {
+                actionInFlight.set(false)
+            }
         }
     }
 
     fun recordPronunciationPractice(knewIt: Boolean) {
         val state = uiState.value
         val detail = state.detail ?: return
+        val captured = currentActionCapture(detail.entry.id) ?: return
+        if (!actionInFlight.compareAndSet(false, true)) return
+        val studyMode = captured.owner.mode
+        val preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, captured.mode) }
         viewModelScope.launch {
-            val studyMode = settings.studyMode.first()
-            userData.recordAmbientReview(
-                entryId = detail.entry.id,
-                language = detail.entry.language,
-                headword = detail.entry.headword,
-                preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, state.mode) },
-                knewIt = knewIt,
-                skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
-            )
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(captured.owner) ?: return@launch
+                if (!captured.matches(currentActionCapture(detail.entry.id))) return@launch
+                if (!userData.withCurrentLearnOwnerReceipt(receipt) {}) return@launch
+                userData.recordAmbientReview(
+                    entryId = detail.entry.id,
+                    language = detail.entry.language,
+                    headword = detail.entry.headword,
+                    preview = preview,
+                    knewIt = knewIt,
+                    skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
+                )
+            } finally {
+                actionInFlight.set(false)
+            }
         }
     }
 
