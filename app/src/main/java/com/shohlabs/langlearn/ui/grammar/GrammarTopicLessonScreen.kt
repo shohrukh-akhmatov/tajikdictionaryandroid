@@ -17,9 +17,21 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import com.shohlabs.langlearn.ui.responsive.AssistChip
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -549,39 +561,178 @@ fun GrammarTopicLessonScreen(
             }
 
             item {
+                val mask = topicProgress?.lessonStageMask ?: 0
+                val totalPractice = detail.practice.size
+                val donePractice = (0 until totalPractice).count { (mask and (1 shl (4 + it))) != 0 }
+                val stageLabels = listOf(
+                    stringResource(R.string.grammar_stage_rec_title) to stringResource(R.string.grammar_stage_rec_sub),
+                    stringResource(R.string.grammar_stage_ctrl_title) to stringResource(R.string.grammar_stage_ctrl_sub),
+                    stringResource(R.string.grammar_stage_build_title) to stringResource(R.string.grammar_stage_build_sub),
+                    stringResource(R.string.grammar_stage_write_title) to stringResource(R.string.grammar_stage_write_sub),
+                )
+                val successColor = LocalExtendedColors.current.success
+
                 AppCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(stringResource(R.string.grammar_practice_mastery), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            detail.practice.forEachIndexed { idx, ex ->
-                                val stageLabel = when (idx) {
-                                    0 -> stringResource(R.string.grammar_stage_p1)
-                                    1 -> stringResource(R.string.grammar_stage_p2)
-                                    2 -> stringResource(R.string.grammar_stage_p3)
-                                    3 -> stringResource(R.string.grammar_stage_p4)
-                                    else -> "Practice ${idx + 1}"
-                                }
-                                val done = ((topicProgress?.lessonStageMask ?: 0) and (1 shl (4 + idx))) != 0
-                                OutlinedButton(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, ex.id) }) {
-                                    Icon(
-                                        imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
-                                        contentDescription = null,
+                            Text(
+                                text = stringResource(R.string.grammar_practice_mastery),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (totalPractice > 0) {
+                                Surface(
+                                    color = (if (donePractice == totalPractice) successColor else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.grammar_practice_progress_fmt, donePractice, totalPractice),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (donePractice == totalPractice) successColor else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                     )
-                                    Text(" $stageLabel (${ex.items.size})")
                                 }
                             }
                         }
+
+                        if (totalPractice > 0) {
+                            LinearProgressIndicator(
+                                progress = { donePractice.toFloat() / totalPractice.coerceAtLeast(1).toFloat() },
+                                color = if (donePractice == totalPractice) successColor else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            detail.practice.forEachIndexed { idx, ex ->
+                                val (stageTitle, stageSub) = stageLabels.getOrElse(idx) { "Practice ${idx + 1}" to "" }
+                                val done = (mask and (1 shl (4 + idx))) != 0
+                                Surface(
+                                    onClick = {
+                                        if (canNavigate) navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, ex.id)
+                                    },
+                                    enabled = canNavigate,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .let { mod -> mod },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (done) successColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    if (done) {
+                                                        Icon(
+                                                            Icons.Filled.Check,
+                                                            contentDescription = null,
+                                                            tint = successColor,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "${idx + 1}",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(stageTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = if (stageSub.isNotBlank()) "${ex.items.size} · $stageSub"
+                                                else stringResource(R.string.grammar_items_count_fmt, ex.items.size),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (done) {
+                                            Surface(
+                                                color = successColor.copy(alpha = 0.12f),
+                                                shape = RoundedCornerShape(999.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.grammar_stage_done),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = successColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                Icons.Filled.ChevronRight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (detail.test != null) {
-                            Button(
-                                enabled = canNavigate,
-                                onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Filled.Quiz, contentDescription = null)
-                                Text(" " + stringResource(R.string.grammar_topic_mastery_test_fmt, (detail.test.passMark * 100).toInt()))
+                            HorizontalDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (topicProgress?.passed == true) Icons.Filled.CheckCircle else Icons.Filled.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = if (topicProgress?.passed == true) successColor else MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.grammar_mastery_test_title),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        val best = topicProgress?.bestScorePct ?: 0
+                                        val passPct = (detail.test.passMark * 100).toInt()
+                                        Text(
+                                            text = if (best > 0) stringResource(R.string.grammar_mastery_pass_best_fmt, passPct, best)
+                                            else stringResource(R.string.grammar_mastery_pass_fmt, passPct),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Button(
+                                    enabled = canNavigate,
+                                    onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.height(0.dp))
+                                    Text(
+                                        " " + stringResource(
+                                            if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
+                                            else R.string.grammar_take_mastery_test,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -589,6 +740,9 @@ fun GrammarTopicLessonScreen(
             }
 
             item {
+                val mask = topicProgress?.lessonStageMask ?: 0
+                val nextPractice = detail.practice.withIndex().firstOrNull { (idx, _) -> (mask and (1 shl (4 + idx))) == 0 }?.value
+                    ?: detail.practice.firstOrNull()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -600,9 +754,13 @@ fun GrammarTopicLessonScreen(
                     }
                     if (stepIndex < lessonSteps.lastIndex) {
                         Button(onClick = { chooseStep(stepIndex + 1) }) { Text(stringResource(R.string.grammar_next_step)) }
-                    } else if (detail.practice.isNotEmpty()) {
-                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, detail.practice.first().id) }) {
-                            Text(stringResource(R.string.grammar_start_p1))
+                    } else if (nextPractice != null && (mask and ((1 shl detail.practice.size) - 1 shl 4)) != ((1 shl detail.practice.size) - 1 shl 4)) {
+                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, nextPractice.id) }) {
+                            Text(stringResource(R.string.grammar_continue_practice))
+                        }
+                    } else if (detail.test != null) {
+                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) }) {
+                            Text(stringResource(R.string.grammar_take_mastery_test))
                         }
                     }
                 }

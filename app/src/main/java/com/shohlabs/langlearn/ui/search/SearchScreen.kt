@@ -39,7 +39,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Translate
@@ -158,15 +157,8 @@ internal fun SearchScreen(
         }
     }
 
-    val localVoiceSearch = rememberLocalVoiceSearchAction(
-        context = searchContext, viewModel = viewModel, renderedMode = mode,
-        renderedQuery = query,
-        exploreVisible = activeSegment == DictionarySegment.EXPLORE && pendingMissingWord == null,
-        isExploreVisible = { activeSegment == DictionarySegment.EXPLORE && pendingMissingWord == null },
-    )
     fun retireVoiceSearch() {
         viewModel.invalidateVoiceSearch()
-        localVoiceSearch?.cancel?.invoke()
     }
     fun openMissingWordSupport() {
         retireVoiceSearch()
@@ -246,8 +238,6 @@ internal fun SearchScreen(
                             viewModel.onQueryChange(v.text)
                         }
                     },
-                    onVoiceSearch = localVoiceSearch?.onClick,
-                    voiceListening = localVoiceSearch?.listening == true,
                     onSearchAction = { keyboard?.hide() },
                 )
 
@@ -652,8 +642,6 @@ private fun CompactSearchBar(
     value: TextFieldValue,
     placeholder: String,
     onValueChange: (TextFieldValue) -> Unit,
-    onVoiceSearch: (() -> Unit)?,
-    voiceListening: Boolean,
     onSearchAction: () -> Unit,
 ) {
     val query = value.text
@@ -720,19 +708,6 @@ private fun CompactSearchBar(
                         imageVector = Icons.Filled.Clear,
                         contentDescription = stringResource(R.string.clear),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            if (onVoiceSearch != null) {
-                IconButton(
-                    onClick = onVoiceSearch,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Mic,
-                        contentDescription = stringResource(if (voiceListening) R.string.local_voice_search_stop else R.string.search_voice_action),
-                        tint = if (voiceListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
                 }

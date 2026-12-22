@@ -11,7 +11,7 @@ class LegacyLeagueReadTest {
     fun onlyVisibleEligibleLeagueReadsAreAllowed() {
         assertTrue(shouldReadLegacyLeague(DuelsSegment.LEAGUES, true, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.CHAIN, true, true, false, false))
-        assertFalse(shouldReadLegacyLeague(DuelsSegment.SPRINT, true, true, false, false))
+        assertFalse(shouldReadLegacyLeague(DuelsSegment.CHAMPIONSHIP, true, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.LEAGUES, false, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.LEAGUES, true, false, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.LEAGUES, true, true, true, false))

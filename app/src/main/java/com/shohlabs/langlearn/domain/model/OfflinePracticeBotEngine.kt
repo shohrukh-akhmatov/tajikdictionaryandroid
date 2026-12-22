@@ -190,7 +190,22 @@ internal fun localPracticeTurnDurationMs(format: String, timerPolicy: String, tu
     format == "escalating" && turnSeq >= 24 -> 15_000L
     format == "escalating" && turnSeq >= 12 -> 20_000L
     format == "three_lives" -> 35_000L
-    else -> 30_000L
+    timerPolicy == "per_turn_60s" -> 60_000L
+    timerPolicy == "per_turn_45s" -> 45_000L
+    timerPolicy == "per_turn_30s" -> 30_000L
+    timerPolicy == "per_turn_20s" -> 20_000L
+    timerPolicy == "per_turn_15s" -> 15_000L
+    else -> 45_000L
+}
+
+internal fun duelTurnSeconds(timerPolicy: String): Int = when (timerPolicy) {
+    "untimed" -> 0
+    "per_turn_60s" -> 60
+    "per_turn_45s" -> 45
+    "per_turn_30s" -> 30
+    "per_turn_20s" -> 20
+    "per_turn_15s" -> 15
+    else -> 45
 }
 
 internal fun canApplyLocalBotReply(expectedRound: Int, actualRound: Int, expectedTurn: Int, actualTurn: Int,

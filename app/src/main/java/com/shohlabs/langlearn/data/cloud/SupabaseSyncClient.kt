@@ -11,6 +11,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 data class RemoteEconomyConfig(
+    val duelsBackend: String = "firebase",
     val inviterRewardCoins: Int = 30,
     val inviteeRewardCoins: Int = 30,
     val monthlyReferralCap: Int = 5,
@@ -53,13 +54,20 @@ data class StudyBuddyStatus(
 )
 
 /**
- * Zero-PII HTTP client for ZABONOMUZ's Supabase project (`ieefeasxkdnvbjdhqbzz`).
- * Uses public anon key only; never stores or transmits PII. All remote failures degrade gracefully offline.
+ * Zero-PII HTTP client. Legacy Supabase calls are retired behind [LEGACY_SUPABASE_ENABLED]
+ * while static configuration is loaded from Firebase Hosting CDN.
  */
 object SupabaseSyncClient {
+    const val FIREBASE_REMOTE_CONFIG_URL = "https://jahon.web.app/config/remote_config.json"
+    private const val LEGACY_SUPABASE_ENABLED = false
     const val SUPABASE_URL = "https://ieefeasxkdnvbjdhqbzz.supabase.co"
     const val SUPABASE_ANON_KEY =
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImllZWZlYXN4a2RudmJqZGhxYnp6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MTYyMjQsImV4cCI6MjExMjQ5MjIyNH0.doCiXqjMkItcsPrcyfMNNMrUtXNW6QDsHlfnAAEwL4k"
+
+    private val registeredDuelTokens = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private val isLegacySupabaseActive: Boolean
+        get() = LEGACY_SUPABASE_ENABLED && cachedConfig.duelsBackend == "supabase"
 
     @Volatile
     var cachedConfig: RemoteEconomyConfig = RemoteEconomyConfig()
@@ -79,14 +87,14 @@ object SupabaseSyncClient {
         val (cachedRaw, fetchedAt) = settings.getCachedRemoteConfig()
         val now = System.currentTimeMillis()
         if (cachedRaw.isNotBlank()) {
-            parseRemoteConfigArray(cachedRaw)?.let { cachedConfig = it }
+            parseRemoteConfig(cachedRaw, cachedConfig)?.let { cachedConfig = it }
             if (now - fetchedAt < 24L * 60L * 60L * 1000L) {
                 return cachedConfig
             }
         }
         val fresh = fetchRemoteConfigRaw()
         if (fresh != null) {
-            parseRemoteConfigArray(fresh)?.let {
+            parseRemoteConfig(fresh, cachedConfig)?.let {
                 cachedConfig = it
                 settings.saveCachedRemoteConfig(fresh, now)
             }
@@ -94,9 +102,39 @@ object SupabaseSyncClient {
         return cachedConfig
     }
 
-    private fun parseRemoteConfigArray(raw: String): RemoteEconomyConfig? = runCatching {
+    internal fun parseRemoteConfig(raw: String, base: RemoteEconomyConfig = cachedConfig): RemoteEconomyConfig? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.startsWith("{")) {
+            parseFirebaseRemoteConfigObject(trimmed, base)
+        } else {
+            parseRemoteConfigArray(trimmed, base)
+        }
+    }
+
+    private fun parseFirebaseRemoteConfigObject(raw: String, base: RemoteEconomyConfig): RemoteEconomyConfig? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+        val backend = Regex(""""duelsBackend"\s*:\s*"([^"]+)"""")
+            .find(trimmed)?.groupValues?.get(1)
+            ?.trim()?.lowercase()?.ifBlank { base.duelsBackend }
+            ?: base.duelsBackend
+        val leagues = Regex(""""duelLeaguesEnabled"\s*:\s*(true|false)""")
+            .find(trimmed)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+            ?: base.duelLeaguesEnabled
+        val maxInterstitials = Regex(""""maxInterstitialsPerDay"\s*:\s*(-?\d+)""")
+            .find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+            ?: base.interstitialMaxPerDay
+        return base.copy(
+            duelsBackend = backend,
+            duelLeaguesEnabled = leagues,
+            interstitialMaxPerDay = maxInterstitials,
+        )
+    }
+
+    private fun parseRemoteConfigArray(raw: String, base: RemoteEconomyConfig = cachedConfig): RemoteEconomyConfig? = runCatching {
         val arr = JSONArray(raw)
-        var cfg = cachedConfig
+        var cfg = base
         for (i in 0 until arr.length()) {
             val item = arr.getJSONObject(i)
             val key = item.optString("key")
@@ -131,13 +169,24 @@ object SupabaseSyncClient {
     }.getOrNull()
 
     private suspend fun fetchRemoteConfigRaw(): String? = withContext(Dispatchers.IO) {
-        runCatching { get("/rest/v1/remote_config?select=key,value_json") }.getOrNull()
+        runCatching {
+            val conn = (URL(FIREBASE_REMOTE_CONFIG_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 7000
+            }
+            try {
+                if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().readText() else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     suspend fun fetchRemoteConfig(): RemoteEconomyConfig = withContext(Dispatchers.IO) {
         runCatching {
-            val raw = get("/rest/v1/remote_config?select=key,value_json") ?: return@runCatching cachedConfig
-            parseRemoteConfigArray(raw)?.also { cachedConfig = it } ?: cachedConfig
+            val raw = fetchRemoteConfigRaw() ?: return@runCatching cachedConfig
+            parseRemoteConfig(raw, cachedConfig)?.also { cachedConfig = it } ?: cachedConfig
         }.getOrDefault(cachedConfig)
     }
 
@@ -659,6 +708,15 @@ object SupabaseSyncClient {
         )
     }
 
+    private suspend fun ensureDuelTokenRegistered(installId: String, secretToken: String): Boolean {
+        if (!isLegacySupabaseActive) return false
+        val key = "$installId|${sha256RawHex(secretToken)}"
+        if (key in registeredDuelTokens) return true
+        val ok = duelRegisterToken(installId, secretToken)
+        if (ok) registeredDuelTokens.add(key)
+        return ok
+    }
+
     suspend fun duelRegisterToken(installId: String, secretToken: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject()
@@ -680,7 +738,9 @@ object SupabaseSyncClient {
         code: String? = null,
     ): DuelMatchmakeResult = withContext(Dispatchers.IO) {
         runCatching {
-            duelRegisterToken(installId, secretToken)
+            if (!ensureDuelTokenRegistered(installId, secretToken)) {
+                return@runCatching DuelMatchmakeResult("error", error = "OFFLINE")
+            }
             val body = JSONObject()
                 .put("p_install_id", installId)
                 .put("p_token", secretToken)
@@ -834,7 +894,7 @@ object SupabaseSyncClient {
         optOut: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            duelRegisterToken(installId, secretToken)
+            if (!ensureDuelTokenRegistered(installId, secretToken)) return@runCatching false
             val body = JSONObject()
                 .put("p_install_id", installId)
                 .put("p_token", secretToken)
@@ -882,7 +942,7 @@ object SupabaseSyncClient {
 
     suspend fun duelGetActiveMatches(installId: String, secretToken: String): List<RemoteDuelMatch> = withContext(Dispatchers.IO) {
         runCatching {
-            duelRegisterToken(installId, secretToken)
+            if (!ensureDuelTokenRegistered(installId, secretToken)) return@runCatching emptyList()
             val body = JSONObject()
                 .put("p_install_id", installId)
                 .put("p_token", secretToken)
@@ -914,6 +974,7 @@ object SupabaseSyncClient {
     }
 
     private fun get(path: String): String? {
+        if (!isLegacySupabaseActive) return null
         val conn = (URL(SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 5000
@@ -933,6 +994,7 @@ object SupabaseSyncClient {
     private fun post(path: String, jsonBody: String): String? = postResponse(path, jsonBody).body
 
     private fun postResponse(path: String, jsonBody: String): HttpResponse {
+        if (!isLegacySupabaseActive) return HttpResponse(null, null)
         val conn = (URL(SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true

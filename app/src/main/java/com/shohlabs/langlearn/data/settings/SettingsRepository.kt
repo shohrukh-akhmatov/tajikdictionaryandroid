@@ -374,6 +374,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun deletedFavoriteIdsKeyFor(profileId: String) =
         stringPreferencesKey("deleted_fav_ids_$profileId")
 
+    private fun championshipEnrolledWeekKeyFor(profileId: String) =
+        stringPreferencesKey("championship_enrolled_week_$profileId")
+
     /** Keys only an existing install can have written; used to skip onboarding for upgraders. */
     private val legacyUsageMarkers: List<Preferences.Key<*>> = listOf(
         modeKey, themeKey, speechRateKey, fontScaleKey, dailyGoalKey, hasCompletedPlacementKey,
@@ -1637,6 +1640,18 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         decodeMistakeCounts(raw)
     }
     val duelLeagueOptOut: Flow<Boolean> = store.data.map { prefs -> prefs[duelLeagueOptOutKey] ?: false }
+
+    val championshipEnrolledWeek: Flow<String> = store.data.map { prefs ->
+        val profile = resolveActiveProfile(prefs)
+        prefs[championshipEnrolledWeekKeyFor(profile.id)].orEmpty()
+    }
+
+    suspend fun setChampionshipEnrolledWeek(weekKey: String) {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            prefs[championshipEnrolledWeekKeyFor(profile.id)] = weekKey
+        }
+    }
 
     suspend fun getOrCreateDuelSessionSecret(): String {
         val existing = store.data.first()[duelSessionSecretKey]

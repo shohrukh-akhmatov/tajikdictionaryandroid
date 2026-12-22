@@ -32,7 +32,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.duels.PrivateMatchEvent
@@ -45,6 +49,7 @@ import com.shohlabs.langlearn.data.duels.PrivateMatchSnapshot
 import com.shohlabs.langlearn.data.duels.PrivateMatchWire
 import com.shohlabs.langlearn.domain.model.DuelValidationResult
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
+import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
@@ -727,13 +732,27 @@ internal fun PrivateMatchScreen(
                                 label = { Text(stringResource(R.string.private_match_word_label)) },
                                 singleLine = true,
                                 enabled = !controller.busy,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Send,
+                                ),
+                                keyboardActions = KeyboardActions(onSend = {
+                                    val candidate = stripSingleTrailingAsciiSpace(input)
+                                    if (candidate.isNotBlank() && !controller.busy) {
+                                        input = ""
+                                        scope.launch { controller.submitMove(candidate, admit) }
+                                    }
+                                }),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Button(
                                 onClick = {
-                                    val candidate = input
-                                    input = ""
-                                    scope.launch { controller.submitMove(candidate, admit) }
+                                    val candidate = stripSingleTrailingAsciiSpace(input)
+                                    if (candidate.isNotBlank()) {
+                                        input = ""
+                                        scope.launch { controller.submitMove(candidate, admit) }
+                                    }
                                 },
                                 enabled = !controller.busy && input.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),

@@ -248,7 +248,7 @@ object ShareCardsContent {
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = if (validCode != null) context.getString(R.string.share_qr_challenge) else null,
-            shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.SHARE_URL,
+            shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.downloadUrl(),
             code = validCode,
             appTitle = context.getString(R.string.app_name),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
@@ -293,10 +293,55 @@ object ShareCardsContent {
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = if (validCode != null) context.getString(R.string.share_qr_challenge) else null,
-            shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.SHARE_URL,
+            shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.downloadUrl(),
             code = validCode,
             podium = entries,
             appTitle = context.getString(R.string.app_name),
+            defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
+            defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
+        )
+    }
+
+    fun duelResult(
+        context: Context,
+        won: Boolean?,
+        endReason: String,
+        opponentLabel: String,
+        language: String,
+        turnSeconds: Int,
+        totalWords: Int,
+        longestWord: String,
+        myWordsCount: Int,
+        identity: ShareIdentity? = null,
+    ): ShareCardContent {
+        val headline = when (won) {
+            true -> context.getString(R.string.duel_share_victory)
+            false -> context.getString(R.string.duel_share_finished)
+            null -> if (endReason == "peer_dispute") {
+                context.getString(R.string.duel_share_voided)
+            } else {
+                context.getString(R.string.duel_share_draw)
+            }
+        }
+        val subtitle = "vs $opponentLabel · ${turnSeconds}s/turn · ${language.uppercase(Locale.ROOT)}"
+        val stats = listOf(
+            ShareStat("$totalWords", context.getString(R.string.duel_share_words_chained)),
+            ShareStat(longestWord.ifBlank { "—" }, context.getString(R.string.duel_share_longest_word)),
+            ShareStat("$myWordsCount", context.getString(R.string.duel_share_my_words)),
+            ShareStat("${turnSeconds}s", context.getString(R.string.duel_share_turn_time)),
+        )
+        return ShareCardContent(
+            symbol = Icons.Filled.EmojiEvents,
+            headline = headline,
+            subtitle = subtitle,
+            stats = stats,
+            badge = "WORD-CHAIN DUEL · ${turnSeconds}S",
+            identity = identity,
+            footerPills = ShareCardContent.defaultFooterPills(context),
+            qrLabel = context.getString(R.string.share_qr_download),
+            shareUrl = AppLinks.downloadUrl(),
+            appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -430,7 +475,7 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                 }
             }
         }
-        val resolvedUrl = resolvedCode?.let { AppLinks.challengeUrl(it) } ?: AppLinks.SHARE_URL
+        val resolvedUrl = resolvedCode?.let { AppLinks.challengeUrl(it) } ?: AppLinks.downloadUrl()
         val resolvedPodium = content.podium?.map { entry ->
             if (entry.isMe && !effectiveShowName) {
                 entry.copy(name = context.getString(R.string.profile_default_name))
@@ -450,13 +495,12 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
     }
 
     val symbolPainter = rememberVectorPainter(effectiveContent.symbol)
-    val brandPainter = rememberVectorPainter(Icons.AutoMirrored.Filled.MenuBook)
     var card by remember(effectiveContent) { mutableStateOf<Bitmap?>(null) }
     val cta = stringResource(R.string.share_cta)
 
     LaunchedEffect(effectiveContent) {
         val symbol = symbolPainter.rasterize(120, ComposeColor(0xFFE8A33D))
-        val brand = brandPainter.rasterize(45, ComposeColor(0xFF0A3D52))
+        val brand = rasterizeAppLogo(context, 128)
         card = withContext(Dispatchers.Default) {
             runCatching { ShareCards.render(effectiveContent, cta, symbol, brand) }.getOrNull()
         }
@@ -685,6 +729,15 @@ private fun FormatChip(
         )
     }
 }
+
+private fun rasterizeAppLogo(context: Context, px: Int): Bitmap? = runCatching {
+    val drawable = androidx.core.content.ContextCompat.getDrawable(context, R.mipmap.ic_launcher) ?: return null
+    val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    drawable.setBounds(0, 0, px, px)
+    drawable.draw(canvas)
+    bitmap
+}.getOrNull()
 
 private fun Painter.rasterize(px: Int, tint: ComposeColor): Bitmap {
     val image = ImageBitmap(px, px)

@@ -556,8 +556,7 @@ class TtsSpeaker(
 
     private val ttsInstance: TextToSpeech? get() = tts
 
-    fun canSpeak(language: Language, text: String = ""): Boolean {
-        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) return true
+    private fun canSpeakWithTts(language: Language): Boolean {
         if (!isReady) return false
         return when (language) {
             Language.RUSSIAN, Language.ENGLISH -> true
@@ -566,11 +565,20 @@ class TtsSpeaker(
         }
     }
 
+    fun canSpeak(language: Language, text: String = ""): Boolean {
+        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) return true
+        return canSpeakWithTts(language)
+    }
+
     fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
-        if (text.isNotBlank() && audioPlayer?.playSentence(language, text, speechRate) == true) {
-            return
+        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) {
+            tts.stop()
+            if (audioPlayer.playSentence(language, text, speechRate)) {
+                return
+            }
         }
-        if (!canSpeak(language, text)) return
+        if (!canSpeakWithTts(language)) return
+        audioPlayer?.stop()
         val locale = when (language) {
             Language.RUSSIAN -> Locale.forLanguageTag("ru")
             Language.ENGLISH -> Locale.US

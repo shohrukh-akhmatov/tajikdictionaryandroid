@@ -79,11 +79,13 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.core.AppLinks
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -101,8 +103,13 @@ import com.shohlabs.langlearn.domain.model.localPracticeTurnDurationMs
 import com.shohlabs.langlearn.domain.model.localBotMissOutcome
 import com.shohlabs.langlearn.domain.model.validatePlannedPracticeBotReply
 import com.shohlabs.langlearn.domain.model.canApplyLocalBotReply
+import com.shohlabs.langlearn.domain.model.duelTurnSeconds
+import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.share.ShareCardContent
+import com.shohlabs.langlearn.ui.share.ShareCardDialog
+import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -175,11 +182,11 @@ fun DuelMatchScreen(
     var showGlosses by remember { mutableStateOf(true) }
     var showUsedWordsSheet by remember { mutableStateOf(false) }
     var showPostMatchSheet by remember { mutableStateOf(false) }
+    var duelShareCard by remember { mutableStateOf<ShareCardContent?>(null) }
     var matchEndedReason by remember { mutableStateOf<String?>(null) }
     var matchWon by remember { mutableStateOf<Boolean?>(null) }
     var disputeBanner by remember { mutableStateOf<String?>(null) }
     var peerReaction by remember { mutableStateOf<String?>(null) }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var botTurnDeadlineMs by remember { mutableLongStateOf(0L) }
     var botRestartNonce by remember { mutableIntStateOf(0) }
 
@@ -279,8 +286,8 @@ fun DuelMatchScreen(
                 turnSeq = 1
                 minWordLength = 2
                 val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
-                nowMs = System.currentTimeMillis()
-                botTurnDeadlineMs = if (duration > 0L) nowMs + duration else 0L
+                val now = System.currentTimeMillis()
+                botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
                 isMyTurn = true
                 topicOpenerFound = true
             }
@@ -382,11 +389,12 @@ fun DuelMatchScreen(
     // Live countdown ticker & timeout handling
     LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, activeMatch?.turnDeadlineEpochMs, localOpeningReady) {
         if (!localOpeningReady || matchEndedReason != null) return@LaunchedEffect
+        var lastClaimAttemptMs = 0L
         while (matchEndedReason == null) {
-            nowMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
             val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
                 else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
-            if (deadline > 0L && nowMs > deadline + 850L) {
+            if (deadline > 0L && now > deadline + 850L) {
                 if (!config.isOnline) {
                     if (matchFormat == "three_lives") {
                         myLives -= 1
@@ -398,7 +406,7 @@ fun DuelMatchScreen(
                         } else {
                             localError = "Time's up! Lost 1 life ($myLives left)."
                             val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
-                            botTurnDeadlineMs = if (duration > 0L) nowMs + duration else 0L
+                            botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
                         }
                     } else {
                         matchEndedReason = "timeout"
@@ -406,7 +414,8 @@ fun DuelMatchScreen(
                         showPostMatchSheet = true
                         break
                     }
-                } else if (!isMyTurn && activeMatch?.status == "active") {
+                } else if (!isMyTurn && activeMatch?.status == "active" && now - lastClaimAttemptMs >= 3_000L) {
+                    lastClaimAttemptMs = now
                     val m = activeMatch!!
                     val claimed = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "claim_timeout")
                     if (claimed != null) {
@@ -421,7 +430,7 @@ fun DuelMatchScreen(
 
     fun submitMove() {
         if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
-        val raw = if (duelLanguage == "en") typedWord else typedWord.trim()
+        val raw = if (duelLanguage == "en") stripSingleTrailingAsciiSpace(typedWord) else typedWord.trim()
         if (raw.isEmpty()) return
 
         // 1. Always check locally FIRST (< 1 ms). Invalid words NEVER hit Supabase.
@@ -556,8 +565,8 @@ fun DuelMatchScreen(
                             requiredLetter = botNext
                             localError = null
                             val baseDur = localPracticeTurnDurationMs(matchFormat, timerPolicy, botSeq)
-                            nowMs = System.currentTimeMillis()
-                            botTurnDeadlineMs = if (baseDur > 0L) nowMs + baseDur else 0L
+                            val now = System.currentTimeMillis()
+                            botTurnDeadlineMs = if (baseDur > 0L) now + baseDur else 0L
                             isBotThinking = false
                             isMyTurn = true
                             return@launch
@@ -623,12 +632,10 @@ fun DuelMatchScreen(
 
     val deadlineMs = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
         else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
-    val remainingSec = if (deadlineMs > 0L) ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt() else null
-    val totalWindowSec = when {
-        timerPolicy.startsWith("async_") -> 24 * 3600
-        matchFormat == "escalating" && turnSeq >= 24 -> 15
-        matchFormat == "escalating" && turnSeq >= 12 -> 20
-        else -> 30
+    val totalWindowSec = if (timerPolicy.startsWith("async_")) {
+        24 * 3600
+    } else {
+        (localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq) / 1000L).toInt().coerceAtLeast(1)
     }
 
     Scaffold(
@@ -706,8 +713,9 @@ fun DuelMatchScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Waiting for friend banner
+            // Waiting for friend banner (link-only, no invite code shown)
             if (config.isOnline && activeMatch?.status == "waiting") {
+                val turnSec = duelTurnSeconds(timerPolicy)
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -715,27 +723,32 @@ fun DuelMatchScreen(
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Waiting for friend to join…", fontWeight = FontWeight.Bold)
-                            if (config.friendInviteCode.isNotBlank()) {
-                                Text("Invite Code: ${config.friendInviteCode}", style = MaterialTheme.typography.bodySmall)
-                            }
+                            Text(stringResource(R.string.duels_waiting_friend), fontWeight = FontWeight.Bold)
+                            Text(
+                                "${turnSec}s / turn · ${stringResource(R.string.duels_share_link_hint)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         if (config.friendInviteCode.isNotBlank()) {
-                            IconButton(onClick = {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(
-                                        Intent.EXTRA_TEXT,
-                                        "Challenge me in Zabonomuz Word-Chain! Code: ${config.friendInviteCode} — zabonomuz://duel/${config.friendInviteCode}",
-                                    )
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share Duel Code"))
-                            }) {
-                                Icon(Icons.Filled.Share, contentDescription = "Share Invite")
+                            Button(
+                                onClick = {
+                                    val msg = "Challenge me to a Jahon Word-Chain Duel (${turnSec}s/turn)!\n" +
+                                        "Join: zabonomuz://duel/${config.friendInviteCode}?lang=en&fmt=classic\n" +
+                                        "Download Jahon: ${AppLinks.downloadUrl()}"
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.duels_share_link)))
+                                },
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.duels_share_link))
                             }
                         }
                     }
@@ -785,14 +798,8 @@ fun DuelMatchScreen(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (remainingSec != null && matchEndedReason == null) {
-                                val label = if (remainingSec >= 3600) "${remainingSec / 3600}h" else "${remainingSec}s"
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                )
+                            if (deadlineMs > 0L && matchEndedReason == null) {
+                                DuelCountdownText(deadlineMs = deadlineMs)
                             }
                             TextButton(onClick = { showGlosses = !showGlosses }) {
                                 Text(if (showGlosses) "Gloss: On" else "Gloss: Off", style = MaterialTheme.typography.labelSmall)
@@ -800,14 +807,9 @@ fun DuelMatchScreen(
                         }
                     }
 
-                    if (remainingSec != null && matchEndedReason == null && !timerPolicy.startsWith("async_")) {
+                    if (deadlineMs > 0L && matchEndedReason == null && !timerPolicy.startsWith("async_")) {
                         Spacer(Modifier.height(6.dp))
-                        val frac = (remainingSec.toFloat() / totalWindowSec.toFloat()).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { frac },
-                            color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
-                        )
+                        DuelCountdownProgress(deadlineMs = deadlineMs, totalWindowSec = totalWindowSec)
                     }
                 }
             }
@@ -1015,7 +1017,11 @@ fun DuelMatchScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = if (duelLanguage == "en") KeyboardType.Password else KeyboardType.Text,
+                                imeAction = ImeAction.Send,
+                            ),
                             keyboardActions = KeyboardActions(onSend = { submitMove() }),
                             modifier = Modifier.weight(1f),
                         )
@@ -1095,17 +1101,32 @@ fun DuelMatchScreen(
             },
             onShareSummary = {
                 val longest = chainMoves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
-                val text = "Zabonomuz Word-Chain (${duelLanguage.uppercase()}): ${chainMoves.size} words chained! Longest word: $longest"
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, text)
-                }
-                context.startActivity(Intent.createChooser(intent, "Share Match Summary"))
+                val myWordsCount = chainMoves.count { it.isMine }
+                val opponentLabel = if (config.isOnline) "Live opponent" else "Bot · ${config.botDifficulty.label}"
+                val turnSec = duelTurnSeconds(timerPolicy)
+                duelShareCard = ShareCardsContent.duelResult(
+                    context = context,
+                    won = matchWon,
+                    endReason = matchEndedReason.orEmpty(),
+                    opponentLabel = opponentLabel,
+                    language = duelLanguage,
+                    turnSeconds = turnSec,
+                    totalWords = chainMoves.size,
+                    longestWord = longest,
+                    myWordsCount = myWordsCount,
+                )
             },
             onDismiss = {
                 showPostMatchSheet = false
                 onBack()
             },
+        )
+    }
+
+    duelShareCard?.let { cardContent ->
+        ShareCardDialog(
+            content = cardContent,
+            onDismiss = { duelShareCard = null },
         )
     }
 }
@@ -1355,4 +1376,43 @@ private fun DuelPostMatchSheet(
             Spacer(Modifier.height(10.dp))
         }
     }
+}
+
+@Composable
+private fun DuelCountdownText(deadlineMs: Long) {
+    var nowMs by remember(deadlineMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(deadlineMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            if (nowMs >= deadlineMs) break
+            delay(500L)
+        }
+    }
+    val remainingSec = ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt()
+    val label = if (remainingSec >= 3600) "${remainingSec / 3600}h" else "${remainingSec}s"
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    )
+}
+
+@Composable
+private fun DuelCountdownProgress(deadlineMs: Long, totalWindowSec: Int) {
+    var nowMs by remember(deadlineMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(deadlineMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            if (nowMs >= deadlineMs) break
+            delay(500L)
+        }
+    }
+    val remainingSec = ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt()
+    val frac = (remainingSec.toFloat() / totalWindowSec.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    LinearProgressIndicator(
+        progress = { frac },
+        color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+    )
 }

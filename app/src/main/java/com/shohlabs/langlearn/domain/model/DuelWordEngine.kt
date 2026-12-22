@@ -68,6 +68,12 @@ sealed interface PeerVerifyResult {
 }
 
 /**
+ * Removes at most one trailing ASCII space so mobile keyboard auto-space after a word is accepted.
+ */
+internal fun stripSingleTrailingAsciiSpace(raw: String): String =
+    if (raw.endsWith(" ") && !raw.endsWith("  ")) raw.dropLast(1) else raw
+
+/**
  * Deterministic cross-platform letter-transition rules matching `spec/duel_letter_vectors.json` (`duel-letters-2.0`).
  */
 object LetterTransitionEngine {
@@ -296,10 +302,12 @@ class DuelWordEngine(
             return DuelValidationResult.Rejected(DuelRejectReason.UNSUPPORTED_LANG, requiredLetter, minLength)
         }
         // Gameplay requires original English ASCII letters; the shared analyzer remains normalization-friendly.
-        if (lang == "en" && (rawInput.isEmpty() || rawInput.any { it !in 'A'..'Z' && it !in 'a'..'z' })) {
+        // Allow at most a single trailing ASCII space (common with mobile keyboards).
+        val candidateInput = if (lang == "en") stripSingleTrailingAsciiSpace(rawInput) else rawInput
+        if (lang == "en" && (candidateInput.isEmpty() || candidateInput.any { it !in 'A'..'Z' && it !in 'a'..'z' })) {
             return DuelValidationResult.Rejected(DuelRejectReason.INVALID_SCRIPT, requiredLetter, minLength)
         }
-        val analysis = LetterTransitionEngine.analyze(lang, rawInput)
+        val analysis = LetterTransitionEngine.analyze(lang, candidateInput)
         if (!analysis.valid) {
             return DuelValidationResult.Rejected(
                 analysis.reason ?: DuelRejectReason.INVALID_SCRIPT,

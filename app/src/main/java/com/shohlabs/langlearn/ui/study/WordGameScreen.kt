@@ -102,6 +102,9 @@ import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.AnswerCheckResult
 import com.shohlabs.langlearn.domain.model.ChallengeKind
+import com.shohlabs.langlearn.domain.model.RecallAttemptMode
+import com.shohlabs.langlearn.domain.model.RecallEvidenceClassifier
+import com.shohlabs.langlearn.domain.model.RecallEvidenceKind
 import com.shohlabs.langlearn.domain.model.ClozePrompt
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.FsrsRating
@@ -795,9 +798,20 @@ private fun AdmittedWordGameScreen(
         ratingOverride: FsrsRating? = null,
     ) {
         if (exercise == null || !isCurrentGradeExercise(exercise, item) || gradePending) return
-        val usedAssistance = progressiveHintProgress.assistanceForGrade(
+        val revealedAssistance = progressiveHintProgress.assistanceForGrade(
             usedHintOrNearMiss || usedHint || wrongAttemptCountOnCard > 0,
         )
+        val evidence = RecallEvidenceClassifier.classify(
+            mode = when (item.challengeKind) {
+                ChallengeKind.TYPING -> RecallAttemptMode.TYPED_FIRST_ATTEMPT_UNAIDED
+                ChallengeKind.WORD_BUILDER -> RecallAttemptMode.WORD_BUILDER
+                ChallengeKind.MULTIPLE_CHOICE -> RecallAttemptMode.MULTIPLE_CHOICE
+            },
+            usedHint = revealedAssistance,
+            isRetry = item.hadMistakeInRound || wrongAttemptCountOnCard > 0,
+            blankInput = word.isBlank(),
+        )
+        val usedAssistance = revealedAssistance || evidence?.kind == RecallEvidenceKind.ASSISTED_PRODUCTION
         val wasGuess = selectedConfidence == UserDataRepository.Confidence.GUESSED
         val reinsertWithoutCredit = ratingOverride == FsrsRating.HARD || wasGuess
         hideKeyboard()

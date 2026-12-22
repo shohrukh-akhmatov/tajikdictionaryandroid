@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.grammar
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -75,6 +76,17 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+internal fun friendlyGrammarItemType(type: GrammarItemType): String = when (type) {
+    GrammarItemType.MCQ -> "Multiple Choice"
+    GrammarItemType.TRUE_FALSE -> "True / False"
+    GrammarItemType.MATCH -> "Match Pairs"
+    GrammarItemType.GAP_FILL -> "Fill in the Blank"
+    GrammarItemType.TRANSFORM -> "Rewrite"
+    GrammarItemType.ORDER_WORDS -> "Word Order"
+    GrammarItemType.ERROR_CORRECTION -> "Error Correction"
+    GrammarItemType.FREE_WRITE -> "Free Writing"
+}
 
 private data class LoadedGrammarSession(
     val title: String,
@@ -403,15 +415,22 @@ fun GrammarExercisePlayerScreen(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            if (loaded.fsrsMode == "interleaved") {
-                                stringResource(R.string.grammar_fsrs_topic_badge_fmt, activeTopicId)
-                            } else {
-                                item.type.wire.replace('_', ' ').uppercase()
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = if (loaded.fsrsMode == "interleaved") {
+                                    stringResource(R.string.grammar_fsrs_topic_badge_fmt, activeTopicId)
+                                } else {
+                                    friendlyGrammarItemType(item.type)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                     LinearProgressIndicator(
                         progress = { (currentIndex + 1).toFloat() / loaded.items.size },
@@ -485,11 +504,34 @@ fun GrammarExercisePlayerScreen(
                                         stringResource(R.string.grammar_false_label) to "false",
                                     ).forEach { (label, value) ->
                                         val selected = textAnswer == value
-                                        OutlinedButton(
+                                        Surface(
                                             onClick = { if (lastGrade == null) textAnswer = value },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(
+                                                1.5.dp,
+                                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                            ),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text(if (selected) "● $label" else label)
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        Icons.Filled.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = label,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -554,6 +596,7 @@ fun GrammarExercisePlayerScreen(
                                             )
                                         },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onFocusChanged { if (it.isFocused) activeBlankIndex = bIdx },
@@ -582,6 +625,7 @@ fun GrammarExercisePlayerScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
+                                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 ApostropheHelperBar(
@@ -727,30 +771,33 @@ fun GrammarExercisePlayerScreen(
 
                         if (lastGrade == null && item.type.isAutoGraded) {
                             val selectedConf = confidenceByIndex[currentIndex]
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    stringResource(R.string.grammar_confidence_prompt),
+                                    stringResource(R.string.grammar_confidence_short),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
                                 )
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        "certain" to R.string.grammar_conf_certain,
-                                        "unsure" to R.string.grammar_conf_unsure,
-                                        "guessed" to R.string.grammar_conf_guessed,
-                                    ).forEach { (key, resId) ->
-                                        FilterChip(
-                                            selected = selectedConf == key,
-                                            onClick = {
-                                                if (selectedConf == key) {
-                                                    confidenceByIndex.remove(currentIndex)
-                                                } else {
-                                                    confidenceByIndex[currentIndex] = key
-                                                }
-                                            },
-                                            label = { Text(stringResource(resId)) },
-                                        )
-                                    }
+                                listOf(
+                                    "certain" to R.string.grammar_conf_certain,
+                                    "unsure" to R.string.grammar_conf_unsure,
+                                    "guessed" to R.string.grammar_conf_guessed,
+                                ).forEach { (key, resId) ->
+                                    FilterChip(
+                                        selected = selectedConf == key,
+                                        onClick = {
+                                            if (selectedConf == key) {
+                                                confidenceByIndex.remove(currentIndex)
+                                            } else {
+                                                confidenceByIndex[currentIndex] = key
+                                            }
+                                        },
+                                        label = { Text(stringResource(resId), style = MaterialTheme.typography.labelSmall) },
+                                    )
                                 }
                             }
                         }
@@ -840,7 +887,15 @@ fun GrammarExercisePlayerScreen(
                             }
 
                             if (lastGrade == null) {
+                                val canCheck = when (item.type) {
+                                    GrammarItemType.FREE_WRITE -> true
+                                    GrammarItemType.GAP_FILL -> blankAnswers.any { it.isNotBlank() }
+                                    GrammarItemType.MATCH -> item.pairs.isNotEmpty() && matchedPairs.size == item.pairs.size
+                                    GrammarItemType.ORDER_WORDS -> orderedTokens.isNotEmpty()
+                                    else -> textAnswer.isNotBlank()
+                                }
                                 Button(
+                                    enabled = canCheck,
                                     onClick = {
                                         val submitted = buildSubmittedAnswer(item, textAnswer, blankAnswers, matchedPairs)
                                         submittedByIndex[currentIndex] = submitted

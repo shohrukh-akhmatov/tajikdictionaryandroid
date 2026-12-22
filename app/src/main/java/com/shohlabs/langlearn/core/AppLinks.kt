@@ -5,13 +5,30 @@ package com.shohlabs.langlearn.core
  * The download page lives on GitHub Pages — change [SHARE_URL] here once it moves (single source of truth).
  */
 object AppLinks {
-    const val SHARE_URL = "https://shohrukh-akhmatov.github.io/tajikdictionary/download/"
+    const val SHARE_URL = "https://jahon.web.app/download/?lang=ru"
+    const val DOWNLOAD_BASE_URL = "https://jahon.web.app/download/"
     const val WEB_BASE = "https://zabonomuz.app"
-    const val HASHTAG = "#LearnTajik"
+    const val HASHTAG = "#JahonApp"
 
-    /** Host + path without scheme, for printing on the card ("shohrukh-akhmatov.github.io/tajikdictionary/download"). */
+    private val SUPPORTED_DOWNLOAD_LANGS = setOf("en", "tg", "ru", "uz")
+
+    /**
+     * Download page URL localized to the device language, defaulting to Russian when unsupported.
+     */
+    fun downloadUrl(languageCode: String? = java.util.Locale.getDefault().language): String {
+        val code = languageCode
+            ?.trim()
+            ?.lowercase(java.util.Locale.ROOT)
+            ?.substringBefore('-')
+            ?.substringBefore('_')
+            .orEmpty()
+        val resolved = if (code in SUPPORTED_DOWNLOAD_LANGS) code else "ru"
+        return "$DOWNLOAD_BASE_URL?lang=$resolved"
+    }
+
+    /** Host + path without scheme, for printing on the card ("jahon.web.app/download"). */
     val displayUrl: String
-        get() = SHARE_URL.removePrefix("https://").removePrefix("http://").removeSuffix("/")
+        get() = "jahon.web.app/download"
 
     fun challengeUrl(code: String): String = "$WEB_BASE/c/$code"
 

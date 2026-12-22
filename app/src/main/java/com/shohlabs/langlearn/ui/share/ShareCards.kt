@@ -78,12 +78,13 @@ data class ShareCardContent(
     val identity: ShareIdentity? = null,
     val footerPills: List<String> = DEFAULT_FOOTER_PILLS,
     val qrLabel: String? = null,
-    val shareUrl: String = AppLinks.SHARE_URL,
+    val shareUrl: String = AppLinks.downloadUrl(),
     val code: String? = null,
     val spotlight: WordSpotlight? = null,
     val podium: List<PodiumEntry>? = null,
     val appTitle: String = BrandConfig.APP_DISPLAY_NAME,
-    val defaultQrDownloadLabel: String = "SCAN TO GET FREE",
+    val brandSubtitle: String = "Dictionary · Grammar · Duels",
+    val defaultQrDownloadLabel: String = "SCAN TO DOWNLOAD",
     val defaultQrChallengeLabel: String = "SCAN TO BEAT ME",
 ) {
     fun withTheme(theme: ShareTheme): ShareCardContent = copy(theme = theme)
@@ -191,7 +192,7 @@ object ShareCards {
         val uri = card?.let { bmp ->
             runCatching {
                 val dir = File(context.cacheDir, "share").apply { mkdirs() }
-                val file = File(dir, "zabonomuz-share.png")
+                val file = File(dir, "jahon-share.png")
                 file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }.getOrNull()
@@ -323,14 +324,20 @@ object ShareCards {
     ): Float {
         val mark = 88f * s
         val markRect = RectF(pad, pad, pad + mark, pad + mark)
-        c.drawRoundRect(markRect, 26f * s, 26f * s, fill(0xFF6FD8AC.toInt()))
-        brandIcon?.let {
-            c.drawBitmap(it, null, RectF(pad + 22f * s, pad + 22f * s, pad + 66f * s, pad + 66f * s), null)
+        if (brandIcon != null) {
+            c.save()
+            val clipPath = Path().apply { addRoundRect(markRect, 22f * s, 22f * s, Path.Direction.CW) }
+            c.clipPath(clipPath)
+            c.drawBitmap(brandIcon, null, markRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            c.restore()
+            c.drawRoundRect(markRect, 22f * s, 22f * s, stroke(WHITE, 1.8f * s, alpha = 70))
+        } else {
+            c.drawRoundRect(markRect, 22f * s, 22f * s, fill(0xFF6FD8AC.toInt()))
         }
         val nameX = pad + mark + 22f * s
         val namePaint = paint(42f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD))
         c.drawText(content.appTitle, nameX, pad + 38f * s, namePaint)
-        c.drawText("Луғати тоҷикӣ", nameX, pad + 76f * s, paint(30f * s, WHITE, Typeface.DEFAULT, alpha = 0.78f))
+        c.drawText(content.brandSubtitle, nameX, pad + 76f * s, paint(28f * s, WHITE, Typeface.DEFAULT, alpha = 0.78f))
 
         val datePaint = paint(28f * s, WHITE, Typeface.DEFAULT, alpha = 0.75f).apply { textAlign = Paint.Align.RIGHT }
         val right = pad + inner

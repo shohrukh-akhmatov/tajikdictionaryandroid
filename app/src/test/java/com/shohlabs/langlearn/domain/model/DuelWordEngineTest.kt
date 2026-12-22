@@ -55,9 +55,13 @@ class DuelWordEngineTest {
         assertEquals("apple", accepted.normWord)
         assertEquals("e", accepted.nextLetter)
         assertEquals(PeerVerifyResult.Valid, engine.verifyPeerMove("en", "Apple", "a", accepted.lemmaEntryId, "e", emptySet()))
+        // A single trailing ASCII space is accepted; double trailing spaces or leading spaces are rejected.
+        val trailingSpace = engine.validateLocalMove("en", "Apple ", "a", emptySet())
+        assertTrue("Expected single trailing space accepted, got $trailingSpace", trailingSpace is DuelValidationResult.Accepted)
+        assertEquals("apple", (trailingSpace as DuelValidationResult.Accepted).normWord)
 
         val invalid = listOf(
-            "", " Apple", "Apple ", "App le", "Apple\n", "\tApple",
+            "", " Apple", "Apple  ", "App le", "Apple\n", "\tApple",
             "\u00C1pple", "A\u0301pple", "\u0410pple", "\uFF21pple",
             "Apple1", "Apple!", "App-le", "App\u200Ble", "Apple\u00A0", "Apple\uD83D\uDE00",
         )
@@ -135,11 +139,25 @@ class DuelWordEngineTest {
             assertEquals(0L, localPracticeTurnDurationMs(format, "untimed", 1))
             assertEquals(0L, localPracticeTurnDurationMs(format, "untimed", 24))
         }
+        assertEquals(60_000L, localPracticeTurnDurationMs("classic", "per_turn_60s", 1))
+        assertEquals(45_000L, localPracticeTurnDurationMs("classic", "per_turn_45s", 1))
         assertEquals(30_000L, localPracticeTurnDurationMs("classic", "per_turn_30s", 1))
+        assertEquals(45_000L, localPracticeTurnDurationMs("classic", "unknown_policy", 1))
         assertEquals(35_000L, localPracticeTurnDurationMs("three_lives", "per_turn_30s", 1))
-        assertEquals(30_000L, localPracticeTurnDurationMs("escalating", "per_turn_30s", 11))
+        assertEquals(45_000L, localPracticeTurnDurationMs("escalating", "per_turn_45s", 11))
         assertEquals(20_000L, localPracticeTurnDurationMs("escalating", "per_turn_30s", 12))
         assertEquals(15_000L, localPracticeTurnDurationMs("escalating", "per_turn_30s", 24))
+    }
+
+    @Test
+    fun downloadUrlUsesDeviceLanguageWithRussianFallback() {
+        assertEquals("https://jahon.web.app/download/?lang=en", com.shohlabs.langlearn.core.AppLinks.downloadUrl("en-US"))
+        assertEquals("https://jahon.web.app/download/?lang=tg", com.shohlabs.langlearn.core.AppLinks.downloadUrl("tg_TJ"))
+        assertEquals("https://jahon.web.app/download/?lang=ru", com.shohlabs.langlearn.core.AppLinks.downloadUrl("ru-RU"))
+        assertEquals("https://jahon.web.app/download/?lang=uz", com.shohlabs.langlearn.core.AppLinks.downloadUrl("uz"))
+        assertEquals("https://jahon.web.app/download/?lang=ru", com.shohlabs.langlearn.core.AppLinks.downloadUrl("fr-FR"))
+        assertEquals("https://jahon.web.app/download/?lang=ru", com.shohlabs.langlearn.core.AppLinks.downloadUrl(""))
+        assertEquals("https://jahon.web.app/download/?lang=ru", com.shohlabs.langlearn.core.AppLinks.downloadUrl(null))
     }
 
     @Test

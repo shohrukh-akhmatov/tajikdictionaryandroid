@@ -485,12 +485,16 @@ fun PronunciationLabScreen(
     fun playRecordedShadow(take: ShadowMicOwnership.Receipt<SavedRowsOrigin>) {
         if (completedTake !== take || take.visit !== micOwnership.visit ||
             !shadowTempFile.exists() || activeTab != PronLabTab.SHADOWING) return
+        speaker.stop()
         stopWordPlayer()
         val p = MediaPlayer()
         val ok = runCatching {
             p.setDataSource(shadowTempFile.absolutePath)
             p.prepare()
-            p.setOnCompletionListener { runCatching { it.release() } }
+            p.setOnCompletionListener { completed ->
+                if (wordPlayer === completed) wordPlayer = null
+                runCatching { completed.release() }
+            }
             p.start()
             true
         }.getOrDefault(false)
@@ -510,8 +514,8 @@ fun PronunciationLabScreen(
 
     fun playPromptWord(word: String, rate: Float = 1.0f) {
         val assetPath = "audio/pron_lab/${word.trim().lowercase()}.mp3"
-        runCatching { wordPlayer?.stop() }
-        runCatching { wordPlayer?.release() }
+        speaker.stop()
+        stopWordPlayer()
         val player = MediaPlayer()
         val played = runCatching {
             context.assets.openFd(assetPath).use { afd ->
@@ -521,13 +525,17 @@ fun PronunciationLabScreen(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 runCatching { player.playbackParams = PlaybackParams().apply { setSpeed(rate) } }
             }
-            player.setOnCompletionListener { runCatching { it.release() } }
+            player.setOnCompletionListener { completed ->
+                if (wordPlayer === completed) wordPlayer = null
+                runCatching { completed.release() }
+            }
             player.start()
             wordPlayer = player
             true
         }.getOrDefault(false)
         if (!played) {
             runCatching { player.release() }
+            wordPlayer = null
             if (speaker.canSpeak(Language.ENGLISH, word)) {
                 speaker.speak(word, Language.ENGLISH, rate, "pron_lab_${word}_$rate")
             }
