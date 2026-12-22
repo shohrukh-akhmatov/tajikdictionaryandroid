@@ -525,7 +525,7 @@ class EnglishPracticeOwnershipTest {
         assertFalse(settings.withOwnedEnglishPractice(childOwner) { error("old activation") })
         assertTrue(runCatching {
             settings.withSavedRowsRestore {
-                settings.upsertImportedProfileDuringRestore(child.copy(name = "New display"), backup)
+                settings.upsertImportedProfileDuringRestore(child.copy(name = "New display"), backup, makeActive = false)
                 throw IOException("subsequent merge failed")
             }
         }.isFailure)

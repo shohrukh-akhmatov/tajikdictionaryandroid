@@ -174,7 +174,7 @@ internal object QualifiedFavoriteOpaqueCustodyTransaction {
             val bytes = database.query(SimpleSQLiteQuery(
                 """SELECT substr(rawPayload, ?, ?) FROM qualified_backup_inbox
                    WHERE learnerIncarnationUuid = ? AND payloadSha256 = ? AND sourceKind = ?""",
-                arrayOf(offset + 1, count, slot.owner, slot.digest, slot.kind),
+                arrayOf<Any>(offset + 1, count, slot.owner, slot.digest, slot.kind),
             )).use { cursor ->
                 if (!cursor.moveToFirst() || cursor.getType(0) != Cursor.FIELD_TYPE_BLOB) return false
                 val chunk = cursor.getBlob(0)

@@ -476,7 +476,7 @@ internal class FreshQualifiedStoreRegistration(
 
     private fun syncDirectory(path: File, expected: Node) {
         requireSameDirectory(path, expected)
-        val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or
+        val fd = Os.open(path.path, OsConstants.O_RDONLY or
             OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
         try {
             val s = Os.fstat(fd)

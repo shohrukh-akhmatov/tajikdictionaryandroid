@@ -343,7 +343,7 @@ internal class PrivateMatchController(
         admit: suspend (() -> Unit) -> Unit,
         onAdmitted: () -> Unit = {},
         onUndispatched: () -> Unit = {},
-        onReply: (PrivateMatchReply?) -> Unit,
+        onReply: (PrivateMatchReply) -> Unit,
     ): Boolean {
         val attempt = Any()
         var started = false

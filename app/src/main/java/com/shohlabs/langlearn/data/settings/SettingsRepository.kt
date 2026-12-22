@@ -824,7 +824,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 if (!inserted) return@withLock FreshQualifiedPublicationOutcome.Denied
 
                 fun exactReadback(prefs: Preferences): Boolean =
-                    prefs.asMap() == mapOf(freshQualifiedPublicationCandidateKey to encoded) &&
+                    prefs.asMap().size == 1 && prefs[freshQualifiedPublicationCandidateKey] == encoded &&
                         FreshQualifiedPublicationCodec.decode(prefs[freshQualifiedPublicationCandidateKey].orEmpty()) == record
                 if (!liveOriginal() || !exactReadback(committed)) {
                     return@withLock FreshQualifiedPublicationOutcome.Unconfirmed
@@ -886,7 +886,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
         val encoded = candidate.singleOrNull()?.value as? String
             ?: return@withLock FreshQualifiedStartupCandidateDisposition.Hold
-        if (raw != mapOf(freshQualifiedPublicationCandidateKey to encoded)) {
+        if (raw.size != 1 || raw[freshQualifiedPublicationCandidateKey] != encoded) {
             return@withLock FreshQualifiedStartupCandidateDisposition.Hold
         }
         val decoded = FreshQualifiedPublicationCodec.decode(encoded)
