@@ -141,9 +141,11 @@ object ShareCardsContent {
             headline = context.getString(R.string.share_headline_round),
             subtitle = context.getString(R.string.share_headline_level, cefr),
             stats = stats,
+            badge = context.getString(R.string.share_badge_round),
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -166,9 +168,11 @@ object ShareCardsContent {
             ),
             ShareStat("${result.correctCount}/${result.totalCount}", context.getString(R.string.share_stat_score)),
         ),
+        badge = context.getString(R.string.share_badge_placement),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -192,9 +196,11 @@ object ShareCardsContent {
             ShareStat("~${summary.estimatedKnownWords}", context.getString(R.string.share_stat_known_words)),
             ShareStat(summary.cefrLevel.code, context.getString(R.string.share_stat_level)),
         ),
+        badge = context.getString(R.string.share_badge_progress),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -214,9 +220,11 @@ object ShareCardsContent {
             ShareStat("${summary.totalXp}", "XP"),
             ShareStat("${summary.longestStreakDays}", context.getString(R.string.share_stat_best_streak)),
         ),
+        badge = context.getString(R.string.share_badge_achievement),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -251,6 +259,7 @@ object ShareCardsContent {
             shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.downloadUrl(),
             code = validCode,
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -271,6 +280,7 @@ object ShareCardsContent {
         footerPills = ShareCardContent.defaultFooterPills(context),
         spotlight = spotlight,
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -297,6 +307,7 @@ object ShareCardsContent {
             code = validCode,
             podium = entries,
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -323,7 +334,12 @@ object ShareCardsContent {
                 context.getString(R.string.duel_share_draw)
             }
         }
-        val subtitle = "vs $opponentLabel · ${turnSeconds}s/turn · ${language.uppercase(Locale.ROOT)}"
+        val subtitle = context.getString(
+            R.string.share_duel_subtitle,
+            opponentLabel,
+            turnSeconds,
+            language.uppercase(Locale.ROOT),
+        )
         val stats = listOf(
             ShareStat("$totalWords", context.getString(R.string.duel_share_words_chained)),
             ShareStat(longestWord.ifBlank { "—" }, context.getString(R.string.duel_share_longest_word)),
@@ -335,13 +351,14 @@ object ShareCardsContent {
             headline = headline,
             subtitle = subtitle,
             stats = stats,
-            badge = "WORD-CHAIN DUEL · ${turnSeconds}S",
+            badge = context.getString(R.string.share_duel_badge, turnSeconds),
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = context.getString(R.string.share_qr_download),
             shareUrl = AppLinks.downloadUrl(),
             appTitle = context.getString(R.string.app_name),
             brandSubtitle = context.getString(R.string.share_brand_subtitle),
+            tagline = context.getString(R.string.share_duel_tagline),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -496,10 +513,14 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
 
     val symbolPainter = rememberVectorPainter(effectiveContent.symbol)
     var card by remember(effectiveContent) { mutableStateOf<Bitmap?>(null) }
-    val cta = stringResource(R.string.share_cta)
+    val cta = stringResource(R.string.share_dock_cta)
 
     LaunchedEffect(effectiveContent) {
-        val symbol = symbolPainter.rasterize(120, ComposeColor(0xFFE8A33D))
+        val accentTint = when (effectiveContent.theme) {
+            ShareTheme.PAMIR_MIDNIGHT -> ComposeColor(0xFF6FD8AC)
+            ShareTheme.EMERALD_PRIDE, ShareTheme.NAVRUZ_SUNRISE -> ComposeColor(0xFFF5C451)
+        }
+        val symbol = symbolPainter.rasterize(120, accentTint)
         val brand = rasterizeAppLogo(context, 128)
         card = withContext(Dispatchers.Default) {
             runCatching { ShareCards.render(effectiveContent, cta, symbol, brand) }.getOrNull()
@@ -577,8 +598,8 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                 ) {
                     ThemeChip(
                         label = stringResource(R.string.share_theme_emerald),
-                        swatchA = ComposeColor(0xFF11698E),
-                        swatchB = ComposeColor(0xFF0A3D52),
+                        swatchA = ComposeColor(0xFF0A8A61),
+                        swatchB = ComposeColor(0xFF032B1F),
                         selected = selectedTheme == ShareTheme.EMERALD_PRIDE,
                         onClick = { selectedTheme = ShareTheme.EMERALD_PRIDE },
                     )

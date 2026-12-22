@@ -1102,7 +1102,11 @@ fun DuelMatchScreen(
             onShareSummary = {
                 val longest = chainMoves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
                 val myWordsCount = chainMoves.count { it.isMine }
-                val opponentLabel = if (config.isOnline) "Live opponent" else "Bot · ${config.botDifficulty.label}"
+                val opponentLabel = if (config.isOnline) {
+                    context.getString(R.string.share_duel_opponent_live)
+                } else {
+                    "Bot · ${config.botDifficulty.label}"
+                }
                 val turnSec = duelTurnSeconds(timerPolicy)
                 duelShareCard = ShareCardsContent.duelResult(
                     context = context,

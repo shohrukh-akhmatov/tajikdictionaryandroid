@@ -321,7 +321,16 @@
     <string name="share_stat_mastered">Выучено</string>
     <string name="share_stat_level">Уровень</string>
     <string name="share_stat_best_streak">Лучшая серия</string>
-    <string name="share_cta">Учите таджикский бесплатно, даже офлайн</string>
+    <string name="share_cta">Скачайте Jahon — бесплатный офлайн-словарь, грамматика и дуэли</string>
+    <string name="share_dock_cta">Скачать Jahon</string>
+    <string name="share_duel_tagline">Сможете побить мою цепочку слов? Играйте в Jahon!</string>
+    <string name="share_badge_round">РАУНД</string>
+    <string name="share_badge_placement">ПРОВЕРКА УРОВНЯ</string>
+    <string name="share_badge_progress">ПРОГРЕСС</string>
+    <string name="share_badge_achievement">ДОСТИЖЕНИЕ</string>
+    <string name="share_duel_badge">ДУЭЛЬ СЛОВ · %1$dС</string>
+    <string name="share_duel_subtitle">против %1$s · %2$d с/ход · %3$s</string>
+    <string name="share_duel_opponent_live">Живой соперник</string>
     <string name="study_language">Язык обучения</string>
     <string name="onboarding_welcome_title">Добро пожаловать в Таджикский словарь</string>
     <string name="onboarding_feature_search">Поиск по 16 000+ словам, даже без интернета</string>
@@ -412,7 +421,7 @@
     <string name="weekly_stat_words">Слова</string>
     <string name="weekly_stat_attempt">Попытка</string>
     <string name="weekly_leaderboard">Рейтинг недели</string>
-    <string name="share_qr_challenge">Сканируй и побей результат</string>
+    <string name="share_qr_challenge">СКАНИРУЙ И ПОБЕЙ</string>
     <string name="share_spotlight_subtitle">Слово на таджикском</string>
     <string name="share_format_feed">4:5 Пост</string>
     <string name="share_format_story">9:16 Сторис</string>

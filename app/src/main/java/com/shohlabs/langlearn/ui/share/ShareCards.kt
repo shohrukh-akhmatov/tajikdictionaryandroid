@@ -84,6 +84,7 @@ data class ShareCardContent(
     val podium: List<PodiumEntry>? = null,
     val appTitle: String = BrandConfig.APP_DISPLAY_NAME,
     val brandSubtitle: String = "Dictionary · Grammar · Duels",
+    val tagline: String? = null,
     val defaultQrDownloadLabel: String = "SCAN TO DOWNLOAD",
     val defaultQrChallengeLabel: String = "SCAN TO BEAT ME",
 ) {
@@ -102,7 +103,8 @@ data class ShareCardContent(
             add(challengeUrl(challengeCode))
             add("${AppLinks.challengeDeepLink(challengeCode)}")
         } ?: run {
-            add("${context.getString(R.string.share_cta)} ${AppLinks.HASHTAG}")
+            val cta = tagline?.takeIf { it.isNotBlank() } ?: context.getString(R.string.share_cta)
+            add("$cta ${AppLinks.HASHTAG}")
             add(shareUrl)
         }
     }.joinToString("\n")
@@ -155,7 +157,7 @@ object ShareCards {
         drawLattice(c, w, h, s)
 
         val isStory = format == ShareFormat.STORY
-        val dockH = (if (isStory) 252f else 196f) * s
+        val dockH = (if (isStory) 270f else 224f) * s
         val dockTop = h - pad - dockH
 
         var y = pad + drawHeader(c, content, brandIcon, locale, w, pad, inner, s)
@@ -164,10 +166,10 @@ object ShareCards {
             drawIdentity(c, content.identity, pad, y, s)
             y += 66f * s
         }
-        y += 18f * s
+        y += 16f * s
 
         val bodyTop = y
-        val bodyBottom = dockTop - 14f * s
+        val bodyBottom = dockTop - 20f * s
         when {
             content.spotlight != null -> drawSpotlightBody(c, content.spotlight, pad, inner, bodyTop, bodyBottom, s)
             content.podium != null -> drawPodiumBody(c, content, pad, inner, bodyTop, bodyBottom, s)
@@ -347,19 +349,21 @@ object ShareCards {
         var height = mark
         val badge = content.badge?.trim().orEmpty()
         if (badge.isNotEmpty()) {
-            val badgePaint = paint(24f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)).apply {
+            val accent = palette(content.theme).accent
+            val badgePaint = paint(22f * s, accent, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)).apply {
                 letterSpacing = 0.06f
             }
-            val text = badge.uppercase(Locale.getDefault())
+            val text = badge.uppercase(locale)
             val textW = badgePaint.measureText(text)
             val pillW = textW + 30f * s
-            val pillH = 42f * s
-            val pillRect = RectF(right - pillW, pad + 46f * s, right, pad + 46f * s + pillH)
-            val fillPaint = fill(WHITE).apply { alpha = 30 }
-            c.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, fillPaint)
-            c.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, stroke(WHITE, 1.5f * s, alpha = 52))
-            c.drawText(text, pillRect.left + 15f * s, pillRect.centerY() + textW.let { 8.5f * s }, badgePaint)
-            height = max(height, pillH + 46f * s)
+            val pillH = 40f * s
+            val pillRect = RectF(right - pillW, pad + 48f * s, right, pad + 48f * s + pillH)
+            c.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, fill(accent).apply { alpha = 36 })
+            c.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, stroke(accent, 1.4f * s, alpha = 120))
+            val fm = badgePaint.fontMetrics
+            val baseline = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
+            c.drawText(text, pillRect.left + 15f * s, baseline, badgePaint)
+            height = max(height, pillH + 48f * s)
         }
         return height
     }
@@ -397,29 +401,43 @@ object ShareCards {
         bottom: Float,
         s: Float,
     ) {
-        val symbolH = if (symbol != null) 112f * s + 16f * s else 0f
+        val accent = palette(content.theme).accent
+        val medallionSize = 112f * s
+        val symbolH = if (symbol != null) medallionSize + 18f * s else 0f
         val headlinePaint = paint(84f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD))
         val headline = fittedLayout(content.headline, headlinePaint, inner.toInt(), maxLines = 2, minScale = 0.55f)
         val subtitle = content.subtitle?.takeIf { it.isNotBlank() }?.let {
-            fittedLayout(it, paint(40f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.85f), inner.toInt(), 2, 0.7f)
+            fittedLayout(it, paint(36f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.84f), inner.toInt(), 2, 0.7f)
+        }
+        val tagline = content.tagline?.takeIf { it.isNotBlank() }?.let {
+            fittedLayout(it, paint(31f * s, accent, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)), inner.toInt(), 2, 0.72f)
         }
         val stats = content.stats.take(4)
         val rows = ceil(stats.size / 2f).toInt()
-        val gap = 22f * s
-        val tileH = if (content.format == ShareFormat.STORY) 158f * s else 144f * s
+        val gap = 20f * s
+        val tileH = if (content.format == ShareFormat.STORY) 158f * s else 142f * s
         val gridH = if (rows == 0) 0f else rows * tileH + (rows - 1) * gap
         val codeH = if (!content.code.isNullOrBlank()) 58f * s else 0f
 
-        var total = symbolH + headline.height + (subtitle?.let { 10f * s + it.height } ?: 0f) + gridH + codeH
+        val total = symbolH +
+            headline.height +
+            (subtitle?.let { 10f * s + it.height } ?: 0f) +
+            gridH +
+            (tagline?.let { 22f * s + it.height } ?: 0f) +
+            codeH
         val available = bottom - top
-        var spacer = ((available - total) / 4f).coerceIn(8f * s, 34f * s)
-        var y = top
+        val spacer = ((available - total) / 3.5f).coerceIn(10f * s, 38f * s)
+        var y = top + (spacer * 0.6f)
 
         symbol?.let {
-            c.drawBitmap(it, null, RectF(pad, y, pad + 112f * s, y + 112f * s), null)
-            y += 112f * s + 16f * s
+            val medRect = RectF(pad, y, pad + medallionSize, y + medallionSize)
+            c.drawRoundRect(medRect, 30f * s, 30f * s, fill(accent).apply { alpha = 42 })
+            c.drawRoundRect(medRect, 30f * s, 30f * s, fill(WHITE).apply { alpha = 20 })
+            c.drawRoundRect(medRect, 30f * s, 30f * s, stroke(accent, 2.0f * s, alpha = 140))
+            val iconPad = 24f * s
+            c.drawBitmap(it, null, RectF(medRect.left + iconPad, medRect.top + iconPad, medRect.right - iconPad, medRect.bottom - iconPad), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            y += medallionSize + 20f * s
         }
-        y += spacer
         c.save(); c.translate(pad, y); headline.draw(c); c.restore()
         y += headline.height
         subtitle?.let {
@@ -435,28 +453,34 @@ object ShareCards {
             val left = pad + (index % 2) * (tileW + gap)
             val tileWidth = if (lastOdd) inner else tileW
             val rowIndex = index / 2
-            glassTile(c, left, y + rowIndex * (tileH + gap), tileWidth, tileH, s)
+            val tileTop = y + rowIndex * (tileH + gap)
+            glassTile(c, left, tileTop, tileWidth, tileH, s)
             val valuePaint = shrinkToFit(
                 stat.value,
-                paint(if (content.format == ShareFormat.STORY) 80f * s else 72f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)),
-                tileWidth - 56f * s,
-                0.45f,
+                paint(if (content.format == ShareFormat.STORY) 76f * s else 68f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)),
+                tileWidth - 52f * s,
+                0.42f,
             )
-            c.drawText(stat.value, left + 28f * s, y + rowIndex * (tileH + gap) + 32f * s + valuePaint.textSize * 0.86f, valuePaint)
+            c.drawText(stat.value, left + 26f * s, tileTop + 28f * s + valuePaint.textSize * 0.86f, valuePaint)
             val labelPaint = shrinkToFit(
                 stat.label,
-                paint(28f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.8f),
-                tileWidth - 56f * s,
+                paint(26f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.78f),
+                tileWidth - 52f * s,
                 0.6f,
             )
             c.drawText(
-                TextUtils.ellipsize(stat.label, labelPaint, tileWidth - 56f * s, TextUtils.TruncateAt.END).toString(),
-                left + 28f * s,
-                y + rowIndex * (tileH + gap) + tileH - 26f * s,
+                TextUtils.ellipsize(stat.label, labelPaint, tileWidth - 52f * s, TextUtils.TruncateAt.END).toString(),
+                left + 26f * s,
+                tileTop + tileH - 24f * s,
                 labelPaint,
             )
         }
         y += gridH
+        tagline?.let {
+            y += 22f * s
+            c.save(); c.translate(pad, y); it.draw(c); c.restore()
+            y += it.height
+        }
         content.code?.takeIf { it.isNotBlank() }?.let { code ->
             y += 16f * s
             glassTile(c, pad, y, inner, 52f * s, s)
@@ -617,33 +641,46 @@ object ShareCards {
         s: Float,
     ) {
         val rect = RectF(pad, top, pad + inner, top + height)
-        c.drawRoundRect(rect, 34f * s, 34f * s, fill(0xFF000000.toInt()).apply { alpha = 54 })
-        c.drawRoundRect(rect, 34f * s, 34f * s, fill(WHITE).apply { alpha = 14 })
-        c.drawRoundRect(rect, 34f * s, 34f * s, stroke(WHITE, 1.2f * s, alpha = 44))
-        c.drawLine(pad + 30f * s, top + 1.5f * s, pad + inner - 30f * s, top + 1.5f * s, stroke(WHITE, 1.4f * s, alpha = 70))
+        c.drawRoundRect(rect, 34f * s, 34f * s, fill(0xFF000000.toInt()).apply { alpha = 64 })
+        c.drawRoundRect(rect, 34f * s, 34f * s, fill(WHITE).apply { alpha = 16 })
+        c.drawRoundRect(rect, 34f * s, 34f * s, stroke(WHITE, 1.4f * s, alpha = 48))
+        c.drawLine(pad + 34f * s, top + 1.5f * s, pad + inner - 34f * s, top + 1.5f * s, stroke(WHITE, 1.5f * s, alpha = 85))
 
-        val qrSize = min(height - 44f * s, 148f * s)
-        val qrLeft = rect.right - qrSize - 22f * s
-        val qrTop = rect.centerY() - qrSize / 2f
-        val whiteCard = RectF(qrLeft - 10f * s, qrTop - 10f * s, qrLeft + qrSize + 10f * s, qrTop + qrSize + 10f * s)
-        c.drawRoundRect(whiteCard, 14f * s, 14f * s, fill(WHITE))
+        // Clean white QR card with dedicated space for the label BELOW the QR matrix (zero overlap).
+        val labelStripH = 26f * s
+        val qrPad = 12f * s
+        val qrSize = min(height - 34f * s - labelStripH - qrPad * 2f, 148f * s)
+        val cardW = qrSize + qrPad * 2f
+        val cardH = qrSize + qrPad * 2f + labelStripH
+        val cardLeft = rect.right - cardW - 22f * s
+        val cardTop = rect.centerY() - cardH / 2f
+        val whiteCard = RectF(cardLeft, cardTop, cardLeft + cardW, cardTop + cardH)
+        c.drawRoundRect(whiteCard, 18f * s, 18f * s, fill(WHITE))
+
+        val qrLeft = cardLeft + qrPad
+        val qrTop = cardTop + qrPad
         qrCode(content.shareUrl, qrSize.toInt().coerceAtLeast(64))?.let {
             c.drawBitmap(it, null, RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize), null)
         }
         val labelText = content.qrLabel?.trim()?.takeIf { it.isNotEmpty() }
             ?: if (content.code != null) content.defaultQrChallengeLabel else content.defaultQrDownloadLabel
-        val labelPaint = paint(17f * s, 0xFF101820.toInt(), Typeface.create(Typeface.DEFAULT, Typeface.BOLD)).apply {
-            letterSpacing = 0.03f
-            textAlign = Paint.Align.CENTER
-        }
-        c.drawText(labelText, whiteCard.centerX(), whiteCard.bottom - 6f * s, labelPaint)
+        val labelPaint = shrinkToFit(
+            labelText,
+            paint(15f * s, 0xFF101820.toInt(), Typeface.create(Typeface.DEFAULT, Typeface.BOLD)).apply {
+                letterSpacing = 0.03f
+                textAlign = Paint.Align.CENTER
+            },
+            cardW - 14f * s,
+            0.7f,
+        )
+        c.drawText(labelText, whiteCard.centerX(), whiteCard.bottom - 11f * s, labelPaint)
 
         val left = rect.left + 26f * s
-        val leftMax = qrLeft - 22f * s - left
+        val leftMax = cardLeft - 24f * s - left
         var y = rect.top + 30f * s
 
         // Value-prop pills on one or two rows.
-        val pillPaint = paint(23f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.92f)
+        val pillPaint = paint(22f * s, WHITE, Typeface.DEFAULT_BOLD, alpha = 0.94f)
         var pillX = left
         content.footerPills.take(3).forEach { label ->
             val textW = pillPaint.measureText(label)
@@ -654,15 +691,16 @@ object ShareCards {
             }
             val pill = RectF(pillX, y, pillX + pillW, y + 32f * s)
             c.drawRoundRect(pill, 16f * s, 16f * s, fill(WHITE).apply { alpha = 28 })
+            c.drawRoundRect(pill, 16f * s, 16f * s, stroke(WHITE, 1f * s, alpha = 36))
             c.drawText(label, pillX + 12f * s, y + 22f * s, pillPaint)
             pillX += pillW + 8f * s
         }
-        y += 44f * s
+        y += 50f * s
 
-        val ctaPaint = shrinkToFit(ctaLine, paint(30f * s, WHITE, Typeface.DEFAULT_BOLD), leftMax, 0.6f)
-        c.drawText(ctaLine, left, y + 24f * s, ctaPaint)
-        y += 34f * s
-        val urlPaint = shrinkToFit(AppLinks.displayUrl, paint(24f * s, WHITE, Typeface.MONOSPACE, alpha = 0.72f), leftMax, 0.5f)
+        val ctaPaint = shrinkToFit(ctaLine, paint(34f * s, WHITE, Typeface.create(Typeface.DEFAULT, Typeface.BOLD)), leftMax, 0.6f)
+        c.drawText(ctaLine, left, y + 26f * s, ctaPaint)
+        y += 38f * s
+        val urlPaint = shrinkToFit(AppLinks.displayUrl, paint(25f * s, WHITE, Typeface.MONOSPACE, alpha = 0.78f), leftMax, 0.55f)
         c.drawText(AppLinks.displayUrl, left, y + 20f * s, urlPaint)
     }
 
@@ -670,8 +708,10 @@ object ShareCards {
 
     private fun glassTile(c: Canvas, left: Float, top: Float, width: Float, height: Float, s: Float) {
         val rect = RectF(left, top, left + width, top + height)
-        c.drawRoundRect(rect, 30f * s, 30f * s, fill(WHITE).apply { alpha = 28 })
-        c.drawRoundRect(rect, 30f * s, 30f * s, stroke(WHITE, 1.4f * s, alpha = 52))
+        c.drawRoundRect(rect, 28f * s, 28f * s, fill(0xFF000000.toInt()).apply { alpha = 34 })
+        c.drawRoundRect(rect, 28f * s, 28f * s, fill(WHITE).apply { alpha = 24 })
+        c.drawRoundRect(rect, 28f * s, 28f * s, stroke(WHITE, 1.4f * s, alpha = 52))
+        c.drawLine(left + 24f * s, top + 1.5f * s, left + width - 24f * s, top + 1.5f * s, stroke(WHITE, 1.2f * s, alpha = 68))
     }
 
     private fun fill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {

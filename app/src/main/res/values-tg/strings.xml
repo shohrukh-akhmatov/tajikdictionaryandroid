@@ -321,7 +321,16 @@
     <string name="share_stat_mastered">Азхудкунӣ</string>
     <string name="share_stat_level">Сатҳ</string>
     <string name="share_stat_best_streak">Беҳтарин пайдарпайӣ</string>
-    <string name="share_cta">Забони тоҷикиро ройгон омӯзед, ҳатто бе интернет</string>
+    <string name="share_cta">Jahon-ро боргирӣ кунед — луғати ройгони офлайн, грамматика ва дуэлҳо</string>
+    <string name="share_dock_cta">Боргирии Jahon</string>
+    <string name="share_duel_tagline">Оё занҷири маро шикаста метавонед? Дар Jahon бозӣ кунед!</string>
+    <string name="share_badge_round">ДАВР</string>
+    <string name="share_badge_placement">САНҶИШИ САТҲ</string>
+    <string name="share_badge_progress">ПЕШРАФТ</string>
+    <string name="share_badge_achievement">ДАСТОВАРД</string>
+    <string name="share_duel_badge">ДУЭЛИ КАЛИМАҲО · %1$dС</string>
+    <string name="share_duel_subtitle">зидди %1$s · %2$d с/навбат · %3$s</string>
+    <string name="share_duel_opponent_live">Рақиби зинда</string>
     <string name="study_language">Забони омӯзиш</string>
     <string name="onboarding_welcome_title">Хуш омадед ба Луғати тоҷикӣ</string>
     <string name="onboarding_feature_search">Ҷустуҷӯи зиёда аз 16 000 калима, ҳатто бе интернет</string>
@@ -412,7 +421,7 @@
     <string name="weekly_stat_words">Калимаҳо</string>
     <string name="weekly_stat_attempt">Кӯшиш</string>
     <string name="weekly_leaderboard">Ҷадвали ҳафта</string>
-    <string name="share_qr_challenge">Скан кунед ва рақобат кунед</string>
+    <string name="share_qr_challenge">БАРОИ РАҚОБАТ</string>
     <string name="share_spotlight_subtitle">Калимаи тоҷикӣ</string>
     <string name="share_format_feed">4:5 Нашр</string>
     <string name="share_format_story">9:16 Сторис</string>
@@ -435,7 +444,7 @@
     <string name="share_pill_free">Ройгон</string>
     <string name="share_pill_platforms">iOS ва Android</string>
     <string name="share_challenge_cta">Оё натиҷаи маро мегузарӣ? Ҳамон 10 калима, ройгон ва офлайн!</string>
-    <string name="share_qr_download">РОЙГОН ЗЕРКАШӢ КУНЕД</string>
+    <string name="share_qr_download">БАРОИ БОРГИРӢ</string>
     <string name="days_short">%1$d р</string>
     <string name="missing_word_subject">Калимаи наёфташуда: %1$s</string>
     <string name="missing_word_body">Лутфан илова кунед: %1$s (%2$s)</string>
