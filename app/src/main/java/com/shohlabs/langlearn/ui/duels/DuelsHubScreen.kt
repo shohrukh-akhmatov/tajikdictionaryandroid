@@ -236,6 +236,10 @@ fun DuelsHubScreen(
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
         )
 
+    // Private creator state is mounted above the lazy row, never a public queue or match config.
+    val privateCallPanel = PrivateCallHubState(settings, hallOwner, hubPresentation, renderedVisit,
+        duelEngine.lexiconVersion, ::currentHubVisit)
+
     fun selectSegment(next: DuelsSegment) {
         if (hubVisit.beforeChange(segment, next)) segment = next
     }
@@ -580,6 +584,7 @@ fun DuelsHubScreen(
                         }
 
                         if (hallOwner != null) {
+                            item(key = "private_link_challenge") { PrivateCallSection(privateCallPanel) }
                             item(key = "public_champions_hall") {
                                 AppCard {
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

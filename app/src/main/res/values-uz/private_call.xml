@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_call_title">Havola orqali duelga chaqirish</string>
+    <string name="private_call_description">Ingliz tilidagi shaxsiy duel (Klassik).</string>
+    <string name="private_call_unavailable">Shaxsiy duellar mavjud emas.</string>
+    <string name="private_call_closed">Shaxsiy duel yopildi.</string>
+    <string name="private_call_create_unknown">Duel yaratilganini tasdiqlab bo‘lmadi.</string>
+    <string name="private_call_waiting">Shaxsiy duel ishtirokchisi kutilmoqda.</string>
+    <string name="private_call_share">Duel havolasini ulashish</string>
+    <string name="private_call_status_unknown">Duel holatini tasdiqlab bo‘lmadi.</string>
+    <string name="private_call_cancel_unknown">Duel bekor qilinganini tasdiqlab bo‘lmadi.</string>
+    <string name="private_call_reserved">Duel band qilindi. Tayyorlik kutilmoqda.</string>
+    <string name="private_call_check_create">Duel yaratilganini tekshirish</string>
+    <string name="private_call_create">Shaxsiy duel yaratish</string>
+    <string name="private_call_check_status">Duel holatini tekshirish</string>
+    <string name="private_call_check_cancel">Bekor qilinganini tekshirish</string>
+    <string name="private_call_cancel">Shaxsiy duelni bekor qilish</string>
+</resources>

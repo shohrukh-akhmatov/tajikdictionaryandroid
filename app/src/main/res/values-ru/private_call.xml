@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_call_title">Вызов по ссылке</string>
+    <string name="private_call_description">Закрытый вызов на английском (Классика).</string>
+    <string name="private_call_unavailable">Закрытые вызовы недоступны.</string>
+    <string name="private_call_closed">Закрытый вызов завершён.</string>
+    <string name="private_call_create_unknown">Не удалось подтвердить создание вызова.</string>
+    <string name="private_call_waiting">Ожидание участника закрытого вызова.</string>
+    <string name="private_call_share">Поделиться ссылкой на вызов</string>
+    <string name="private_call_status_unknown">Не удалось подтвердить статус вызова.</string>
+    <string name="private_call_cancel_unknown">Не удалось подтвердить отмену вызова.</string>
+    <string name="private_call_reserved">Вызов зарезервирован. Ожидание готовности.</string>
+    <string name="private_call_check_create">Проверить создание вызова</string>
+    <string name="private_call_create">Создать закрытый вызов</string>
+    <string name="private_call_check_status">Проверить статус вызова</string>
+    <string name="private_call_check_cancel">Проверить отмену</string>
+    <string name="private_call_cancel">Отменить закрытый вызов</string>
+</resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_call_title">Даъват ба дуэл тавассути пайванд</string>
+    <string name="private_call_description">Дуэли хусусӣ бо забони англисӣ (Классикӣ).</string>
+    <string name="private_call_unavailable">Даъватҳои хусусӣ дастрас нестанд.</string>
+    <string name="private_call_closed">Даъвати хусусӣ баста шуд.</string>
+    <string name="private_call_create_unknown">Тасдиқи эҷоди даъват имкон надошт.</string>
+    <string name="private_call_waiting">Интизори иштирокчии дуэли хусусӣ.</string>
+    <string name="private_call_share">Мубодилаи пайванди дуэл</string>
+    <string name="private_call_status_unknown">Тасдиқи ҳолати даъват имкон надошт.</string>
+    <string name="private_call_cancel_unknown">Тасдиқи бекор кардани даъват имкон надошт.</string>
+    <string name="private_call_reserved">Ҷой дар дуэл банд шуд. Интизори омодагӣ.</string>
+    <string name="private_call_check_create">Санҷиши эҷоди даъват</string>
+    <string name="private_call_create">Эҷоди даъвати хусусӣ</string>
+    <string name="private_call_check_status">Санҷиши ҳолати даъват</string>
+    <string name="private_call_check_cancel">Санҷиши бекоркунӣ</string>
+    <string name="private_call_cancel">Бекор кардани даъвати хусусӣ</string>
+</resources>

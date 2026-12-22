@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_call_title">Challenge by link</string>
+    <string name="private_call_description">Private English challenge (Classic).</string>
+    <string name="private_call_unavailable">Private challenges are unavailable.</string>
+    <string name="private_call_closed">Private challenge closed.</string>
+    <string name="private_call_create_unknown">Challenge creation could not be confirmed.</string>
+    <string name="private_call_waiting">Waiting for a private challenger.</string>
+    <string name="private_call_share">Share challenge link</string>
+    <string name="private_call_status_unknown">Challenge status could not be confirmed.</string>
+    <string name="private_call_cancel_unknown">Challenge cancellation could not be confirmed.</string>
+    <string name="private_call_reserved">Challenge reserved. Waiting for readiness.</string>
+    <string name="private_call_check_create">Check challenge creation</string>
+    <string name="private_call_create">Create private challenge</string>
+    <string name="private_call_check_status">Check challenge status</string>
+    <string name="private_call_check_cancel">Check cancellation</string>
+    <string name="private_call_cancel">Cancel private challenge</string>
+</resources>
