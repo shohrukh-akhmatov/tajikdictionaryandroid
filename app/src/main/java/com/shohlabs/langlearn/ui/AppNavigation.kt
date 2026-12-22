@@ -398,6 +398,15 @@ internal fun TajikDictionaryRoot(
     val privateOffer = if (privateCallIngress != null) {
         privateCallIngress.offer.collectAsStateWithLifecycle().value
     } else null
+    val privateColdOffer = if (privateCallIngress != null) {
+        privateCallIngress.coldOffer.collectAsStateWithLifecycle().value
+    } else null
+    var privateProfileResolved by remember { mutableStateOf(false) }
+    LaunchedEffect(container.settings) {
+        container.settings.activeProfile.first()
+        container.settings.generalLearningOwnership.first()
+        privateProfileResolved = true
+    }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     fun mountedPrivateCurrent(mounted: PrivateCallMountedOwner): Boolean =
         privateMounted === mounted && mounted.rootVisit === rootVisit &&
@@ -432,6 +441,38 @@ internal fun TajikDictionaryRoot(
             // delivery pause only. Never create a replacement while paused.
             privateCallIngress.observe(mount, entry,
                 entry != null && windowFocused && privateRouteCurrent(entry))
+        }
+        LaunchedEffect(
+            privateCallIngress,
+            privateColdOffer,
+            privateMounted,
+            backStackEntry,
+            onboardingChecked,
+            showOnboarding,
+            privateProfileResolved,
+            privateOwner,
+            activeProfile.id,
+            activeProfile.isChild,
+            ingressForeground,
+            windowFocused,
+            adsWaitForPlacement,
+            currentRoute,
+        ) {
+            if (privateColdOffer == null) return@LaunchedEffect
+            val startupResolved = onboardingChecked && (showOnboarding || privateProfileResolved)
+            val adultRegistered = privateOwner?.let { it.registered && it.kind == ProfileKind.ADULT } == true &&
+                !activeProfile.isChild
+            val noCompetingModal = !showOnboarding && !adsWaitForPlacement && currentRoute != "placement" &&
+                TopTab.entries.any { it.route == currentRoute }
+            val mount = privateMounted?.takeIf(::mountedPrivateCurrent)
+            val entry = backStackEntry?.takeIf { e -> privateRouteCurrent(e) && windowFocused }
+            privateCallIngress.bindColdOffer(
+                owner = mount,
+                route = entry,
+                startupResolved = startupResolved,
+                adultRegistered = adultRegistered,
+                noCompetingModal = noCompetingModal,
+            )
         }
     }
     val renderedPrivateOwner = privateMounted

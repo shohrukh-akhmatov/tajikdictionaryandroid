@@ -413,6 +413,160 @@ class PrivateCallCreatorTest {
         assertEquals(3, calls.size)
     }
 
+    @Test fun profileAtoBtoASwitchAndServiceSwapPermanentlyLatchUnavailableAndBlockStaleCallbacks() = runBlocking {
+        val leaseA1 = lease()
+        val controller = PrivateCallController { "req-aba-1" }
+        val create = requireNotNull(controller.begin(leaseA1, PrivateCallAction.CREATE, controller.revision))
+        val created = receipt()
+        controller.finish(create, created) { error("auto share") }
+        val inFlight = requireNotNull(controller.begin(leaseA1, PrivateCallAction.CHECK, controller.revision))
+
+        // Switch profile A -> B (different owner incarnation).
+        val leaseB = PrivateCallLease(
+            owner = leaseA1.owner.copy(createdAtMs = leaseA1.owner.createdAtMs + 100L),
+            frame = leaseA1.frame,
+            hubVisit = Any(),
+            lexiconVersion = leaseA1.lexiconVersion,
+            service = leaseA1.service,
+        )
+        controller.synchronize(leaseB)
+        assertEquals(PrivateCallPhase.Unavailable, controller.phase)
+
+        // Return to profile A (A -> B -> A): must NEVER revive retired owner/visit or mutate on stale reply.
+        val leaseA2 = PrivateCallLease(leaseA1.owner, leaseA1.frame, Any(), leaseA1.lexiconVersion, leaseA1.service)
+        controller.synchronize(leaseA2)
+        controller.finish(inFlight, PrivateCallReply.Waiting(created.callId, created.expiresAtMs)) { error("stale share") }
+        assertEquals(PrivateCallPhase.Unavailable, controller.phase)
+        assertTrue(!controller.fits(leaseA2))
+        assertNull(controller.begin(leaseA2, PrivateCallAction.CREATE, controller.revision))
+        assertNull(controller.begin(leaseA2, PrivateCallAction.CHECK, controller.revision))
+        assertNull(controller.begin(leaseA2, PrivateCallAction.LOOKUP_CREATE, controller.revision))
+
+        // Service instance swap S1 -> S2 -> S1 also latches permanently.
+        val serviceController = PrivateCallController { "req-svc-1" }
+        val c2 = requireNotNull(serviceController.begin(leaseA1, PrivateCallAction.CREATE, serviceController.revision))
+        serviceController.finish(c2, created) { error("auto share") }
+        val otherService = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray = error("unused")
+        }
+        val leaseS2 = PrivateCallLease(leaseA1.owner, leaseA1.frame, Any(), leaseA1.lexiconVersion, otherService)
+        serviceController.synchronize(leaseS2)
+        serviceController.synchronize(leaseA2)
+        assertEquals(PrivateCallPhase.Unavailable, serviceController.phase)
+        assertNull(serviceController.begin(leaseA2, PrivateCallAction.CREATE, serviceController.revision))
+    }
+
+    @Test fun participantLostDeclineAndStartAckLockExactLookupWithOriginalRequestIdAndBlockBlindRetry() = runBlocking {
+        var reqCounter = 0
+        val declineSession = ParticipantSession { "decline-req-${++reqCounter}" }
+        val declineCalls = mutableListOf<Pair<PrivateCallOperation, String>>()
+        val r = PrivateCallReply.Reserved("m-dl", 1, 25000)
+        val declineService = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray {
+                assertTrue(currentLocalAdmission())
+                declineCalls.add(operation to request.decodeToString())
+                return when (operation) {
+                    PrivateCallOperation.STATUS -> """{"status":"reserved","matchId":"m-dl","generation":1,"participantSlot":"creator","selfReady":false,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000}""".toByteArray()
+                    PrivateCallOperation.DECLINE -> error("lost decline ack")
+                    PrivateCallOperation.CHECK_DECLINE -> """{"status":"declined"}""".toByteArray()
+                    else -> error("unexpected $operation")
+                }
+            }
+        }
+        suspend fun tapDecline(op: PrivateCallOperation, rev: Any = declineSession.revision) =
+            declineSession.send(rev, op, r, "creator", "synthetic-en-v1", declineService) { it() }
+        tapDecline(PrivateCallOperation.STATUS)
+        tapDecline(PrivateCallOperation.DECLINE)
+        assertEquals(listOf(PrivateCallOperation.CHECK_DECLINE), declineSession.actions())
+        assertEquals(1, reqCounter)
+        // Blind retry of DECLINE or JOIN must be ignored.
+        tapDecline(PrivateCallOperation.DECLINE)
+        tapDecline(PrivateCallOperation.JOIN)
+        assertEquals(2, declineCalls.size)
+        tapDecline(PrivateCallOperation.CHECK_DECLINE)
+        assertEquals(ParticipantReply.Closed, declineSession.reply)
+        assertEquals(declineCalls[1].second, declineCalls[2].second)
+        assertTrue(declineCalls[1].second.contains("decline-req-1"))
+
+        // Lost START ACK locks strictly to CHECK_START.
+        val startSession = ParticipantSession()
+        val startCalls = mutableListOf<PrivateCallOperation>()
+        val startService = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray {
+                assertTrue(currentLocalAdmission())
+                startCalls.add(operation)
+                return when (operation) {
+                    PrivateCallOperation.STATUS -> """{"status":"countdown","matchId":"m-dl","generation":1,"participantSlot":"creator","selfReady":true,"otherReady":true,"observedAtMs":10000,"readyDeadlineMs":25000,"countdownDeadlineMs":12000,"reservationExpiresAtMs":14000}""".toByteArray()
+                    PrivateCallOperation.START -> error("lost start ack")
+                    PrivateCallOperation.CHECK_START -> """{"status":"started","matchId":"m-dl","generation":1,"participantSlot":"creator","firstSlot":"creator","firstLetter":"A","startedAtMs":12000,"deadlineMs":42000,"lexiconVersion":"synthetic-en-v1","language":"en","format":"classic","timing":"fixed-live","turnDurationMs":30000}""".toByteArray()
+                    else -> error("unexpected $operation")
+                }
+            }
+        }
+        suspend fun tapStart(op: PrivateCallOperation) =
+            startSession.send(startSession.revision, op, r, "creator", "synthetic-en-v1", startService) { it() }
+        tapStart(PrivateCallOperation.STATUS)
+        tapStart(PrivateCallOperation.START)
+        assertEquals(listOf(PrivateCallOperation.CHECK_START), startSession.actions())
+        tapStart(PrivateCallOperation.START) // blind retry blocked
+        assertEquals(listOf(PrivateCallOperation.STATUS, PrivateCallOperation.START), startCalls)
+        tapStart(PrivateCallOperation.CHECK_START)
+        assertTrue(startSession.reply is ParticipantReply.Started)
+        assertTrue(startSession.actions().isEmpty())
+    }
+
+    @Test fun senderReturnAfterShareRequiresFreshCreatorStatusBeforeTokenRecovery() = runBlocking {
+        val lease = lease()
+        var ids = 0
+        val controller = PrivateCallController { "share-req-${++ids}" }
+        val create = requireNotNull(controller.begin(lease, PrivateCallAction.CREATE, controller.revision))
+        val created = receipt()
+        controller.finish(create, created) { error("auto share") }
+        val share = requireNotNull(controller.begin(lease, PrivateCallAction.SHARE, controller.revision))
+        var shares = 0
+        controller.finish(share, PrivateCallReply.Waiting(created.callId, created.expiresAtMs)) { shares++ }
+        assertEquals(1, shares)
+
+        // OS share chooser pause/return resets waitingConfirmed.
+        controller.retire()
+        val returned = PrivateCallLease(lease.owner, lease.frame, Any(), lease.lexiconVersion, lease.service)
+        assertTrue(controller.phase is PrivateCallPhase.CreateUnknown)
+        assertTrue(!(controller.phase as PrivateCallPhase.CreateUnknown).waitingConfirmed)
+        assertNull(controller.begin(returned, PrivateCallAction.LOOKUP_CREATE, controller.revision))
+        assertNull(controller.begin(returned, PrivateCallAction.SHARE, controller.revision))
+
+        // Fresh creatorStatus confirms waiting call before lookup recovery is allowed.
+        val check = requireNotNull(controller.begin(returned, PrivateCallAction.CHECK, controller.revision))
+        controller.finish(check, PrivateCallReply.Waiting(created.callId, created.expiresAtMs)) { error("status share") }
+        assertTrue((controller.phase as PrivateCallPhase.CreateUnknown).waitingConfirmed)
+        val recover = requireNotNull(controller.begin(returned, PrivateCallAction.LOOKUP_CREATE, controller.revision))
+        assertEquals(create.request, recover.request)
+        assertEquals(1, ids)
+    }
+
+    @Test fun invitationRetireStopsInFlightAcceptAndBlocksRevival() = runBlocking {
+        val invitation = Invitation("synthetic-en-v1")
+        val token = receipt().capability
+        var called = 0
+        val fakeService = object : PrivateCallService {
+            override suspend fun exchange(operation: PrivateCallOperation, request: ByteArray,
+                                          currentLocalAdmission: suspend () -> Boolean): ByteArray {
+                called++
+                invitation.retire()
+                assertTrue(!currentLocalAdmission())
+                return """{"status":"reserved","matchId":"qf6pLf443hErFZbgLSlelw","generation":1,"readyDeadlineMs":25000}""".toByteArray()
+            }
+        }
+        invitation.submit(invitation.revision, fakeService, { token }) { it() }
+        assertEquals(1, called)
+        assertEquals(PrivateCallReply.Unavailable, invitation.result)
+        invitation.submit(invitation.revision, fakeService, { token }) { it() }
+        assertEquals(1, called)
+    }
+
     private class MemoryStore : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
         private val mutex = Mutex()

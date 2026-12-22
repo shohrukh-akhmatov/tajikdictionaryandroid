@@ -34,6 +34,7 @@ import com.shohlabs.langlearn.data.duels.PrivateCallReply
 import com.shohlabs.langlearn.data.duels.PrivateCallRequest
 import com.shohlabs.langlearn.data.duels.PrivateCallService
 import com.shohlabs.langlearn.data.duels.PrivateCallWire
+import com.shohlabs.langlearn.data.duels.PrivateMatchService
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -49,6 +50,7 @@ import java.util.UUID
 
 /** No provider is registered in the app. An authorized later integration owns this seam. */
 internal val LocalPrivateCallService = staticCompositionLocalOf<PrivateCallService?> { null }
+internal val LocalPrivateMatchService = staticCompositionLocalOf<PrivateMatchService?> { null }
 
 internal enum class PrivateCallAction { CREATE, LOOKUP_CREATE, CHECK, SHARE, CANCEL, LOOKUP_CANCEL }
 
@@ -99,6 +101,7 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
     private var active: Pending? = null
     private var lease: PrivateCallLease? = null
     private var original: PrivateCallLease? = null
+    private var authorityBroken = false
 
     internal class Pending(
         val lease: PrivateCallLease,
@@ -114,16 +117,29 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
     private fun sameVisit(a: PrivateCallLease, b: PrivateCallLease): Boolean =
         sameAuthority(a, b) && a.frame === b.frame && a.hubVisit === b.hubVisit
 
-    fun fits(next: PrivateCallLease): Boolean = original?.let { sameAuthority(it, next) } ?: true
+    fun fits(next: PrivateCallLease): Boolean =
+        !authorityBroken && (original?.let { sameAuthority(it, next) } ?: true)
 
     fun synchronize(next: PrivateCallLease?) {
+        if (authorityBroken) {
+            phase = PrivateCallPhase.Unavailable
+            active = null
+            busy = false
+            lease = null
+            return
+        }
         val current = lease
         if (current != null && (next == null || !sameVisit(current, next))) retire()
         val first = original
         if (next != null && first != null && !sameAuthority(first, next)) {
-            // Do not remint across profile/mode/restore or provider replacement.
+            // Permanent latch across profile A->B->A, mode/restore, lexicon or provider replacement.
+            authorityBroken = true
+            discardPendingCapability()
             phase = PrivateCallPhase.Unavailable
+            active = null
+            busy = false
             lease = null
+            revision = Any()
             return
         }
         lease = next
@@ -152,9 +168,9 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
     }
 
     fun begin(expected: PrivateCallLease, action: PrivateCallAction, renderedRevision: Any): Pending? {
-        if (revision !== renderedRevision) return null
+        if (authorityBroken || revision !== renderedRevision) return null
         synchronize(expected)
-        if (revision !== renderedRevision) return null
+        if (authorityBroken || revision !== renderedRevision) return null
         val current = lease ?: return null
         if (!sameVisit(current, expected) || !fits(expected) || busy ||
             !PrivateCallWire.validId(expected.lexiconVersion)) return null
@@ -206,7 +222,7 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
     }
 
     fun isCurrent(pending: Pending): Boolean =
-        active === pending && lease?.let { sameVisit(it, pending.lease) } == true
+        !authorityBroken && active === pending && lease?.let { sameVisit(it, pending.lease) } == true
 
     fun abandon(pending: Pending) {
         if (!isCurrent(pending)) return
@@ -311,6 +327,7 @@ internal fun PrivateCallHubState(
     hubVisit: Any,
     lexiconVersion: String,
     hubCurrent: (Any) -> Boolean,
+    onOpenPrivateMatch: (PrivateMatchLaunch) -> Unit = {},
 ): PrivateCallPanel {
     val service = LocalPrivateCallService.current
     val activeService by rememberUpdatedState(service)
@@ -338,7 +355,7 @@ internal fun PrivateCallHubState(
     LaunchedEffect(owner, frame, hubVisit, service, lexiconVersion) {
         controller.synchronize(rendered?.takeIf { current(it) })
     }
-    DisposableEffect(controller) { onDispose { controller.retire() } }
+    DisposableEffect(controller, hubVisit) { onDispose { controller.retire() } }
 
     val renderedRevision = controller.revision
     fun perform(action: PrivateCallAction) {
@@ -373,7 +390,11 @@ internal fun PrivateCallHubState(
                 admit(expected) {
                     controller.finish(request, reply) { capability ->
                         val url = AppLinks.canonicalPrivateChallengeUrl(capability, isAdult = true)
-                        if (url != null) sendPrivateCallShare(context, url)
+                        if (url != null) {
+                            sendPrivateCallShare(context, url)
+                            // Sender return after sharing must re-verify creatorStatus before token recovery.
+                            controller.retire()
+                        }
                     }
                 }
             } finally { controller.abandon(request) }
@@ -383,7 +404,7 @@ internal fun PrivateCallHubState(
     val available = rendered != null && controller.fits(rendered) && current(rendered)
     val phase = controller.phase as? PrivateCallPhase.Reserved
     val participant = if (available && rendered != null && phase?.confirmed == true) {
-        rememberParticipant(phase.receipt, "creator", hubVisit, lexiconVersion, rendered.service) { action ->
+        rememberParticipant(phase.receipt, "creator", hubVisit, lexiconVersion, rendered.service, onOpenPrivateMatch) { action ->
             admit(rendered) {
                 if (controller.phase === phase && !controller.busy) action()
             }
@@ -509,6 +530,7 @@ internal fun PrivateCallSection(panel: PrivateCallPanel) {
 internal class Invitation(val version: String) {
     private val requestId = UUID.randomUUID().toString()
     private var token: PrivateChallengeCapability? = null
+    private var retired = false
     var busy by mutableStateOf(false)
         private set
     var result by mutableStateOf<PrivateCallReply?>(null)
@@ -517,6 +539,7 @@ internal class Invitation(val version: String) {
         private set
 
     fun retire() {
+        retired = true
         token = null
         result = PrivateCallReply.Unavailable
         busy = false
@@ -525,10 +548,11 @@ internal class Invitation(val version: String) {
 
     suspend fun submit(rendered: Any, service: PrivateCallService, take: () -> PrivateChallengeCapability?,
                        admit: suspend (() -> Unit) -> Unit) {
+        if (retired) return
         val attempt = Any()
         var operation = PrivateCallOperation.ACCEPT
         admit {
-            if (!busy && revision === rendered && (result == null || result == PrivateCallReply.Unknown)) {
+            if (!retired && !busy && revision === rendered && (result == null || result == PrivateCallReply.Unknown)) {
                 if (result == null) token = take() else operation = PrivateCallOperation.LOOKUP_ACCEPT
                 if (token == null) retire() else {
                     revision = attempt
@@ -537,7 +561,7 @@ internal class Invitation(val version: String) {
                 }
             }
         }
-        if (revision !== attempt) return
+        if (retired || revision !== attempt) return
         var dispatched = false
         try {
             val body = PrivateCallWire.acceptance(token ?: return, requestId, version) ?: return
@@ -546,7 +570,7 @@ internal class Invitation(val version: String) {
                     withContext(Dispatchers.Main.immediate) {
                         var allowed = false
                         admit {
-                            if (revision === attempt && busy && !dispatched) {
+                            if (!retired && revision === attempt && busy && !dispatched) {
                                 dispatched = true
                                 allowed = true
                             }
@@ -558,7 +582,7 @@ internal class Invitation(val version: String) {
             val reply = try { if (dispatched) PrivateCallWire.decode(operation, bytes) else null }
                 finally { bytes.fill(0) }
             admit {
-                if (revision === attempt && reply != null) {
+                if (!retired && revision === attempt && reply != null) {
                     result = reply
                     if (reply != PrivateCallReply.Unknown) token = null
                 }
@@ -581,6 +605,7 @@ internal class InvitationPanel(val reply: PrivateCallReply?, val busy: Boolean,
 internal fun rememberInvitation(
     ingress: PrivateCallIngress<PrivateCallMountedOwner>?, owner: PrivateCallMountedOwner?,
     route: Any, userData: UserDataRepository, visit: Any, version: String,
+    onOpenPrivateMatch: (PrivateMatchLaunch) -> Unit = {},
     current: (PrivateCallMountedOwner) -> Boolean,
 ): InvitationPanel? {
     if (ingress == null || owner == null) return null
@@ -603,7 +628,7 @@ internal fun rememberInvitation(
     val revision = state.revision
     val reservation = state.result as? PrivateCallReply.Reserved
     val participant = if (reservation != null) {
-        rememberParticipant(reservation, "acceptor", visit, version, service) { action ->
+        rememberParticipant(reservation, "acceptor", visit, version, service, onOpenPrivateMatch) { action ->
             userData.withCurrentLearnOwnerReceipt(owner.receipt) {
                 if (liveService === service && live(owner) && ingress.previewFor(owner, route) === preview &&
                     state.result === reservation && !state.busy) action()
@@ -647,7 +672,16 @@ internal fun InvitationSection(panel: InvitationPanel) {
 
 /** A pending mutation is consumed before transport. Only its exact lookup can follow
  * an ambiguous acknowledgement. A ready receipt requires a new status observation. */
-internal class ParticipantSession {
+internal class ParticipantSession(private val newRequestId: () -> String = { UUID.randomUUID().toString() }) {
+    private class Binding(
+        val matchId: String,
+        val generation: Long,
+        val slot: String,
+        val version: String,
+        val service: PrivateCallService,
+    )
+
+    private var binding: Binding? = null
     private var pending: Pair<PrivateCallOperation, String?>? = null
     private var observed = -1L
     private var countdown: Pair<Long, Long>? = null
@@ -659,7 +693,17 @@ internal class ParticipantSession {
     var busy by mutableStateOf(false)
         private set
 
-    fun retire() { retired = true; revision = Any() }
+    fun retire() {
+        retired = true
+        busy = false
+        revision = Any()
+    }
+
+    private fun matchesBinding(r: PrivateCallReply.Reserved, slot: String, version: String, service: PrivateCallService): Boolean {
+        val b = binding ?: return true
+        return b.matchId == r.matchId && b.generation == r.generation && b.slot == slot &&
+            b.version == version && b.service === service
+    }
 
     fun actions(): List<PrivateCallOperation> {
         if (retired || busy || reply == ParticipantReply.Closed || reply is ParticipantReply.Started) return emptyList()
@@ -677,21 +721,36 @@ internal class ParticipantSession {
 
     suspend fun send(rendered: Any, op: PrivateCallOperation, r: PrivateCallReply.Reserved, slot: String,
                      version: String, service: PrivateCallService, admit: suspend (() -> Unit) -> Unit) {
+        if (retired) return
         val attempt = Any()
         admit {
-            if (revision === rendered && op in actions()) {
-                pending = when (op) {
-                    PrivateCallOperation.JOIN -> PrivateCallOperation.CHECK_JOIN to UUID.randomUUID().toString()
-                    PrivateCallOperation.DECLINE -> PrivateCallOperation.CHECK_DECLINE to UUID.randomUUID().toString()
+            if (!retired && revision === rendered && op in actions()) {
+                if (!matchesBinding(r, slot, version, service)) {
+                    retire()
+                    return@admit
+                }
+                if (binding == null) binding = Binding(r.matchId, r.generation, slot, version, service)
+                val nextPending = when (op) {
+                    PrivateCallOperation.JOIN -> {
+                        val reqId = newRequestId()
+                        if (!PrivateCallWire.validId(reqId)) return@admit
+                        PrivateCallOperation.CHECK_JOIN to reqId
+                    }
+                    PrivateCallOperation.DECLINE -> {
+                        val reqId = newRequestId()
+                        if (!PrivateCallWire.validId(reqId)) return@admit
+                        PrivateCallOperation.CHECK_DECLINE to reqId
+                    }
                     PrivateCallOperation.START -> PrivateCallOperation.CHECK_START to null
                     else -> pending
                 }
+                pending = nextPending
                 busy = true
                 reply = ParticipantReply.Unknown
                 revision = attempt
             }
         }
-        if (revision !== attempt) return
+        if (retired || revision !== attempt) return
         var dispatched = false
         try {
             val body = PrivateCallWire.participantBody(r, pending?.second) ?: return
@@ -699,7 +758,7 @@ internal class ParticipantSession {
                 withContext(Dispatchers.Main.immediate) {
                     var allowed = false
                     admit {
-                        if (revision === attempt && !dispatched) {
+                        if (!retired && revision === attempt && !dispatched) {
                             allowed = true
                             dispatched = true
                         }
@@ -709,7 +768,7 @@ internal class ParticipantSession {
             }
             val result = PrivateCallWire.participantReply(op, bytes, r, slot, version) ?: return
             admit {
-                if (dispatched && revision === attempt && result != ParticipantReply.Unknown) {
+                if (!retired && dispatched && revision === attempt && result != ParticipantReply.Unknown) {
                     val window = countdown
                     if (result is ParticipantReply.Status) {
                         if (result.observed < observed || window != null &&
@@ -736,25 +795,56 @@ internal class ParticipantSession {
     }
 }
 
-internal class ParticipantPanel(val reply: ParticipantReply?, val busy: Boolean,
-                                val actions: List<PrivateCallOperation>, val click: (PrivateCallOperation) -> Unit)
+internal class ParticipantPanel(
+    val reply: ParticipantReply?,
+    val busy: Boolean,
+    val actions: List<PrivateCallOperation>,
+    val click: (PrivateCallOperation) -> Unit,
+    val startedMatch: PrivateMatchLaunch? = null,
+    val onOpenMatch: (PrivateMatchLaunch) -> Unit = {},
+)
 
 @Composable
-private fun rememberParticipant(r: PrivateCallReply.Reserved, slot: String, visit: Any, version: String,
-                                service: PrivateCallService, admit: suspend (() -> Unit) -> Unit): ParticipantPanel {
+private fun rememberParticipant(
+    r: PrivateCallReply.Reserved,
+    slot: String,
+    visit: Any,
+    version: String,
+    service: PrivateCallService,
+    onOpenPrivateMatch: (PrivateMatchLaunch) -> Unit = {},
+    admit: suspend (() -> Unit) -> Unit,
+): ParticipantPanel {
     val session = remember(r, slot, visit, version, service) { ParticipantSession() }
     DisposableEffect(session) { onDispose { session.retire() } }
     val scope = rememberCoroutineScope()
     val revision = session.revision
-    return ParticipantPanel(session.reply, session.busy, session.actions()) { op ->
-        scope.launch { session.send(revision, op, r, slot, version, service, admit) }
-    }
+    val startedMatch = if (session.reply is ParticipantReply.Started) {
+        remember(r.matchId, r.generation, slot, version, visit, session.reply) {
+            PrivateMatchLaunch(r.matchId, r.generation, slot, version, visit)
+        }
+    } else null
+    return ParticipantPanel(
+        reply = session.reply,
+        busy = session.busy,
+        actions = session.actions(),
+        click = { op -> scope.launch { session.send(revision, op, r, slot, version, service, admit) } },
+        startedMatch = startedMatch,
+        onOpenMatch = onOpenPrivateMatch,
+    )
 }
 
 @Composable
 private fun ParticipantControls(panel: ParticipantPanel) {
     if (panel.busy) {
         CircularProgressIndicator()
+        return
+    }
+    val matchService = LocalPrivateMatchService.current
+    val launch = panel.startedMatch
+    if (panel.reply is ParticipantReply.Started && launch != null && matchService != null) {
+        Button(onClick = { panel.onOpenMatch(launch) }) {
+            Text(stringResource(R.string.private_match_open))
+        }
         return
     }
     Text(stringResource(when (val value = panel.reply) {

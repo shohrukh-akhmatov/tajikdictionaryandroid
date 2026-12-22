@@ -196,6 +196,7 @@ internal fun DuelsHubScreen(
     var selectedTopic by rememberSaveable { mutableStateOf("") }
 
     var activeDuelConfig by remember { mutableStateOf<DuelLaunchConfig?>(null) }
+    var activePrivateMatch by remember(renderedVisit) { mutableStateOf<PrivateMatchLaunch?>(null) }
     var isQueueing by remember { mutableStateOf(false) }
     var queueWaitSeconds by remember { mutableIntStateOf(0) }
     var joinCodeInput by remember { mutableStateOf("") }
@@ -236,15 +237,32 @@ internal fun DuelsHubScreen(
 
     fun currentHubVisit(expectedVisit: Any): Boolean =
         hubVisit.token === expectedVisit && permitsExplicitHubAction(
-            segment, activeDuelConfig != null, isQueueing,
+            segment, activeDuelConfig != null || activePrivateMatch != null, isQueueing,
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
         )
 
+    val privateMatchService = LocalPrivateMatchService.current
     // Private creator state is mounted above the lazy row, never a public queue or match config.
     val privateCallPanel = PrivateCallHubState(settings, hallOwner, hubPresentation, renderedVisit,
-        duelEngine.lexiconVersion, ::currentHubVisit)
-    val invitation = rememberInvitation(privateIngress, privateOwner, privateRoute, userData,
-        renderedVisit, duelEngine.lexiconVersion) { owner ->
+        duelEngine.lexiconVersion, ::currentHubVisit,
+        onOpenPrivateMatch = { launch ->
+            if (privateMatchService != null && launch.visit === renderedVisit && hallOwner != null) {
+                activePrivateMatch = launch
+            }
+        })
+    val invitation = rememberInvitation(
+        privateIngress,
+        privateOwner,
+        privateRoute,
+        userData,
+        renderedVisit,
+        duelEngine.lexiconVersion,
+        onOpenPrivateMatch = { launch ->
+            if (privateMatchService != null && launch.visit === renderedVisit && hallOwner != null) {
+                activePrivateMatch = launch
+            }
+        },
+    ) { owner ->
         privateCurrent(owner) && currentHubVisit(renderedVisit) && selectedLang == "en" &&
             owner.frame === settings.practicePresentation.value && owner.receipt.settingsOwner == hallOwner
     }
@@ -422,6 +440,58 @@ internal fun DuelsHubScreen(
         }
     }
 
+    val openPrivate = activePrivateMatch
+    if (openPrivate != null && privateMatchService != null && hallOwner != null && openPrivate.visit === renderedVisit) {
+        val liveMatchService by androidx.compose.runtime.rememberUpdatedState(privateMatchService)
+        val currentOwner = hallOwner
+        val currentFrame = hubPresentation
+        val currentPrivateOwner = privateOwner
+        PrivateMatchScreen(
+            launch = openPrivate,
+            service = privateMatchService,
+            duelEngine = duelEngine,
+            admit = { action ->
+                val visitOk = hubVisit.token === openPrivate.visit &&
+                    activePrivateMatch === openPrivate &&
+                    segment == DuelsSegment.CHAIN &&
+                    activeDuelConfig == null &&
+                    !isQueueing &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    liveMatchService === privateMatchService &&
+                    settings.practicePresentation.value === currentFrame &&
+                    currentFrame.allows(currentOwner)
+                if (visitOk) {
+                    if (openPrivate.slot == "acceptor") {
+                        val receipt = currentPrivateOwner?.receipt
+                        if (receipt != null) {
+                            userData.withCurrentLearnOwnerReceipt(receipt) {
+                                if (hubVisit.token === openPrivate.visit &&
+                                    activePrivateMatch === openPrivate &&
+                                    liveMatchService === privateMatchService &&
+                                    settings.practicePresentation.value === currentFrame
+                                ) action()
+                            }
+                        }
+                    } else {
+                        settings.withCurrentGeneralLearningOwnership(currentOwner) {
+                            if (hubVisit.token === openPrivate.visit &&
+                                activePrivateMatch === openPrivate &&
+                                liveMatchService === privateMatchService &&
+                                settings.practicePresentation.value === currentFrame
+                            ) action()
+                        }
+                    }
+                }
+            },
+            onBack = {
+                activePrivateMatch = null
+                hubVisit.retire()
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
     if (activeDuelConfig != null) {
         DuelMatchScreen(
             config = activeDuelConfig!!,
@@ -505,7 +575,7 @@ internal fun DuelsHubScreen(
                                     AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         FilterChip(
                                             selected = selectedLang == "en",
-                                            onClick = { selectedLang = "en"; selectedTopic = "" },
+                                            onClick = { if (selectedLang != "en") hubVisit.retire(); selectedLang = "en"; selectedTopic = "" },
                                             label = { Text("English (EN)") },
                                         )
                                         FilterChip(

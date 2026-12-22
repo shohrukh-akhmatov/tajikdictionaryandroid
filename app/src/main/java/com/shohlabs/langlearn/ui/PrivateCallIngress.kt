@@ -21,6 +21,13 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
 
     private class Observation<O : Any>(val owner: O, val route: Any)
 
+    internal class ColdOffer internal constructor(
+        internal val generation: Any,
+        internal val deadlineMs: Long,
+    ) {
+        override fun toString() = "PrivateCallColdOffer([redacted])"
+    }
+
     internal class Offer<O : Any> internal constructor(
         internal val owner: O, internal val originRoute: Any,
         internal val generation: Any, internal val deadlineMs: Long,
@@ -43,6 +50,10 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
         get() = incoming.value
         set(value) { incoming.value = value }
     private var heldCapability: PrivateChallengeCapability? = null
+    private val _coldOffer = MutableStateFlow<ColdOffer?>(null)
+    val coldOffer: StateFlow<ColdOffer?> = _coldOffer
+    private var coldCapability: PrivateChallengeCapability? = null
+    private var coldBound = false
     private val _offer = MutableStateFlow<Offer<O>?>(null)
     val offer: StateFlow<Offer<O>?> = _offer
     private val _foreground = MutableStateFlow(false)
@@ -64,7 +75,13 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
 
     fun competingIntent() { clearIncoming() }
 
+    private fun clearColdOffer() {
+        _coldOffer.value = null
+        coldCapability = null
+    }
+
     private fun clearIncoming() {
+        clearColdOffer()
         _offer.value = null
         preview = null
         claimed = null
@@ -74,12 +91,23 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     fun observe(owner: O?, route: Any?, canObserve: Boolean) {
         val old = observed
         if (owner == null || route == null) {
-            observed = null
-            clearIncoming()
+            if (old != null) {
+                observed = null
+                clearIncoming()
+            } else {
+                _offer.value = null
+                preview = null
+                claimed = null
+                heldCapability = null
+                _coldOffer.value?.let { cold ->
+                    if (nowMs() >= cold.deadlineMs) clearColdOffer()
+                }
+            }
             return
         }
         if (old != null && (old.owner !== owner || old.route !== route)) {
             _offer.value = null
+            clearColdOffer()
             val p = preview
             if (p == null || p.offer.owner !== owner || p.destination !== route) {
                 clearIncoming()
@@ -87,6 +115,48 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
             observed = null
         }
         if (_foreground.value && canObserve) observed = Observation(owner, route)
+    }
+
+    /** Process-only single-slot unbound cold offer captured before startup/owner
+     * resolution. Never persisted, logged, or bound without simultaneous proofs. */
+    fun receiveCold(capability: PrivateChallengeCapability): ColdOffer? {
+        if (_foreground.value || _offer.value != null || preview != null ||
+            claimed != null || _coldOffer.value != null || observed != null
+        ) return null
+        val now = nowMs()
+        val deadline = if (now <= Long.MAX_VALUE - OFFER_LIFETIME_MS) now + OFFER_LIFETIME_MS else Long.MAX_VALUE
+        coldBound = false
+        coldCapability = capability
+        return ColdOffer(Any(), deadline).also { _coldOffer.value = it }
+    }
+
+    /** Bind an unbound cold offer ONCE only when ALL proofs hold simultaneously.
+     * Produces a standard neutral Offer requiring separate explicit Open + Accept. */
+    fun bindColdOffer(
+        owner: O?,
+        route: Any?,
+        startupResolved: Boolean,
+        adultRegistered: Boolean,
+        noCompetingModal: Boolean,
+    ): Offer<O>? {
+        val cold = _coldOffer.value ?: return null
+        val cap = coldCapability ?: run { clearColdOffer(); return null }
+        if (nowMs() >= cold.deadlineMs) {
+            clearColdOffer()
+            return null
+        }
+        if (startupResolved && (!adultRegistered || !noCompetingModal)) {
+            clearColdOffer()
+            return null
+        }
+        if (!_foreground.value || !startupResolved || !adultRegistered || !noCompetingModal ||
+            owner == null || route == null || observed?.owner !== owner || observed?.route !== route ||
+            _offer.value != null || preview != null || claimed != null || coldBound
+        ) return null
+        coldBound = true
+        clearColdOffer()
+        heldCapability = cap
+        return Offer(owner, route, cold.generation, cold.deadlineMs).also { _offer.value = it }
     }
 
     fun retireObservation() {
@@ -190,6 +260,11 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     }
 
     fun expire(generation: Any) {
+        val cold = _coldOffer.value?.takeIf { it.generation === generation }
+        if (cold != null && nowMs() >= cold.deadlineMs) {
+            clearColdOffer()
+            return
+        }
         val deadline = _offer.value?.takeIf { it.generation === generation }?.deadlineMs
             ?: preview?.offer?.takeIf { it.generation === generation }?.deadlineMs
         if (deadline != null && nowMs() >= deadline) clearIncoming()

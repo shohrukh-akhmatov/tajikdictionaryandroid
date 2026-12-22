@@ -95,4 +95,114 @@ class PrivateCallIngressTest {
         assertFalse(receiver.beginDestination(preview, owner, route))
         assertNull(receiver.takePreview(preview, owner, route))
     }
+
+    @Test fun coldOfferCapturesUnboundAndBindsOnceOnlyWhenAllProofsHoldSimultaneously() {
+        var now = 1_000L
+        val receiver = PrivateCallIngress<Any> { now }
+        val owner = Any()
+        val route = Any()
+        val duels = Any()
+
+        // Cold capture works only before foreground resume and without competing route/offer.
+        val cold = requireNotNull(receiver.receiveCold(capability))
+        assertFalse(cold.toString().contains("A".repeat(43)))
+        assertNull(receiver.receiveCold(capability)) // single-slot only
+        assertNull(receiver.offer.value)
+
+        // Cannot bind while backgrounded.
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true))
+        receiver.resume()
+        // Cannot bind before startup resolves or before owner/route observed.
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = false, adultRegistered = true, noCompetingModal = true))
+        receiver.observe(owner, route, canObserve = true)
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = false, adultRegistered = true, noCompetingModal = true))
+
+        // Binding succeeds ONCE when ALL proofs hold simultaneously.
+        val bound = requireNotNull(
+            receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true),
+        )
+        assertFalse(bound.toString().contains("A".repeat(43)))
+        assertNull(receiver.coldOffer.value)
+        assertSame(bound, receiver.offer.value)
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true))
+
+        // Still requires separate explicit Open (consume -> navigate) + Accept (claimForAcceptance).
+        assertTrue(receiver.canOffer(bound, owner, route))
+        val preview = requireNotNull(receiver.consume(bound, owner, route))
+        assertTrue(receiver.beginDestination(preview, owner, route))
+        receiver.routeChanged(duels, isPlainDuels = true)
+        assertTrue(receiver.finishDestination(preview, duels, isPlainDuels = true))
+        receiver.observe(owner, duels, canObserve = true)
+        assertEquals(capability, receiver.claimForAcceptance(preview, owner, duels))
+        assertNull(receiver.claimForAcceptance(preview, owner, duels))
+    }
+
+    @Test fun coldOfferRevokedByCompetingIntentOwnerChangePauseStopExpiryAndRedactsToString() {
+        var now = 500L
+        val receiver = PrivateCallIngress<Any> { now }
+        val ownerA = Any()
+        val ownerB = Any()
+        val route = Any()
+
+        // Competing intent revokes unbound cold offer.
+        val c1 = requireNotNull(receiver.receiveCold(capability))
+        assertFalse(c1.toString().contains("A".repeat(43)))
+        receiver.competingIntent()
+        assertNull(receiver.coldOffer.value)
+
+        // Pause revokes unbound cold offer.
+        requireNotNull(receiver.receiveCold(capability))
+        receiver.resume()
+        receiver.pause()
+        assertNull(receiver.coldOffer.value)
+
+        // Stop revokes unbound cold offer.
+        requireNotNull(receiver.receiveCold(capability))
+        receiver.stop()
+        assertNull(receiver.coldOffer.value)
+
+        // Expiry revokes unbound cold offer.
+        val c4 = requireNotNull(receiver.receiveCold(capability))
+        now = c4.deadlineMs
+        receiver.expire(c4.generation)
+        assertNull(receiver.coldOffer.value)
+
+        // Owner change revokes bound offer.
+        val c5 = requireNotNull(receiver.receiveCold(capability))
+        assertEquals(now + PrivateCallIngress.OFFER_LIFETIME_MS, c5.deadlineMs)
+        receiver.resume()
+        receiver.observe(ownerA, route, canObserve = true)
+        val offerA = requireNotNull(
+            receiver.bindColdOffer(ownerA, route, startupResolved = true, adultRegistered = true, noCompetingModal = true),
+        )
+        receiver.observe(ownerB, route, canObserve = true)
+        assertFalse(receiver.canOffer(offerA, ownerA, route))
+        receiver.observe(ownerA, route, canObserve = true)
+        assertFalse(receiver.canOffer(offerA, ownerA, route))
+    }
+
+    @Test fun coldOfferNeverRevivesOnModalCloseOrChildToAdultRoleSwitch() {
+        val receiver = PrivateCallIngress<Any> { 200L }
+        val owner = Any()
+        val route = Any()
+
+        // Child / unregistered role revokes immediately when startup resolves.
+        requireNotNull(receiver.receiveCold(capability))
+        receiver.resume()
+        receiver.observe(owner, route, canObserve = true)
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = false, noCompetingModal = true))
+        assertNull(receiver.coldOffer.value)
+        // Switching to adult later cannot revive it.
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true))
+
+        // Competing modal revokes immediately when startup resolves.
+        receiver.stop()
+        requireNotNull(receiver.receiveCold(capability))
+        receiver.resume()
+        receiver.observe(owner, route, canObserve = true)
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = false))
+        assertNull(receiver.coldOffer.value)
+        // Closing modal later cannot revive it.
+        assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true))
+    }
 }

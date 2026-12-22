@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.core.AppLinks
 import com.shohlabs.langlearn.core.AppLinkTarget
+import com.shohlabs.langlearn.core.PrivateChallengeCapability
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.ui.LaunchRequest
@@ -39,10 +40,17 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Cold/recreated startup has no previously confirmed mounted owner.
         // Scrub private-shaped VIEW data before application-owned callbacks;
-        // do not retain an unbound capability through startup or restoration.
-        val coldPrivate = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.let {
-            val privateShape = it.path == "/duel/private" || AppLinks.parse(it.toString()) is AppLinkTarget.PrivateCall
-            if (privateShape) intent?.data = null
+        // retain at most a single-slot unbound in-memory ColdOffer on cold start.
+        var coldCapability: PrivateChallengeCapability? = null
+        val coldPrivate = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.let { data ->
+            val target = AppLinks.parse(data.toString())
+            val privateShape = data.path == "/duel/private" || target is AppLinkTarget.PrivateCall
+            if (privateShape) {
+                intent?.data = null
+                if (target is AppLinkTarget.PrivateCall && savedInstanceState == null) {
+                    coldCapability = target.capability
+                }
+            }
             privateShape
         } == true
         enableEdgeToEdge()
@@ -89,13 +97,25 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (coldPrivate && savedInstanceState == null) {
-            android.widget.Toast.makeText(this, R.string.app_link_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+        val initialSeq = if (savedInstanceState == null && !coldPrivate) 1L else 0L
+        if (coldPrivate && savedInstanceState == null && initialSeq == 0L) {
+            val cap = coldCapability
+            coldCapability = null
+            val cold = if (cap != null) privateCallIngress.receiveCold(cap) else null
+            if (cold != null) {
+                val generation = cold.generation
+                val remaining = (cold.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                privateCallExpiry.postDelayed({ privateCallIngress.expire(generation) }, remaining)
+            } else {
+                android.widget.Toast.makeText(this, R.string.app_link_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
-        launchRequest.value = extractLaunchRequest(
-            intent,
-            seq = if (savedInstanceState == null) 1L else 0L,
-        )
+        coldCapability = null
+        launchRequest.value = if (coldPrivate) {
+            LaunchRequest(seq = 0L)
+        } else {
+            extractLaunchRequest(intent, seq = initialSeq)
+        }
 
         setContent {
             val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
