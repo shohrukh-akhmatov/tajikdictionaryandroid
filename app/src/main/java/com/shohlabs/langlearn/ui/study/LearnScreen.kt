@@ -912,7 +912,7 @@ internal fun LearnScreen(
         ProfileSwitcherSheet(
             settings = settings,
             profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
+            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->

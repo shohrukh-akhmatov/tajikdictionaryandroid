@@ -456,6 +456,7 @@ fun YouScreen(
 
             item(key = "history_settings") {
                 AppCard {
+                    if (!activeProfile.isChild) {
                     ListItem(
                         colors = transparentRow,
                         leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
@@ -481,6 +482,7 @@ fun YouScreen(
                         },
                     )
                     HorizontalDivider(thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                    }
                     ListItem(
                         colors = transparentRow,
                         modifier = Modifier.clickable(onClick = onOpenHistory),
@@ -507,7 +509,7 @@ fun YouScreen(
         ProfileSwitcherSheet(
             settings = settings,
             profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
+            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { id ->

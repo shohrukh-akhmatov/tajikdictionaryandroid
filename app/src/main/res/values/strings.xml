@@ -245,7 +245,7 @@
     <string name="detail_learning_practice_again">Practice Again</string>
     <string name="saved_count_subtitle">%1$d saved</string>
     <string name="history_count_subtitle">%1$d recent</string>
-    <string name="settings_app_subtitle">v0.3.0 · Offline Tajik–Russian–English</string>
+    <string name="settings_app_subtitle">v%1$s · Offline Tajik–Russian–English</string>
     <string name="game_level_badge">Lv. %1$d · %2$s</string>
     <string name="duration_seconds">%1$ds</string>
     <string name="duration_minutes">%1$dm</string>
@@ -768,7 +768,7 @@
     <string name="plan_free">Free · 1 profile, 3 English sentences and 20 reader translations per day.</string>
     <string name="plan_ad_free">Remove Ads</string>
     <string name="plan_no_ads">All plans are currently ad-free.</string>
-    <string name="plan_plus">Ad-free study, online backup, unlimited offline English grammar checks and tap-to-translate, writing, role-play, dictation and advanced tests.</string>
+    <string name="plan_plus">Ad-free study, unlimited offline English grammar checks and tap-to-translate, writing, role-play, dictation and advanced tests.</string>
     <string name="plan_pro">Everything in Plus and up to 3 profiles on this phone, each with separate progress.</string>
     <string name="plan_included">Included</string>
     <string name="plan_unavailable">Plans are unavailable. Check your Google Play connection.</string>
@@ -777,7 +777,7 @@
     <string name="plan_restore">Restore purchases</string>
     <string name="plan_refreshed">Purchases checked.</string>
     <string name="plan_unlimited">Unlimited · offline</string>
-    <string name="plan_backup">Online backup and restore with Jahon Plus.</string>
+    <string name="plan_backup">Export your profiles anytime from Settings.</string>
     <string name="plan_restore_pro">Restoring additional profiles requires Jahon Pro.</string>
     <string name="reader_import_failed">Could not confirm the import. Check your library.</string>
 </resources>

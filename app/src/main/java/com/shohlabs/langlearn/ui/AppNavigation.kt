@@ -945,6 +945,7 @@ internal fun TajikDictionaryRoot(
             }
             composable("settings") {
                 SettingsScreen(
+                    onBack = { navController.popBackStack() },
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,

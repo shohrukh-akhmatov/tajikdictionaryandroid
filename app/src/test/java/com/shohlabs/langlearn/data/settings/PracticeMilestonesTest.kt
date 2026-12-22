@@ -100,6 +100,7 @@ class PracticeMilestonesTest {
         val expiry = state.untilMs
         assertTrue(state.isGrantActive(expiry - 1L))
         assertFalse(state.isGrantActive(expiry))
+        state = state.observeClock(expiry)
 
         // Clock rolled back after expiry: grant stays expired and update is rejected.
         val rolledBack = state.record(monday.plusDays(4), expiry - dayMs, 99L, true, 5)
@@ -110,7 +111,12 @@ class PracticeMilestonesTest {
     @Test fun missedSessionsAreDistinctFromCalendarDaysAndChildIsAlwaysAdFree() {
         var state = PracticeMilestones.empty(monday, 15)
         // 3 calendar days pass without practice: missedDays increments, NOT missedSessions.
-        state = state.observeCalendarDays(monday.plusDays(3), 4 * dayMs)
+        val day3 = monday.plusDays(3)
+        val day3Ms = day3.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        state = state.observeCalendarDays(day3, day3Ms)
+        assertEquals(3, state.missedDays)
+        // Repeated observation on the same day is idempotent.
+        state = state.observeCalendarDays(day3, day3Ms + 1000L)
         assertEquals(3, state.missedDays)
         assertEquals(0, state.missedSessions)
         assertNull(state.missedSessionsSuggestion())

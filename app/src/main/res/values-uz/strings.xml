@@ -245,7 +245,7 @@
     <string name="detail_learning_practice_again">Yana mashq qilish</string>
     <string name="saved_count_subtitle">Saqlangan: %1$d</string>
     <string name="history_count_subtitle">Koʻrilgan: %1$d</string>
-    <string name="settings_app_subtitle">v0.3.0 · Oflayn tojikcha–ruscha–inglizcha lugʻat</string>
+    <string name="settings_app_subtitle">v%1$s · Oflayn tojikcha–ruscha–inglizcha lugʻat</string>
     <string name="game_level_badge">Sath %1$d · %2$s</string>
     <string name="duration_seconds">%1$d s</string>
     <string name="duration_minutes">%1$d daq</string>
@@ -768,7 +768,7 @@
     <string name="plan_free">Bepul · 1 profil, kuniga 3 ta inglizcha gap va 20 ta tarjima.</string>
     <string name="plan_ad_free">Reklamasiz</string>
     <string name="plan_no_ads">Hozir barcha tariflar reklamasiz.</string>
-    <string name="plan_plus">Reklamasiz, onlayn zaxiralash, inglizcha grammatikani oflayn cheksiz tekshirish, bosib tarjima qilish, yozish, dialog, diktant va murakkab testlar.</string>
+    <string name="plan_plus">Reklamasiz, inglizcha grammatikani oflayn cheksiz tekshirish, bosib tarjima qilish, yozish, dialog, diktant va murakkab testlar.</string>
     <string name="plan_pro">Plus imkoniyatlari va bu telefonda alohida natijalarga ega 3 tagacha profil.</string>
     <string name="plan_included">Mavjud</string>
     <string name="plan_unavailable">Tariflar mavjud emas. Google Play ulanishini tekshiring.</string>
@@ -777,7 +777,7 @@
     <string name="plan_restore">Xaridlarni tiklash</string>
     <string name="plan_refreshed">Xaridlar tekshirildi.</string>
     <string name="plan_unlimited">Cheksiz · oflayn</string>
-    <string name="plan_backup">Jahon Plus bilan onlayn zaxiralash va tiklash.</string>
+    <string name="plan_backup">Profillarni istalgan vaqtda Sozlamalardan eksport qiling.</string>
     <string name="plan_restore_pro">Qo‘shimcha profillarni tiklash uchun Jahon Pro kerak.</string>
     <string name="reader_import_failed">Import tasdiqlanmadi. Kutubxonani tekshiring.</string>
 </resources>

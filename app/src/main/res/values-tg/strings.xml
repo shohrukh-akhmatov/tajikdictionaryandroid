@@ -245,7 +245,7 @@
     <string name="detail_learning_practice_again">Боз машқ кардан</string>
     <string name="saved_count_subtitle">%1$d захирашуда</string>
     <string name="history_count_subtitle">%1$d ҷустуҷӯи охир</string>
-    <string name="settings_app_subtitle">v0.3.0 · Луғати офлайни тоҷикӣ–русӣ–англисӣ</string>
+    <string name="settings_app_subtitle">v%1$s · Луғати офлайни тоҷикӣ–русӣ–англисӣ</string>
     <string name="game_level_badge">Сатҳи %1$d · %2$s</string>
     <string name="duration_seconds">%1$d с</string>
     <string name="duration_minutes">%1$d дақ</string>
@@ -768,7 +768,7 @@
     <string name="plan_free">Ройгон · 1 профил, санҷиши 3 ҷумлаи англисӣ ва 20 тарҷума ҳангоми хониш дар як рӯз.</string>
     <string name="plan_ad_free">Бе реклама</string>
     <string name="plan_no_ads">Ҳоло ҳамаи тарофаҳо бе рекламаанд.</string>
-    <string name="plan_plus">Бе реклама, нусхаи эҳтиётии онлайн, санҷиши бемаҳдуди грамматикаи англисӣ офлайн, тарҷума бо ламс, навиштан, муколама, имло ва санҷишҳои пешрафта.</string>
+    <string name="plan_plus">Бе реклама, санҷиши бемаҳдуди грамматикаи англисӣ офлайн, тарҷума бо ламс, навиштан, муколама, имло ва санҷишҳои пешрафта.</string>
     <string name="plan_pro">Ҳамаи имкониятҳои Plus ва то 3 профил дар ин телефон бо пешрафти алоҳида.</string>
     <string name="plan_included">Дастрас аст</string>
     <string name="plan_unavailable">Тарофаҳо дастрас нестанд. Пайвастшавӣ ба Google Play-ро санҷед.</string>
@@ -777,7 +777,7 @@
     <string name="plan_restore">Барқарор кардани харидҳо</string>
     <string name="plan_refreshed">Харидҳо санҷида шуданд.</string>
     <string name="plan_unlimited">Бемаҳдуд · офлайн</string>
-    <string name="plan_backup">Нусхабардорӣ ва барқарорсозии онлайн бо Jahon Plus.</string>
+    <string name="plan_backup">Профилҳоро ҳар вақт аз Танзимот содир кунед.</string>
     <string name="plan_restore_pro">Барои барқарор кардани профилҳои иловагӣ Jahon Pro лозим аст.</string>
     <string name="reader_import_failed">Воридкунӣ тасдиқ нашуд. Китобхонаро санҷед.</string>
 </resources>

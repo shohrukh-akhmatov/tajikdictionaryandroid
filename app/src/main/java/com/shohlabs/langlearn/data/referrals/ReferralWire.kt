@@ -114,8 +114,14 @@ internal object ReferralWire {
         val text = bytes.toString(Charsets.US_ASCII)
         if (!text.startsWith("{") || !text.endsWith("}")) return ReferralReply.Unknown
 
-        val strings = strField.findAll(text).associate { it.groupValues[1] to it.groupValues[2] }
-        val numbers = numField.findAll(text).associate { it.groupValues[1] to it.groupValues[2].toLongOrNull() }
+        val entriesSpan = findEntriesArraySpan(text)
+        val topLevelText = if (entriesSpan != null) {
+            text.substring(0, entriesSpan.first) + "[]" + text.substring(entriesSpan.last + 1)
+        } else {
+            text
+        }
+        val strings = strField.findAll(topLevelText).associate { it.groupValues[1] to it.groupValues[2] }
+        val numbers = numField.findAll(topLevelText).associate { it.groupValues[1] to it.groupValues[2].toLongOrNull() }
         val status = strings["status"] ?: return ReferralReply.Unknown
 
         return when (operation) {
@@ -142,8 +148,8 @@ internal object ReferralWire {
                 }
             }
             ReferralOperation.GET_OWNER_STATUS -> {
-                if (status == "unknown") return ReferralReply.Unknown
-                if (status != "ok") return ReferralReply.Unavailable
+                if (status == "unavailable") return ReferralReply.Unavailable
+                if (status != "ok") return ReferralReply.Unknown
                 val terms = strings["termsVersion"] ?: return ReferralReply.Unknown
                 val monthly = numbers["rewardedThisMonth"]?.toInt() ?: return ReferralReply.Unknown
                 val monthlyLimit = numbers["monthlyLimit"]?.toInt() ?: return ReferralReply.Unknown
@@ -152,20 +158,46 @@ internal object ReferralWire {
                 if (terms != TERMS_VERSION || monthlyLimit != MONTHLY_INVITER_CAP || annualLimit != ANNUAL_BONUS_DAY_CAP) {
                     return ReferralReply.Unknown
                 }
-                val parsedEntries = parseStatusEntries(text) ?: return ReferralReply.Unknown
+                val parsedEntries = parseStatusEntries(text, entriesSpan) ?: return ReferralReply.Unknown
                 ReferralReply.OwnerStatus(terms, monthly, monthlyLimit, annual, annualLimit, parsedEntries)
             }
         }
     }
 
-    private fun parseStatusEntries(json: String): List<ReferralStatusEntry>? {
-        val marker = "\"entries\":["
-        val startIdx = json.indexOf(marker)
-        if (startIdx < 0) return null
-        val contentStart = startIdx + marker.length
-        val endIdx = json.indexOf(']', contentStart)
-        if (endIdx < 0) return null
-        val body = json.substring(contentStart, endIdx).trim()
+    private fun findEntriesArraySpan(json: String): IntRange? {
+        val marker = Regex("\"entries\"\\s*:\\s*\\[")
+        val match = marker.find(json) ?: return null
+        val openBracket = match.range.last
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in openBracket until json.length) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '[' -> depth++
+                    ']' -> {
+                        depth--
+                        if (depth == 0) return openBracket..i
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseStatusEntries(json: String, span: IntRange?): List<ReferralStatusEntry>? {
+        val arraySpan = span ?: return null
+        val body = json.substring(arraySpan.first + 1, arraySpan.last).trim()
         if (body.isEmpty()) return emptyList()
         val entries = mutableListOf<ReferralStatusEntry>()
         val objRegex = Regex("\\{([^{}]*)\\}")
@@ -178,7 +210,12 @@ internal object ReferralWire {
             val attrId = s["attributionId"]?.takeIf(::validId) ?: return null
             val role = s["role"]?.takeIf { it == "inviter" || it == "invitee" } ?: return null
             val kind = s["status"]?.let(ReferralStatusKind::fromWire) ?: return null
-            val reason = s["reason"]?.takeIf(::validId)
+            val rawReason = s["reason"]
+            val reason = if (rawReason != null) {
+                rawReason.takeIf(::validId) ?: return null
+            } else {
+                null
+            }
             val qualified = n["qualifiedCount"]?.toInt() ?: return null
             val required = n["requiredCount"]?.toInt() ?: return null
             val bonusDays = n["bonusDaysGranted"]?.toInt() ?: return null

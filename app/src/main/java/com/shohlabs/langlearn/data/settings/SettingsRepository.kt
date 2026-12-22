@@ -2671,7 +2671,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             val exists = current.any { it.id == id }
-            if (exists && (plan(prefs) == StudyPlan.PRO || resolveActiveProfile(prefs).id == id)) {
+            val active = resolveActiveProfile(prefs)
+            val target = current.firstOrNull { it.id == id }
+            val childToAdult = active.isChild && target?.kind == ProfileKind.ADULT
+            if (exists && (plan(prefs) == StudyPlan.PRO || active.id == id || childToAdult)) {
                 prefs[activeProfileIdKey] = id
                 prefs[lastProfileSwitchMsKey] = nowMs
                 renewSavedRowsEpoch(prefs)

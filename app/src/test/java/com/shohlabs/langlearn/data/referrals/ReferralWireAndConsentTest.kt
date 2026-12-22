@@ -61,6 +61,29 @@ class ReferralWireAndConsentTest {
         assertEquals(0, ownerStatus.entries[0].qualifiedCount)
         assertEquals(5, ownerStatus.entries[0].requiredCount)
         assertEquals(0, ownerStatus.entries[0].bonusDaysGranted)
+
+        val spaced = ReferralWire.decode(
+            ReferralOperation.GET_OWNER_STATUS,
+            """{"status":"ok","termsVersion":"referrals-7plus7-v1","rewardedThisMonth":1,"monthlyLimit":5,"bonusDaysThisYear":7,"annualBonusDayLimit":60,"entries" : [{"attributionId":"ref-0000000000000002","role":"inviter","status":"granted","reason":"ok","qualifiedCount":5,"requiredCount":5,"bonusDaysGranted":7,"updatedAtMs":1767261600000}]}""".toByteArray(),
+        )
+        assertTrue(spaced is ReferralReply.OwnerStatus)
+        assertEquals("ok", (spaced as ReferralReply.OwnerStatus).entries[0].reason)
+
+        assertEquals(
+            ReferralReply.Unavailable,
+            ReferralWire.decode(ReferralOperation.GET_OWNER_STATUS, """{"status":"unavailable"}""".toByteArray()),
+        )
+        assertEquals(
+            ReferralReply.Unknown,
+            ReferralWire.decode(ReferralOperation.GET_OWNER_STATUS, """{"status":"maintenance"}""".toByteArray()),
+        )
+        assertEquals(
+            ReferralReply.Unknown,
+            ReferralWire.decode(
+                ReferralOperation.GET_OWNER_STATUS,
+                """{"status":"ok","termsVersion":"referrals-7plus7-v1","rewardedThisMonth":0,"monthlyLimit":5,"bonusDaysThisYear":0,"annualBonusDayLimit":60,"entries":[{"attributionId":"ref-0000000000000003","role":"invitee","status":"rejected","reason":"bad reason!","qualifiedCount":0,"requiredCount":5,"bonusDaysGranted":0,"updatedAtMs":1767261600000}]}""".toByteArray(),
+            ),
+        )
     }
 
     @Test fun consentGateExcludesChildMissingProviderAndUndisclosedTerms() {

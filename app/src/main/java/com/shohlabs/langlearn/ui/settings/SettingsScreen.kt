@@ -242,6 +242,7 @@ internal class SettingsExternalGate {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    onBack: (() -> Unit)? = null,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
@@ -455,6 +456,13 @@ fun SettingsScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 title = { Text(stringResource(R.string.tab_settings), fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        androidx.compose.material3.IconButton(onClick = onBack) {
+                            Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        }
+                    }
+                },
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -880,7 +888,7 @@ fun SettingsScreen(
                     colors = transparentRow,
                     leadingContent = { Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.app_name)) },
-                    supportingContent = { Text(stringResource(R.string.settings_app_subtitle)) },
+                    supportingContent = { Text(stringResource(R.string.settings_app_subtitle, BuildConfig.VERSION_NAME)) },
                 )
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -1012,7 +1020,7 @@ fun SettingsScreen(
         ProfileSwitcherSheet(
             settings = settings,
             profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else listOf(activeProfile),
+            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->

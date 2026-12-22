@@ -338,6 +338,9 @@ internal object PrivateMatchWire {
             if (events.isNotEmpty() && events.last().moverSlot == moverSlot) return null
             events.add(PrivateMatchEvent(evTurn, wordId, moverSlot, nextLetter))
         }
+        if (events.isNotEmpty() && nextCursor == turn) {
+            if (events.last().moverSlot == currentSlot || events.last().nextLetter != requiredLetter) return null
+        }
 
         val winnerSlot: String?
         val timedOutSlot: String?
@@ -408,7 +411,7 @@ internal object PrivateMatchWire {
             )
         }
         "rejected" -> {
-            if (f.keys != setOf("status", "reason")) return null
+            if (operation != PrivateMatchOperation.SUBMIT_MOVE || f.keys != setOf("status", "reason")) return null
             val reason = f.str("reason")?.let(PrivateMatchRejectReason::fromWire) ?: return null
             if (reason !in moveRejectReasons) return null
             PrivateMatchReply.Rejected(reason)
@@ -447,7 +450,7 @@ internal object PrivateMatchWire {
             PrivateMatchReply.TimeoutSettled(matchId, generation, expectedTurn, winnerSlot, timedOutSlot)
         }
         "rejected" -> {
-            if (f.keys != setOf("status", "reason")) return null
+            if (operation != PrivateMatchOperation.SETTLE_TIMEOUT || f.keys != setOf("status", "reason")) return null
             val reason = f.str("reason")?.let(PrivateMatchRejectReason::fromWire) ?: return null
             if (reason != PrivateMatchRejectReason.NOT_TIMED_OUT) return null
             PrivateMatchReply.Rejected(reason)

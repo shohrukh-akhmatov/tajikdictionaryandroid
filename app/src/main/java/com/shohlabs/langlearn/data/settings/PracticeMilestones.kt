@@ -161,6 +161,12 @@ internal data class PracticeMilestones(
         )
     }
 
+    /** Advances the monotonic clock floor without altering day progress or grants. */
+    fun observeClock(nowEpochMs: Long): PracticeMilestones {
+        if (nowEpochMs <= 0L || nowEpochMs <= lastObservedEpochMs) return this
+        return copy(lastObservedEpochMs = nowEpochMs)
+    }
+
     /** Tracks a genuinely missed planned session (distinct from calendar-day gaps). Never resets progress. */
     fun recordMissedPlannedSession(nowEpochMs: Long): PracticeMilestones {
         if (nowEpochMs <= 0L || (lastObservedEpochMs > 0L && nowEpochMs < lastObservedEpochMs)) return this
@@ -173,7 +179,16 @@ internal data class PracticeMilestones(
     /** Tracks calendar days elapsed without practice without incrementing missedSessions or resetting progress. */
     fun observeCalendarDays(today: LocalDate, nowEpochMs: Long): PracticeMilestones {
         if (today <= day || nowEpochMs <= 0L || (lastObservedEpochMs > 0L && nowEpochMs < lastObservedEpochMs)) return this
-        val gap = (today.toEpochDay() - day.toEpochDay()).toInt()
+        if (nowEpochMs == lastObservedEpochMs) return this
+        val lastObsDay = if (lastObservedEpochMs > 0L) {
+            java.time.Instant.ofEpochMilli(lastObservedEpochMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+        } else {
+            day
+        }
+        val baseDay = if (lastObsDay > day && lastObsDay <= today) lastObsDay else day
+        val gap = (today.toEpochDay() - baseDay.toEpochDay()).toInt()
         return copy(
             lastObservedEpochMs = maxOf(lastObservedEpochMs, nowEpochMs),
             missedDays = if (gap > 0) (missedDays + gap).coerceAtMost(3650) else missedDays,

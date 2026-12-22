@@ -245,7 +245,7 @@
     <string name="detail_learning_practice_again">Повторить снова</string>
     <string name="saved_count_subtitle">Сохранено: %1$d</string>
     <string name="history_count_subtitle">Просмотров: %1$d</string>
-    <string name="settings_app_subtitle">v0.3.0 · Офлайн-словарь таджикский–русский–английский</string>
+    <string name="settings_app_subtitle">v%1$s · Офлайн-словарь таджикский–русский–английский</string>
     <string name="game_level_badge">Ур. %1$d · %2$s</string>
     <string name="duration_seconds">%1$d с</string>
     <string name="duration_minutes">%1$d мин</string>
@@ -768,7 +768,7 @@
     <string name="plan_free">Бесплатно · 1 профиль, проверка 3 английских предложений и 20 переводов при чтении в день.</string>
     <string name="plan_ad_free">Убрать рекламу</string>
     <string name="plan_no_ads">Сейчас во всех тарифах нет рекламы.</string>
-    <string name="plan_plus">Без рекламы, резервные копии онлайн, неограниченные проверки английской грамматики офлайн и перевод по нажатию, письмо, диалоги, диктанты и сложные тесты.</string>
+    <string name="plan_plus">Без рекламы, неограниченные проверки английской грамматики офлайн и перевод по нажатию, письмо, диалоги, диктанты и сложные тесты.</string>
     <string name="plan_pro">Всё из Plus и до 3 профилей на этом телефоне с отдельным прогрессом.</string>
     <string name="plan_included">Уже доступно</string>
     <string name="plan_unavailable">Тарифы недоступны. Проверьте подключение к Google Play.</string>
@@ -777,7 +777,7 @@
     <string name="plan_restore">Восстановить покупки</string>
     <string name="plan_refreshed">Покупки проверены.</string>
     <string name="plan_unlimited">Без ограничений · офлайн</string>
-    <string name="plan_backup">Резервное копирование и восстановление онлайн с Jahon Plus.</string>
+    <string name="plan_backup">Экспортируйте профили в любой момент в настройках.</string>
     <string name="plan_restore_pro">Для восстановления дополнительных профилей нужен Jahon Pro.</string>
     <string name="reader_import_failed">Не удалось подтвердить импорт. Проверьте библиотеку.</string>
 </resources>

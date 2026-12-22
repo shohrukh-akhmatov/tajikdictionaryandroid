@@ -54,7 +54,8 @@ val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
 val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
     releaseKeyAlias != null && releaseKeyPassword != null
 // All placements are disabled until banner locations are chosen.
-val hasGoogleProd = admobAppId.isNotBlank() && admobUnits.values.any(String::isNotBlank)
+val hasAnyAdmobUnit = admobUnits.values.any(String::isNotBlank)
+val hasGoogleProd = admobAppId.isNotBlank() && hasAnyAdmobUnit
 
 android {
     namespace = "com.shohlabs.langlearn"
@@ -92,7 +93,7 @@ android {
             }
         }
         release {
-            if (hasGoogleProd && admobAppId.isBlank()) {
+            if (hasAnyAdmobUnit && admobAppId.isBlank()) {
                 throw GradleException("Release build has AdMob configured but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
             }
             manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { googleTestAppId }
