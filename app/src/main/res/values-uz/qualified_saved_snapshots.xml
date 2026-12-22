@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qualified_saved_inbox">Yechilmagan zaxira nusxasi maʼlumotlari saqlandi.</string>
+    <string name="qualified_saved_unresolved">Bogʻlanishi tasdiqlanmagan saqlangan yozuvlar</string>
+    <string name="qualified_saved_identity">Lugʻat identifikatori bilan saqlangan</string>
+    <string name="qualified_saved_vocabulary">Bogʻlanishi tasdiqlanmagan saqlangan lugʻat</string>
+    <string name="qualified_saved_progress">Saqlangan taraqqiyot</string>
+    <string name="qualified_saved_unavailable">Saqlangan maʼlumotlar mavjud emas</string>
+    <string name="qualified_saved_search">Joriy lugʻatdan qidirish</string>
+    <string name="qualified_saved_check">Joriy lugʻatni tekshirish</string>
+    <string name="qualified_saved_match_verified">Joriy lugʻatdagi moslik tasdiqlandi</string>
+    <string name="qualified_saved_match_unavailable">Joriy lugʻatdagi moslik tasdiqlanmadi</string>
+    <string name="qualified_saved_progress_values">%1$d-bosqich · %2$d ta takror</string>
+    <string name="qualified_saved_empty">Mos saqlangan soʻzlar yoʻq</string>
+    <string name="qualified_saved_retry">Qayta urinish</string>
+</resources>

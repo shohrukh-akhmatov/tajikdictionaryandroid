@@ -6,6 +6,8 @@ import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 
 /**
  * Pure-Kotlin JSON serializer/parser (v1 favorites-only, v2 full learning backup, and
@@ -89,6 +91,120 @@ object FavoritesBackup {
         val activeProfileId: String,
         val profiles: List<ProfileEntryBackup>,
     )
+
+    /**
+     * Read-only migration routing. A legacy envelope is opaque; it is not safe
+     * row/deletion/learner authority. The original file remains outside import
+     * on any failure. Actual storage mutation requires a separate owner-bound
+     * admission and durable acknowledgement; old import callers are unchanged.
+     */
+    internal sealed interface MigrationPreflight {
+        fun originalBytes(): ByteArray
+
+        enum class LegacyKind { FAVORITES_ARRAY, SINGLE_V1_V2, PROFILES_V1 }
+        enum class LegacyVersion { BARE_ARRAY, ABSENT, V1, V2 }
+
+        class LegacyOpaque internal constructor(
+            val kind: LegacyKind, val version: LegacyVersion, private val original: ByteArray,
+        ) : MigrationPreflight {
+            override fun originalBytes(): ByteArray = original.copyOf()
+        }
+
+        class QualifiedV3 internal constructor(
+            val envelope: QualifiedFavoriteBackup.Envelope, private val original: ByteArray,
+        ) : MigrationPreflight {
+            override fun originalBytes(): ByteArray = original.copyOf()
+        }
+    }
+
+    private data class MigrationNumber(val token: String)
+    private val qualifiedMarkers = setOf("qualifiedFavoriteVersion", "learnerIncarnation", "operations", "legacyUnresolved")
+    private val profileRowArrays = setOf(
+        "favorites", "flashcards", "progress", "dailyLogs", "weeklyChallenges",
+        "grammarTopicProgress", "grammarTestAttempts",
+    )
+    // Cross-platform known nested arrays above; other historical tables remain
+    // opaque inside a profile, but are not valid competing root payloads.
+    private val profileRootConflicts = profileRowArrays + setOf(
+        "placement", "diagnosticPlacement", "deletedFavoriteIds", "deletedFavoriteTombstones",
+        "history", "chunkCards", "readerDocuments", "gradedStoryProgress",
+        "mediaLessonProgress", "errorEvents", "coinLedger", "weeklyHabit",
+    )
+
+    private fun rejectMigration(): Nothing = throw IllegalArgumentException("Unsupported or malformed migration backup")
+
+    private fun requireObjectArray(value: Any?): List<*> {
+        val rows = value as? List<*> ?: rejectMigration()
+        if (rows.any { it !is Map<*, *> }) rejectMigration()
+        return rows
+    }
+
+    private fun validateLegacyProfileShape(value: Any?) {
+        for (raw in requireObjectArray(value)) {
+            val entry = raw as? Map<*, *> ?: rejectMigration()
+            for (name in profileRowArrays) {
+                if (entry.containsKey(name)) requireObjectArray(entry[name])
+            }
+            for (name in listOf("profile", "settings", "deletedFavoriteTombstones")) {
+                if (entry.containsKey(name) && entry[name] !is Map<*, *>) rejectMigration()
+            }
+            if (entry.containsKey("deletedFavoriteIds") && entry["deletedFavoriteIds"] !is List<*>) rejectMigration()
+        }
+    }
+
+    internal fun preflightMigration(bytes: ByteArray): MigrationPreflight {
+        if (bytes.isEmpty() || bytes.size > QualifiedFavoriteBackup.MAX_BYTES) rejectMigration()
+        val original = bytes.copyOf()
+        val text = try {
+            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(original)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) { rejectMigration() }
+        val root = JsonReader(text, strictMigration = true).parseDocument()
+        fun legacy(kind: MigrationPreflight.LegacyKind, version: MigrationPreflight.LegacyVersion) =
+            MigrationPreflight.LegacyOpaque(kind, version, original)
+        if (root is List<*>) {
+            requireObjectArray(root)
+            return legacy(MigrationPreflight.LegacyKind.FAVORITES_ARRAY, MigrationPreflight.LegacyVersion.BARE_ARRAY)
+        }
+        val obj = root as? Map<*, *> ?: rejectMigration()
+        val version = if (obj.containsKey("version")) {
+            (obj["version"] as? MigrationNumber)?.token ?: rejectMigration()
+        } else null
+        val format = if (obj.containsKey("format")) obj["format"] as? String ?: rejectMigration() else null
+        val reservedQualified = version == "3" || format == QualifiedFavoriteBackup.FORMAT ||
+            qualifiedMarkers.any(obj::containsKey)
+        if (reservedQualified) {
+            if (version != "3" || format != QualifiedFavoriteBackup.FORMAT) rejectMigration()
+            // No fallback: a v3-shaped malformed/hybrid document must be refused.
+            return MigrationPreflight.QualifiedV3(QualifiedFavoriteBackup.decode(original), original)
+        }
+
+        if (obj.containsKey("profiles")) {
+            if ((format != null && format != PROFILE_BACKUP_FORMAT) || (version != null && version != "1") ||
+                profileRootConflicts.any(obj::containsKey)) rejectMigration()
+            if (obj["activeProfileId"] != null && obj["activeProfileId"] !is String) rejectMigration()
+            if (obj["app"] != null && obj["app"] !is Map<*, *>) rejectMigration()
+            validateLegacyProfileShape(obj["profiles"])
+            return legacy(MigrationPreflight.LegacyKind.PROFILES_V1,
+                if (version == null) MigrationPreflight.LegacyVersion.ABSENT else MigrationPreflight.LegacyVersion.V1)
+        }
+        if (format != null || (version != null && version != "1" && version != "2") ||
+            obj.containsKey("activeProfileId") || obj.containsKey("app")) rejectMigration()
+        requireObjectArray(obj["favorites"])
+        for (name in listOf("flashcards", "dailyLogs")) {
+            if (obj[name] != null) requireObjectArray(obj[name])
+        }
+        for (name in listOf("placement", "diagnosticPlacement")) {
+            if (obj[name] != null && obj[name] !is Map<*, *>) rejectMigration()
+        }
+        return legacy(MigrationPreflight.LegacyKind.SINGLE_V1_V2, when (version) {
+            null -> MigrationPreflight.LegacyVersion.ABSENT
+            "1" -> MigrationPreflight.LegacyVersion.V1
+            "2" -> MigrationPreflight.LegacyVersion.V2
+            else -> rejectMigration()
+        })
+    }
 
     fun encode(favorites: List<FavoriteEntity>, exportedAtMs: Long = System.currentTimeMillis()): String {
         val sb = StringBuilder()
@@ -1134,9 +1250,10 @@ object FavoritesBackup {
         return out.toString()
     }
 
-    private class JsonReader(private val text: String) {
+    private class JsonReader(private val text: String, private val strictMigration: Boolean = false) {
         private var pos = 0
         private var depth = 0
+        private var parsedValues = 0
 
         init {
             if (text.length > MAX_JSON_CHARS) {
@@ -1144,7 +1261,15 @@ object FavoritesBackup {
             }
         }
 
+        fun parseDocument(): Any? {
+            val value = parseValue()
+            skipWhitespace()
+            if (pos != text.length) throw IllegalArgumentException("Trailing JSON input")
+            return value
+        }
+
         fun parseValue(): Any? {
+            if (strictMigration && ++parsedValues > MAX_MIGRATION_VALUES) rejectMigration()
             skipWhitespace()
             if (pos >= text.length) throw IllegalArgumentException("Unexpected end of JSON")
             return when (text[pos]) {
@@ -1174,6 +1299,7 @@ object FavoritesBackup {
                     val key = parseString()
                     skipWhitespace()
                     expect(':')
+                    if (strictMigration && map.containsKey(key)) rejectMigration()
                     val value = parseValue()
                     map[key] = value
                     skipWhitespace()
@@ -1222,7 +1348,11 @@ object FavoritesBackup {
             while (pos < text.length) {
                 val c = text[pos++]
                 when (c) {
-                    '"' -> return out.toString()
+                    '"' -> {
+                        val value = out.toString()
+                        if (strictMigration) validateMigrationString(value)
+                        return value
+                    }
                     '\\' -> {
                         if (pos >= text.length) throw IllegalArgumentException("Unterminated escape")
                         when (val esc = text[pos++]) {
@@ -1234,19 +1364,36 @@ object FavoritesBackup {
                             'f' -> out.append('\u000C')
                             'u' -> {
                                 if (pos + 4 > text.length) throw IllegalArgumentException("Invalid \\u escape")
-                                out.append(text.substring(pos, pos + 4).toInt(16).toChar())
+                                val hex = text.substring(pos, pos + 4)
+                                if (strictMigration && hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+                                    rejectMigration()
+                                }
+                                out.append(hex.toInt(16).toChar())
                                 pos += 4
                             }
                             else -> throw IllegalArgumentException("Invalid escape \\$esc")
                         }
                     }
-                    else -> out.append(c)
+                    else -> {
+                        if (strictMigration && c < '\u0020') rejectMigration()
+                        out.append(c)
+                    }
                 }
             }
             throw IllegalArgumentException("Unterminated string")
         }
 
-        private fun parseNumber(): Number {
+        private fun validateMigrationString(value: String) {
+            var i = 0
+            while (i < value.length) {
+                val ch = value[i++]
+                if (Character.isHighSurrogate(ch)) {
+                    if (i >= value.length || !Character.isLowSurrogate(value[i++])) rejectMigration()
+                } else if (Character.isLowSurrogate(ch)) rejectMigration()
+            }
+        }
+
+        private fun parseNumber(): Any {
             val start = pos
             if (text[pos] == '-') pos++
             while (pos < text.length && text[pos] in '0'..'9') pos++
@@ -1263,6 +1410,10 @@ object FavoritesBackup {
                 while (pos < text.length && text[pos] in '0'..'9') pos++
             }
             val raw = text.substring(start, pos)
+            if (strictMigration) {
+                if (!MIGRATION_JSON_NUMBER.matches(raw)) rejectMigration()
+                return MigrationNumber(raw)
+            }
             return if (isFloat) raw.toDouble() else raw.toLong()
         }
 
@@ -1282,12 +1433,16 @@ object FavoritesBackup {
         }
 
         private fun skipWhitespace() {
-            while (pos < text.length && text[pos].isWhitespace()) pos++
+            while (pos < text.length && (if (strictMigration) {
+                text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n'
+            } else text[pos].isWhitespace())) pos++
         }
 
         private companion object {
             const val MAX_JSON_CHARS = 5_000_000
             const val MAX_JSON_DEPTH = 64
+            const val MAX_MIGRATION_VALUES = 500_000
+            val MIGRATION_JSON_NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")
         }
     }
 }

@@ -1,4 +1,5 @@
 <resources>
     <string name="learn_progress_known_title">Bilaman</string>
     <string name="learn_progress_known_explanation">Bu hisobga takrorlashning eng yuqori bosqichidagi yoki tanish deb belgilangan soʻzlar kiradi.</string>
+    <string name="learn_progress_english_practice_check">Ingliz tili bo‘yicha mashq tekshiruvi</string>
 </resources>

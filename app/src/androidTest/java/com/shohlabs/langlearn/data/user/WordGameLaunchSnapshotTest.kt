@@ -1,0 +1,920 @@
+package com.shohlabs.langlearn.data.user
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.domain.model.StudyPlan
+import com.shohlabs.langlearn.ui.study.GameDeckSource
+import com.shohlabs.langlearn.ui.study.WordGameLaunchTicket
+import com.shohlabs.langlearn.ui.study.WordGameLaunchOperation
+import com.shohlabs.langlearn.ui.study.dictionaryLaunchRequiresNoMutation
+import com.shohlabs.langlearn.ui.study.WordGameLaunchTickets
+import com.shohlabs.langlearn.ui.study.sourceComebackPlan
+import java.io.IOException
+import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class WordGameLaunchSnapshotTest {
+    private fun database(): UserDatabase =
+        Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), UserDatabase::class.java)
+            .build()
+
+    private fun card(id: Long, suspended: Boolean = false, known: Boolean = false) =
+        FlashcardEntity(id, "tg", "fixture$id", "fixture", 0, 0, 2.5, id,
+            isSuspended = if (suspended) 1 else 0, isKnownSkipped = known)
+
+    @Test
+    fun actualRoomSnapshotSeparatesEmptyUnknownAndPersistedPriorityIdentity() = runBlocking {
+        val db = database()
+        try {
+            val store = MemoryStore()
+            val settings = SettingsRepository(store)
+            val userData = UserDataRepository(db)
+            userData.attachSettings(settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            assertNull(userData.captureLearnOwnerReceipt(owner)) // No actual switch/open yet.
+            userData.switchProfile(owner.learner.profileId)
+            db.flashcards().getAll() // Open only the synthetic in-memory store.
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val empty = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, includeSaved = true))
+            assertTrue(empty.rows.flashcards.isEmpty())
+            assertTrue(empty.rows.dailyStats.isEmpty())
+            assertEquals(emptyList<Long>(), empty.rows.savedEntryIds)
+            assertNull(requireNotNull(userData.readWordGameLaunchSnapshot(receipt, false)).rows.savedEntryIds)
+
+            db.flashcards().upsert(card(7))
+            db.flashcards().upsert(card(8, suspended = true))
+            db.flashcards().upsert(card(9, known = true))
+            db.favorites().upsert(FavoriteEntity(7, "tg", "fixture7", "fixture", 1))
+            store.edit { it[stringPreferencesKey("recurring_mistakes_v2")] = "{\"legacy\":9}" }
+            assertTrue(requireNotNull(userData.readWordGameLaunchSnapshot(receipt, true)).settings.focusHeadwords.isEmpty())
+            settings.recordMistakeWord("fixture7")
+            settings.recordMistakeWord("fixture7")
+            val snapshot = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            assertEquals(listOf(7L, 8L, 9L), snapshot.rows.flashcards.map { it.entryId })
+            assertEquals(listOf(7L), snapshot.rows.savedEntryIds)
+            assertEquals(setOf("fixture7"), snapshot.settings.focusHeadwords)
+            assertTrue(snapshot.rows.admitsPriorityIds(listOf(7L)))
+            assertFalse(snapshot.rows.admitsPriorityIds(emptyList()))
+            assertFalse(snapshot.rows.admitsPriorityIds(listOf(8L)))
+            assertFalse(snapshot.rows.admitsPriorityIds(listOf(9L)))
+            assertFalse(snapshot.rows.admitsPriorityIds(listOf(77L)))
+            assertFalse(snapshot.rows.admitsPriorityIds(listOf(7L, 7L)))
+            assertFalse(snapshot.rows.admitsPriorityIds(listOf(0L)))
+            store.failRead = true
+            assertNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            store.failRead = false
+
+            userData.deleteProfileData(null, LearnerProfile.DEFAULT_PROFILE_ID)
+            assertNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            val replacement = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            assertTrue(requireNotNull(userData.readWordGameLaunchSnapshot(replacement, true)).rows.flashcards.isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun actualRoomSnapshotRejectsLearnerStoreAndSettingsAttachmentAba() = runBlocking {
+        val first = database()
+        val second = database()
+        try {
+            val store = MemoryStore()
+            val settings = SettingsRepository(store)
+            settings.updatePurchases(StudyPlan.PRO, false)
+            val userData = UserDataRepository(first) { second }
+            userData.attachSettings(settings)
+            val guest = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(guest.learner.profileId)
+            first.flashcards().upsert(card(7))
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(guest))
+            val child = requireNotNull(settings.addProfile("Child", "", "", ProfileKind.CHILD))
+            userData.switchProfile(child.id)
+            second.flashcards().upsert(card(11))
+            val childOwner = requireNotNull(settings.generalLearningOwnership.first())
+            val childReceipt = requireNotNull(userData.captureLearnOwnerReceipt(childOwner))
+            assertNull(userData.readWordGameLaunchSnapshot(receipt, false))
+            assertEquals(listOf(11L),
+                requireNotNull(userData.readWordGameLaunchSnapshot(childReceipt, false)).rows.flashcards.map { it.entryId })
+            settings.switchProfile(guest.learner.profileId)
+            userData.switchProfile(guest.learner.profileId)
+            assertNull(userData.readWordGameLaunchSnapshot(receipt, false))
+            assertNull(userData.readWordGameLaunchSnapshot(childReceipt, false))
+            val freshGuest = requireNotNull(settings.generalLearningOwnership.first())
+            val freshReceipt = requireNotNull(userData.captureLearnOwnerReceipt(freshGuest))
+            userData.attachSettings(SettingsRepository(store))
+            userData.attachSettings(settings)
+            assertNull(userData.readWordGameLaunchSnapshot(freshReceipt, false))
+
+            // A separate repository factory returns the same object for two learner IDs.
+            val alias = UserDataRepository(first)
+            alias.attachSettings(settings)
+            alias.switchProfile(freshGuest.learner.profileId)
+            settings.switchProfile(child.id)
+            alias.switchProfile(child.id)
+            assertNull(alias.captureLearnOwnerReceipt(requireNotNull(settings.generalLearningOwnership.first())))
+        } finally {
+            first.close()
+            second.close()
+        }
+    }
+
+    @Test
+    fun cancellationQueuedBehindRestoreCannotReadOrPublishSuccessorRows() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db)
+            userData.attachSettings(settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val holding = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val restore = launch(start = CoroutineStart.UNDISPATCHED) {
+                settings.withSavedRowsRestore {
+                    holding.complete(Unit)
+                    release.await()
+                }
+            }
+            holding.await()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                userData.readWordGameLaunchSnapshot(receipt, true)
+            }
+            pending.cancel()
+            release.complete(Unit)
+            restore.join()
+            pending.join()
+            assertTrue(pending.isCancelled)
+            assertNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            val current = requireNotNull(settings.generalLearningOwnership.first())
+            val currentReceipt = requireNotNull(userData.captureLearnOwnerReceipt(current))
+            settings.setStudyMode(DictionaryMode.TJ_RU)
+            settings.setStudyMode(DictionaryMode.TJ_EN)
+            assertNull(userData.readWordGameLaunchSnapshot(currentReceipt, true))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun processLocalTicketIsSingleUseAndComebackComesFromReviewedEligibleRows() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db)
+            userData.attachSettings(settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val now = System.currentTimeMillis()
+            val old = now - 5 * 24 * 60 * 60 * 1000L
+            for (id in 1L..10L) {
+                db.flashcards().upsert(card(id).copy(lastReviewedAt = old, stabilityDays = 7.0))
+            }
+            db.flashcards().upsert(card(11, suspended = true).copy(lastReviewedAt = old))
+            db.flashcards().upsert(card(12, known = true).copy(lastReviewedAt = old))
+            db.flashcards().upsert(card(13)) // Not previously reviewed.
+            db.dailyStats().upsert(DailyStatsEntity(LocalDate.now().minusDays(5).toString(), 1, 1, 0, 1))
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val snapshot = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, false))
+            val plan = requireNotNull(sourceComebackPlan(snapshot, now))
+            assertTrue(plan.cardIds.isNotEmpty())
+            assertTrue(plan.cardIds.size <= 7)
+            assertTrue(plan.cardIds.all { it in 1L..10L })
+
+            val mutableIds = plan.cardIds.toMutableList()
+            val ticket = WordGameLaunchTicket(snapshot, GameDeckSource.SmartMix, plan.cardIds.size, false, mutableIds)
+            mutableIds.clear()
+            assertEquals(plan.cardIds, ticket.priorityCardIds)
+            assertTrue(ticket.acceptsPriorityIn(snapshot))
+            val invalid = WordGameLaunchTicket(snapshot, GameDeckSource.SmartMix, 1, false, listOf(13L))
+            assertFalse(invalid.acceptsPriorityIn(snapshot))
+            val registry = WordGameLaunchTickets()
+            val oldKey = registry.issue(ticket)
+            val currentKey = registry.issue(ticket)
+            assertNull(registry.take(oldKey))
+            assertNull(WordGameLaunchTickets().take(currentKey)) // Process-restored route has no offer.
+            assertTrue(registry.take(currentKey) === ticket)
+            assertNull(registry.take(currentKey))
+
+            db.flashcards().upsert(card(plan.cardIds.first(), suspended = true).copy(lastReviewedAt = old))
+            val changed = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, false))
+            assertFalse(ticket.acceptsPriorityIn(changed))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun dictionaryLaunchRequiresMatchingStudyAndRejectsDelayedRevokedOrigin() = runBlocking {
+        val db = database()
+        try {
+            val store = MemoryStore()
+            val settings = SettingsRepository(store)
+            val userData = UserDataRepository(db)
+            userData.attachSettings(settings)
+            val differing = requireNotNull(settings.dictionaryStudyOrigin.first())
+            val writes = store.writes
+            assertFalse(dictionaryLaunchRequiresNoMutation(differing, differing.owner))
+            assertEquals(DictionaryMode.TJ_EN, settings.studyMode.first())
+            assertEquals(writes, store.writes)
+
+            // Explicit ordinary language selection, not automatic navigation mutation.
+            settings.setStudyMode(differing.dictionaryMode)
+            val origin = requireNotNull(settings.dictionaryStudyOrigin.first())
+            assertTrue(dictionaryLaunchRequiresNoMutation(origin, origin.owner))
+            userData.switchProfile(origin.owner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(origin.owner))
+            val operation = WordGameLaunchOperation()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            store.beforeRead = {
+                entered.complete(Unit)
+                release.await()
+            }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                var valid = false
+                val admitted = settings.withCurrentDictionaryStudyOrigin(origin) { valid = operation.isActive() }
+                admitted && valid
+            }
+            entered.await()
+            val beforeDeparture = store.writes
+            operation.revoke()
+            release.complete(Unit)
+            assertFalse(pending.await())
+            store.beforeRead = {}
+            assertEquals(beforeDeparture, store.writes)
+            assertEquals(origin.owner.mode, settings.studyMode.first())
+
+            // No replacement receipt can be authorized by the stale source after clear.
+            userData.deleteProfileData(null, LearnerProfile.DEFAULT_PROFILE_ID)
+            assertFalse(userData.withCurrentLearnOwnerReceipt(receipt) {})
+            assertEquals(origin.owner.mode, settings.studyMode.first())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun actualQueueFinalPublicationRejectsSameOwnerChangedFavoriteAndOptOut() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db)
+            userData.attachSettings(settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            db.favorites().upsert(FavoriteEntity(7, "tg", "fixture7", "original meaning", 1))
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val snapshot = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            assertEquals("original meaning", snapshot.rows.savedFavorites?.single()?.preview)
+            var published = 0
+            assertTrue(userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) { published++ })
+            db.favorites().upsert(FavoriteEntity(7, "tg", "fixture7", "changed meaning", 1))
+            assertFalse(userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) { error("reused meaning") })
+            val changed = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            assertEquals("changed meaning", changed.rows.savedFavorites?.single()?.preview)
+            settings.setAnalyticsOptIn(!changed.settings.analyticsOptIn)
+            assertFalse(userData.withUnchangedWordGameLaunchSnapshot(changed, null) { error("stale opt-out") })
+            val current = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, true))
+            assertTrue(userData.withUnchangedWordGameLaunchSnapshot(current, null) { published++ })
+            assertEquals(2, published)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun ownedRoomCommitSerializesSettingsTransitionsAndAttachmentReplacement() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val differing = requireNotNull(settings.dictionaryStudyOrigin.first())
+            settings.setStudyMode(differing.dictionaryMode)
+            val origin = requireNotNull(settings.dictionaryStudyOrigin.first())
+            userData.switchProfile(origin.owner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(origin.owner))
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val committed = async {
+                userData.withOwnedWordGameTransaction(receipt, origin) { exactDb ->
+                    assertTrue(exactDb === db)
+                    exactDb.flashcards().upsert(card(7))
+                    started.complete(Unit)
+                    release.await()
+                    exactDb.dailyStats().upsert(DailyStatsEntity("2026-12-22", 1, 1, 0, 1))
+                    "committed"
+                }
+            }
+            kotlinx.coroutines.withTimeout(10_000) { started.await() }
+            val modeChange = launch(start = CoroutineStart.UNDISPATCHED) {
+                settings.setStudyMode(DictionaryMode.TJ_EN)
+            }
+            val dictionaryChange = launch(start = CoroutineStart.UNDISPATCHED) {
+                settings.setMode(DictionaryMode.TJ_EN)
+            }
+            val attachment = launch(start = CoroutineStart.UNDISPATCHED) {
+                userData.attachSettings(SettingsRepository(MemoryStore()))
+            }
+            try {
+                assertFalse(modeChange.isCompleted)
+                assertFalse(dictionaryChange.isCompleted)
+                assertFalse(attachment.isCompleted)
+                assertEquals(origin.owner.mode, settings.studyMode.first())
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals("committed", committed.await())
+            modeChange.join()
+            dictionaryChange.join()
+            attachment.join()
+            assertEquals(listOf(7L), db.flashcards().getAll().map { it.entryId })
+            assertEquals(1, db.dailyStats().getAll().size)
+            assertNull(userData.withOwnedWordGameTransaction(receipt, origin) { error("stale write") })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun ownedRoomTransactionRollsBackAfterCardFailureAndCancellation() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val failure = runCatching {
+                userData.withOwnedWordGameTransaction(receipt) { exactDb ->
+                    exactDb.flashcards().upsert(card(7))
+                    throw IllegalStateException("fixture after card before daily")
+                }
+            }.exceptionOrNull()
+            assertEquals("fixture after card before daily", failure?.message)
+            assertTrue(db.flashcards().getAll().isEmpty())
+            assertTrue(db.dailyStats().getAll().isEmpty())
+
+            val inserted = CompletableDeferred<Unit>()
+            val hold = CompletableDeferred<Unit>()
+            val cancelled = async {
+                userData.withOwnedWordGameTransaction(receipt) { exactDb ->
+                    exactDb.flashcards().upsert(card(8))
+                    inserted.complete(Unit)
+                    hold.await()
+                    true
+                }
+            }
+            kotlinx.coroutines.withTimeout(10_000) { inserted.await() }
+            cancelled.cancel()
+            cancelled.join()
+            assertTrue(cancelled.isCancelled)
+            assertTrue(db.flashcards().getAll().isEmpty())
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            // This test fixture proves rollback at this injection point only.
+            assertEquals(true, userData.withOwnedWordGameTransaction(receipt) { exactDb ->
+                exactDb.flashcards().upsert(card(9))
+                true
+            })
+            assertEquals(listOf(9L), db.flashcards().getAll().map { it.entryId })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun ownedRoomAdmissionRejectsRoleModeDictionaryAbaUnknownAndRestore() = runBlocking {
+        val db = database()
+        try {
+            val store = MemoryStore()
+            val settings = SettingsRepository(store)
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val differing = requireNotNull(settings.dictionaryStudyOrigin.first())
+            userData.switchProfile(differing.owner.learner.profileId)
+            db.flashcards().getAll()
+            val differingReceipt = requireNotNull(userData.captureLearnOwnerReceipt(differing.owner))
+            assertFalse(differing.dictionaryMode == differing.owner.mode)
+            var mismatchedDirectionInvoked = false
+            assertNull(userData.withOwnedWordGameTransaction(differingReceipt, differing) { exactDb ->
+                mismatchedDirectionInvoked = true
+                exactDb.flashcards().upsert(card(99))
+                true
+            })
+            assertFalse(mismatchedDirectionInvoked)
+            assertTrue(db.flashcards().getAll().isEmpty())
+            settings.setStudyMode(differing.dictionaryMode)
+            val start = requireNotNull(settings.dictionaryStudyOrigin.first())
+            userData.switchProfile(start.owner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(start.owner))
+            settings.setMode(DictionaryMode.TJ_EN)
+            settings.setMode(start.dictionaryMode)
+            var invoked = false
+            suspend fun denied(expected: LearnOwnerReceipt, origin: com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin? = null) {
+                assertNull(userData.withOwnedWordGameTransaction(expected, origin) {
+                    invoked = true
+                    true
+                })
+            }
+            denied(receipt, start)
+            val current = requireNotNull(settings.dictionaryStudyOrigin.first())
+            val currentReceipt = requireNotNull(userData.captureLearnOwnerReceipt(current.owner))
+            store.failRead = true
+            denied(currentReceipt, current)
+            store.failRead = false
+            settings.setStudyMode(DictionaryMode.TJ_EN)
+            settings.setStudyMode(current.owner.mode)
+            denied(currentReceipt)
+            val ownerBeforeRole = requireNotNull(settings.generalLearningOwnership.first())
+            val roleReceipt = requireNotNull(userData.captureLearnOwnerReceipt(ownerBeforeRole))
+            settings.updateProfile(ownerBeforeRole.learner.profileId, "Child", "", "", ProfileKind.CHILD)
+            settings.updateProfile(ownerBeforeRole.learner.profileId, "Adult", "", "", ProfileKind.ADULT)
+            denied(roleReceipt)
+            val ownerBeforeRestore = requireNotNull(settings.generalLearningOwnership.first())
+            val restoreReceipt = requireNotNull(userData.captureLearnOwnerReceipt(ownerBeforeRestore))
+            val holding = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val restore = launch(start = CoroutineStart.UNDISPATCHED) {
+                settings.withSavedRowsRestore {
+                    holding.complete(Unit)
+                    release.await()
+                }
+            }
+            holding.await()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                userData.withOwnedWordGameTransaction(restoreReceipt) {
+                    invoked = true
+                    true
+                }
+            }
+            assertFalse(pending.isCompleted)
+            release.complete(Unit)
+            restore.join()
+            assertNull(pending.await())
+            assertFalse(invoked)
+            assertTrue(db.flashcards().getAll().isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun ownedRoomCommitSerializesStoreSwitchAndDeniesRegisteredAlias() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            settings.updatePurchases(StudyPlan.PRO, false)
+            // Deliberately invalid factory: two profile IDs return the same DB.
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            val child = requireNotNull(settings.addProfile("Child", "", "", ProfileKind.CHILD, switchToNew = false))
+            val currentOwner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(currentOwner.learner.profileId)
+            db.flashcards().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(currentOwner))
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val writer = async {
+                userData.withOwnedWordGameTransaction(receipt) { exactDb ->
+                    exactDb.flashcards().upsert(card(7))
+                    started.complete(Unit)
+                    release.await()
+                    true
+                }
+            }
+            kotlinx.coroutines.withTimeout(10_000) { started.await() }
+            val switching = launch(start = CoroutineStart.UNDISPATCHED) {
+                userData.switchProfile(child.id)
+                userData.switchProfile(owner.learner.profileId)
+            }
+            try {
+                assertFalse(switching.isCompleted)
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals(true, writer.await())
+            switching.join()
+            assertNull(userData.captureLearnOwnerReceipt(currentOwner))
+            assertNull(userData.withOwnedWordGameTransaction(receipt) { error("alias write") })
+            assertEquals(listOf(7L), db.flashcards().getAll().map { it.entryId })
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun gradeCandidate(row: FlashcardEntity, preview: String = row.preview) =
+        com.shohlabs.langlearn.domain.model.WordCardCandidate(
+            entryId = row.entryId,
+            language = com.shohlabs.langlearn.domain.model.Language.TAJIK,
+            headword = row.headword,
+            preview = preview,
+            pos = null, frequency = 1, topic = null, exampleTg = null, examplePartner = null,
+        )
+
+    private fun gradeRequest(
+        receipt: LearnOwnerReceipt,
+        row: FlashcardEntity,
+        correct: Boolean = true,
+        hint: Boolean = false,
+        retry: Boolean = false,
+        confidence: UserDataRepository.Confidence? = null,
+        candidate: com.shohlabs.langlearn.domain.model.WordCardCandidate = gradeCandidate(row),
+        origin: com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin? = null,
+    ) = UserDataRepository.OwnedWordGameGradeRequest(
+        receipt = receipt, dictionaryOrigin = origin, expectedCard = row,
+        candidate = candidate, isCorrect = correct, usedHintOrNearMiss = hint,
+        responseMs = 1000, wasRetriedInRound = retry,
+        skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
+        assessment = confidence,
+        error = if (correct) null else UserDataRepository.OwnedWordGameError("round-fixture", "fixture", "wrong"),
+    )
+
+    @Test
+    fun actualOwnedGradeCommitsWrongCardDailyAndLocalErrorExactlyOnce() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val request = gradeRequest(receipt, original, correct = false, confidence = UserDataRepository.Confidence.CERTAIN)
+            val ack = userData.recordOwnedWordGameGrade(request) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertEquals(0, ack.xp)
+            assertFalse(ack.newlyLearned)
+            assertFalse(ack.independentCorrect)
+            assertEquals(ack.savedCard, db.flashcards().get(7))
+            assertEquals(1, ack.savedCard.lapses)
+            assertEquals(1, ack.savedCard.overconfidentErrors)
+            assertNull(ack.savedCard.lastReviewedAt)
+            val daily = db.dailyStats().getAll().single()
+            assertEquals(1, daily.wordsReviewed)
+            assertEquals(0, daily.wordsLearned)
+            assertEquals(0, daily.correctReviews)
+            assertEquals(0, daily.xpEarned)
+            val error = db.errorEvents().getAll().single()
+            assertEquals("word_game", error.source)
+            assertEquals("7", error.itemId)
+            assertEquals("round-fixture", error.sessionId)
+            assertEquals("fixture", error.expectedText)
+            assertEquals("wrong", error.actualText)
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordOwnedWordGameGrade(request))
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied,
+                userData.recordOwnedWordGameGrade(gradeRequest(receipt, original, correct = false)))
+            assertEquals(listOf(daily), db.dailyStats().getAll())
+            assertEquals(listOf(error), db.errorEvents().getAll())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun actualOwnedHintRetryGuessScheduleHardWithoutIndependentSkillOrLearnedCredit() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val originals = (1L..3L).map { card(it).copy(
+                repetitions = 2, stabilityDays = 30.0, masteryStage = 2,
+                recognitionReps = 2, vocabState = "REVIEW",
+            ) }
+            for (row in originals) db.flashcards().upsert(row)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val results = originals.mapIndexed { index, row ->
+                userData.recordOwnedWordGameGrade(gradeRequest(
+                    receipt, row, hint = index == 0, retry = index == 1,
+                    confidence = if (index == 2) UserDataRepository.Confidence.GUESSED else null,
+                )) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            }
+            for ((index, ack) in results.withIndex()) {
+                val row = originals[index]
+                val scheduled = com.shohlabs.langlearn.domain.model.FsrsScheduler.review(
+                    current = row.toFsrsState(),
+                    rating = com.shohlabs.langlearn.domain.model.FsrsRating.HARD,
+                    elapsedDays = 0.0,
+                    nowMs = 1L,
+                    skill = com.shohlabs.langlearn.domain.model.LearningSkill.PRODUCTION,
+                    isFormPrompt = true,
+                    confidence = if (index == 2) com.shohlabs.langlearn.domain.model.ConfidenceLevel.GUESSED else null,
+                )
+                assertEquals(5, ack.xp)
+                assertFalse(ack.independentCorrect)
+                assertFalse(ack.newlyLearned)
+                assertEquals(row.recognitionReps, ack.savedCard.recognitionReps)
+                assertEquals(row.productionReps, ack.savedCard.productionReps)
+                assertEquals(row.contextReps, ack.savedCard.contextReps)
+                assertEquals(row.formReps, ack.savedCard.formReps)
+                assertEquals(row.listeningReps, ack.savedCard.listeningReps)
+                assertEquals(row.collocationReps, ack.savedCard.collocationReps)
+                assertEquals(row.masteryStage, ack.savedCard.masteryStage)
+                assertEquals("REVIEW", ack.savedCard.vocabState)
+                assertEquals(scheduled.state.stabilityDays, ack.savedCard.stabilityDays, 0.000001)
+                assertEquals(scheduled.state.reps, ack.savedCard.repetitions)
+                assertNull(ack.savedCard.lastReviewedAt)
+            }
+            val assistedDaily = db.dailyStats().getAll().single()
+            assertEquals(3, assistedDaily.wordsReviewed)
+            assertEquals(0, assistedDaily.wordsLearned)
+            assertEquals(0, assistedDaily.correctReviews)
+            val independent = userData.recordOwnedWordGameGrade(
+                gradeRequest(receipt, results.first().savedCard),
+            ) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertTrue(independent.independentCorrect)
+            assertTrue(independent.newlyLearned)
+            assertEquals(1, independent.savedCard.productionReps)
+            assertEquals(1, independent.savedCard.formReps)
+            val after = db.dailyStats().getAll().single()
+            assertEquals(4, after.wordsReviewed)
+            assertEquals(1, after.wordsLearned)
+            assertEquals(1, after.correctReviews)
+            assertTrue(db.errorEvents().getAll().isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun actualOwnedGradeRejectsMissingReusedChangedSuspendedKnownAndStaleOwner() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val ordinary = card(7)
+            val suspended = card(8, suspended = true)
+            val known = card(9, known = true)
+            for (row in listOf(ordinary, suspended, known)) db.flashcards().upsert(row)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val changed = ordinary.copy(preview = "different meaning")
+            db.flashcards().upsert(changed)
+            val requests = listOf(
+                gradeRequest(receipt, card(99)),
+                gradeRequest(receipt, ordinary),
+                gradeRequest(receipt, changed, candidate = gradeCandidate(changed, preview = "unrelated")),
+                gradeRequest(receipt, suspended),
+                gradeRequest(receipt, known),
+            )
+            for (request in requests) assertEquals(
+                UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordOwnedWordGameGrade(request),
+            )
+            settings.setStudyMode(DictionaryMode.TJ_RU)
+            settings.setStudyMode(DictionaryMode.TJ_EN)
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied,
+                userData.recordOwnedWordGameGrade(gradeRequest(receipt, changed)))
+            assertEquals(listOf(changed, suspended, known).sortedBy { it.entryId },
+                db.flashcards().getAll().sortedBy { it.entryId })
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            assertTrue(db.errorEvents().getAll().isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun actualOwnedGradeErrorInsertFailureRollsBackCardAndDailyAndRetiresRequest() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            // Real SQLite fixture: fail at the error write after card + daily writes.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fixture_reject_error BEFORE INSERT ON error_events " +
+                    "BEGIN SELECT RAISE(ABORT, 'fixture error write failure'); END",
+            )
+            val request = gradeRequest(receipt, original, correct = false)
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Unknown, userData.recordOwnedWordGameGrade(request))
+            assertEquals(original, db.flashcards().get(7))
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            assertTrue(db.errorEvents().getAll().isEmpty())
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_reject_error")
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordOwnedWordGameGrade(request))
+            assertEquals(original, db.flashcards().get(7))
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun gradeItem(row: FlashcardEntity) =
+        com.shohlabs.langlearn.domain.model.GameRoundItem(
+            card = gradeCandidate(row),
+            challengeKind = com.shohlabs.langlearn.domain.model.ChallengeKind.MULTIPLE_CHOICE,
+            choices = listOf("fixture", "different"), tiles = emptyList(), clozeSentence = null,
+            isNewWord = false,
+        )
+
+    @Test
+    fun mountedGradePublishesOnlyExactAckAndRetiresRenderedExercise() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null)
+            val round = Any()
+            val item = gradeItem(original)
+            assertNull(visit.show(round, item, original))
+            visit.activate()
+            val exercise = requireNotNull(visit.show(round, item, original))
+            val request = gradeRequest(receipt, original)
+            val operation = requireNotNull(visit.begin(exercise, request))
+            assertNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            assertNull(visit.show(round, gradeItem(original), original))
+            assertFalse(visit.retireShown(exercise))
+            val ack = userData.recordMountedOwnedWordGameGrade(operation) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            var published = 0
+            assertFalse(userData.withCurrentMountedGradeAcknowledgement(operation, ack.copy()) { published++ })
+            assertTrue(userData.withCurrentMountedGradeAcknowledgement(operation, ack) { published++ })
+            assertFalse(userData.withCurrentMountedGradeAcknowledgement(operation, ack) { published++ })
+            assertEquals(1, published)
+            assertTrue(visit.retireShown(exercise))
+            assertNull(visit.show(round, item, ack.savedCard))
+            assertNull(visit.show(Any(), gradeItem(ack.savedCard), ack.savedCard))
+            val nextItem = gradeItem(ack.savedCard)
+            val next = requireNotNull(visit.show(round, nextItem, ack.savedCard))
+            assertFalse(visit.isShown(exercise))
+            assertTrue(visit.isShown(next))
+            assertNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            val successor = requireNotNull(visit.begin(next, gradeRequest(receipt, ack.savedCard)))
+            assertTrue(userData.recordMountedOwnedWordGameGrade(successor) is UserDataRepository.OwnedWordGameGradeOutcome.Committed)
+            assertEquals(2, db.dailyStats().getAll().single().wordsReviewed)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun mountedGradeQueuedBehindRoomLockCannotStartAfterDepartureOrReactivate() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null)
+            visit.activate()
+            val exercise = requireNotNull(visit.show(Any(), gradeItem(original), original))
+            val operation = requireNotNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            val holder = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val lock = async {
+                userData.withOwnedWordGameTransaction(receipt) {
+                    holder.complete(Unit)
+                    release.await()
+                    true
+                }
+            }
+            kotlinx.coroutines.withTimeout(10_000) { holder.await() }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                userData.recordMountedOwnedWordGameGrade(operation)
+            }
+            try {
+                assertFalse(pending.isCompleted)
+                visit.revoke()
+                visit.activate()
+                assertEquals(UserDataRepository.WordGameGradeVisit.State.REVOKED, visit.state.value)
+                assertFalse(visit.isShown(exercise))
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals(true, lock.await())
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, pending.await())
+            assertEquals(original, db.flashcards().get(7))
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            assertTrue(db.errorEvents().getAll().isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun mountedGradeCommittedBeforeDepartureCannotPublishOffscreenOrReplay() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null)
+            visit.activate()
+            val exercise = requireNotNull(visit.show(Any(), gradeItem(original), original))
+            val operation = requireNotNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            val ack = userData.recordMountedOwnedWordGameGrade(operation) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            visit.revoke()
+            assertEquals(ack.savedCard, db.flashcards().get(7))
+            assertFalse(userData.withCurrentMountedGradeAcknowledgement(operation, ack) { error("offscreen feedback") })
+            assertFalse(userData.withCurrentMountedGradeExercise(exercise) { error("offscreen advance") })
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(operation))
+            assertEquals(1, db.dailyStats().getAll().single().wordsReviewed)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun mountedGradeUnknownRetiresVisitAndCannotIssueReplacementExercise() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null)
+            visit.activate()
+            val round = Any()
+            val exercise = requireNotNull(visit.show(round, gradeItem(original), original))
+            val operation = requireNotNull(visit.begin(exercise, gradeRequest(receipt, original, correct = false)))
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fixture_mounted_reject_error BEFORE INSERT ON error_events " +
+                    "BEGIN SELECT RAISE(ABORT, 'fixture mounted error failure'); END",
+            )
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Unknown, userData.recordMountedOwnedWordGameGrade(operation))
+            assertEquals(UserDataRepository.WordGameGradeVisit.State.REVOKED, visit.state.value)
+            visit.activate()
+            assertNull(visit.show(round, gradeItem(original), original))
+            assertNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            assertEquals(original, db.flashcards().get(7))
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            assertTrue(db.errorEvents().getAll().isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    private class MemoryStore : DataStore<Preferences> {
+        private val state = MutableStateFlow(emptyPreferences())
+        private val mutex = Mutex()
+        var failRead = false
+        var writes = 0
+            private set
+        var beforeRead: suspend () -> Unit = {}
+        override val data: Flow<Preferences> = flow {
+            beforeRead()
+            if (failRead) throw IOException("fixture read unavailable")
+            emitAll(state)
+        }
+
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            mutex.withLock {
+                val next = transform(state.value)
+                writes++
+                state.value = next
+                next
+            }
+    }
+}

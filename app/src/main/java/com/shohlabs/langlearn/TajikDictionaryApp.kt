@@ -40,13 +40,13 @@ class AppContainer(context: Context) {
     val userData: UserDataRepository by lazy {
         UserDataRepository(
             initialDb = UserDatabase.create(appContext, LearnerProfile.DEFAULT_PROFILE_ID),
+            initialSettings = settings,
             dbFactory = { profileId -> UserDatabase.create(appContext, profileId) },
         )
     }
     val settings: SettingsRepository by lazy { SettingsRepository(appContext) }
 
     init {
-        userData.attachSettings(settings)
         userData.attachDictionary(dictionary)
         appScope.launch {
             settings.activeProfileId.collectLatest { profileId ->

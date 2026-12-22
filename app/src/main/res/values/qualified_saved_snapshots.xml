@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qualified_saved_inbox">Unresolved backup data is retained.</string>
+    <string name="qualified_saved_unresolved">Unresolved saved entries</string>
+    <string name="qualified_saved_identity">Saved with dictionary identity</string>
+    <string name="qualified_saved_vocabulary">Stored vocabulary — unresolved</string>
+    <string name="qualified_saved_progress">Stored progress</string>
+    <string name="qualified_saved_unavailable">Saved data unavailable</string>
+    <string name="qualified_saved_search">Search current dictionary</string>
+    <string name="qualified_saved_check">Check current dictionary</string>
+    <string name="qualified_saved_match_verified">Current dictionary match verified</string>
+    <string name="qualified_saved_match_unavailable">Current dictionary match unavailable</string>
+    <string name="qualified_saved_progress_values">Stage %1$d · %2$d reviews</string>
+    <string name="qualified_saved_empty">No matching stored words</string>
+    <string name="qualified_saved_retry">Retry</string>
+</resources>

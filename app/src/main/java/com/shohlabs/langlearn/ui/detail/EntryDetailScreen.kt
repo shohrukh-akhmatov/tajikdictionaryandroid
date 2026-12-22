@@ -116,6 +116,7 @@ fun EntryDetailScreen(
     onTopicClick: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val canonicalPreview by viewModel.canonicalPreview.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
@@ -192,6 +193,19 @@ fun EntryDetailScreen(
                 ) {
                     Column {
                         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                        // Only the existing supported translation mode exposes
+                        // this compact read-side preview. Immersion still hides
+                        // translations; the ordinary detail list is unchanged.
+                        if (state.immersionMode == ImmersionMode.SUPPORT && d.entry.language in state.mode.languages) {
+                            val preview = canonicalPreview?.takeIf { it.detail === d && it.mode == state.mode }
+                            Text(
+                                text = preview?.let { "${it.target.tag} · ${it.text}" }
+                                    ?: stringResource(R.string.entry_canonical_preview_unavailable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

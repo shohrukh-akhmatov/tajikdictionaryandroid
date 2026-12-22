@@ -712,8 +712,12 @@ internal object UserDatabaseV8Schema {
         MediaLessonProgressEntity::class,
         ChunkCardEntity::class,
         GradedStoryProgressEntity::class,
+        QualifiedLearnerIncarnationEntity::class,
+        QualifiedFavoriteOperationEntity::class,
+        QualifiedFavoriteStateEntity::class,
+        QualifiedBackupInboxEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -732,6 +736,7 @@ abstract class UserDatabase : RoomDatabase() {
     abstract fun mediaLessonProgress(): MediaLessonProgressDao
     abstract fun chunkCards(): ChunkCardDao
     abstract fun gradedStoryProgress(): GradedStoryProgressDao
+    abstract fun qualifiedFavorites(): QualifiedFavoriteDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -834,6 +839,12 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                UserDatabaseV9QualifiedSchema.CREATE_TABLES_AND_INDICES.forEach(db::execSQL)
+            }
+        }
+
         fun dbFileName(profileId: String): String {
             if (profileId == "default" || profileId.isBlank()) return "user.db"
             val safe = profileId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -850,6 +861,7 @@ abstract class UserDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .build()
 

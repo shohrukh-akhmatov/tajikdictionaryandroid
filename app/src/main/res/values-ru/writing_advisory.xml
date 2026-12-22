@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_target_words">Целевые слова (совпадения выделены):</string>
+    <string name="writing_advisory_title">Заметки к упражнению</string>
+    <string name="writing_advisory_limits">Офлайн-проверка замечает лишь некоторые шаблоны. Перечитайте текст: подходит ли каждое выделенное слово по смыслу?</string>
+    <string name="writing_advisory_matches">Совпадения с целевыми словами: %1$d/%2$d</string>
+    <string name="writing_advisory_no_patterns">Типичных ошибок не замечено. Оценка за текст не выставлялась.</string>
+    <string name="writing_advisory_connectors">Найдены связки: %1$s</string>
+    <string name="writing_advisory_unavailable">Занятие письмом недоступно. Откройте Студию письма снова.</string>
+</resources>

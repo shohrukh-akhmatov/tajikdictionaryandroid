@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_bot_missed_life">Тренировочный бот пропустил ход. Осталось жизней: %1$d.</string>
+    <string name="duel_bot_exhausted_result">У тренировочного бота не осталось подходящих слов.</string>
+    <string name="duel_bot_missed_result">Тренировочный бот пропустил ход.</string>
+    <string name="duel_bot_unavailable_title">Тренировка недоступна</string>
+    <string name="duel_bot_unavailable_result">Не удалось проверить ответ тренировочного бота. Этот раунд не считается победой или поражением.</string>
+</resources>

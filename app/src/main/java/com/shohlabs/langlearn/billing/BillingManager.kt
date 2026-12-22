@@ -17,7 +17,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.shohlabs.langlearn.BuildConfig
@@ -26,6 +29,9 @@ import com.android.billingclient.api.ProductDetails
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.domain.model.ProfileKind
 
 enum class PlusProduct(val sku: String, val plan: StudyPlan, val yearly: Boolean = false) {
     AD_FREE_MONTHLY("jahon_adfree_monthly", StudyPlan.AD_FREE),
@@ -52,6 +58,40 @@ data class PlanOffer(
     val offerToken: String,
     val price: String,
 )
+
+/** One intentional adult Plans visit; never remint authority after an await or modal dismissal. */
+internal class AdultBillingVisit(
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    private val mounted: () -> Boolean,
+) {
+    @Volatile private var retired = false
+
+    fun close() { retired = true }
+
+    fun permits(current: PracticeOwnership?, currentFrame: PracticePresentation): Boolean =
+        !retired && mounted() && current != null && current == owner &&
+            current.kind == ProfileKind.ADULT && current.registered &&
+            currentFrame === frame && frame.allows(current)
+
+    fun dispatchIfPermitted(
+        current: PracticeOwnership?, currentFrame: PracticePresentation, action: () -> Unit,
+    ): Boolean {
+        if (!permits(current, currentFrame)) return false
+        action()
+        return true
+    }
+
+    /** Synchronous action only: no network suspension, nested Settings or Room locks. */
+    suspend fun admit(settings: SettingsRepository, action: () -> Unit = {}): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            var allowed = false
+            settings.withCurrentGeneralLearningOwnership(owner) { current ->
+                allowed = dispatchIfPermitted(current, settings.practicePresentation.value, action)
+            }
+            allowed
+        }
+}
 
 object BillingManager {
     private val connection = Mutex()
@@ -111,11 +151,33 @@ object BillingManager {
         return result.purchasesList.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
     }
 
+    // Automatic startup/listener entitlement reconciliation remains owner-independent.
     suspend fun restorePurchases(settings: SettingsRepository, context: Context): Boolean = refresh.withLock {
+        refreshPurchasesLocked(settings, context)
+    }
+
+    internal suspend fun restoreFromPlans(
+        settings: SettingsRepository, context: Context, visit: AdultBillingVisit,
+    ): Boolean = refresh.withLock {
+        // A queued explicit restore must acquire fresh admission inside the refresh mutex.
+        refreshPurchasesLocked(settings, context, visit)
+    }
+
+    private suspend fun refreshPurchasesLocked(
+        settings: SettingsRepository, context: Context, visit: AdultBillingVisit? = null,
+    ): Boolean {
+        suspend fun admitted(): Boolean {
+            if (visit == null) return true
+            currentCoroutineContext().ensureActive()
+            return visit.admit(settings)
+        }
+        if (!admitted()) return false
         val client = ensureClient(context, settings)
-        if (!connectIfNeeded(client)) return false
+        if (!connectIfNeeded(client) || !admitted()) return false
         val subs = owned(client, BillingClient.ProductType.SUBS)
+        if (!admitted()) return false
         val items = owned(client, BillingClient.ProductType.INAPP)
+        if (!admitted()) return false
         // Preserve each entitlement independently if its Play query fails.
         settings.updatePurchases(
             subs?.let { PlusProduct.highestPlan(it.flatMap { purchase -> purchase.products }) },
@@ -126,18 +188,31 @@ object BillingManager {
             val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchase.purchaseToken).build()
             client.acknowledgePurchase(params) { /* Unacknowledged purchases retry on resume. */ }
         }
-        subs != null && items != null
+        return subs != null && items != null && admitted()
     }
 
-    suspend fun offers(context: Context, settings: SettingsRepository): List<PlanOffer> {
+    internal suspend fun offers(
+        context: Context, settings: SettingsRepository, visit: AdultBillingVisit,
+    ): List<PlanOffer> {
+        if (!visit.admit(settings)) return emptyList()
         val client = ensureClient(context, settings)
-        if (!connectIfNeeded(client)) return emptyList()
+        if (!connectIfNeeded(client) || !visit.admit(settings)) return emptyList()
         val products = PlusProduct.entries.filter { it.forSale }
         val query = QueryProductDetailsParams.newBuilder().setProductList(products.map {
             QueryProductDetailsParams.Product.newBuilder().setProductId(it.sku)
                 .setProductType(BillingClient.ProductType.SUBS).build()
         }).build()
-        val result = runCatching { client.queryProductDetails(query) }.getOrNull()
+        val result = try {
+            client.queryProductDetails(query)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        currentCoroutineContext().ensureActive()
+        if (!visit.admit(settings) || result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            return emptyList()
+        }
         return products.mapNotNull { product ->
             val details = result?.productDetailsList?.find { it.productId == product.sku } ?: return@mapNotNull null
             val period = if (product.yearly) "P1Y" else "P1M"
@@ -148,11 +223,15 @@ object BillingManager {
         }
     }
 
-    suspend fun launchPurchase(activity: Activity, offer: PlanOffer, settings: SettingsRepository): Boolean {
-        if (!offer.product.forSale || settings.activeProfile.first().isChild) return false
+    internal suspend fun launchPurchase(
+        activity: Activity, offer: PlanOffer, settings: SettingsRepository, visit: AdultBillingVisit,
+    ): Boolean {
+        if (!offer.product.forSale || !visit.admit(settings)) return false
         val client = ensureClient(activity, settings)
-        if (!connectIfNeeded(client)) return false
+        if (!connectIfNeeded(client) || !visit.admit(settings)) return false
         val subs = owned(client, BillingClient.ProductType.SUBS) ?: return false
+        currentCoroutineContext().ensureActive()
+        if (!visit.admit(settings)) return false
         val current = subs.maxByOrNull { PlusProduct.highestPlan(it.products) }
         val plan = PlusProduct.highestPlan(current?.products.orEmpty())
         if (plan >= offer.product.plan) return false
@@ -168,6 +247,15 @@ object BillingManager {
                     ).build(),
             )
         }
-        return client.launchBillingFlow(activity, params.build()).responseCode == BillingClient.BillingResponseCode.OK
+        // Recheck the exact frozen adult visit at the actual synchronous Play dispatch.
+        // No lock is held while connecting, reading products or querying subscriptions.
+        var launched = false
+        val admitted = visit.admit(settings) {
+            if (!activity.isFinishing && !activity.isDestroyed && client.isReady) {
+                launched = client.launchBillingFlow(activity, params.build()).responseCode ==
+                    BillingClient.BillingResponseCode.OK
+            }
+        }
+        return admitted && launched
     }
 }

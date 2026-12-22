@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_check_online_matches">Проверить онлайн-матчи</string>
+    <string name="duels_online_matches_unconfirmed">Не удалось подтвердить наличие онлайн-матчей. Попробуйте ещё раз.</string>
+    <string name="duels_public_hall">Зал чемпионов</string>
+    <string name="duels_public_hall_unavailable">Не удалось открыть Зал чемпионов.</string>
+</resources>

@@ -75,7 +75,6 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 private data class LoadedGrammarSession(
     val title: String,
@@ -149,7 +148,6 @@ fun GrammarExercisePlayerScreen(
 
     var hintTier by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableIntStateOf(0) }
     var lastGrade by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf<GrammarGradeResult?>(null) }
-    var appealedCurrent by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf(false) }
     var showModelAnswer by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf(false) }
     var coachResponse by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf<AiAssistantResponse?>(null) }
     var coachLoading by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf(false) }
@@ -813,36 +811,12 @@ fun GrammarExercisePlayerScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
-                                    } else if (!res.isCorrect && !appealedCurrent && currentConf == "certain") {
+                                    } else if (!res.isCorrect && currentConf == "certain") {
                                         Text(
                                             stringResource(R.string.grammar_conf_certain_miss_tip),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.error,
                                         )
-                                    }
-                                    if (!res.isCorrect && !res.isSelfCheck && !appealedCurrent) {
-                                        val submitted = buildSubmittedAnswer(item, textAnswer, blankAnswers, matchedPairs)
-                                        TextButton(onClick = {
-                                            appealedCurrent = true
-                                            scope.launch {
-                                                val installId = runCatching { settings.getOrCreateInstallId() }.getOrNull()
-                                                runCatching {
-                                                    SupabaseSyncClient.submitContentFeedback(
-                                                        installId = installId,
-                                                        entryId = null,
-                                                        headword = item.id,
-                                                        feedbackType = "grammar_i_was_right",
-                                                        payloadJson = JSONObject()
-                                                            .put("item_id", item.id)
-                                                            .put("input", submitted),
-                                                    )
-                                                }
-                                            }
-                                        }) {
-                                            Text("Report answer")
-                                        }
-                                    } else if (appealedCurrent) {
-                                        Text("Reported for review. Your score is unchanged.", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }

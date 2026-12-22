@@ -66,6 +66,9 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
+import com.shohlabs.langlearn.ui.study.rememberWordGameSourceSnapshot
+import com.shohlabs.langlearn.ui.study.sourceComebackPlan
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
@@ -88,11 +91,11 @@ private data class TodayWordOfTheDay(
 )
 
 @Composable
-fun TodayDashboardSection(
+internal fun TodayDashboardSection(
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
-    onStartComeback: (cardIds: List<Long>) -> Unit = { ids -> onContinuePractice(ids.size.coerceIn(3, 10), false) },
+    onContinuePractice: (WordGameLaunchSnapshot, Int, Boolean) -> Unit,
+    onStartComeback: (WordGameLaunchSnapshot, List<Long>, Long) -> Unit,
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
     onOpenGrammarFsrsReview: () -> Unit = {},
@@ -107,6 +110,9 @@ fun TodayDashboardSection(
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val dueGoalSelection by settings.dailyGoalSelection.collectAsStateWithLifecycle(initialValue = null)
+    val dueRowsFlow = remember(userData) { userData.observeTodayDueRows() }
+    val dueRows by dueRowsFlow.collectAsStateWithLifecycle(initialValue = null)
     val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
@@ -133,15 +139,13 @@ fun TodayDashboardSection(
     val habit = remember(logSnapshots, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(logSnapshots, weeklyGoalDays)
     }
-    val comebackPlan = remember(cardSnapshots, logSnapshots, nowMs) {
-        ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
+    val sourceSnapshot = rememberWordGameSourceSnapshot(userData, settings)
+    val comebackAtMs = nowMs
+    val comebackPlan = remember(sourceSnapshot, comebackAtMs) {
+        sourceSnapshot?.let { sourceComebackPlan(it, comebackAtMs) }
     }
-    val cappedDue = remember(cardSnapshots, nowMs) {
-        ZeroWillpowerEngine.capVisibleDueQueue(
-            cardSnapshots,
-            nowMs,
-            cap = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.dailyDueCap.coerceAtLeast(1),
-        )
+    val cappedDue = remember(dueRows, dueGoalSelection, nowMs) {
+        dueRows?.cappedDue(dueGoalSelection, nowMs).orEmpty()
     }
     val dueGrammarTopics = remember(grammarProgress, nowMs) {
         grammarProgress
@@ -191,7 +195,7 @@ fun TodayDashboardSection(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(
-                        onClick = { onStartComeback(comebackPlan.cardIds) },
+                        onClick = { sourceSnapshot?.let { onStartComeback(it, comebackPlan.cardIds, comebackAtMs) } },
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text(stringResource(R.string.continue_learning))
@@ -249,7 +253,8 @@ fun TodayDashboardSection(
                     }
                 }
                 Button(
-                    onClick = { onContinuePractice(selectedCardsCount, flashcards.isEmpty()) },
+                    onClick = { sourceSnapshot?.let { onContinuePractice(it, selectedCardsCount, it.rows.flashcards.isEmpty()) } },
+                    enabled = sourceSnapshot != null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
@@ -298,7 +303,7 @@ fun TodayDashboardSection(
                 }
                 if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
                     val daysLeft = (sprinterTargetEpochDay - java.time.LocalDate.now().toEpochDay()).coerceAtLeast(1L)
-                    val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                    val dailyPace = SettingsRepository.sprinterDailyPace(daysLeft)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
@@ -409,7 +414,7 @@ fun TodayDashboardSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onContinuePractice(selectedCardsCount, false) }
+                        .clickable(enabled = sourceSnapshot != null) { sourceSnapshot?.let { onContinuePractice(it, selectedCardsCount, false) } }
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -434,6 +439,15 @@ fun TodayDashboardSection(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = onOpenFluencySprint,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.fluency_title))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onOpenListening,
@@ -454,25 +468,14 @@ fun TodayDashboardSection(
                     Text(stringResource(R.string.reader_mode_title), maxLines = 1)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onOpenWritingStudio,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Writing Studio", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onOpenFluencySprint,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.fluency_home_start))
-                }
+            OutlinedButton(
+                onClick = onOpenWritingStudio,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.writing_studio_title))
             }
             OutlinedButton(
                 onClick = onOpenPronunciationLab,
@@ -512,11 +515,11 @@ fun TodayDashboardSection(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(
+internal fun TodayScreen(
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onContinuePractice: (roundSize: Int, isStarter: Boolean) -> Unit,
-    onStartComeback: (cardIds: List<Long>) -> Unit = { ids -> onContinuePractice(ids.size.coerceIn(3, 10), false) },
+    onContinuePractice: (WordGameLaunchSnapshot, Int, Boolean) -> Unit,
+    onStartComeback: (WordGameLaunchSnapshot, List<Long>, Long) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
@@ -539,6 +542,9 @@ fun TodayScreen(
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val dueGoalSelection by settings.dailyGoalSelection.collectAsStateWithLifecycle(initialValue = null)
+    val dueRowsFlow = remember(userData) { userData.observeTodayDueRows() }
+    val dueRows by dueRowsFlow.collectAsStateWithLifecycle(initialValue = null)
     val autoLearnAll by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
@@ -565,15 +571,13 @@ fun TodayScreen(
     val habit = remember(logSnapshots, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(logSnapshots, weeklyGoalDays)
     }
-    val comebackPlan = remember(cardSnapshots, logSnapshots, nowMs) {
-        ZeroWillpowerEngine.buildComebackPlan(cardSnapshots, logSnapshots, nowMs)
+    val sourceSnapshot = rememberWordGameSourceSnapshot(userData, settings)
+    val comebackAtMs = nowMs
+    val comebackPlan = remember(sourceSnapshot, comebackAtMs) {
+        sourceSnapshot?.let { sourceComebackPlan(it, comebackAtMs) }
     }
-    val cappedDue = remember(cardSnapshots, nowMs) {
-        ZeroWillpowerEngine.capVisibleDueQueue(
-            cardSnapshots,
-            nowMs,
-            cap = com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.cachedConfig.dailyDueCap.coerceAtLeast(1),
-        )
+    val cappedDue = remember(dueRows, dueGoalSelection, nowMs) {
+        dueRows?.cappedDue(dueGoalSelection, nowMs).orEmpty()
     }
     val dueGrammarTopics = remember(grammarProgress, nowMs) {
         grammarProgress
@@ -779,7 +783,7 @@ fun TodayScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
-                                onClick = { onStartComeback(comebackPlan.cardIds) },
+                                onClick = { sourceSnapshot?.let { onStartComeback(it, comebackPlan.cardIds, comebackAtMs) } },
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Text(stringResource(R.string.continue_learning))
@@ -839,7 +843,8 @@ fun TodayScreen(
                             }
                         }
                         Button(
-                            onClick = { onContinuePractice(selectedCardsCount, flashcards.isEmpty()) },
+                            onClick = { sourceSnapshot?.let { onContinuePractice(it, selectedCardsCount, it.rows.flashcards.isEmpty()) } },
+                    enabled = sourceSnapshot != null,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -890,7 +895,7 @@ fun TodayScreen(
                         }
                         if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
                             val daysLeft = (sprinterTargetEpochDay - java.time.LocalDate.now().toEpochDay()).coerceAtLeast(1L)
-                            val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                            val dailyPace = SettingsRepository.sprinterDailyPace(daysLeft)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
@@ -1007,7 +1012,7 @@ fun TodayScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onContinuePractice(selectedCardsCount, false) }
+                                .clickable(enabled = sourceSnapshot != null) { sourceSnapshot?.let { onContinuePractice(it, selectedCardsCount, false) } }
                                 .padding(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,

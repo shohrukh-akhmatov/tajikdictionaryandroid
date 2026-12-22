@@ -207,6 +207,20 @@ object ZeroWillpowerEngine {
         )
     }
 
+    fun effectiveDueCap(dailyGoal: Int, isComebackMode: Boolean): Int =
+        if (isComebackMode) 7 else dailyGoal.coerceIn(DEFAULT_DAILY_DUE_CAP, 50)
+
+    fun capVisibleDueQueue(
+        cards: List<WordProgressSnapshot>,
+        logs: List<DailyStudySnapshot>,
+        dailyGoal: Int,
+        nowMs: Long,
+        today: LocalDate = LocalDate.now(),
+    ): List<WordProgressSnapshot> {
+        val isComebackMode = buildComebackPlan(cards, logs, nowMs, today) != null
+        return capVisibleDueQueue(cards, nowMs, cap = effectiveDueCap(dailyGoal, isComebackMode))
+    }
+
     /** Caps visible due reviews so returning learners never see an intimidating backlog wall. */
     fun capVisibleDueQueue(
         cards: List<WordProgressSnapshot>,

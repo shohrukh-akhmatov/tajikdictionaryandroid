@@ -81,8 +81,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.EnglishPracticeRead
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
@@ -106,18 +109,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.domain.model.GamificationSummary
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.StudyPlan
 
+private data class LearnPracticeOffer(
+    val snapshot: WordGameLaunchSnapshot,
+    val source: GameDeckSource,
+    val roundSize: Int,
+    val starter: Boolean,
+) {
+    val owner: PracticeOwnership get() = snapshot.settings.owner
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LearnScreen(
+internal fun LearnScreen(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onStartGame: (GameDeckSource, Int, Boolean) -> Unit,
+    onStartGame: (WordGameLaunchSnapshot, GameDeckSource, Int, Boolean) -> Unit,
     onOpenFlashcards: (String?) -> Unit,
     onOpenPlacement: () -> Unit,
     onOpenProgress: () -> Unit,
@@ -142,13 +156,15 @@ fun LearnScreen(
     val profiles = profilesSnapshot ?: listOf(LearnerProfile.defaultProfile())
     val activeProfileSnapshot by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
     val activeProfile = activeProfileSnapshot ?: LearnerProfile.defaultProfile()
-    val completedRounds = remember(dailyStats) { dailyStats.sumOf { it.roundsCompleted } }
+    val sourceSnapshot = rememberWordGameSourceSnapshot(userData, settings, includeSaved = true)
+    val completedRounds = sourceSnapshot?.rows?.dailyStats?.sumOf { it.roundsCompleted } ?: 0
     var preferredRoundSize by rememberSaveable { mutableStateOf<Int?>(null) }
-    val activeRoundSize = remember(completedRounds, activeProfile.kind, preferredRoundSize) {
+    val sourceProfileKind = sourceSnapshot?.settings?.profile?.kind ?: activeProfile.kind
+    val activeRoundSize = remember(completedRounds, sourceProfileKind, preferredRoundSize) {
         WordGameEngine.recommendedRoundSize(
             completedRounds = completedRounds,
-            profileKind = activeProfile.kind,
-            preferredSize = if (!activeProfile.isChild && completedRounds >= 3) preferredRoundSize else null,
+            profileKind = sourceProfileKind,
+            preferredSize = if (sourceProfileKind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD && completedRounds >= 3) preferredRoundSize else null,
         )
     }
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -159,7 +175,34 @@ fun LearnScreen(
 
     val studyModeSnapshot by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
     val studyMode = studyModeSnapshot ?: DictionaryMode.TJ_EN
-    val supportsTrainingPlacement = !minimalLanding || studyModeSnapshot?.partner == Language.ENGLISH
+    // Project the admitted receipt only; draft/report payload stays out of Learn UI state.
+    val admittedOwnerFlow = remember(settings) {
+        settings.englishPracticeRead.map { (it as? EnglishPracticeRead.Ready)?.snapshot?.identity }
+            .distinctUntilChanged()
+    }
+    val observedPracticeOwner by admittedOwnerFlow.collectAsStateWithLifecycle(initialValue = null)
+    val observedOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val presentation by settings.practicePresentation.collectAsStateWithLifecycle()
+    val renderedOwner = observedOwner?.takeIf { owner ->
+        settings.practicePresentation.value === presentation && presentation.allows(owner) &&
+            owner.mode == studyModeSnapshot && owner.learner.profileId == activeProfileSnapshot?.id &&
+            owner.kind == activeProfileSnapshot?.kind
+    }
+    var mountedOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
+    LaunchedEffect(renderedOwner) {
+        if (mountedOwner == null && renderedOwner != null) mountedOwner = renderedOwner
+    }
+    LaunchedEffect(settings, presentation) {
+        settings.refreshPracticePresentation()
+    }
+    val originalOwner = mountedOwner
+    val placementOwner = renderedOwner?.takeIf { owner ->
+        owner == observedPracticeOwner && originalOwner != null &&
+            owner.settingsIdentity === originalOwner.settingsIdentity &&
+            owner.learner == originalOwner.learner && owner.kind == originalOwner.kind &&
+            owner.createdAtMs == originalOwner.createdAtMs && owner.registered == originalOwner.registered &&
+            owner.mode.partner == Language.ENGLISH
+    }
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
     val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode, minimalLanding) {
@@ -175,8 +218,9 @@ fun LearnScreen(
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
     var whoIsLearningChecked by rememberSaveable { mutableStateOf(false) }
-    var showTrainingPlacementPrompt by remember { mutableStateOf(false) }
-    var skippedPlacementOffer by rememberSaveable { mutableStateOf(false) }
+    var trainingPlacementPrompt by remember { mutableStateOf<LearnPracticeOffer?>(null) }
+    var skippedPlacementOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
+    var startPending by remember { mutableStateOf(false) }
     var showSentenceCheck by rememberSaveable { mutableStateOf(false) }
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val readerRemaining by settings.remainingAllowanceFlow(StudyAllowance.TRANSLATIONS)
@@ -197,13 +241,60 @@ fun LearnScreen(
         return askWhoIsLearning && elapsed > LearnerProfile.WHO_IS_LEARNING_COOLDOWN_MS
     }
 
+    fun withRenderedOwner(
+        owner: PracticeOwnership,
+        practiceCheck: Boolean,
+        action: () -> (() -> Unit)?,
+    ) {
+        if (startPending) return
+        startPending = true
+        scope.launch {
+            try {
+                var afterUnlock: (() -> Unit)? = null
+                val checkedAction: (PracticeOwnership) -> Unit = { current ->
+                    if (current == owner && settings.practicePresentation.value === presentation &&
+                        presentation.allows(owner)) {
+                        afterUnlock = action()
+                    }
+                }
+                if (practiceCheck) {
+                    settings.withCurrentPracticeOwnership(owner, checkedAction)
+                } else {
+                    settings.withCurrentGeneralLearningOwnership(owner, checkedAction)
+                }
+                // The navigation layer can now acquire Room authority after Settings released.
+                afterUnlock?.invoke()
+            } finally {
+                startPending = false
+            }
+        }
+    }
+
     fun startLearning(source: GameDeckSource) {
-        if (minimalLanding && requiresProfileConfirmation()) {
-            showProfileSwitcher = true
-        } else if (supportsTrainingPlacement && !hasCompletedPlacement && completedRounds == 0 && !skippedPlacementOffer) {
-            showTrainingPlacementPrompt = true
-        } else {
-            onStartGame(source, activeRoundSize, completedRounds == 0)
+        val owner = renderedOwner ?: return
+        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner } ?: return
+        val offer = LearnPracticeOffer(snapshot, source, activeRoundSize, completedRounds == 0)
+        val offerPracticeCheck = placementOwner == owner && !hasCompletedPlacement &&
+            offer.starter && skippedPlacementOwner != owner
+        withRenderedOwner(owner, practiceCheck = offerPracticeCheck) {
+            if (minimalLanding && requiresProfileConfirmation()) {
+                showProfileSwitcher = true
+                null
+            } else if (offerPracticeCheck) {
+                trainingPlacementPrompt = offer
+                null
+            } else {
+                { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+            }
+        }
+    }
+
+    fun startExam(source: GameDeckSource.ExamPack) {
+        val owner = renderedOwner ?: return
+        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner } ?: return
+        val size = activeRoundSize
+        withRenderedOwner(owner, practiceCheck = false) {
+            { onStartGame(snapshot, source, size, false) }
         }
     }
 
@@ -211,8 +302,9 @@ fun LearnScreen(
         if (!minimalLanding && requiresProfileConfirmation()) showProfileSwitcher = true
     }
 
-    LaunchedEffect(supportsTrainingPlacement) {
-        if (!supportsTrainingPlacement) showTrainingPlacementPrompt = false
+    LaunchedEffect(placementOwner) {
+        if (trainingPlacementPrompt?.owner != placementOwner) trainingPlacementPrompt = null
+        if (skippedPlacementOwner != placementOwner) skippedPlacementOwner = null
     }
 
     Scaffold(
@@ -264,7 +356,7 @@ fun LearnScreen(
                 askWhoIsLearningSnapshot != null && lastProfileSwitchSnapshot != null
             LearnLandingContent(
                 language = studyModeSnapshot?.partner,
-                enabled = ready,
+                enabled = ready && renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
                 onStart = { startLearning(GameDeckSource.SmartMix) },
                 modifier = Modifier.padding(padding),
             )
@@ -541,6 +633,7 @@ fun LearnScreen(
                     ) {
                         Button(
                             onClick = { startLearning(selectedSource) },
+                            enabled = renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -646,9 +739,8 @@ fun LearnScreen(
                         )
                         items(packs, key = { it.first }) { (tag, label, sprint) ->
                             OutlinedButton(
-                                onClick = {
-                                    onStartGame(GameDeckSource.ExamPack(tag, label), activeRoundSize, false)
-                                },
+                                onClick = { startExam(GameDeckSource.ExamPack(tag, label)) },
+                                enabled = renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Text("$label · $sprint")
@@ -658,7 +750,7 @@ fun LearnScreen(
                     val todayEpoch = java.time.LocalDate.now().toEpochDay()
                     val daysLeft = (sprinterTargetEpochDay - todayEpoch).coerceAtLeast(1L)
                     if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
-                        val dailyPace = ((120 + daysLeft - 1) / daysLeft).coerceIn(5, 30)
+                        val dailyPace = SettingsRepository.sprinterDailyPace(daysLeft)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -723,12 +815,15 @@ fun LearnScreen(
             )
 
             // Shown until the placement test is taken once; afterwards it lives on the Progress screen.
-            if (!hasCompletedPlacement) {
+            if (!hasCompletedPlacement && placementOwner != null && !startPending) {
                 LearnLinkRow(
                     icon = Icons.Filled.Tune,
-                    title = stringResource(R.string.placement_cta_check),
-                    subtitle = stringResource(R.string.placement_prompt_sub),
-                    onClick = onOpenPlacement,
+                    title = stringResource(R.string.learn_progress_english_practice_check),
+                    subtitle = "",
+                    onClick = { withRenderedOwner(placementOwner, practiceCheck = true) {
+                        onOpenPlacement()
+                        null
+                    } },
                 )
             }
 
@@ -748,28 +843,39 @@ fun LearnScreen(
         }
     }
 
-    if (supportsTrainingPlacement && showTrainingPlacementPrompt) {
+    val offer = trainingPlacementPrompt
+    if (offer != null && offer.owner == placementOwner) {
         AlertDialog(
-            onDismissRequest = { showTrainingPlacementPrompt = false },
-            title = { Text(stringResource(R.string.onboarding_level_title)) },
-            text = { Text(stringResource(R.string.onboarding_level_sub)) },
+            onDismissRequest = { trainingPlacementPrompt = null },
+            title = { Text(stringResource(R.string.learn_progress_english_practice_check)) },
             confirmButton = {
                 Button(
+                    enabled = !startPending,
                     onClick = {
-                        showTrainingPlacementPrompt = false
-                        onOpenPlacement()
+                        withRenderedOwner(offer.owner, practiceCheck = true) {
+                            if (trainingPlacementPrompt == offer) {
+                                trainingPlacementPrompt = null
+                                onOpenPlacement()
+                            }
+                            null
+                        }
                     },
                 ) {
-                    Text(stringResource(R.string.onboarding_level_check))
+                    Text(stringResource(R.string.learn_progress_english_practice_check))
                 }
             },
             dismissButton = {
                 TextButton(
+                    enabled = !startPending,
                     onClick = {
-                        showTrainingPlacementPrompt = false
-                        skippedPlacementOffer = true
-                        val source = if (minimalLanding) GameDeckSource.SmartMix else selectedSource
-                        onStartGame(source, activeRoundSize, completedRounds == 0)
+                        withRenderedOwner(offer.owner, practiceCheck = true) {
+                            if (trainingPlacementPrompt == offer) {
+                                trainingPlacementPrompt = null
+                                skippedPlacementOwner = offer.owner
+                                val continuation: () -> Unit = { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+                                continuation
+                            } else null
+                        }
                     },
                 ) {
                     Text(stringResource(R.string.training_start_from_beginning))
@@ -985,7 +1091,9 @@ private fun LearnLinkRow(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_check_online_matches">Check online matches</string>
+    <string name="duels_online_matches_unconfirmed">Could not confirm any online matches. Try again.</string>
+    <string name="duels_public_hall">Hall of Champions</string>
+    <string name="duels_public_hall_unavailable">Could not open the Hall of Champions.</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_target_words">Maqsad so\'zlar (topilganlari ajratib ko\'rsatiladi):</string>
+    <string name="writing_advisory_title">Mashq uchun izohlar</string>
+    <string name="writing_advisory_limits">Oflayn tekshiruv ayrim qoliplarni tekshiradi. Matnni qayta o\'qing: ajratilgan har bir so\'z fikringizga mosmi?</string>
+    <string name="writing_advisory_matches">Maqsad so\'zlarga mos kelganlari: %1$d/%2$d</string>
+    <string name="writing_advisory_no_patterns">Odatdagi xatolar topilmadi. Matn baholanmadi.</string>
+    <string name="writing_advisory_connectors">Topilgan bog\'lovchilar: %1$s</string>
+    <string name="writing_advisory_unavailable">Bu yozish mashqi mavjud emas. Yozish studiyasini qayta oching.</string>
+</resources>

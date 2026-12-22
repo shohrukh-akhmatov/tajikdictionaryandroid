@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.grammar
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -31,12 +32,14 @@ import androidx.compose.material3.Scaffold
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,15 +47,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.GrammarTopicProgressEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.GrammarTopicDetail
 import com.shohlabs.langlearn.ui.components.AppCard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.io.FileNotFoundException
+import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -69,11 +85,65 @@ fun GrammarTopicLessonScreen(
     modifier: Modifier = Modifier,
 ) {
     val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
+    // One route mount may attempt capture once; a mode/profile/store transition
+    // must not remint a replacement while this old screen is still present.
+    var captureAttempted by remember(topicId, grammar, userData, settings) { mutableStateOf(false) }
+    var stageRetired by remember(topicId, grammar, userData, settings) { mutableStateOf(false) }
+    var stageVisit by remember(topicId, grammar, userData, settings) {
+        mutableStateOf<UserDataRepository.GrammarLessonStageVisit?>(null)
+    }
+    var acceptedTicket by remember(topicId, grammar, userData, settings) { mutableStateOf<Any?>(null) }
+    fun revokeStageVisit() {
+        stageRetired = true
+        stageVisit?.revoke()
+        acceptedTicket = null
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val escapeGate = remember(topicId, grammar, userData, settings, lifecycle) { GrammarRouteEscapeGate() }
+    var backTicket by remember(escapeGate) { mutableStateOf<Any?>(null) }
+    var resumed by remember(escapeGate) { mutableStateOf(false) }
+    DisposableEffect(escapeGate, lifecycle) {
+        fun mountEscape() {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && backTicket == null) {
+                backTicket = escapeGate.mount()
+                resumed = true
+            }
+        }
+        fun retireEscape() {
+            escapeGate.retire()
+            backTicket = null
+            resumed = false
+            revokeStageVisit()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mountEscape()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> retireEscape()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        mountEscape()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            retireEscape()
+        }
+    }
+    val renderedBackTicket = backTicket
+    fun closeCurrentRoute(rendered: Any?, closeRead: () -> Unit = {}) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !escapeGate.consume(rendered)) return
+        backTicket = null
+        resumed = false
+        revokeStageVisit()
+        closeRead()
+        onBack()
+    }
     if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
         Column(modifier.fillMaxSize().padding(24.dp)) {
             if (assessmentMode != null) Text("Russian grammar lessons are not available yet.")
-            androidx.compose.material3.TextButton(onClick = onBack) { Text("Back") }
+            androidx.compose.material3.TextButton(onClick = { closeCurrentRoute(renderedBackTicket) }) { Text("Back") }
         }
+        BackHandler(enabled = renderedBackTicket != null) { closeCurrentRoute(renderedBackTicket) }
         return
     }
     val lessonSteps = listOf(
@@ -82,27 +152,144 @@ fun GrammarTopicLessonScreen(
         stringResource(R.string.grammar_step_form),
         stringResource(R.string.grammar_step_notes),
     )
-    var topicLoaded by remember(topicId) { mutableStateOf(false) }
-    val topic by produceState<GrammarTopicDetail?>(initialValue = null, topicId, grammar) {
-        value = grammar.loadTopic(topicId)
-        topicLoaded = true
+    val reads = remember(topicId, grammar, assessmentMode, userData) {
+        GrammarTopicReadController<GrammarTopicDetail>()
     }
-    val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
-    val topicProgress = remember(progressList, topicId) { progressList.firstOrNull { it.topicId == topicId } }
+    val read by key(reads) { reads.state.collectAsStateWithLifecycle() }
+    val currentRead = read
+    val loaded = when (currentRead) {
+        is GrammarTopicRead.Ready -> currentRead
+        else -> null
+    }
+    val topic = loaded?.detail
+    val ownerObserved by remember(settings) {
+        settings.generalLearningOwnership.map { true to it }
+    }.collectAsStateWithLifecycle(initialValue = false to null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    DisposableEffect(reads) {
+        onDispose {
+            revokeStageVisit()
+            reads.close()
+        }
+    }
+    LaunchedEffect(ownerObserved.second, frame) {
+        val visit = stageVisit ?: return@LaunchedEffect
+        if (ownerObserved.second != visit.receipt.settingsOwner || !frame.allows(visit.receipt.settingsOwner))
+            revokeStageVisit()
+    }
+    LaunchedEffect(reads, currentRead.ticket, ownerObserved.first, resumed) {
+        if (currentRead !is GrammarTopicRead.Loading || !ownerObserved.first || !resumed)
+            return@LaunchedEffect
+        if (!captureAttempted && !stageRetired) {
+            captureAttempted = true
+            val expected = ownerObserved.second
+            if (expected != null && expected.mode == assessmentMode && frame.allows(expected)) {
+                val receipt = userData.captureLearnOwnerReceipt(expected)
+                currentCoroutineContext().ensureActive()
+                if (receipt != null && !stageRetired && resumed && ownerObserved.second == expected && frame.allows(expected)) {
+                    stageVisit = UserDataRepository.GrammarLessonStageVisit(receipt, topicId)
+                }
+            }
+        }
+        val visit = stageVisit
+        var started = false
+        if (visit != null && resumed) {
+            userData.withCurrentLearnOwnerReceipt(visit.receipt) {
+                if (resumed && reads.state.value === currentRead) started = visit.startRead(currentRead.ticket)
+            }
+        }
+        // The lesson remains readable even when learner storage cannot be admitted.
+        reads.load(currentRead) { grammar.loadTopic(topicId) }
+        val ready = reads.state.value as? GrammarTopicRead.Ready<GrammarTopicDetail> ?: return@LaunchedEffect
+        if (started && visit != null) {
+            userData.withCurrentLearnOwnerReceipt(visit.receipt) {
+                if (resumed && reads.canAward(ready) && visit.acceptRead(ready.ticket, ready.detail)) {
+                    acceptedTicket = ready.ticket
+                }
+            }
+        }
+    }
+    // Ambient observer is only an invalidation signal; badges read the admitted
+    // actual store and are suppressed whenever the original receipt is stale.
+    val progressSignal by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
+    var admittedProgress by remember(reads) { mutableStateOf<GrammarTopicProgressEntity?>(null) }
+    val visibleVisit = stageVisit?.takeIf {
+        !stageRetired && resumed && acceptedTicket === loaded?.ticket && acceptedTicket != null &&
+            ownerObserved.second == it.receipt.settingsOwner && frame.allows(it.receipt.settingsOwner)
+    }
+    LaunchedEffect(visibleVisit, acceptedTicket, progressSignal) {
+        admittedProgress = null
+        val visit = visibleVisit ?: return@LaunchedEffect
+        val ticket = acceptedTicket ?: return@LaunchedEffect
+        userData.withCurrentGrammarLessonProgress(visit, ticket, topicId) { row ->
+            if (resumed && acceptedTicket === ticket && reads.state.value === loaded) admittedProgress = row
+        }
+    }
+    val topicProgress = admittedProgress.takeIf { visibleVisit != null }
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
 
     var stepIndex by rememberSaveable(topicId, initialStep) { mutableIntStateOf(initialStep.coerceIn(0, 3)) }
     var lookupWord by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(topic?.index?.id, stepIndex) {
-        val t = topic ?: return@LaunchedEffect
-        userData.recordGrammarLessonStage(
-            topicId = t.index.id,
-            unitId = t.index.unitId,
-            levelId = t.index.level,
-            stageBit = 1 shl stepIndex,
-        )
+    var stepRevision by remember(reads) { mutableStateOf(Any()) }
+    fun chooseStep(next: Int) {
+        if (next != stepIndex) {
+            stageVisit?.retireStage()
+            stepRevision = Any()
+            stepIndex = next.coerceIn(0, 3)
+        }
+    }
+    BackHandler(enabled = lookupWord == null && renderedBackTicket != null) {
+        closeCurrentRoute(renderedBackTicket) { reads.close() }
+    }
+
+    val renderedStep = stepIndex
+    val renderedRevision = stepRevision
+    val scope = rememberCoroutineScope()
+    val canNavigate = visibleVisit != null && renderedBackTicket != null
+    fun navigateFromRead(kind: UserDataRepository.GrammarLessonNavigationKind, target: String) {
+        val visit = visibleVisit ?: return
+        val ready = loaded ?: return
+        fun currentRenderedRoute(): Boolean =
+            resumed && !stageRetired && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                escapeGate.isCurrent(renderedBackTicket) && stageVisit === visit &&
+                acceptedTicket === ready.ticket && reads.canAward(ready) &&
+                stepRevision === renderedRevision && stepIndex == renderedStep &&
+                ownerObserved.second == visit.receipt.settingsOwner && frame.allows(visit.receipt.settingsOwner)
+        if (!currentRenderedRoute()) return
+        val navigation = visit.beginNavigation(ready.ticket, ready.detail, kind, target) ?: return
+        scope.launch {
+            try {
+                userData.withCurrentGrammarLessonNavigation(navigation, ::currentRenderedRoute) { action ->
+                    // No successful old event may navigate after either fence
+                    // releases. Consume the current route escape while still
+                    // synchronous, revoke its learning visit, and dispatch.
+                    check(escapeGate.consume(renderedBackTicket))
+                    backTicket = null
+                    resumed = false
+                    revokeStageVisit()
+                    when (action.kind) {
+                        UserDataRepository.GrammarLessonNavigationKind.TOPIC -> onOpenTopic(action.target)
+                        UserDataRepository.GrammarLessonNavigationKind.PRACTICE -> onOpenExercise("practice", action.target)
+                        UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST -> onOpenExercise("topic_test", action.target)
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* fail closed; no successor navigation or false success */ }
+        }
+    }
+    LaunchedEffect(reads, loaded?.ticket, visibleVisit, acceptedTicket, renderedRevision) {
+        val visit = visibleVisit ?: return@LaunchedEffect
+        val ready = loaded ?: return@LaunchedEffect
+        if (!reads.canAward(ready) || acceptedTicket !== ready.ticket ||
+            stepRevision !== renderedRevision || stepIndex != renderedStep || stageRetired)
+            return@LaunchedEffect
+        currentCoroutineContext().ensureActive()
+        val operation = visit.begin(ready.ticket, ready.detail, renderedStep) ?: return@LaunchedEffect
+        // No optimistic success, grade, reward or auto-retry. A lost ACK is
+        // consumed; any subsequent fresh screen reads actual durable storage.
+        userData.recordOwnedGrammarLessonStage(operation)
     }
 
     Scaffold(
@@ -124,7 +311,7 @@ fun GrammarTopicLessonScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { closeCurrentRoute(renderedBackTicket) { reads.close() } }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -132,13 +319,26 @@ fun GrammarTopicLessonScreen(
         },
     ) { padding ->
         val detail = topic
-        if (detail == null && !topicLoaded) {
+        if (currentRead is GrammarTopicRead.Loading) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(stringResource(R.string.grammar_loading_lesson), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+        if (currentRead is GrammarTopicRead.Unavailable) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(stringResource(R.string.grammar_topic_read_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = { reads.retry(currentRead) }) {
+                    Text(stringResource(R.string.grammar_topic_retry))
+                }
             }
             return@Scaffold
         }
@@ -168,7 +368,7 @@ fun GrammarTopicLessonScreen(
                     itemsIndexed(lessonSteps) { idx, label ->
                         FilterChip(
                             selected = idx == stepIndex,
-                            onClick = { stepIndex = idx },
+                            onClick = { chooseStep(idx) },
                             label = { Text(label) },
                         )
                     }
@@ -206,7 +406,9 @@ fun GrammarTopicLessonScreen(
                                     modifier = Modifier.align(Alignment.CenterVertically),
                                 )
                                 detail.index.prerequisites.forEach { preId ->
-                                    AssistChip(onClick = { onOpenTopic(preId) }, label = { Text(preId) })
+                                    if (canNavigate) {
+                                        AssistChip(onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC, preId) }, label = { Text(preId) })
+                                    } else Text(preId, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -219,7 +421,9 @@ fun GrammarTopicLessonScreen(
                                     modifier = Modifier.align(Alignment.CenterVertically),
                                 )
                                 detail.index.recycles.forEach { recId ->
-                                    AssistChip(onClick = { onOpenTopic(recId) }, label = { Text(recId) })
+                                    if (canNavigate) {
+                                        AssistChip(onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC, recId) }, label = { Text(recId) })
+                                    } else Text(recId, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -361,7 +565,7 @@ fun GrammarTopicLessonScreen(
                                     else -> "Practice ${idx + 1}"
                                 }
                                 val done = ((topicProgress?.lessonStageMask ?: 0) and (1 shl (4 + idx))) != 0
-                                OutlinedButton(onClick = { onOpenExercise("practice", ex.id) }) {
+                                OutlinedButton(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, ex.id) }) {
                                     Icon(
                                         imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
                                         contentDescription = null,
@@ -372,7 +576,8 @@ fun GrammarTopicLessonScreen(
                         }
                         if (detail.test != null) {
                             Button(
-                                onClick = { onOpenExercise("topic_test", detail.index.id) },
+                                enabled = canNavigate,
+                                onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Filled.Quiz, contentDescription = null)
@@ -389,14 +594,14 @@ fun GrammarTopicLessonScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     if (stepIndex > 0) {
-                        OutlinedButton(onClick = { stepIndex-- }) { Text(stringResource(R.string.grammar_prev_step)) }
+                        OutlinedButton(onClick = { chooseStep(stepIndex - 1) }) { Text(stringResource(R.string.grammar_prev_step)) }
                     } else {
                         Spacer(Modifier)
                     }
                     if (stepIndex < lessonSteps.lastIndex) {
-                        Button(onClick = { stepIndex++ }) { Text(stringResource(R.string.grammar_next_step)) }
+                        Button(onClick = { chooseStep(stepIndex + 1) }) { Text(stringResource(R.string.grammar_next_step)) }
                     } else if (detail.practice.isNotEmpty()) {
-                        Button(onClick = { onOpenExercise("practice", detail.practice.first().id) }) {
+                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, detail.practice.first().id) }) {
                             Text(stringResource(R.string.grammar_start_p1))
                         }
                     }
@@ -414,4 +619,67 @@ fun GrammarTopicLessonScreen(
             onDismiss = { lookupWord = null },
         )
     }
+}
+
+/** Read-only Back uses the exact visible route epoch, never an old retained closure. */
+internal class GrammarRouteEscapeGate {
+    private var ticket: Any? = null
+
+    fun mount(): Any = Any().also { ticket = it }
+    fun isCurrent(expected: Any?): Boolean = expected != null && ticket === expected
+    fun retire() { ticket = null }
+    fun consume(expected: Any?): Boolean {
+        if (!isCurrent(expected)) return false
+        retire()
+        return true
+    }
+}
+
+internal sealed interface GrammarTopicRead<out T> {
+    val ticket: Any
+
+    class Loading(override val ticket: Any = Any()) : GrammarTopicRead<Nothing>
+    class Missing(override val ticket: Any) : GrammarTopicRead<Nothing>
+    class Unavailable(override val ticket: Any) : GrammarTopicRead<Nothing>
+    class Ready<T>(override val ticket: Any, val detail: T) : GrammarTopicRead<T>
+}
+
+/** Owned by one mounted topic route. Calls and publication are confined to the screen's UI dispatcher. */
+internal class GrammarTopicReadController<T : Any> {
+    private val mutableState = MutableStateFlow<GrammarTopicRead<T>>(GrammarTopicRead.Loading())
+    val state = mutableState.asStateFlow()
+    private var closed = false
+
+    fun close() {
+        closed = true
+    }
+
+    fun retry(failed: GrammarTopicRead.Unavailable) {
+        if (!closed && mutableState.value === failed) {
+            mutableState.value = GrammarTopicRead.Loading()
+        }
+    }
+
+    suspend fun load(attempt: GrammarTopicRead.Loading, loader: suspend () -> T?) {
+        if (closed || mutableState.value !== attempt) return
+        currentCoroutineContext().ensureActive()
+        val result: GrammarTopicRead<T> = try {
+            val detail = loader()
+            if (detail == null) GrammarTopicRead.Missing(attempt.ticket)
+            else GrammarTopicRead.Ready(attempt.ticket, detail)
+        } catch (canceled: CancellationException) {
+            throw canceled
+        } catch (_: FileNotFoundException) {
+            GrammarTopicRead.Missing(attempt.ticket)
+        } catch (_: IOException) {
+            GrammarTopicRead.Unavailable(attempt.ticket)
+        } catch (_: Exception) {
+            GrammarTopicRead.Missing(attempt.ticket)
+        }
+        currentCoroutineContext().ensureActive()
+        if (!closed && mutableState.value === attempt) mutableState.value = result
+    }
+
+    fun canAward(loaded: GrammarTopicRead.Ready<T>): Boolean =
+        !closed && mutableState.value === loaded
 }

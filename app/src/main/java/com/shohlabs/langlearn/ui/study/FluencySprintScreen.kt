@@ -69,6 +69,7 @@ fun FluencySprintScreen(
     onStartNormalPractice: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    normalPracticeAvailable: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -164,7 +165,7 @@ fun FluencySprintScreen(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = onStartNormalPractice, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onStartNormalPractice, enabled = normalPracticeAvailable, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.fluency_practice_deck))
                 }
             }

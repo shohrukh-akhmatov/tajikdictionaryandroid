@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.CodingErrorAction
+import java.text.Normalizer
 
 data class MediaToken(
     val word: String,
@@ -153,6 +154,37 @@ class MediaCatalogRepository(
 
         fun parse(jsonText: String): MediaCatalog = parseRoot(MiniJson.asObj(MiniJson.parse(jsonText)))
 
+        /**
+         * Watch answers are keyed by question ID, so one malformed or duplicate
+         * ID must never let one response satisfy two independent questions.
+         * Canonical equivalence matches the iOS String identity contract. Keep
+         * valid source IDs unchanged; normalization is only a collision check.
+         * An omitted question list or an explicit empty array remains valid.
+         */
+        private fun requireUniqueWatchQuestionIds(lesson: Map<String, Any?>) {
+            if (!lesson.containsKey("questions")) return
+            val questions = lesson["questions"] as? List<*>
+                ?: throw IllegalArgumentException("Malformed packaged Watch question list")
+            val seen = HashSet<String>()
+            for (raw in questions) {
+                val id = (raw as? Map<*, *>)?.get("id") as? String
+                    ?: throw IllegalArgumentException("Missing packaged Watch question ID")
+                // Explicit shared Unicode White_Space, including NEL/NBSP.
+                val hasText = id.any { c ->
+                    when (c.code) {
+                        in 0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x1680,
+                        in 0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 -> false
+                        else -> true
+                    }
+                }
+                require(hasText && '\u0000' !in id && Charsets.UTF_8.newEncoder().canEncode(id) &&
+                    seen.add(Normalizer.normalize(id, Normalizer.Form.NFC))
+                ) {
+                    "Blank, invalid or duplicate packaged Watch question ID"
+                }
+            }
+        }
+
         private fun parseRoot(root: Map<String, Any?>, strictWatch: Boolean = false): MediaCatalog {
             val schemaVersion = MiniJson.asInt(root["schema_version"], 1)
 
@@ -177,6 +209,7 @@ class MediaCatalogRepository(
                 val o = raw as? Map<*, *> ?: return@mapNotNull null
                 @Suppress("UNCHECKED_CAST")
                 val obj = o as Map<String, Any?>
+                if (strictWatch) requireUniqueWatchQuestionIds(obj)
                 val cues = MiniJson.asArr(obj["cues"]).mapNotNull { cRaw ->
                     val cMap = cRaw as? Map<*, *> ?: return@mapNotNull null
                     @Suppress("UNCHECKED_CAST")

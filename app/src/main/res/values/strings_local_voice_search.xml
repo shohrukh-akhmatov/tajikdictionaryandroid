@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_voice_search_unavailable">On-device voice search is unavailable. You can type instead.</string>
+    <string name="local_voice_search_permission">Allow microphone access, then tap the microphone again to start.</string>
+    <string name="local_voice_search_stop">Stop voice search</string>
+</resources>

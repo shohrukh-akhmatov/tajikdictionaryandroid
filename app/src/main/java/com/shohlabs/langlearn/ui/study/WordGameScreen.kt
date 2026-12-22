@@ -1,7 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.speech.tts.TextToSpeech
-import android.widget.Toast
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +87,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 
-import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.domain.model.LearningSkill
@@ -96,10 +95,10 @@ import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.components.insertAtCaret
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
-import org.json.JSONObject
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.AnswerCheckResult
 import com.shohlabs.langlearn.domain.model.ChallengeKind
@@ -133,6 +132,17 @@ sealed interface GameDeckSource {
     data class ExamPack(val examTag: String, val label: String) : GameDeckSource
 }
 
+/** Progressive clues belong to one rendered exercise and never spend currency. */
+internal data class WordGameProgressiveHintProgress(val revealedTier: Int = 0) {
+    fun canReveal(tier: ProgressiveHintTier): Boolean = tier.tier == revealedTier + 1
+
+    fun reveal(tier: ProgressiveHintTier, clue: String, currentRenderedExercise: Boolean): WordGameProgressiveHintProgress? =
+        if (currentRenderedExercise && canReveal(tier) && clue.isNotBlank())
+            WordGameProgressiveHintProgress(tier.tier) else null
+
+    fun assistanceForGrade(existingAssistance: Boolean): Boolean = existingAssistance || revealedTier > 0
+}
+
 private sealed interface CardPhase {
     data object Answering : CardPhase
     data object Revealed : CardPhase
@@ -143,30 +153,77 @@ private sealed interface CardPhase {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WordGameScreen(
-    source: GameDeckSource,
-    roundSize: Int? = null,
-    isStarterRound: Boolean = false,
-    priorityCardIds: List<Long> = emptyList(),
+internal fun WordGameScreen(
+    ticket: WordGameLaunchTicket,
+    gradeVisit: UserDataRepository.WordGameGradeVisit,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
     onBack: () -> Unit,
 ) {
-    val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
-    val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
+    val visitState by gradeVisit.state.collectAsStateWithLifecycle()
+    if (visitState == UserDataRepository.WordGameGradeVisit.State.AWAITING) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val expected = ticket.snapshot.settings.owner
+    val observedOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = expected)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val dictionaryOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = ticket.dictionaryOrigin)
+    if (visitState != UserDataRepository.WordGameGradeVisit.State.ACTIVE ||
+        gradeVisit.receipt !== ticket.snapshot.receipt || gradeVisit.dictionaryOrigin != ticket.dictionaryOrigin ||
+        observedOwner != expected || settings.practicePresentation.value !== frame || !frame.allows(expected) ||
+        (ticket.dictionaryOrigin != null && dictionaryOrigin != ticket.dictionaryOrigin)
+    ) {
+        gradeVisit.revoke()
+        Scaffold(topBar = {
+            TopAppBar(title = { Text(stringResource(R.string.wordgame_session_unavailable)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
+                    }
+                })
+        }) { padding ->
+            EmptyState(
+                icon = Icons.Filled.AutoAwesome,
+                title = stringResource(R.string.wordgame_session_unavailable),
+                message = "",
+                modifier = Modifier.padding(padding),
+            )
+        }
+        return
+    }
+    key(ticket) {
+        AdmittedWordGameScreen(ticket, gradeVisit, dictionary, userData, settings, wordImages, onBack)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdmittedWordGameScreen(
+    ticket: WordGameLaunchTicket,
+    gradeVisit: UserDataRepository.WordGameGradeVisit,
+    dictionary: DictionaryRepository,
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    wordImages: WordImageCatalog,
+    onBack: () -> Unit,
+) {
+    val source = ticket.source
+    val roundSize = ticket.roundSize
+    val isStarterRound = ticket.starter
+    val mode = ticket.snapshot.settings.owner.mode
+    var roundSnapshot by remember(ticket) { mutableStateOf(ticket.snapshot) }
+    var launchUnavailable by remember(ticket) { mutableStateOf(false) }
     val speechRate by settings.speechRate.collectAsStateWithLifecycle(initialValue = 1.0f)
     val fontScale by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
-    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
-    val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
-    val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
-    val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
-    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-    val aiMemoryEnabled by settings.aiMemoryEnabled.collectAsStateWithLifecycle(initialValue = true)
-    val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dailyGoal = roundSnapshot.settings.dailyGoal
+    val placementLevel = roundSnapshot.settings.placementLevel
+    val placementBaselineWords = roundSnapshot.settings.placementStartOffset
+    val activeProfile = roundSnapshot.settings.profile
+    val flashcards = roundSnapshot.rows.flashcards
+    val dailyStats = roundSnapshot.rows.dailyStats
     val lexiconStats by produceState(initialValue = LexiconStats.FALLBACK, dictionary) {
         value = dictionary.lexiconStats()
     }
@@ -199,6 +256,10 @@ fun WordGameScreen(
     var roundFinished by remember { mutableStateOf(false) }
     var roundVersion by remember { mutableIntStateOf(0) }
     var roundGeneration by remember { mutableIntStateOf(0) }
+    var gradeRound by remember { mutableStateOf(Any()) }
+    var ownedRows by remember { mutableStateOf<Map<Long, FlashcardEntity>>(emptyMap()) }
+    var shownGrade by remember { mutableStateOf<UserDataRepository.WordGameGradeExercise?>(null) }
+    var gradePending by remember { mutableStateOf(false) }
 
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var typedField by remember { mutableStateOf(TextFieldValue("")) }
@@ -211,12 +272,15 @@ fun WordGameScreen(
     var wrongAttemptCountOnCard by remember { mutableIntStateOf(0) }
     var positiveFeedback by remember { mutableStateOf(false) }
     var progressiveHintText by remember { mutableStateOf<String?>(null) }
-    var progressiveHintTier by remember { mutableIntStateOf(0) }
-    var appealSent by remember { mutableStateOf(false) }
+    var progressiveHintProgress by remember { mutableStateOf(WordGameProgressiveHintProgress()) }
+    var progressiveHintExercise by remember { mutableStateOf(Any()) }
+    var progressiveHintMounted by remember(ticket) { mutableStateOf(false) }
+    DisposableEffect(ticket) {
+        progressiveHintMounted = true
+        onDispose { progressiveHintMounted = false }
+    }
     var consecutiveMisses by remember { mutableIntStateOf(0) }
     var mistakeExplanation by remember { mutableStateOf<String?>(null) }
-    var mistakeAiLoading by remember { mutableStateOf(false) }
-    var pendingMcGuessWindow by remember { mutableStateOf(false) }
     var showSentenceTranslation by remember { mutableStateOf(false) }
     val roundSessionId = remember { java.util.UUID.randomUUID().toString() }
     var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId) {
@@ -228,7 +292,7 @@ fun WordGameScreen(
     var firstTryCorrectCount by remember { mutableIntStateOf(0) }
     var totalAttempts by remember { mutableIntStateOf(0) }
     var newlyLearnedInRound by remember { mutableIntStateOf(0) }
-    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val weeklyGoalDays = roundSnapshot.settings.weeklyGoalDays
 
     fun skillForItem(item: GameRoundItem): LearningSkill = when {
         item.clozePrompt != null && item.challengeKind == ChallengeKind.TYPING -> LearningSkill.CONTEXT
@@ -236,7 +300,23 @@ fun WordGameScreen(
         else -> LearningSkill.RECOGNITION
     }
 
+    fun holdGradeSession() {
+        gradeVisit.revoke()
+        gradePending = false
+        launchUnavailable = true
+        queue = emptyList()
+        shownGrade = null
+        roundGeneration += 1
+    }
+
     fun resetCardInputs() {
+        shownGrade?.let {
+            if (!gradeVisit.retireShown(it)) {
+                holdGradeSession()
+                return
+            }
+        }
+        shownGrade = null
         typedField = TextFieldValue("")
         selectedChoice = null
         usedHint = false
@@ -247,17 +327,59 @@ fun WordGameScreen(
         wrongAttemptCountOnCard = 0
         positiveFeedback = false
         progressiveHintText = null
-        progressiveHintTier = 0
-        appealSent = false
+        progressiveHintProgress = WordGameProgressiveHintProgress()
+        progressiveHintExercise = Any()
         mistakeExplanation = null
-        mistakeAiLoading = false
-        pendingMcGuessWindow = false
         showSentenceTranslation = false
         selectedConfidence = null
     }
 
-    LaunchedEffect(source, mode, roundVersion, activeProfile.id, activeProfile.kind) {
+    fun showNextGradeExercise() {
+        val next = queue.firstOrNull() ?: return
+        val row = ownedRows[next.card.entryId]
+        val exercise = row?.let { gradeVisit.show(gradeRound, next, it) }
+        if (exercise == null) holdGradeSession() else shownGrade = exercise
+    }
+
+    fun isCurrentGradeExercise(exercise: UserDataRepository.WordGameGradeExercise?, item: GameRoundItem): Boolean =
+        exercise != null && shownGrade === exercise && exercise.round === gradeRound && exercise.item === item &&
+            queue.firstOrNull() === item && !launchUnavailable && !isLoading &&
+            gradeVisit.isShown(exercise) && settings.practicePresentation.value.allows(ticket.snapshot.settings.owner)
+
+    LaunchedEffect(ticket, roundVersion) {
+        if (launchUnavailable || gradeVisit.state.value != UserDataRepository.WordGameGradeVisit.State.ACTIVE) return@LaunchedEffect
+        fun denyLaunch() {
+            gradeVisit.revoke()
+            launchUnavailable = true
+            queue = emptyList()
+            initialCount = 0
+            isLoading = false
+            roundGeneration += 1
+        }
+        // Weekly requires the unimplemented owned round/quest/bonus transaction.
+        if (source == GameDeckSource.WeeklySprint) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
+        val direction = ticket.dictionaryOrigin
+        if (direction != null && !settings.withCurrentDictionaryStudyOrigin(direction) {}) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
+        val fresh = userData.readWordGameLaunchSnapshot(
+            ticket.snapshot.receipt,
+            includeSaved = ticket.snapshot.rows.savedEntryIds != null,
+        )
+        if (fresh == null || (roundVersion == 0 &&
+                (fresh.rows != ticket.snapshot.rows || fresh.settings != ticket.snapshot.settings ||
+                    !ticket.acceptsPriorityIn(fresh)))
+        ) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
+        val priorityCardIds = if (roundVersion == 0) ticket.priorityCardIds else emptyList()
         roundGeneration += 1
+        gradeRound = Any()
         isLoading = true
         roundFinished = false
         graduatedCount = 0
@@ -269,27 +391,31 @@ fun WordGameScreen(
         newlyLearnedInRound = 0
         resetCardInputs()
 
-        val completedRoundsNow = userData.dailyStats.first().sumOf { it.roundsCompleted }
+        val completedRoundsNow = fresh.rows.dailyStats.sumOf { it.roundsCompleted }
         val resolvedRoundSize = if (roundVersion == 0 && roundSize != null) {
             roundSize
         } else {
             WordGameEngine.recommendedRoundSize(
                 completedRounds = completedRoundsNow,
-                profileKind = activeProfile.kind,
+                profileKind = fresh.settings.profile.kind,
             )
         }
         val preferStarter = (roundVersion == 0 && isStarterRound) || completedRoundsNow == 0
 
-        val progressEntities = userData.flashcards.first()
+        val progressEntities = fresh.rows.flashcards
         val progressMap = progressEntities.associate { it.entryId to it.toSnapshot() }
-        val recurringMap = settings.recurringMistakes.first()
-        val focusHeadwords = if (aiMemoryEnabled) {
-            SettingsRepository.recurringFocusWords(recurringMap).map { it.lowercase() }.toSet()
-        } else {
-            emptySet()
+        val focusHeadwords = fresh.settings.focusHeadwords
+        val startOffset = fresh.settings.placementStartOffset
+        val storedById = progressEntities.associateBy { it.entryId }
+        fun candidateHasSafeIdentity(candidate: WordCardCandidate): Boolean {
+            if (candidate.entryId <= 0L) return false
+            val stored = storedById[candidate.entryId] ?: return true
+            // An existing ID with a different language/headword is unresolved, not new.
+            return stored.lang == candidate.language.code && stored.headword == candidate.headword &&
+                (source != GameDeckSource.Saved ||
+                    (stored.preview.isNotBlank() && stored.preview.trim() == candidate.preview.trim()))
         }
-        val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
-        val pool: List<WordCardCandidate> = if (priorityCardIds.isNotEmpty()) {
+        val rawPool: List<WordCardCandidate> = if (priorityCardIds.isNotEmpty()) {
             dictionary.learningCandidates(forEntryIds = priorityCardIds, mode = mode)
         } else {
             when (source) {
@@ -334,8 +460,40 @@ fun WordGameScreen(
             )
 
             GameDeckSource.Saved -> {
-                val favIds = userData.favorites.first().map { it.entryId }
-                dictionary.learningCandidates(forEntryIds = favIds, mode = mode, canonicalizeToTajik = true)
+                val favorites = fresh.rows.savedFavorites
+                if (favorites == null) {
+                    denyLaunch()
+                    return@LaunchedEffect
+                }
+                val canonicalIds = linkedSetOf<Long>()
+                for (favorite in favorites) {
+                    // Validate what was originally saved, before any canonicalization.
+                    // An ambiguous homograph or changed/missing meaning is not a new word.
+                    val detail = dictionary.detail(favorite.entryId, mode)
+                    if (detail == null || detail.entry.id != favorite.entryId ||
+                        detail.entry.language.code != favorite.lang || detail.entry.headword != favorite.headword ||
+                        favorite.preview.isBlank() || detail.homographs.isNotEmpty() ||
+                        dictionary.preview(favorite.entryId, mode).trim() != favorite.preview.trim()
+                    ) {
+                        denyLaunch()
+                        return@LaunchedEffect
+                    }
+                    val canonical = if (detail.entry.language == mode.base) favorite.entryId else
+                        detail.translations[mode.base].orEmpty().map { it.entryId }.distinct().singleOrNull()
+                    if (canonical == null || canonical <= 0L) {
+                        denyLaunch()
+                        return@LaunchedEffect
+                    }
+                    canonicalIds.add(canonical)
+                }
+                val savedCandidates = dictionary.learningCandidates(
+                    forEntryIds = favorites.map { it.entryId }, mode = mode, canonicalizeToTajik = true,
+                )
+                if (savedCandidates.map { it.entryId }.toSet() != canonicalIds) {
+                    denyLaunch()
+                    return@LaunchedEffect
+                }
+                savedCandidates
             }
 
                 GameDeckSource.DueReviews, GameDeckSource.WeakWords -> {
@@ -346,11 +504,18 @@ fun WordGameScreen(
                 }
             }
         }
+        val pool = rawPool.filter(::candidateHasSafeIdentity)
+        if ((rawPool.isNotEmpty() && pool.isEmpty()) ||
+            (source == GameDeckSource.Saved && pool.size != rawPool.size)
+        ) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
         val distractorPool = if (pool.size >= 8) {
             pool
         } else {
             val extra = dictionary.learningCandidates(topic = null, mode = mode, limit = 150)
-            (pool + extra).distinctBy { it.entryId }
+            (pool + extra.filter(::candidateHasSafeIdentity)).distinctBy { it.entryId }
         }
         val fallback = distractorPool
             .mapNotNull { WordGameEngine.primaryTargetWord(it.preview).takeIf(String::isNotBlank) }
@@ -363,7 +528,7 @@ fun WordGameScreen(
                         val p = progressMap[candidate.entryId]
                         p?.isSuspended != true && p?.isKnownSkipped != true
                     }
-                    .ifEmpty { pool.take(resolvedRoundSize) }
+                    // Never replace missing persisted comeback IDs with unrelated words.
             }
             source == GameDeckSource.DueReviews -> WordGameEngine.buildDueRoundQueue(
                 candidates = pool,
@@ -387,6 +552,10 @@ fun WordGameScreen(
                 priorityHeadwords = focusHeadwords,
             )
         }
+        if (priorityCardIds.isNotEmpty() && selected.map { it.entryId } != priorityCardIds) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
         val rawItems = WordGameEngine.makeRoundItems(
             selected = selected,
             allPool = distractorPool,
@@ -394,15 +563,38 @@ fun WordGameScreen(
             progressById = progressMap,
             studyMode = mode,
         )
-        val items = if (activeProfile.isChild) {
+        val items = if (fresh.settings.profile.isChild) {
             rawItems.map { it.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE) }
         } else {
             rawItems
         }
-        queue = items
-        initialCount = items.size
-        cardPresentedAtMs = System.currentTimeMillis()
-        isLoading = false
+        // This private candidate admits only a complete selected set of exact
+        // persisted identities. No silently skipped/new/reused card fallback.
+        if (items.any { item ->
+                val row = storedById[item.card.entryId]
+                row == null || item.card.language != mode.base || row.lang != item.card.language.code ||
+                    row.headword != item.card.headword || row.preview != item.card.preview ||
+                    row.isSuspended != 0 || row.isKnownSkipped || row.vocabState == "SUSPENDED"
+            }
+        ) {
+            denyLaunch()
+            return@LaunchedEffect
+        }
+        // One final admission after dictionary I/O; do not publish a successor's round.
+        val published = userData.withUnchangedWordGameLaunchSnapshot(fresh, ticket.dictionaryOrigin) {
+            if (gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE) {
+                roundSnapshot = fresh
+                ownedRows = storedById
+                queue = items
+                initialCount = items.size
+                cardPresentedAtMs = System.currentTimeMillis()
+                isLoading = false
+                showNextGradeExercise()
+            } else {
+                denyLaunch()
+            }
+        }
+        if (!published) denyLaunch()
     }
 
     fun speechTextFor(item: GameRoundItem): String =
@@ -423,106 +615,99 @@ fun WordGameScreen(
 
     fun finishRoundIfQueueEmpty(remaining: List<GameRoundItem>) {
         if (remaining.isEmpty()) {
-            roundFinished = true
-            scope.launch {
-                sessionXp += 20
-                userData.recordRoundCompleted(20)
-                if (source == GameDeckSource.WeeklySprint) {
-                    val week = com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine.weekForLocalDate(java.util.Date())
-                    val exactCount = firstTryCorrectCount.coerceIn(0, initialCount)
-                    val results = buildList {
-                        repeat(exactCount) {
-                            add(com.shohlabs.langlearn.domain.model.WeeklyWordResult(
-                                com.shohlabs.langlearn.domain.model.WeeklyWordResult.Outcome.EXACT,
-                                5_000L,
-                            ))
-                        }
-                        repeat((initialCount - exactCount).coerceAtLeast(0)) {
-                            add(com.shohlabs.langlearn.domain.model.WeeklyWordResult(
-                                com.shohlabs.langlearn.domain.model.WeeklyWordResult.Outcome.WRONG,
-                                5_000L,
-                            ))
-                        }
-                    }
-                    val weeklyScore = com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine.scoreWords(
-                        results = results,
-                        isKid = activeProfile.isChild,
-                    )
-                    val todayKey = WordGameEngine.dateKey(System.currentTimeMillis())
-                    val streakDays = userData.dailyStats.first()
-                        .filter { it.wordsReviewed > 0 }
-                        .map { it.dateKey }
-                        .distinct()
-                        .size
-                    userData.recordWeeklyAttempt(
-                        weekKey = week.key,
-                        score = weeklyScore.score,
-                        accuracy = weeklyScore.accuracy,
-                        streakDays = streakDays,
-                        weeklyXp = sessionXp,
-                    )
-                    if (userData.claimWeeklyQuest(
-                            weekKey = week.key,
-                            quest = com.shohlabs.langlearn.domain.model.WeeklyQuest.SPRINT,
-                        )
-                    ) {
-                        userData.addBonusXp(20)
-                    }
-                }
-                val inst = settings.getOrCreateInstallId()
-                if (analyticsOptIn) {
-                    SupabaseSyncClient.logAnonymousFunnelEvent(
-                        installId = inst,
-                        eventName = "round_completed",
-                        props = JSONObject()
-                            .put("platform", "android")
-                            .put("cards", initialCount)
-                            .put("first_try_correct", firstTryCorrectCount),
-                    )
-                }
-            }
+            // Round completion, weekly rewards, sharing and analytics have no
+            // owned durable writer yet. Do not report or award false completion.
+            holdGradeSession()
         } else {
             cardPresentedAtMs = System.currentTimeMillis()
+            showNextGradeExercise()
         }
     }
 
-    fun revealAnswer(item: GameRoundItem, alreadyCountedAttempt: Boolean = false) {
-        if (cardPhase == CardPhase.Revealed) return
-        if (!alreadyCountedAttempt) {
-            totalAttempts += 1
-            comboCount = 0
-        }
-        consecutiveMisses += 1
-        cardPhase = CardPhase.Revealed
-        positiveFeedback = false
-        speakSentence(item)
-        val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
+    fun submitOwnedGrade(
+        exercise: UserDataRepository.WordGameGradeExercise?,
+        item: GameRoundItem,
+        correct: Boolean,
+        assisted: Boolean,
+        ratingOverride: FsrsRating? = null,
+        error: UserDataRepository.OwnedWordGameError? = null,
+        afterPublished: () -> Unit = {},
+        afterAck: (UserDataRepository.OwnedWordGameGradeOutcome.Committed) -> Unit,
+    ) {
+        if (exercise == null || gradePending || !isCurrentGradeExercise(exercise, item) ||
+            cardPhase != CardPhase.Answering
+        ) return
+        val request = UserDataRepository.OwnedWordGameGradeRequest(
+            receipt = gradeVisit.receipt,
+            dictionaryOrigin = gradeVisit.dictionaryOrigin,
+            expectedCard = exercise.card,
+            candidate = item.card,
+            isCorrect = correct,
+            usedHintOrNearMiss = assisted,
+            responseMs = max(0L, System.currentTimeMillis() - cardPresentedAtMs),
+            wasRetriedInRound = item.hadMistakeInRound,
+            skill = skillForItem(item),
+            assessment = selectedConfidence,
+            explicitRatingOverride = ratingOverride,
+            error = error,
+        )
+        val operation = gradeVisit.begin(exercise, request) ?: return
+        gradePending = true
         scope.launch {
-            if (aiMemoryEnabled) {
-                settings.recordMistakeWord(item.card.headword)
+            try {
+                val result = userData.recordMountedOwnedWordGameGrade(operation)
+                if (result !is UserDataRepository.OwnedWordGameGradeOutcome.Committed) {
+                    holdGradeSession()
+                    return@launch
+                }
+                var accepted = false
+                val published = userData.withCurrentMountedGradeAcknowledgement(operation, result) {
+                    if (isCurrentGradeExercise(exercise, item) && gradePending) {
+                        ownedRows = ownedRows + (result.savedCard.entryId to result.savedCard)
+                        gradePending = false
+                        sessionXp += result.xp
+                        if (result.newlyLearned) newlyLearnedInRound += 1
+                        if (result.independentCorrect && item.correctInRound == 0 &&
+                            !item.hadMistakeInRound && wrongAttemptCountOnCard == 0
+                        ) firstTryCorrectCount += 1
+                        afterAck(result)
+                        accepted = true
+                    }
+                }
+                if (!published || !accepted) holdGradeSession()
+                else if (isCurrentGradeExercise(exercise, item)) {
+                    speakSentence(item)
+                    afterPublished()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                // The already-admitted transaction may have committed. Never
+                // retry or reuse this visit/request; suppress all offscreen ACK.
+                holdGradeSession()
+                throw cancelled
             }
-            userData.recordErrorEvent(
-                category = "vocab:${item.card.topic ?: item.card.pos?.code ?: "general"}",
-                source = "word_game",
-                itemId = item.card.entryId.toString(),
-                sessionId = roundSessionId,
-                expectedText = item.buildTarget,
-                actualText = lastAttempt.ifBlank { selectedChoice.orEmpty() },
-            )
-            userData.recordGameReview(
-                card = item.card,
-                isCorrect = false,
-                usedHintOrNearMiss = false,
-                responseMs = elapsed,
-                wasRetriedInRound = item.hadMistakeInRound,
-                skill = skillForItem(item),
-                assessment = selectedConfidence,
-            )
         }
-        if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) {
-            hideKeyboard()
-        } else {
-            typedField = TextFieldValue("")
+    }
+
+    fun revealAnswer(
+        exercise: UserDataRepository.WordGameGradeExercise?,
+        item: GameRoundItem,
+        alreadyCountedAttempt: Boolean = false,
+    ) {
+        if (gradePending || !isCurrentGradeExercise(exercise, item) || cardPhase != CardPhase.Answering) return
+        val attemptedText = lastAttempt.ifBlank { selectedChoice.orEmpty() }
+        hideKeyboard()
+        submitOwnedGrade(
+            exercise, item, correct = false, assisted = false,
+            error = UserDataRepository.OwnedWordGameError(roundSessionId, item.buildTarget, attemptedText),
+        ) {
+            if (!alreadyCountedAttempt) {
+                totalAttempts += 1
+                comboCount = 0
+            }
+            consecutiveMisses += 1
+            cardPhase = CardPhase.Revealed
+            positiveFeedback = false
+            if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) typedField = TextFieldValue("")
         }
     }
 
@@ -552,137 +737,96 @@ fun WordGameScreen(
         finishRoundIfQueueEmpty(mutable)
     }
 
-    fun requeueAfterReveal() {
-        if (queue.isEmpty()) return
-        val mutable = queue.toMutableList()
-        val head = mutable.removeAt(0).copy(
-            hadMistakeInRound = true,
-            requiredCorrectInRound = 2,
-            correctInRound = 0,
-        )
-        val insertAt = WordGameEngine.reinsertIndex(mutable.size)
-        mutable.add(insertAt, head)
-        queue = mutable
-        resetCardInputs()
-        cardPresentedAtMs = System.currentTimeMillis()
+    fun scheduleAdvance(
+        exercise: UserDataRepository.WordGameGradeExercise,
+        item: GameRoundItem,
+        wasSpellingPractice: Boolean,
+    ) {
+        scope.launch {
+            delay(if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) 500L else 1000L)
+            if (!isCurrentGradeExercise(exercise, item) || !cardPhase.isFinished || gradePending) return@launch
+            val advanced = userData.withCurrentMountedGradeExercise(exercise) {
+                if (isCurrentGradeExercise(exercise, item) && cardPhase.isFinished && !gradePending) {
+                    advanceAfterConfirmed(wasSpellingPractice)
+                }
+            }
+            if (!advanced && gradeVisit.isShown(exercise)) holdGradeSession()
+        }
+    }
+
+    fun requeueAfterReveal(exercise: UserDataRepository.WordGameGradeExercise?, item: GameRoundItem) {
+        if (exercise == null || !isCurrentGradeExercise(exercise, item) ||
+            cardPhase != CardPhase.Revealed || gradePending
+        ) return
+        scope.launch {
+            val admitted = userData.withCurrentMountedGradeExercise(exercise) {
+                if (isCurrentGradeExercise(exercise, item) && cardPhase == CardPhase.Revealed && !gradePending) {
+                    val mutable = queue.toMutableList()
+                    val head = mutable.removeAt(0).copy(
+                        hadMistakeInRound = true,
+                        requiredCorrectInRound = 2,
+                        correctInRound = 0,
+                    )
+                    val insertAt = WordGameEngine.reinsertIndex(mutable.size)
+                    mutable.add(insertAt, head)
+                    queue = mutable
+                    resetCardInputs()
+                    finishRoundIfQueueEmpty(mutable)
+                }
+            }
+            if (!admitted && gradeVisit.isShown(exercise)) holdGradeSession()
+        }
     }
 
     fun completeImmediate(
-        isCorrect: Boolean,
+        exercise: UserDataRepository.WordGameGradeExercise?,
+        item: GameRoundItem,
+        word: String,
         usedHintOrNearMiss: Boolean,
         ratingOverride: FsrsRating? = null,
     ) {
-        val current = queue.firstOrNull() ?: return
-        val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
-        totalAttempts += 1
-        if (!current.hadMistakeInRound && isCorrect) firstTryCorrectCount += 1
-        if (isCorrect) {
-            comboCount += 1
-            if (!usedHintOrNearMiss) consecutiveMisses = 0
-            itemLoopCount@ run { }
-        } else {
-            comboCount = 0
-        }
-
-        val mutable = queue.toMutableList()
-        var item = mutable.removeAt(0)
-        if (isCorrect) {
-            if (ratingOverride == FsrsRating.HARD) {
-                item = item.copy(
-                    hadMistakeInRound = true,
-                    requiredCorrectInRound = max(2, item.requiredCorrectInRound),
-                )
+        if (exercise == null || !isCurrentGradeExercise(exercise, item) || gradePending) return
+        val usedAssistance = progressiveHintProgress.assistanceForGrade(
+            usedHintOrNearMiss || usedHint || wrongAttemptCountOnCard > 0,
+        )
+        val wasGuess = selectedConfidence == UserDataRepository.Confidence.GUESSED
+        val reinsertWithoutCredit = ratingOverride == FsrsRating.HARD || wasGuess
+        hideKeyboard()
+        submitOwnedGrade(
+            exercise, item, correct = true, assisted = usedAssistance,
+            ratingOverride = ratingOverride,
+            afterPublished = { scheduleAdvance(exercise, item, reinsertWithoutCredit) },
+        ) { ack ->
+            totalAttempts += 1
+            if (ack.independentCorrect) {
+                comboCount += 1
+                consecutiveMisses = 0
             } else {
-                item = item.copy(correctInRound = item.correctInRound + 1)
+                comboCount = 0
             }
+            lastAttempt = ""
+            lastAttemptWasNearMiss = false
+            positiveFeedback = true
+            cardPhase = CardPhase.Confirmed(word = word, xp = ack.xp, wasSpellingPractice = false)
         }
-        if (item.correctInRound < item.requiredCorrectInRound) {
-            val insertAt = WordGameEngine.reinsertIndex(mutable.size)
-            mutable.add(insertAt, item)
-        } else {
-            graduatedCount += 1
-        }
-        queue = mutable
-        resetCardInputs()
-        scope.launch {
-            val (xp, newly) = userData.recordGameReview(
-                card = item.card,
-                isCorrect = isCorrect,
-                usedHintOrNearMiss = usedHintOrNearMiss,
-                responseMs = elapsed,
-                wasRetriedInRound = item.hadMistakeInRound,
-                skill = skillForItem(item),
-                explicitRatingOverride = ratingOverride,
-                assessment = selectedConfidence,
-            )
-            sessionXp += xp
-            if (newly) newlyLearnedInRound += 1
-        }
-        finishRoundIfQueueEmpty(mutable)
     }
 
-    fun submitText(input: String, item: GameRoundItem) {
+    fun submitText(
+        input: String,
+        item: GameRoundItem,
+        exercise: UserDataRepository.WordGameGradeExercise?,
+    ) {
+        if (!isCurrentGradeExercise(exercise, item) || gradePending || cardPhase != CardPhase.Answering) return
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
         when (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers)) {
-            AnswerCheckResult.Exact -> {
-                hideKeyboard()
-                val elapsed = max(0L, System.currentTimeMillis() - cardPresentedAtMs)
-                val usedAssistance = usedHint || wrongAttemptCountOnCard > 0
-                totalAttempts += 1
-                if (!item.hadMistakeInRound && wrongAttemptCountOnCard == 0) {
-                    firstTryCorrectCount += 1
-                }
-                if (!usedAssistance && !item.hadMistakeInRound) {
-                    consecutiveMisses = 0
-                }
-                comboCount += 1
-                lastAttempt = ""
-                lastAttemptWasNearMiss = false
-                cardPhase = CardPhase.Confirmed(word = trimmed, xp = 0, wasSpellingPractice = false)
-                speakSentence(item)
-                val gen = roundGeneration
-                val expectedId = item.card.entryId
-                scope.launch {
-                    val (xp, newly) = userData.recordGameReview(
-                        card = item.card,
-                        isCorrect = true,
-                        usedHintOrNearMiss = usedAssistance,
-                        responseMs = elapsed,
-                        wasRetriedInRound = item.hadMistakeInRound,
-                        skill = skillForItem(item),
-                        assessment = selectedConfidence,
-                    )
-                    sessionXp += xp
-                    if (newly) newlyLearnedInRound += 1
-                    val currentPhase = cardPhase
-                    if (roundGeneration == gen &&
-                        queue.firstOrNull()?.card?.entryId == expectedId &&
-                        currentPhase is CardPhase.Confirmed &&
-                        !currentPhase.wasSpellingPractice
-                    ) {
-                        cardPhase = currentPhase.copy(xp = xp)
-                    }
-                }
-                scope.launch {
-                    delay(1000L)
-                    if (roundGeneration != gen ||
-                        queue.firstOrNull()?.card?.entryId != expectedId ||
-                        !cardPhase.isFinished
-                    ) {
-                        return@launch
-                    }
-                    advanceAfterConfirmed(wasSpellingPractice = false)
-                }
-            }
-
+            AnswerCheckResult.Exact -> completeImmediate(exercise, item, trimmed, usedHintOrNearMiss = false)
             is AnswerCheckResult.TajikLetterNearMiss -> {
                 lastAttempt = trimmed
                 lastAttemptWasNearMiss = true
                 wrongAttemptCountOnCard += 1
                 usedHint = true
             }
-
             AnswerCheckResult.Wrong -> {
                 lastAttempt = trimmed
                 lastAttemptWasNearMiss = false
@@ -690,47 +834,41 @@ fun WordGameScreen(
                 totalAttempts += 1
                 comboCount = 0
                 if (wrongAttemptCountOnCard >= 2) {
-                    revealAnswer(item, alreadyCountedAttempt = true)
+                    revealAnswer(exercise, item, alreadyCountedAttempt = true)
                 }
             }
         }
     }
 
-    fun submitRevealedSpelling(input: String, item: GameRoundItem) {
+    fun submitRevealedSpelling(
+        input: String,
+        item: GameRoundItem,
+        exercise: UserDataRepository.WordGameGradeExercise?,
+    ) {
+        if (exercise == null || !isCurrentGradeExercise(exercise, item) ||
+            cardPhase != CardPhase.Revealed || gradePending
+        ) return
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
         if (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers) == AnswerCheckResult.Exact) {
             hideKeyboard()
-            lastAttempt = ""
-            lastAttemptWasNearMiss = false
-            cardPhase = CardPhase.Confirmed(word = item.buildTarget, xp = 0, wasSpellingPractice = true)
-            speakSentence(item)
-            val gen = roundGeneration
-            val expectedId = item.card.entryId
+            var accepted = false
             scope.launch {
-                delay(1000L)
-                if (roundGeneration != gen ||
-                    queue.firstOrNull()?.card?.entryId != expectedId ||
-                    !cardPhase.isFinished
-                ) {
-                    return@launch
+                val admitted = userData.withCurrentMountedGradeExercise(exercise) {
+                    if (isCurrentGradeExercise(exercise, item) && cardPhase == CardPhase.Revealed && !gradePending) {
+                        lastAttempt = ""
+                        lastAttemptWasNearMiss = false
+                        cardPhase = CardPhase.Confirmed(word = item.buildTarget, xp = 0, wasSpellingPractice = true)
+                        accepted = true
+                    }
                 }
-                advanceAfterConfirmed(wasSpellingPractice = true)
+                if (admitted && accepted && isCurrentGradeExercise(exercise, item)) {
+                    speakSentence(item)
+                    scheduleAdvance(exercise, item, wasSpellingPractice = true)
+                }
             }
         } else {
             lastAttempt = trimmed
-        }
-    }
-
-    fun markAlreadyKnown(item: GameRoundItem) {
-        scope.launch { userData.markWordKnown(item.card) }
-        if (queue.isNotEmpty()) {
-            val mutable = queue.toMutableList()
-            mutable.removeAt(0)
-            graduatedCount += 1
-            queue = mutable
-            resetCardInputs()
-            finishRoundIfQueueEmpty(mutable)
         }
     }
 
@@ -795,7 +933,16 @@ fun WordGameScreen(
         },
     ) { padding ->
         when {
-            isLoading -> {
+            launchUnavailable -> {
+                EmptyState(
+                    icon = Icons.Filled.AutoAwesome,
+                    title = stringResource(R.string.wordgame_session_unavailable),
+                    message = "",
+                    modifier = Modifier.padding(padding),
+                )
+            }
+
+            gradePending || isLoading -> {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
@@ -1003,6 +1150,7 @@ fun WordGameScreen(
 
             else -> {
                 val item = queue.first()
+                val renderedGrade = shownGrade
                 LaunchedEffect(item.card.entryId, cardPhase) {
                     if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && !cardPhase.isFinished) {
                         delay(80)
@@ -1087,21 +1235,37 @@ fun WordGameScreen(
                                     if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) {
                                         TextButton(
                                             onClick = {
-                                                val mutable = queue.toMutableList()
-                                                if (mutable.isNotEmpty()) {
-                                                    mutable[0] = mutable[0].copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
-                                                    queue = mutable
+                                                if (renderedGrade != null && isCurrentGradeExercise(renderedGrade, item) &&
+                                                    !gradePending && cardPhase == CardPhase.Answering
+                                                ) {
+                                                    scope.launch {
+                                                        userData.withCurrentMountedGradeExercise(renderedGrade) {
+                                                            if (isCurrentGradeExercise(renderedGrade, item) &&
+                                                                !gradePending && cardPhase == CardPhase.Answering
+                                                            ) {
+                                                                val mutable = queue.toMutableList()
+                                                                mutable[0] = mutable[0].copy(
+                                                                    challengeKind = ChallengeKind.MULTIPLE_CHOICE,
+                                                                    hadMistakeInRound = true,
+                                                                    requiredCorrectInRound = max(2, mutable[0].requiredCorrectInRound),
+                                                                )
+                                                                queue = mutable
+                                                                resetCardInputs()
+                                                                consecutiveMisses = 0
+                                                                showNextGradeExercise()
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                consecutiveMisses = 0
                                             },
                                         ) { Text("Switch to Multiple Choice") }
                                     }
                                     TextButton(
                                         onClick = {
-                                            consecutiveMisses = 0
-                                            roundFinished = true
+                                            // Partial-session completion/award is not yet durable.
+                                            holdGradeSession()
                                         },
-                                    ) { Text("End round & save") }
+                                    ) { Text(stringResource(R.string.game_done)) }
                                 }
                             }
                         }
@@ -1302,7 +1466,14 @@ fun WordGameScreen(
                                             cardPhase.isFinished
                                         if (!revealedOrToggled && cardPhase == CardPhase.Answering) {
                                             TextButton(
-                                                onClick = { showSentenceTranslation = true },
+                                                onClick = {
+                                                    if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                                                        cardPhase == CardPhase.Answering
+                                                    ) {
+                                                        showSentenceTranslation = true
+                                                        usedHint = true
+                                                    }
+                                                },
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 0.dp),
                                             ) {
                                                 Text(
@@ -1344,43 +1515,22 @@ fun WordGameScreen(
                     }
 
                     if (positiveFeedback) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.game_correct),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF2E7D32),
-                            )
-                            if (pendingMcGuessWindow && !activeProfile.isChild) {
-                                TextButton(
-                                    onClick = {
-                                        pendingMcGuessWindow = false
-                                        positiveFeedback = false
-                                        consecutiveMisses = 0
-                                        Toast.makeText(
-                                            context,
-                                            "Noted — we'll revisit this word once more.",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                        completeImmediate(
-                                            isCorrect = true,
-                                            usedHintOrNearMiss = true,
-                                            ratingOverride = FsrsRating.HARD,
-                                        )
-                                    },
-                                ) { Text("I guessed") }
-                            }
-                        }
+                        Text(
+                            stringResource(R.string.game_correct),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF2E7D32),
+                        )
                     }
 
                     if (cardPhase == CardPhase.Answering) {
                         ConfidenceSelector(
                             selected = selectedConfidence,
-                            onSelect = { selectedConfidence = it },
+                            onSelect = {
+                                if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                                    cardPhase == CardPhase.Answering
+                                ) selectedConfidence = it
+                            },
                         )
                     }
 
@@ -1401,28 +1551,15 @@ fun WordGameScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable(enabled = selectedChoice == null && cardPhase != CardPhase.Revealed) {
+                                        .clickable(enabled = selectedChoice == null && cardPhase == CardPhase.Answering && !gradePending) {
+                                            if (!isCurrentGradeExercise(renderedGrade, item) || gradePending ||
+                                                cardPhase != CardPhase.Answering
+                                            ) return@clickable
                                             selectedChoice = choice
                                             if (isRight) {
-                                                positiveFeedback = true
-                                                speakSentence(item)
-                                                val gen = roundGeneration
-                                                val expectedId = item.card.entryId
-                                                val allowGuessWindow = !activeProfile.isChild
-                                                if (allowGuessWindow) pendingMcGuessWindow = true
-                                                scope.launch {
-                                                    delay(if (allowGuessWindow) 850L else 300L)
-                                                    if (roundGeneration != gen ||
-                                                        queue.firstOrNull()?.card?.entryId != expectedId ||
-                                                        (allowGuessWindow && !pendingMcGuessWindow)
-                                                    ) {
-                                                        return@launch
-                                                    }
-                                                    pendingMcGuessWindow = false
-                                                    completeImmediate(isCorrect = true, usedHintOrNearMiss = false)
-                                                }
+                                                completeImmediate(renderedGrade, item, choice, usedHintOrNearMiss = false)
                                             } else {
-                                                revealAnswer(item)
+                                                revealAnswer(renderedGrade, item)
                                             }
                                         },
                                 ) {
@@ -1465,41 +1602,20 @@ fun WordGameScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         )
-                                        TextButton(
-                                            enabled = !mistakeAiLoading,
-                                            onClick = {
-                                                mistakeAiLoading = true
-                                                scope.launch {
-                                                    val resp = SupabaseSyncClient.offlineStudyFeedback(
-                                                        action = "explain_mistake",
-                                                        headword = item.card.headword,
-                                                        targetLang = mode.partner.code,
-                                                        baseLang = appLanguage,
-                                                        pos = item.card.pos?.label,
-                                                        translations = listOf(item.card.preview),
-                                                        example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
-                                                        learnerLevel = placementLevel?.code ?: "A2",
-                                                        learnerGoal = "everyday",
-                                                        userInput = selectedChoice.orEmpty(),
-                                                        compareWith = item.buildTarget,
-                                                    )
-                                                    mistakeExplanation = resp.text
-                                                    mistakeAiLoading = false
-                                                }
-                                            },
-                                        ) {
-                                            Text(if (mistakeAiLoading) "Checking..." else "Compare these words offline")
+                                        TextButton(onClick = {}, enabled = false) {
+                                            Text(stringResource(R.string.wordgame_session_unavailable))
                                         }
                                     }
                                 }
                             }
                             Button(
-                                onClick = ::requeueAfterReveal,
+                                onClick = { requeueAfterReveal(renderedGrade, item) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(stringResource(R.string.game_got_it)) }
                         } else {
                             OutlinedButton(
-                                onClick = { revealAnswer(item) },
+                                onClick = { revealAnswer(renderedGrade, item) },
+                                enabled = cardPhase == CardPhase.Answering && !gradePending,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1599,7 +1715,11 @@ fun WordGameScreen(
                             if (cardPhase == CardPhase.Answering) {
                                 ConfidenceSelector(
                                     selected = selectedConfidence,
-                                    onSelect = { selectedConfidence = it },
+                                    onSelect = {
+                                if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                                    cardPhase == CardPhase.Answering
+                                ) selectedConfidence = it
+                            },
                                 )
                             }
                             OutlinedTextField(
@@ -1627,9 +1747,9 @@ fun WordGameScreen(
                                     onDone = {
                                         if (hasInput) {
                                             if (cardPhase == CardPhase.Revealed) {
-                                                submitRevealedSpelling(typedField.text, item)
+                                                submitRevealedSpelling(typedField.text, item, renderedGrade)
                                             } else {
-                                                submitText(typedField.text, item)
+                                                submitText(typedField.text, item, renderedGrade)
                                             }
                                         }
                                     },
@@ -1657,60 +1777,80 @@ fun WordGameScreen(
                             }
 
                             if (cardPhase == CardPhase.Answering) {
+                                // Freeze exactly this mounted exercise and its original launch owner.
+                                val renderedHintRound = roundGeneration
+                                val renderedHintVersion = roundVersion
+                                val renderedHintExercise = progressiveHintExercise
+                                val renderedHintProgress = progressiveHintProgress
+                                val renderedHintSnapshot = roundSnapshot
+                                val renderedHintFrame = settings.practicePresentation.value
+                                fun isCurrentHintExercise(): Boolean =
+                                    progressiveHintMounted && !launchUnavailable && !isLoading && !roundFinished && !gradePending &&
+                                        isCurrentGradeExercise(renderedGrade, item) && cardPhase == CardPhase.Answering && roundGeneration == renderedHintRound &&
+                                        roundVersion == renderedHintVersion && progressiveHintExercise === renderedHintExercise &&
+                                        progressiveHintProgress === renderedHintProgress &&
+                                        roundSnapshot === renderedHintSnapshot && queue.firstOrNull() === item &&
+                                        settings.practicePresentation.value === renderedHintFrame &&
+                                        renderedHintFrame.allows(renderedHintSnapshot.settings.owner)
+
+                                fun revealProgressiveHint(tier: ProgressiveHintTier) {
+                                    if (!isCurrentHintExercise() || !progressiveHintProgress.canReveal(tier)) return
+                                    scope.launch {
+                                        val publishHint: () -> Unit = {
+                                            if (isCurrentHintExercise() && progressiveHintProgress.canReveal(tier)) {
+                                                val clue = ZeroWillpowerEngine.buildProgressiveHint(
+                                                    tier = tier,
+                                                    posLabel = item.card.pos?.label,
+                                                    topic = item.card.topic,
+                                                    contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
+                                                    targetAnswer = item.buildTarget,
+                                                )
+                                                val next = progressiveHintProgress.reveal(tier, clue, isCurrentHintExercise())
+                                                if (next != null) {
+                                                    progressiveHintProgress = next
+                                                    usedHint = true
+                                                    hintsUsedOnCard++
+                                                    progressiveHintText = clue
+                                                }
+                                            }
+                                        }
+                                        val direction = ticket.dictionaryOrigin
+                                        if (direction == null) {
+                                            userData.withCurrentLearnOwnerReceipt(renderedHintSnapshot.receipt, publishHint)
+                                        } else {
+                                            // Dictionary direction has its own epoch. Use the actual combined
+                                            // admission fence; refreshing rows is not a new launch or deck.
+                                            val fresh = userData.readWordGameLaunchSnapshot(
+                                                renderedHintSnapshot.receipt, includeSaved = false,
+                                            ) ?: return@launch
+                                            if (!isCurrentHintExercise() || fresh.receipt != renderedHintSnapshot.receipt ||
+                                                fresh.settings.owner != renderedHintSnapshot.settings.owner
+                                            ) return@launch
+                                            userData.withUnchangedWordGameLaunchSnapshot(fresh, direction, publishHint)
+                                        }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
-                                        enabled = progressiveHintTier < 1,
-                                        onClick = {
-                                            usedHint = true
-                                            if (progressiveHintTier < 1) hintsUsedOnCard++
-                                            progressiveHintTier = 1
-                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
-                                                tier = ProgressiveHintTier.CATEGORY,
-                                                posLabel = item.card.pos?.label,
-                                                topic = item.card.topic,
-                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
-                                                targetAnswer = item.buildTarget,
-                                            )
-                                        },
+                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.CATEGORY),
+                                        onClick = { revealProgressiveHint(ProgressiveHintTier.CATEGORY) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(if (progressiveHintTier >= 1) "Unlocked" else stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintTier < 2,
-                                        onClick = {
-                                            usedHint = true
-                                            hintsUsedOnCard++
-                                            progressiveHintTier = maxOf(progressiveHintTier, 2)
-                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
-                                                tier = ProgressiveHintTier.COLLOCATION,
-                                                posLabel = item.card.pos?.label,
-                                                topic = item.card.topic,
-                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
-                                                targetAnswer = item.buildTarget,
-                                            )
-                                        },
+                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.COLLOCATION),
+                                        onClick = { revealProgressiveHint(ProgressiveHintTier.COLLOCATION) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(if (progressiveHintTier >= 2) "Unlocked" else stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintTier < 3,
-                                        onClick = {
-                                            usedHint = true
-                                            hintsUsedOnCard++
-                                            progressiveHintTier = maxOf(progressiveHintTier, 3)
-                                            progressiveHintText = ZeroWillpowerEngine.buildProgressiveHint(
-                                                tier = ProgressiveHintTier.FORM,
-                                                posLabel = item.card.pos?.label,
-                                                topic = item.card.topic,
-                                                contextSentence = item.clozePrompt?.let { "${it.prefix}___${it.suffix}" },
-                                                targetAnswer = item.buildTarget,
-                                            )
-                                        },
+                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.FORM),
+                                        onClick = { revealProgressiveHint(ProgressiveHintTier.FORM) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) { Text(if (progressiveHintTier >= 3) "Unlocked" else stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    ) { Text(stringResource(R.string.hint_tier_3), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                                 }
                             }
 
@@ -1743,63 +1883,24 @@ fun WordGameScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                             )
-                                            TextButton(
-                                                enabled = !mistakeAiLoading,
-                                                onClick = {
-                                                    mistakeAiLoading = true
-                                                    scope.launch {
-                                                        val resp = SupabaseSyncClient.offlineStudyFeedback(
-                                                            action = "explain_mistake",
-                                                            headword = item.card.headword,
-                                                            targetLang = mode.partner.code,
-                                                            baseLang = appLanguage,
-                                                            pos = item.card.pos?.label,
-                                                            translations = listOf(item.card.preview),
-                                                            example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
-                                                            learnerLevel = placementLevel?.code ?: "A2",
-                                                            learnerGoal = "everyday",
-                                                            userInput = lastAttempt,
-                                                            compareWith = item.buildTarget,
-                                                        )
-                                                        mistakeExplanation = resp.text
-                                                        mistakeAiLoading = false
-                                                    }
-                                                },
-                                            ) {
-                                                Text(if (mistakeAiLoading) "Checking..." else "Compare these words offline")
+                                            TextButton(onClick = {}, enabled = false) {
+                                                Text(stringResource(R.string.wordgame_session_unavailable))
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            if (lastAttempt.isNotBlank() && cardPhase != CardPhase.Answering && !appealSent) {
-                                TextButton(
-                                    onClick = {
-                                        appealSent = true
-                                        val appealedInput = lastAttempt
-                                        scope.launch {
-                                            val inst = settings.getOrCreateInstallId()
-                                            SupabaseSyncClient.submitContentFeedback(
-                                                installId = inst,
-                                                entryId = item.card.entryId,
-                                                headword = item.card.headword,
-                                                feedbackType = "answer_appeal",
-                                                payloadJson = JSONObject()
-                                                    .put("typed", appealedInput)
-                                                    .put("expected", item.buildTarget),
-                                            )
-                                            userData.recordAppealCorrection(
-                                                card = item.card,
-                                                skill = skillForItem(item),
-                                            )
-                                        }
-                                        Toast.makeText(context, context.getString(R.string.practice_appeal_sent), Toast.LENGTH_SHORT).show()
-                                    },
-                                ) { Text(stringResource(R.string.practice_i_was_right)) }
+                            if (lastAttempt.isNotBlank() && cardPhase != CardPhase.Answering) {
+                                // No raw report submission or ambient appeal correction
+                                // until a separate owned and explicitly consented writer.
+                                TextButton(onClick = {}, enabled = false) {
+                                    Text(stringResource(R.string.practice_i_was_right))
+                                }
                             }
 
-                            val canHint = cardPhase == CardPhase.Answering && WordGameEngine.canUseHint(
+                            val canHint = !gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                                cardPhase == CardPhase.Answering && WordGameEngine.canUseHint(
                                 currentInput = typedField.text,
                                 target = item.buildTarget,
                                 hintsUsed = hintsUsedOnCard,
@@ -1810,7 +1911,9 @@ fun WordGameScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        if (canHint) {
+                                        if (canHint && !gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                                            cardPhase == CardPhase.Answering
+                                        ) {
                                             usedHint = true
                                             val nextHint = WordGameEngine.nextHintText(
                                                 currentInput = typedField.text,
@@ -1829,7 +1932,7 @@ fun WordGameScreen(
                                 }
                                 if (cardPhase == CardPhase.Answering && !hasInput) {
                                     Button(
-                                        onClick = { revealAnswer(item) },
+                                        onClick = { revealAnswer(renderedGrade, item) },
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1840,9 +1943,9 @@ fun WordGameScreen(
                                     Button(
                                         onClick = {
                                             if (cardPhase == CardPhase.Revealed) {
-                                                submitRevealedSpelling(typedField.text, item)
+                                                submitRevealedSpelling(typedField.text, item, renderedGrade)
                                             } else {
-                                                submitText(typedField.text, item)
+                                                submitText(typedField.text, item, renderedGrade)
                                             }
                                         },
                                         enabled = hasInput,
@@ -1857,11 +1960,11 @@ fun WordGameScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (cardPhase == CardPhase.Revealed) {
-                                    TextButton(onClick = ::requeueAfterReveal) {
+                                    TextButton(onClick = { requeueAfterReveal(renderedGrade, item) }) {
                                         Text(stringResource(R.string.game_skip_practice_later))
                                     }
                                 } else if (hasInput) {
-                                    TextButton(onClick = { revealAnswer(item) }) {
+                                    TextButton(onClick = { revealAnswer(renderedGrade, item) }) {
                                         Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.size(6.dp))
                                         Text(stringResource(R.string.game_show_answer))
@@ -1871,7 +1974,8 @@ fun WordGameScreen(
                                 }
 
                                 if (item.isNewWord && !activeProfile.isChild && cardPhase == CardPhase.Answering && !usedHint && wrongAttemptCountOnCard == 0) {
-                                    TextButton(onClick = { markAlreadyKnown(item) }) {
+                                    // The owned mark-known writer is a separate release gate.
+                                    TextButton(onClick = {}, enabled = false) {
                                         Text(stringResource(R.string.game_already_know))
                                     }
                                 }

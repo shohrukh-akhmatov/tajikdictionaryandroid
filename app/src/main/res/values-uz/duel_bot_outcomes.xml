@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_bot_missed_life">Mashq boti navbatni oʻtkazib yubordi. Botning qolgan jonlari: %1$d.</string>
+    <string name="duel_bot_exhausted_result">Mashq boti uchun mos soʻz qolmadi.</string>
+    <string name="duel_bot_missed_result">Mashq boti navbatni oʻtkazib yubordi.</string>
+    <string name="duel_bot_unavailable_title">Mashq mavjud emas</string>
+    <string name="duel_bot_unavailable_result">Mashq botining javobini tasdiqlab boʻlmadi. Bu raund gʻalaba ham, magʻlubiyat ham hisoblanmaydi.</string>
+</resources>

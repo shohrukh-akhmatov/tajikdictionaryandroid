@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_bot_missed_life">Боти тамрин навбатро аз даст дод. Ҷонҳои боқимондаи бот: %1$d.</string>
+    <string name="duel_bot_exhausted_result">Барои боти тамрин дигар калимаи мувофиқ намонд.</string>
+    <string name="duel_bot_missed_result">Боти тамрин навбатро аз даст дод.</string>
+    <string name="duel_bot_unavailable_title">Тамрин дастнорас аст</string>
+    <string name="duel_bot_unavailable_result">Ҷавоби боти тамрин тасдиқ нашуд. Ин давр пирӯзӣ ё бохт ҳисоб намешавад.</string>
+</resources>

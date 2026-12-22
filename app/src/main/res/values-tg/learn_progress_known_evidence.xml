@@ -1,4 +1,5 @@
 <resources>
     <string name="learn_progress_known_title">Маълум</string>
     <string name="learn_progress_known_explanation">Ин ҳисоб калимаҳои зинаи баландтарини такрор ва калимаҳоеро дар бар мегирад, ки ҳамчун шинос қайд шудаанд.</string>
+    <string name="learn_progress_english_practice_check">Санҷиши машқии забони англисӣ</string>
 </resources>

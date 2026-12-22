@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qualified_saved_inbox">Неразобранные данные резервной копии сохранены.</string>
+    <string name="qualified_saved_unresolved">Сохранённые записи без подтверждённой связи</string>
+    <string name="qualified_saved_identity">Сохранено с идентификатором словаря</string>
+    <string name="qualified_saved_vocabulary">Сохранённая лексика без подтверждённой связи</string>
+    <string name="qualified_saved_progress">Сохранённый прогресс</string>
+    <string name="qualified_saved_unavailable">Сохранённые данные недоступны</string>
+    <string name="qualified_saved_search">Поиск в текущем словаре</string>
+    <string name="qualified_saved_check">Проверить текущий словарь</string>
+    <string name="qualified_saved_match_verified">Совпадение с текущим словарём подтверждено</string>
+    <string name="qualified_saved_match_unavailable">Совпадение с текущим словарём не подтверждено</string>
+    <string name="qualified_saved_progress_values">Этап %1$d · повторений: %2$d</string>
+    <string name="qualified_saved_empty">Нет подходящих сохранённых слов</string>
+    <string name="qualified_saved_retry">Повторить</string>
+</resources>

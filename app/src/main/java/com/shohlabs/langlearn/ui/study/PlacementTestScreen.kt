@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +47,7 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,11 +67,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
+import com.shohlabs.langlearn.data.settings.EnglishPracticeRead
+import com.shohlabs.langlearn.data.settings.EnglishPracticeReportOutcome
+import com.shohlabs.langlearn.data.settings.EnglishPracticeReportPlan
+import com.shohlabs.langlearn.data.settings.EnglishPracticeReportState
+import com.shohlabs.langlearn.data.settings.EnglishPracticeSave
+import com.shohlabs.langlearn.data.settings.EnglishPracticeSnapshot
+import com.shohlabs.langlearn.data.settings.EnglishPracticeVisit
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.CefrLevel
@@ -89,12 +100,15 @@ import com.shohlabs.langlearn.domain.model.DiagnosticReport
 import com.shohlabs.langlearn.domain.model.DiagnosticVocabProbe
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -111,6 +125,7 @@ internal fun cefrTitle(level: CefrLevel): String = when (level) {
 }
 
 enum class DiagnosticTestPhase { LAUNCHER, INTERACTIVE, REPORT }
+private enum class PracticeReportAction { SAVE, CHECK, RETRY }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,76 +136,159 @@ fun PlacementTestScreen(
     settings: SettingsRepository,
     onBack: () -> Unit,
 ) {
-    val observedMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
-    val mode = observedMode
-    val observedProfileId by settings.activeProfileId.collectAsStateWithLifecycle(initialValue = null)
-    val profileId = observedProfileId
+    val read by settings.englishPracticeRead.collectAsStateWithLifecycle(initialValue = null)
+    fun observedSnapshot(): EnglishPracticeSnapshot? = (read as? EnglishPracticeRead.Ready)?.snapshot
+    val observedFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val learnerFrame = observedFrame
+    val snapshot = observedSnapshot()?.takeIf {
+        settings.practicePresentation.value === learnerFrame && learnerFrame.allows(it.identity)
+    }
+    val owner = snapshot?.identity
+    val mode = owner?.mode
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    var phase by remember(mode, profileId) { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
-    var payload by remember(mode) { mutableStateOf<DiagnosticPayload?>(null) }
-    var bankFingerprint by remember(mode) { mutableStateOf<String?>(null) }
-    var activeAnchor by remember(mode, profileId) { mutableStateOf(DiagnosticAnchor.BASICS) }
-    var stepper by remember(mode, profileId) { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
-    var currentItem by remember(mode, profileId) { mutableStateOf<DiagnosticItem?>(null) }
-    var itemsCompleted by remember(mode, profileId) { mutableIntStateOf(0) }
-    var listeningSkipped by remember(mode, profileId) { mutableStateOf(false) }
-    var diagnosticReport by remember(mode, profileId) { mutableStateOf<ObservedPractice?>(null) }
-    var loadFailed by remember(mode) { mutableStateOf(false) }
-
-    var savedDraftText by remember(mode, profileId) { mutableStateOf<String?>(null) }
-    var savedReportText by remember(mode, profileId) { mutableStateOf<String?>(null) }
-    var saving by remember(mode, profileId) { mutableStateOf(false) }
-    var saveFailed by remember(mode, profileId) { mutableStateOf(false) }
-    LaunchedEffect(mode, profileId) {
-        if (mode?.partner == Language.ENGLISH && profileId != null) {
-            settings.englishPracticeResult(profileId, mode).collect { savedReportText = it }
+    // Revoke callbacks synchronously on departure or even a pause/resume ABA.
+    var lifecycleVisit by remember(lifecycle) { mutableStateOf(Any()) }
+    val visit = remember(settings, owner, learnerFrame, lifecycle, lifecycleVisit) { EnglishPracticeVisit() }
+    DisposableEffect(visit, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                visit.close()
+                lifecycleVisit = Any()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            visit.close()
         }
     }
-    LaunchedEffect(mode, profileId) {
-        if (mode?.partner == Language.ENGLISH && profileId != null) {
-            settings.englishPracticeDraft(profileId, mode).collect { savedDraftText = it }
-        }
+    LaunchedEffect(settings, learnerFrame) {
+        settings.refreshPracticePresentation()
     }
-    fun saveDraft(activeStepper: DiagnosticPlacementEngine.AdaptiveStepper) {
-        val study = mode ?: return
-        val profile = profileId ?: return
+    var activeAttempt by remember(visit) { mutableStateOf(visit.initialAttempt) }
+    val renderedAttempt = activeAttempt
+    var phase by remember(visit) { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
+    var payload by remember(visit) { mutableStateOf<DiagnosticPayload?>(null) }
+    var bankFingerprint by remember(visit) { mutableStateOf<String?>(null) }
+    var activeAnchor by remember(visit) { mutableStateOf(DiagnosticAnchor.BASICS) }
+    var stepper by remember(visit) { mutableStateOf<DiagnosticPlacementEngine.AdaptiveStepper?>(null) }
+    var currentItem by remember(visit) { mutableStateOf<DiagnosticItem?>(null) }
+    var itemsCompleted by remember(visit) { mutableIntStateOf(0) }
+    var listeningSkipped by remember(visit) { mutableStateOf(false) }
+    var diagnosticReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
+    var pendingReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
+    var pendingReportPlan by remember(visit) { mutableStateOf<EnglishPracticeReportPlan?>(null) }
+    var pendingReportState by remember(visit) { mutableStateOf(EnglishPracticeReportState.UNCONFIRMED) }
+    var loadFailed by remember(visit) { mutableStateOf(false) }
+    var saving by remember(visit) { mutableStateOf(false) }
+
+    fun ownsAttempt(attempt: EnglishPracticeVisit.Attempt): Boolean =
+        owner != null && observedSnapshot()?.identity == owner &&
+            settings.practicePresentation.value === learnerFrame && learnerFrame.allows(owner) &&
+            lifecycle.currentStateFlow.value.isAtLeast(Lifecycle.State.RESUMED) &&
+            visit.owns(attempt)
+
+    fun advanceAttempt(expected: EnglishPracticeVisit.Attempt): EnglishPracticeVisit.Attempt? {
+        if (!ownsAttempt(expected)) return null
+        return visit.advance(expected)?.also { activeAttempt = it }
+    }
+
+    fun closePractice() {
+        visit.close()
+        onBack()
+    }
+    BackHandler { closePractice() }
+
+    fun saveDraft(attempt: EnglishPracticeVisit.Attempt, activeStepper: DiagnosticPlacementEngine.AdaptiveStepper) {
+        val expected = owner ?: return
         val fingerprint = bankFingerprint ?: return
-        val encoded = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor, activeStepper.recordedResponses()).encode()
+        if (!ownsAttempt(attempt)) return
+        val mutation = visit.issue(attempt) ?: return
+        val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor, activeStepper.recordedResponses()).encode()
         scope.launch {
-            try {
-                settings.saveEnglishPracticeDraft(profile, study, encoded)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                Toast.makeText(context, "Could not save this practice attempt.", Toast.LENGTH_SHORT).show()
+            val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
+                ownsAttempt(attempt)
             }
-        }
-    }
-    fun showResult(result: ObservedPractice) {
-        diagnosticReport = result
-        phase = DiagnosticTestPhase.REPORT
-        val profile = profileId ?: return
-        val study = mode ?: return
-        saving = true
-        saveFailed = false
-        scope.launch {
-            try {
-                val resultText = result.encode()
-                saveFailed = !settings.saveEnglishPracticeResult(profile, study, resultText)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                saveFailed = true
-            } finally {
-                saving = false
+            if (result == EnglishPracticeSave.UNCONFIRMED) {
+                settings.withOwnedEnglishPractice(expected) {
+                    if (ownsAttempt(attempt) && visit.admits(mutation)) {
+                        Toast.makeText(context, "Could not confirm this practice attempt was saved.", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(mode) {
+    fun resolveReport(attempt: EnglishPracticeVisit.Attempt, result: ObservedPractice, action: PracticeReportAction) {
+        val expected = owner ?: return
+        if (!ownsAttempt(attempt) || pendingReport !== result || saving) return
+        val previous = pendingReportPlan
+        if (action != PracticeReportAction.SAVE && previous == null) return
+        if (action == PracticeReportAction.RETRY && pendingReportState != EnglishPracticeReportState.RETRYABLE) return
+        val mutation = visit.issue(attempt) ?: return
+        val resultText = result.encode()
+        val isMounted = { ownsAttempt(attempt) }
+        saving = true
+        scope.launch {
+            try {
+                val outcome = when (action) {
+                    PracticeReportAction.SAVE ->
+                        settings.saveOwnedEnglishPracticeReport(expected, visit, mutation, resultText, isMounted)
+                    PracticeReportAction.RETRY ->
+                        settings.retryOwnedEnglishPracticeReport(checkNotNull(previous), visit, mutation, isMounted)
+                    PracticeReportAction.CHECK ->
+                        EnglishPracticeReportOutcome(EnglishPracticeReportState.UNCONFIRMED, previous)
+                }
+                currentCoroutineContext().ensureActive()
+                val plan = outcome.plan
+                var published = false
+                val state = if (plan != null && outcome.state != EnglishPracticeReportState.BLOCKED) {
+                    settings.inspectOwnedEnglishPracticeReport(plan, visit, mutation, isMounted) {
+                        if (ownsAttempt(attempt) && visit.admits(mutation) && pendingReport === result) {
+                            diagnosticReport = result
+                            pendingReport = null
+                            pendingReportPlan = null
+                            phase = DiagnosticTestPhase.REPORT
+                            published = true
+                        }
+                    }
+                } else outcome.state
+                if (!published && ownsAttempt(attempt) && visit.admits(mutation) && pendingReport === result) {
+                    pendingReportPlan = plan
+                    pendingReportState = if (state == EnglishPracticeReportState.CONFIRMED) {
+                        EnglishPracticeReportState.UNCONFIRMED
+                    } else state
+                }
+            } finally {
+                if (visit.admits(mutation)) saving = false
+            }
+        }
+    }
+
+    fun finishPractice(attempt: EnglishPracticeVisit.Attempt, result: ObservedPractice) {
+        if (!ownsAttempt(attempt) || pendingReport != null) return
+        currentItem = null
+        pendingReport = result
+        pendingReportPlan = null
+        pendingReportState = EnglishPracticeReportState.UNCONFIRMED
+        resolveReport(attempt, result, PracticeReportAction.SAVE)
+    }
+
+    fun openRetained(expectedAttempt: EnglishPracticeVisit.Attempt, action: (EnglishPracticeSnapshot) -> Unit) {
+        val expected = owner ?: return
+        if (!ownsAttempt(expectedAttempt)) return
+        scope.launch {
+            settings.withOwnedEnglishPractice(expected) { fresh ->
+                if (phase == DiagnosticTestPhase.LAUNCHER && ownsAttempt(expectedAttempt)) action(fresh)
+            }
+        }
+    }
+
+    LaunchedEffect(visit, mode) {
         if (mode?.partner != Language.ENGLISH) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             try {
@@ -201,12 +299,14 @@ fun PlacementTestScreen(
                 parsed?.let {
                     it to java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> "%02x".format(b) }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
         }
+        currentCoroutineContext().ensureActive()
+        if (!visit.owns(renderedAttempt) || settings.practicePresentation.value !== learnerFrame) return@LaunchedEffect
         payload = loaded?.first
         bankFingerprint = loaded?.second
         loadFailed = loaded == null
@@ -217,7 +317,7 @@ fun PlacementTestScreen(
             TopAppBar(
                 title = { Text("English practice check") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = ::closePractice) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -232,8 +332,12 @@ fun PlacementTestScreen(
             Text("Practice questions unavailable. Close this screen and try again.", Modifier.padding(padding).padding(24.dp))
             return@Scaffold
         }
+        if (read == EnglishPracticeRead.Failed || (read != null && snapshot == null)) {
+            Text("Practice is unavailable for this learner right now.", Modifier.padding(padding).padding(24.dp))
+            return@Scaffold
+        }
         val loadedPayload = payload
-        if (loadedPayload == null || mode == null || profileId == null) {
+        if (loadedPayload == null || mode == null || snapshot == null) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -242,8 +346,9 @@ fun PlacementTestScreen(
 
         when (phase) {
             DiagnosticTestPhase.LAUNCHER -> {
-                val restored = remember(loadedPayload, savedDraftText, bankFingerprint) {
-                    savedDraftText?.let { text ->
+                val storedDraft = snapshot.draft
+                val restored = remember(loadedPayload, storedDraft, bankFingerprint) {
+                    storedDraft?.let { text ->
                         runCatching { PracticeDraft.decode(text) }.getOrNull()
                             ?.takeIf { it.fingerprint == bankFingerprint }
                             ?.let { draft -> draft.restore(loadedPayload)?.let { draft to it } }
@@ -251,27 +356,36 @@ fun PlacementTestScreen(
                 }
                 DiagnosticLauncher(
                     modifier = Modifier.padding(padding),
-                    onStart = { diagMode, anchor ->
+                    legacyDataWithheld = snapshot.hasLegacyData && snapshot.draft == null && snapshot.report == null,
+                    onStart = start@{ diagMode, anchor ->
+                        if (phase != DiagnosticTestPhase.LAUNCHER) return@start
+                        val attempt = advanceAttempt(renderedAttempt) ?: return@start
                         val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loadedPayload, diagMode, anchor)
                         activeAnchor = anchor
                         stepper = newStepper
-                        saveDraft(newStepper)
                         itemsCompleted = 0
                         listeningSkipped = false
                         currentItem = newStepper.nextItem()
                         phase = DiagnosticTestPhase.INTERACTIVE
+                        saveDraft(attempt, newStepper)
                     },
-                    onSkip = onBack,
+                    onSkip = ::closePractice,
                     onResume = restored?.let { (draft, restoredStepper) -> {
-                        activeAnchor = draft.anchor
-                        stepper = restoredStepper
-                        itemsCompleted = draft.responses.size
-                        listeningSkipped = false
-                        currentItem = restoredStepper.nextItem()
-                        phase = DiagnosticTestPhase.INTERACTIVE
+                        openRetained(renderedAttempt) retained@{ fresh ->
+                            if (fresh.draft != storedDraft || advanceAttempt(renderedAttempt) == null) return@retained
+                            activeAnchor = draft.anchor
+                            stepper = restoredStepper
+                            itemsCompleted = draft.responses.size
+                            listeningSkipped = false
+                            currentItem = restoredStepper.nextItem()
+                            phase = DiagnosticTestPhase.INTERACTIVE
+                        }
                     } },
-                    onViewLast = savedReportText?.let { saved -> {
-                        runCatching { ObservedPractice.decode(saved) }.getOrNull()?.let { result ->
+                    onViewLast = snapshot.report?.let { renderedReport -> {
+                        openRetained(renderedAttempt) retained@{ fresh ->
+                            if (fresh.report != renderedReport) return@retained
+                            val result = runCatching { ObservedPractice.decode(renderedReport) }.getOrNull() ?: return@retained
+                            if (advanceAttempt(renderedAttempt) == null) return@retained
                             diagnosticReport = result
                             phase = DiagnosticTestPhase.REPORT
                         }
@@ -282,7 +396,32 @@ fun PlacementTestScreen(
             DiagnosticTestPhase.INTERACTIVE -> {
                 val activeStepper = stepper
                 val item = currentItem
-                if (activeStepper != null && item != null) {
+                val awaitingResult = pendingReport
+                if (awaitingResult != null) {
+                    Column(
+                        Modifier.padding(padding).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        if (saving) Text("Checking these results...") else when (pendingReportState) {
+                            EnglishPracticeReportState.RETRYABLE -> {
+                                Text("These results were not saved.")
+                                Button(onClick = { resolveReport(renderedAttempt, awaitingResult, PracticeReportAction.RETRY) }) {
+                                    Text("Retry save")
+                                }
+                            }
+                            EnglishPracticeReportState.BLOCKED ->
+                                Text("This save could not be confirmed. Close this screen to start another check.")
+                            else -> {
+                                Text("Could not confirm these results were saved.")
+                                if (pendingReportPlan != null) {
+                                    Button(onClick = { resolveReport(renderedAttempt, awaitingResult, PracticeReportAction.CHECK) }) {
+                                        Text("Check save")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (activeStepper != null && item != null) {
                     DiagnosticInteractiveItem(
                         item = item,
                         stepNumber = itemsCompleted + 1,
@@ -290,35 +429,27 @@ fun PlacementTestScreen(
                         appLanguage = appLanguage,
                         targetLanguage = mode.partner,
                         modifier = Modifier.padding(padding),
-                        onSkipListening = {
+                        onSkipListening = skip@{
+                            if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
+                                pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
+                            ) return@skip
                             listeningSkipped = true
                             activeStepper.skipListening()
-                            showResult(observePractice(loadedPayload, activeStepper.recordedResponses(), true))
+                            finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), true))
                         },
-                        onAppeal = { inputsSummary ->
-                            scope.launch {
-                                val installId = settings.getOrCreateInstallId()
-                                SupabaseSyncClient.submitContentFeedback(
-                                    installId = installId,
-                                    entryId = null,
-                                    headword = item.id,
-                                    feedbackType = "diagnostic_appeal",
-                                    payloadJson = JSONObject()
-                                        .put("item_id", item.id)
-                                        .put("inputs", inputsSummary),
-                                )
-                                Toast.makeText(context, "Feedback saved for review", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onSubmit = { response ->
+                        showReportingUnavailable = owner?.kind == ProfileKind.ADULT,
+                        onSubmit = submit@{ response ->
+                            if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
+                                pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
+                            ) return@submit
                             activeStepper.submitResponse(item, response)
                             itemsCompleted += 1
                             val next = activeStepper.nextItem()
                             if (next != null) {
                                 currentItem = next
-                                saveDraft(activeStepper)
+                                saveDraft(renderedAttempt, activeStepper)
                             } else {
-                                showResult(observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped))
+                                finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped))
                             }
                         },
                     )
@@ -335,11 +466,12 @@ fun PlacementTestScreen(
                         Text("Grammar: ${report.grammar.guidance()}")
                         Text("Vocabulary: ${report.vocabulary.guidance()}")
                         Text("Listening: ${report.listeningGuidance()}")
-                        if (saving) Text("Saving these results...")
-                        if (saveFailed) Text("These results could not be saved.")
-                        Button(enabled = !saving, onClick = onBack) { Text("Done") }
-                        TextButton(onClick = {
+                        Button(onClick = ::closePractice) { Text("Done") }
+                        TextButton(onClick = restart@{
+                            if (advanceAttempt(renderedAttempt) == null) return@restart
                             diagnosticReport = null
+                            pendingReport = null
+                            pendingReportPlan = null
                             stepper = null
                             currentItem = null
                             itemsCompleted = 0
@@ -463,6 +595,7 @@ fun DiagnosticLauncher(
     modifier: Modifier = Modifier,
     onViewLast: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
+    legacyDataWithheld: Boolean = false,
 ) {
     var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
 
@@ -519,6 +652,9 @@ fun DiagnosticLauncher(
         Spacer(Modifier.height(12.dp))
         if (onResume != null) Button(onClick = onResume) { Text("Resume practice check") }
         if (onViewLast != null) TextButton(onClick = onViewLast) { Text("View last practice results") }
+        if (legacyDataWithheld) {
+            Text("Earlier practice data could not be verified for this learner. Start a new check when ready.")
+        }
         TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
             Text("Skip")
         }
@@ -534,7 +670,7 @@ fun DiagnosticInteractiveItem(
     appLanguage: String,
     targetLanguage: Language,
     onSkipListening: () -> Unit,
-    onAppeal: (String) -> Unit,
+    showReportingUnavailable: Boolean,
     onSubmit: (DiagnosticRecordedResponse) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -549,7 +685,6 @@ fun DiagnosticInteractiveItem(
     var activeBlankIndex by remember(item.id) { mutableIntStateOf(0) }
     var singleInput by remember(item.id) { mutableStateOf("") }
     var hintRevealed by remember(item.id) { mutableStateOf(false) }
-    var appealSubmitted by remember(item.id) { mutableStateOf(false) }
 
     val hintText: String? = remember(item) {
         when (item) {
@@ -780,20 +915,14 @@ fun DiagnosticInteractiveItem(
                 Spacer(Modifier.size(1.dp))
             }
 
-            TextButton(
-                enabled = !appealSubmitted,
-                onClick = {
-                    appealSubmitted = true
-                    val summary = if (item is DiagnosticDualClozeItem) {
-                        blankInputs.joinToString(" | ")
-                    } else {
-                        singleInput
-                    }
-                    onAppeal(summary)
-                },
-            ) {
-                Text(if (appealSubmitted) "Feedback sent" else "I was right")
-            }
+        }
+        // Reporting stays unavailable until profile-bound, confirmed delivery is implemented.
+        if (showReportingUnavailable) {
+            Text(
+                text = stringResource(R.string.diagnostic_reporting_unavailable),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Spacer(Modifier.height(8.dp))

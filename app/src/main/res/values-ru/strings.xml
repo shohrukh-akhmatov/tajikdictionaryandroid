@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Zabono</string>
-    <string name="process_text_label">ЗАБОНОМУЗ</string>
+    <string name="app_name">Jahon</string>
+    <string name="process_text_label">Jahon</string>
     <string name="tab_dictionary">Словарь</string>
     <string name="tab_saved">Избранное</string>
     <string name="tab_history">История</string>
@@ -485,6 +485,10 @@
     <string name="summary_competence_title">Что улучшилось сегодня</string>
     <string name="listening_mode_title">Аудиорежим без рук</string>
     <string name="listening_mode_sub">Повторение на слух в дороге или на прогулке</string>
+    <string name="listening_previous_card">Предыдущая карточка</string>
+    <string name="listening_play_audio">Воспроизвести аудио</string>
+    <string name="listening_pause_audio">Приостановить аудио</string>
+    <string name="listening_next_card">Следующая карточка</string>
     <string name="reader_mode_title">Чтение с переводом</string>
     <string name="reader_mode_sub">Вставьте текст и нажимайте слова для сохранения</string>
     <string name="reader_paste_text">Вставить текст</string>
@@ -496,7 +500,7 @@
     <string name="wallet_how_to_earn">Зарабатывайте монеты за недельные цели, повторение и приглашения. Обучение всегда бесплатно.</string>
     <string name="referral_title">Пригласи друга (30 + 30 монет)</string>
     <string name="referral_rule">Вы и ваш друг получите по 30 монет после его первых 5 заданий. Переходы по ссылке монеты не дают.</string>
-    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_title">Jahon Plus</string>
     <string name="plus_remove_ads_only">Разовая покупка: убрать рекламу</string>
     <string name="plus_restore">Восстановить покупки</string>
     <string name="ad_badge_label">Реклама</string>
@@ -713,7 +717,8 @@
     <string name="sentence_sheet_key_words">Ключевые слова и выражения</string>
     <string name="sentence_sheet_tap_hint">Нажимайте на слова в тексте, чтобы найти их в словаре.</string>
     <string name="sentence_sheet_close">Закрыть</string>
-    <string name="ambient_channel_desc">Необязательные 3-секундные микроуроки</string>
+    <string name="ambient_channel_desc">Необязательные напоминания об обучении</string>
+    <string name="ambient_notif_open_app">Откройте приложение, чтобы попрактиковаться.</string>
     <string name="ambient_notif_remember">Помните ли вы значение?</string>
     <string name="trial_channel_name">Напоминание о пробном периоде Plus</string>
     <string name="trial_channel_desc">Напоминание перед окончанием бесплатного пробного периода</string>
@@ -744,6 +749,7 @@
     <string name="reader_limit_body">Читайте бесплатно. Для новых переводов выберите Plus или вернитесь завтра.</string>
     <string name="reader_word_not_found">Перевод этого слова не найден. Попытка не списана.</string>
     <string name="reader_tap_word_to_translate">Нажмите на слово выше, чтобы перевести его.</string>
+    <string name="reader_allowance_unconfirmed">Не удалось подтвердить перевод. Закройте это окно перед повторной попыткой.</string>
     <string name="exam_packs_title">Экзаменационные наборы и спринт</string>
     <string name="gate_exam_packs_msg">Откройте наборы слов и планы подготовки к IELTS, TOEFL и ТРКИ.</string>
     <string name="gate_writing_studio_msg">Откройте студию письма, задания и офлайн-проверку грамматики.</string>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_check_online_matches">Санҷидани бозиҳои онлайн</string>
+    <string name="duels_online_matches_unconfirmed">Натавонистем мавҷудияти бозиҳои онлайнро тасдиқ кунем. Дубора кӯшиш кунед.</string>
+    <string name="duels_public_hall">Толори қаҳрамонҳо</string>
+    <string name="duels_public_hall_unavailable">Толори қаҳрамонҳоро кушода натавонистем.</string>
+</resources>

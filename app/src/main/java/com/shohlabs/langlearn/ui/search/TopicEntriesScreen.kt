@@ -41,6 +41,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.ui.components.WordRow
@@ -53,17 +55,22 @@ import kotlinx.coroutines.flow.asStateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TopicEntriesScreen(
+internal fun TopicEntriesScreen(
     topic: String,
     dictionary: DictionaryRepository,
     settings: SettingsRepository,
     onBack: () -> Unit,
     onEntryClick: (Long) -> Unit,
-    onStudyTopic: (String) -> Unit,
+    dictionaryOrigin: DictionaryStudyOrigin?,
+    practiceSnapshot: WordGameLaunchSnapshot?,
+    onStudyTopic: (String, DictionaryStudyOrigin, WordGameLaunchSnapshot) -> Unit,
 ) {
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = null)
     val requestedMode: DictionaryMode? = mode
-    val reads = remember(topic, requestedMode, dictionary, settings) { TopicEntriesRead<SearchResult>() }
+    val launchOrigin = dictionaryOrigin?.takeIf {
+        it.dictionaryMode == requestedMode && practiceSnapshot?.settings?.owner == it.owner
+    }
+    val reads = remember(topic, requestedMode, dictionary, settings, dictionaryOrigin) { TopicEntriesRead<SearchResult>() }
     val collected by key(reads) { reads.state.collectAsStateWithLifecycle() }
     val receipt = collected
     val ready = receipt as? TopicEntriesReceipt.Ready<SearchResult>
@@ -97,7 +104,14 @@ fun TopicEntriesScreen(
                 actions = {
                     if (ready != null) {
                         FilledTonalButton(
-                            onClick = { if (canOpen()) onStudyTopic(topic) },
+                            onClick = {
+                                val origin = launchOrigin
+                                val snapshot = practiceSnapshot
+                                if (canOpen() && origin != null && snapshot != null) {
+                                    onStudyTopic(topic, origin, snapshot)
+                                }
+                            },
+                            enabled = launchOrigin != null,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.padding(end = 8.dp),

@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.PlaybackParams
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +64,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
@@ -187,6 +197,69 @@ private val PRONUNCIATION_MODULES = listOf(
     ),
 )
 
+/**
+ * Main-thread receipts for the mounted Shadowing visit. An ActivityResult grant
+ * cannot carry our token: retain its slot even after revoke until it drains.
+ */
+internal class ShadowMicOwnership<Owner> {
+    class Receipt<Owner> internal constructor(val owner: Owner, internal val visit: Any)
+
+    var visit: Any = Any()
+        private set
+    private var request: Receipt<Owner>? = null
+    private var permission: Receipt<Owner>? = null
+    private var recording: Receipt<Owner>? = null
+
+    fun begin(renderedVisit: Any, owner: Owner): Receipt<Owner>? {
+        if (renderedVisit !== visit || request != null || permission != null || recording != null) return null
+        return Receipt(owner, visit).also { request = it }
+    }
+
+    fun isCurrentRequest(receipt: Receipt<Owner>): Boolean =
+        request === receipt && receipt.visit === visit
+
+    fun awaitPermission(receipt: Receipt<Owner>): Boolean {
+        if (!isCurrentRequest(receipt) || permission != null) return false
+        permission = receipt
+        return true
+    }
+
+    fun receivePermission(): Receipt<Owner>? {
+        val receipt = permission ?: return null
+        permission = null
+        return receipt.takeIf { isCurrentRequest(it) }
+    }
+
+    fun failPermissionLaunch(receipt: Receipt<Owner>) {
+        if (permission === receipt) permission = null
+        abandon(receipt)
+    }
+
+    fun abandon(receipt: Receipt<Owner>) {
+        if (request === receipt && permission !== receipt) request = null
+    }
+
+    fun admitRecording(receipt: Receipt<Owner>): Boolean {
+        if (!isCurrentRequest(receipt) || permission === receipt) return false
+        request = null
+        recording = receipt
+        return true
+    }
+
+    fun finishRecording(receipt: Receipt<Owner>): Boolean {
+        if (recording !== receipt || receipt.visit !== visit) return false
+        recording = null
+        return true
+    }
+
+    fun revoke() {
+        visit = Any()
+        request = null
+        recording = null
+        // Do not reuse the permission slot until the old OS response arrives.
+    }
+}
+
 private enum class PronLabTab {
     MINIMAL_PAIRS,
     SHADOWING,
@@ -202,7 +275,19 @@ fun PronunciationLabScreen(
 ) {
     val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
-    var activeTab by remember { mutableStateOf(PronLabTab.MINIMAL_PAIRS) }
+    val earAdvance = remember(settings) { EarPairAdvanceGate() }
+    DisposableEffect(earAdvance) { onDispose { earAdvance.renew() } }
+    val activeTabState = remember { mutableStateOf(PronLabTab.MINIMAL_PAIRS) }
+    var activeTab by remember(earAdvance, activeTabState) {
+        object : androidx.compose.runtime.MutableState<PronLabTab> by activeTabState {
+            override var value: PronLabTab
+                get() = activeTabState.value
+                set(next) {
+                    if (activeTabState.value != next) earAdvance.renew()
+                    activeTabState.value = next
+                }
+        }
+    }
     var selectedModuleIdx by remember { mutableIntStateOf(0) }
     var activePairIdx by remember { mutableIntStateOf(0) }
     var targetIsRight by remember { mutableStateOf(false) }
@@ -214,41 +299,98 @@ fun PronunciationLabScreen(
     var activeShadowIdx by remember { mutableIntStateOf(0) }
     var smoothCount by remember { mutableIntStateOf(0) }
 
-    // Local RAM/cache-only 4s shadowing recorder + playback (deleted on exit per §38.2)
-    val shadowTempFile = remember(context) { File(context.cacheDir, "zabonomuz_shadow_tmp.m4a") }
+    // Private, per-screen cache file: a departing composition cannot delete a successor's take.
+    val micOwnership = remember { ShadowMicOwnership<SavedRowsOrigin>() }
+    val shadowTempFile = remember(context, micOwnership) {
+        File(context.cacheDir, "zabonomuz_shadow_${UUID.randomUUID()}.m4a")
+    }
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var shadowVisit by remember(micOwnership) { mutableStateOf(micOwnership.visit) }
+    var shadowOrigin by remember(micOwnership) { mutableStateOf<SavedRowsOrigin?>(null) }
     var wordPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
-    var isRecording by remember { mutableStateOf(false) }
-    var hasRecordedShadow by remember { mutableStateOf(false) }
-    var micStatus by remember { mutableStateOf<String?>(null) }
+    var activeRecorder by remember(micOwnership) { mutableStateOf<MediaRecorder?>(null) }
+    var recordingTake by remember(micOwnership) {
+        mutableStateOf<ShadowMicOwnership.Receipt<SavedRowsOrigin>?>(null)
+    }
+    var completedTake by remember(micOwnership) {
+        mutableStateOf<ShadowMicOwnership.Receipt<SavedRowsOrigin>?>(null)
+    }
+    var micStatus by remember(micOwnership) { mutableStateOf<String?>(null) }
 
-    fun stopAndCleanupAudio() {
+    fun stopWordPlayer() {
         runCatching { wordPlayer?.stop() }
         runCatching { wordPlayer?.release() }
         wordPlayer = null
+    }
+
+    fun revokeShadowVisit() {
+        micOwnership.revoke()
+        shadowVisit = micOwnership.visit
+        stopWordPlayer()
         runCatching { activeRecorder?.stop() }
         runCatching { activeRecorder?.release() }
         activeRecorder = null
-        isRecording = false
-        runCatching { if (shadowTempFile.exists()) shadowTempFile.delete() }
-        hasRecordedShadow = false
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { stopAndCleanupAudio() }
-    }
-
-    fun startShadowRecording() {
+        recordingTake = null
+        completedTake = null
         micStatus = null
-        runCatching { activeRecorder?.release() }
+        runCatching { shadowTempFile.delete() }
+    }
+
+    BackHandler {
+        revokeShadowVisit()
+        onBack()
+    }
+
+    DisposableEffect(lifecycleOwner, settings, micOwnership, shadowTempFile) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) revokeShadowVisit()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            revokeShadowVisit()
+        }
+    }
+
+    LaunchedEffect(settings, micOwnership) {
+        shadowOrigin = null
+        try {
+            settings.savedRowsOrigin.collect { origin ->
+                if (shadowOrigin != origin) {
+                    revokeShadowVisit()
+                    shadowOrigin = origin
+                }
+            }
+        } catch (_: IOException) {
+            revokeShadowVisit()
+            shadowOrigin = null
+        }
+    }
+
+    fun isRequestCurrent(take: ShadowMicOwnership.Receipt<SavedRowsOrigin>): Boolean =
+        micOwnership.isCurrentRequest(take) && shadowOrigin == take.owner &&
+            activeTab == PronLabTab.SHADOWING &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    // Called only inside SettingsRepository's current-origin fence.
+    fun startShadowRecording(take: ShadowMicOwnership.Receipt<SavedRowsOrigin>) {
+        if (!isRequestCurrent(take)) return
+        micStatus = null
+        stopWordPlayer()
+        completedTake = null
+        if (shadowTempFile.exists() && !shadowTempFile.delete()) {
+            micStatus = "Could not clear previous recording"
+            return
+        }
         @Suppress("DEPRECATION")
-        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            MediaRecorder()
+        val rec = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+        }.getOrElse { err ->
+            micStatus = err.message ?: "Could not start recording"
+            return
         }
         val started = runCatching {
-            if (shadowTempFile.exists()) shadowTempFile.delete()
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -259,42 +401,91 @@ fun PronunciationLabScreen(
             rec.start()
             true
         }.getOrElse { err ->
-            runCatching { rec.release() }
             micStatus = err.message ?: "Could not start recording"
             false
         }
-        if (started) {
+        if (started && micOwnership.admitRecording(take)) {
             activeRecorder = rec
-            isRecording = true
-            hasRecordedShadow = false
+            recordingTake = take
+        } else {
+            if (started) runCatching { rec.stop() }
+            runCatching { rec.release() }
+            runCatching { shadowTempFile.delete() }
         }
     }
 
-    fun stopShadowRecording() {
-        runCatching { activeRecorder?.stop() }
-        runCatching { activeRecorder?.release() }
+    fun stopShadowRecording(take: ShadowMicOwnership.Receipt<SavedRowsOrigin>) {
+        if (recordingTake !== take || !micOwnership.finishRecording(take)) return
+        val recorder = activeRecorder
+        val saved = recorder != null && runCatching { recorder.stop() }.isSuccess
+        runCatching { recorder?.release() }
         activeRecorder = null
-        isRecording = false
-        hasRecordedShadow = shadowTempFile.exists() && shadowTempFile.length() > 0L
+        recordingTake = null
+        completedTake = take.takeIf { saved && shadowTempFile.exists() && shadowTempFile.length() > 0L }
+        if (completedTake == null) runCatching { shadowTempFile.delete() }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) startShadowRecording()
-        else micStatus = "Microphone permission needed only if you want to record & compare (optional)."
+        val take = micOwnership.receivePermission()
+        if (take != null) {
+            scope.launch {
+                try {
+                    settings.withCurrentSavedRows(take.owner) {
+                        if (isRequestCurrent(take)) {
+                            if (granted) startShadowRecording(take)
+                            else micStatus = "Microphone permission needed only if you want to record & compare (optional)."
+                        }
+                    }
+                } finally {
+                    micOwnership.abandon(take)
+                }
+            }
+        }
     }
 
-    LaunchedEffect(isRecording) {
-        if (!isRecording) return@LaunchedEffect
+    fun requestShadowRecording(renderedVisit: Any, owner: SavedRowsOrigin?) {
+        if (owner == null || shadowOrigin != owner || activeTab != PronLabTab.SHADOWING) return
+        val take = micOwnership.begin(renderedVisit, owner) ?: return
+        scope.launch {
+            try {
+                settings.withCurrentSavedRows(owner) {
+                    if (!isRequestCurrent(take)) return@withCurrentSavedRows
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (granted) startShadowRecording(take)
+                    else if (micOwnership.awaitPermission(take)) {
+                        try {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } catch (_: IllegalStateException) {
+                            micOwnership.failPermissionLaunch(take)
+                            micStatus = "Could not request microphone permission"
+                        }
+                    }
+                }
+            } finally {
+                micOwnership.abandon(take)
+            }
+        }
+    }
+
+    val renderedRecordingTake = recordingTake
+    val renderedCompletedTake = completedTake
+    val isRecording = renderedRecordingTake != null
+    val hasRecordedShadow = renderedCompletedTake != null
+    val renderedShadowVisit = shadowVisit
+    val renderedShadowOrigin = shadowOrigin
+    LaunchedEffect(renderedRecordingTake) {
+        val take = renderedRecordingTake ?: return@LaunchedEffect
         delay(4_000L)
-        if (isRecording) stopShadowRecording()
+        stopShadowRecording(take)
     }
 
-    fun playRecordedShadow() {
-        if (!shadowTempFile.exists()) return
-        runCatching { wordPlayer?.stop() }
-        runCatching { wordPlayer?.release() }
+    fun playRecordedShadow(take: ShadowMicOwnership.Receipt<SavedRowsOrigin>) {
+        if (completedTake !== take || take.visit !== micOwnership.visit ||
+            !shadowTempFile.exists() || activeTab != PronLabTab.SHADOWING) return
+        stopWordPlayer()
         val p = MediaPlayer()
         val ok = runCatching {
             p.setDataSource(shadowTempFile.absolutePath)
@@ -352,7 +543,7 @@ fun PronunciationLabScreen(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = { Text(stringResource(R.string.pron_lab_title), fontWeight = FontWeight.Bold) },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = { revokeShadowVisit(); onBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                         }
                     },
@@ -360,13 +551,13 @@ fun PronunciationLabScreen(
                 SecondaryTabRow(selectedTabIndex = activeTab.ordinal) {
                     Tab(
                         selected = activeTab == PronLabTab.MINIMAL_PAIRS,
-                        onClick = { activeTab = PronLabTab.MINIMAL_PAIRS },
+                        onClick = { if (activeTab != PronLabTab.MINIMAL_PAIRS) { revokeShadowVisit(); activeTab = PronLabTab.MINIMAL_PAIRS } },
                         text = { Text(stringResource(R.string.pron_lab_tab_modules)) },
                         icon = { Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
                         selected = activeTab == PronLabTab.SHADOWING,
-                        onClick = { activeTab = PronLabTab.SHADOWING },
+                        onClick = { if (activeTab != PronLabTab.SHADOWING) { revokeShadowVisit(); activeTab = PronLabTab.SHADOWING } },
                         text = { Text(stringResource(R.string.pron_lab_tab_shadowing)) },
                         icon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
@@ -391,10 +582,14 @@ fun PronunciationLabScreen(
                         FilterChip(
                             selected = selectedModuleIdx == idx,
                             onClick = {
+                                val nextTargetIsRight = idx % 2 == 1
+                                if (selectedModuleIdx != idx || activePairIdx != 0 ||
+                                    quizFeedback != null || targetIsRight != nextTargetIsRight
+                                ) earAdvance.renew()
                                 selectedModuleIdx = idx
                                 activePairIdx = 0
                                 quizFeedback = null
-                                targetIsRight = (idx + activePairIdx) % 2 == 1
+                                targetIsRight = nextTargetIsRight
                             },
                             label = { Text(mod.title) },
                         )
@@ -423,6 +618,16 @@ fun PronunciationLabScreen(
                             Text(stringResource(R.string.pron_lab_score, drillCorrect, drillTotal), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
 
+                        val earTicket = earAdvance.ticket()
+                        fun advanceEarPair(afterAnswer: Boolean) {
+                            if (activeTab != PronLabTab.MINIMAL_PAIRS ||
+                                (quizFeedback != null) != afterAnswer ||
+                                !earAdvance.consume(earTicket)
+                            ) return
+                            activePairIdx = (activePairIdx + 1) % activeModule.pairs.size
+                            targetIsRight = !targetIsRight
+                            quizFeedback = null
+                        }
                         val targetWord = if (targetIsRight) activePair.right else activePair.left
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = { playPromptWord(targetWord, 1.0f) }) {
@@ -447,7 +652,9 @@ fun PronunciationLabScreen(
                             ).forEach { (isRight, word, ipa) ->
                                 OutlinedButton(
                                     onClick = {
-                                        if (quizFeedback == null) {
+                                        if (quizFeedback == null && activeTab == PronLabTab.MINIMAL_PAIRS &&
+                                            earAdvance.owns(earTicket)
+                                        ) {
                                             val ok = (isRight == targetIsRight)
                                             quizFeedback = ok
                                             drillTotal += 1
@@ -465,6 +672,11 @@ fun PronunciationLabScreen(
                             }
                         }
 
+                        if (quizFeedback == null) {
+                            androidx.compose.material3.TextButton(onClick = { advanceEarPair(afterAnswer = false) }) {
+                                Text(stringResource(R.string.onboarding_skip))
+                            }
+                        }
                         quizFeedback?.let { ok ->
                             val label = if (ok) {
                                 stringResource(R.string.pron_lab_correct_word, targetWord)
@@ -478,12 +690,7 @@ fun PronunciationLabScreen(
                                 color = if (ok) LocalExtendedColors.current.success else MaterialTheme.colorScheme.error,
                             )
                             Button(
-                                onClick = {
-                                    val nextIdx = (activePairIdx + 1) % activeModule.pairs.size
-                                    activePairIdx = nextIdx
-                                    targetIsRight = !targetIsRight
-                                    quizFeedback = null
-                                },
+                                onClick = { advanceEarPair(afterAnswer = true) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(stringResource(R.string.pron_lab_next_pair))
@@ -516,12 +723,12 @@ fun PronunciationLabScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
                                     selected = shadowingLang == Language.ENGLISH,
-                                    onClick = { shadowingLang = Language.ENGLISH; activeShadowIdx = 0 },
+                                    onClick = { if (shadowingLang != Language.ENGLISH || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.ENGLISH; activeShadowIdx = 0 } },
                                     label = { Text(stringResource(R.string.lang_english)) },
                                 )
                                 FilterChip(
                                     selected = shadowingLang == Language.RUSSIAN,
-                                    onClick = { shadowingLang = Language.RUSSIAN; activeShadowIdx = 0 },
+                                    onClick = { if (shadowingLang != Language.RUSSIAN || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.RUSSIAN; activeShadowIdx = 0 } },
                                     label = { Text(stringResource(R.string.lang_russian)) },
                                 )
                                 Text(
@@ -565,15 +772,10 @@ fun PronunciationLabScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedButton(
                                         onClick = {
-                                            if (isRecording) {
-                                                stopShadowRecording()
+                                            if (renderedRecordingTake != null) {
+                                                stopShadowRecording(renderedRecordingTake)
                                             } else {
-                                                val granted = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO,
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (granted) startShadowRecording()
-                                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                requestShadowRecording(renderedShadowVisit, renderedShadowOrigin)
                                             }
                                         },
                                         modifier = Modifier.weight(1f),
@@ -588,7 +790,17 @@ fun PronunciationLabScreen(
                                     }
                                     if (hasRecordedShadow && !isRecording) {
                                         OutlinedButton(
-                                            onClick = { playRecordedShadow() },
+                                            onClick = {
+                                                val take = renderedCompletedTake
+                                                if (take != null) scope.launch {
+                                                    settings.withCurrentSavedRows(take.owner) {
+                                                        if (shadowOrigin == take.owner &&
+                                                            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                                            playRecordedShadow(take)
+                                                        }
+                                                    }
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f),
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -607,6 +819,7 @@ fun PronunciationLabScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = {
+                                            revokeShadowVisit()
                                             smoothCount += 1
                                             activeShadowIdx = (activeShadowIdx + 1) % shadowClips.size
                                         },
@@ -618,6 +831,7 @@ fun PronunciationLabScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
+                                            revokeShadowVisit()
                                             activeShadowIdx = (activeShadowIdx + 1) % shadowClips.size
                                         },
                                         modifier = Modifier.weight(1f),
@@ -631,7 +845,7 @@ fun PronunciationLabScreen(
 
                     itemsIndexed(shadowClips.take(25), key = { idx, item -> "${item.second}_$idx" }) { idx, clip ->
                         Surface(
-                            onClick = { activeShadowIdx = idx },
+                            onClick = { if (activeShadowIdx != idx) { revokeShadowVisit(); activeShadowIdx = idx } },
                             shape = RoundedCornerShape(10.dp),
                             color = if (idx == activeShadowIdx) {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)

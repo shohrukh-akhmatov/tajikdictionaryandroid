@@ -50,7 +50,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +63,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.domain.model.DiagnosticAnswerGrader
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -74,8 +72,6 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.components.TtsSpeaker
-import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 private enum class QuizInputMode(val label: String) {
     CLOZE("Cloze Blank"),
@@ -115,7 +111,6 @@ fun ListeningQuizCard(
     installId: String = "",
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val clozeData = remember(card, studyMode) {
@@ -155,7 +150,6 @@ fun ListeningQuizCard(
     var playbackRate by remember(card.entryId) { mutableFloatStateOf(1.0f) }
     var isSubmitted by remember(card.entryId) { mutableStateOf(false) }
     var isCorrect by remember(card.entryId) { mutableStateOf(false) }
-    var appealSent by remember(card.entryId) { mutableStateOf(false) }
     var showConnectedSpeech by remember(card.entryId) { mutableStateOf(false) }
     val connectedNotes = remember(targetSentence) { analyzeConnectedSpeechNotes(targetSentence) }
 
@@ -481,29 +475,6 @@ fun ListeningQuizCard(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = bannerContent,
                                 )
-                            }
-                        }
-                        if (!isCorrect && !appealSent && inputMode == QuizInputMode.CLOZE) {
-                            TextButton(
-                                onClick = {
-                                    appealSent = true
-                                    scope.launch {
-                                        SupabaseSyncClient.submitContentFeedback(
-                                            installId = installId.ifBlank { null },
-                                            entryId = card.entryId,
-                                            headword = card.headword,
-                                            feedbackType = "listening_appeal",
-                                            payloadJson = JSONObject()
-                                                .put("typed", typedInput)
-                                                .put("sentence", targetSentence),
-                                        )
-                                        onAnswerEvaluated(true, true)
-                                        isCorrect = true
-                                        Toast.makeText(context, "Marked accepted & feedback sent", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            ) {
-                                Text("I was right")
                             }
                         }
                     }

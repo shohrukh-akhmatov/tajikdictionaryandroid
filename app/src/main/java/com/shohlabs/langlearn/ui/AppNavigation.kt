@@ -1,14 +1,18 @@
 package com.shohlabs.langlearn.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.shohlabs.langlearn.billing.BillingManager
 import com.shohlabs.langlearn.BuildConfig
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
@@ -45,9 +49,12 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TextButton
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +64,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.activity.compose.LocalActivity
@@ -71,6 +79,8 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import com.shohlabs.langlearn.ui.onboarding.OnboardingScreen
 import com.shohlabs.langlearn.ui.study.LearnProgressScreen
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -78,6 +88,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -86,13 +98,14 @@ import androidx.navigation.navArgument
 import com.shohlabs.langlearn.AppContainer
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
-import com.shohlabs.langlearn.domain.model.ChallengeCodeResult
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
-import com.shohlabs.langlearn.domain.model.WeeklyChallengeEngine
 import com.shohlabs.langlearn.ui.components.HeaderProfileActions
 import com.shohlabs.langlearn.ui.components.KeyboardDismissRoot
 import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
@@ -117,6 +130,12 @@ import com.shohlabs.langlearn.ui.study.PronunciationLabScreen
 import com.shohlabs.langlearn.ui.study.StudyScreen
 import com.shohlabs.langlearn.ui.study.VocabularyListScreen
 import com.shohlabs.langlearn.ui.study.WordGameScreen
+import com.shohlabs.langlearn.ui.study.WordGameLaunchTicket
+import com.shohlabs.langlearn.ui.study.WordGameLaunchOperation
+import com.shohlabs.langlearn.ui.study.dictionaryLaunchRequiresNoMutation
+import com.shohlabs.langlearn.ui.study.WordGameLaunchTickets
+import com.shohlabs.langlearn.ui.study.rememberWordGameSourceSnapshot
+import com.shohlabs.langlearn.ui.study.sourceComebackPlan
 import com.shohlabs.langlearn.ui.study.WritingStudioScreen
 import com.shohlabs.langlearn.ui.watch.WatchHubScreen
 
@@ -148,68 +167,56 @@ data class LaunchRequest(
     val seq: Long = 0L,
 )
 
+/**
+ * External social values have no verified preview/consent or learner-bound write
+ * authority yet. Never queue them or reinterpret mixed input as local navigation.
+ * Keep the ingress sequence so a rejected request cannot revive an older route.
+ */
+internal fun LaunchRequest.localNavigationOnly(): LaunchRequest =
+    if (referralCode.isNotEmpty() || challengeCode.isNotEmpty() || duelInviteCode.isNotEmpty()) {
+        LaunchRequest(seq = seq)
+    } else {
+        this
+    }
+
 @Composable
-fun TajikDictionaryRoot(
+internal fun TajikDictionaryRoot(
     container: AppContainer,
     launchRequest: LaunchRequest = LaunchRequest(),
+    privateCallIngress: PrivateCallIngress<PrivateCallMountedOwner>? = null,
 ) {
+    val localLaunchRequest = launchRequest.localNavigationOnly()
     val navController = rememberNavController()
+    val context = LocalContext.current
+    val wordGameTickets = remember { WordGameLaunchTickets() }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
-    var pendingDuelInviteCode by rememberSaveable { mutableStateOf("") }
     var pendingWatchLessonId by rememberSaveable { mutableStateOf("") }
     var defaultTabApplied by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         runCatching { SupabaseSyncClient.fetchRemoteConfigCached(container.settings) }
     }
-    LaunchedEffect(launchRequest.seq) {
-        if (launchRequest.seq == 0L) return@LaunchedEffect
-        val entryId = launchRequest.entryId
+    LaunchedEffect(localLaunchRequest.seq) {
+        if (localLaunchRequest.seq == 0L) return@LaunchedEffect
+        val entryId = localLaunchRequest.entryId
         if (entryId != null && entryId > 0L) {
             navController.navigate("entry/$entryId") { launchSingleTop = true }
-        } else if (launchRequest.grammarTargetId.isNotBlank()) {
-            val gId = launchRequest.grammarTargetId
+        } else if (localLaunchRequest.grammarTargetId.isNotBlank()) {
+            val gId = localLaunchRequest.grammarTargetId
             if ("-T" in gId) {
                 navController.navigate("grammar_topic/${Uri.encode(gId)}?step=0") { launchSingleTop = true }
             } else {
                 navController.navigate("grammar?unitId=${Uri.encode(gId)}") { launchSingleTop = true }
             }
-        } else if (launchRequest.watchLessonId.isNotBlank()) {
-            pendingWatchLessonId = launchRequest.watchLessonId
+        } else if (localLaunchRequest.watchLessonId.isNotBlank()) {
+            pendingWatchLessonId = localLaunchRequest.watchLessonId
             navController.navigate(TopTab.WATCH.route) { launchSingleTop = true }
-        } else if (launchRequest.duelInviteCode.isNotBlank()) {
-            pendingDuelInviteCode = launchRequest.duelInviteCode.uppercase()
-            navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
-        } else if (launchRequest.challengeCode.isNotBlank()) {
-            val raw = launchRequest.challengeCode.trim()
-            when (val decoded = WeeklyChallengeEngine.decodeCode(raw)) {
-                is ChallengeCodeResult.Success -> {
-                    val data = decoded.data
-                    val weekKey = runCatching {
-                        val date = java.time.LocalDate.of(2025, 12, 29).plusWeeks(data.weekIndex.toLong())
-                        WeeklyChallengeEngine.weekForDateKey(date.toString())?.key.orEmpty()
-                    }.getOrDefault("")
-                    if (weekKey.isNotBlank()) {
-                        container.userData.importLeaderboardPeer(data, weekKey, data.weekIndex)
-                    }
-                }
-                is ChallengeCodeResult.Failure -> Unit
-            }
-            navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
-        } else if (launchRequest.referralCode.isNotBlank()) {
-            val code = launchRequest.referralCode.uppercase()
-            val existing = container.settings.referredByCode.first()
-            if (existing.isBlank() && com.shohlabs.langlearn.core.AppLinks.isValidReferralCode(code)) {
-                val inst = container.settings.getOrCreateInstallId()
-                container.settings.setReferredByCode(code)
-                SupabaseSyncClient.trackReferralEvent(code, inst, "pending_install")
-            }
-            navController.navigate("referral") { launchSingleTop = true }
-        } else if (launchRequest.openPractice) {
-            navController.navigate("game?source=smart&roundSize=5") { launchSingleTop = true }
-        } else if (launchRequest.openSearch || launchRequest.query.isNotBlank()) {
+        } else if (localLaunchRequest.openPractice) {
+            // External/widget launches cannot name a rendered learner. Ask through Learn.
+            navController.navigate(TopTab.LEARN.route) { launchSingleTop = true }
+        } else if (localLaunchRequest.openSearch || localLaunchRequest.query.isNotBlank()) {
             navController.navigate(TopTab.DICTIONARY.route) {
                 popUpTo(navController.graph.findStartDestination().id)
                 launchSingleTop = true
@@ -222,6 +229,118 @@ fun TajikDictionaryRoot(
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
     var onboardingChecked by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun openWordGame(
+        entry: NavBackStackEntry,
+        original: WordGameLaunchSnapshot,
+        source: GameDeckSource,
+        roundSize: Int? = null,
+        starter: Boolean = false,
+        priorityIds: List<Long> = emptyList(),
+        comebackAtMs: Long? = null,
+        dictionaryOrigin: DictionaryStudyOrigin? = null,
+    ) {
+        val frozenIds = priorityIds.toList()
+        if (frozenIds.isNotEmpty()) {
+            val whenRendered = comebackAtMs ?: return
+            if (source != GameDeckSource.SmartMix || starter || roundSize != frozenIds.size ||
+                frozenIds.size > 7 || sourceComebackPlan(original, whenRendered)?.cardIds != frozenIds
+            ) return
+        } else if (comebackAtMs != null) return
+        fun stillHere(): Boolean =
+            navController.currentBackStackEntry === entry &&
+                entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (!stillHere()) return
+        if (dictionaryOrigin != null) {
+            if (dictionaryOrigin.owner != original.settings.owner) return
+            if (!dictionaryLaunchRequiresNoMutation(dictionaryOrigin, original.settings.owner)) {
+                // A transient launch cannot guarantee revocation before a DataStore commit.
+                // The learner must explicitly choose their study direction before retrying.
+                Toast.makeText(context, R.string.wordgame_session_unavailable, Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+
+        val operation = WordGameLaunchOperation()
+        var pendingJob: Job? = null
+        fun revoke() {
+            operation.revoke()
+            pendingJob?.cancel()
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY
+            ) revoke()
+        }
+        val destinationObserver = NavController.OnDestinationChangedListener { controller, _, _ ->
+            if (controller.currentBackStackEntry !== entry) revoke()
+        }
+        var observing = true
+        fun stopObserving() {
+            if (observing) {
+                observing = false
+                entry.lifecycle.removeObserver(lifecycleObserver)
+                navController.removeOnDestinationChangedListener(destinationObserver)
+            }
+        }
+        entry.lifecycle.addObserver(lifecycleObserver)
+        navController.addOnDestinationChangedListener(destinationObserver)
+        if (!stillHere() || !operation.isActive()) {
+            stopObserving()
+            revoke()
+            return
+        }
+
+        pendingJob = scope.launch {
+            try {
+                val userData = container.userData
+                val settings = container.settings
+                suspend fun ownerCurrent(): Boolean {
+                    var valid = false
+                    val admitted = userData.withCurrentLearnOwnerReceipt(original.receipt) {
+                        valid = operation.isActive()
+                    }
+                    return admitted && valid
+                }
+                suspend fun directionCurrent(): Boolean {
+                    val origin = dictionaryOrigin ?: return operation.isActive()
+                    var valid = false
+                    val admitted = settings.withCurrentDictionaryStudyOrigin(origin) {
+                        valid = operation.isActive()
+                    }
+                    return admitted && valid
+                }
+                if (!operation.isActive() || !ownerCurrent() || !directionCurrent() || !stillHere()) return@launch
+
+                val fresh = userData.readWordGameLaunchSnapshot(
+                    original.receipt, includeSaved = original.rows.savedEntryIds != null,
+                ) ?: return@launch
+                if (source == GameDeckSource.Saved &&
+                    (original.rows.savedFavorites == null || original.rows.savedFavorites != fresh.rows.savedFavorites)
+                ) return@launch
+                if (source == GameDeckSource.WeakWords && original.rows.flashcards != fresh.rows.flashcards) return@launch
+                val ticket = WordGameLaunchTicket(original, source, roundSize, starter, frozenIds, dictionaryOrigin)
+                if (!ticket.acceptsPriorityIn(fresh)) return@launch
+                if (!ownerCurrent() || !directionCurrent() || !operation.isActive() || !stillHere()) return@launch
+
+                // No suspension from final main-thread entry check to ticket issuance.
+                // Remove observers before the expected navigation itself departs this entry.
+                stopObserving()
+                val key = wordGameTickets.issue(ticket)
+                try {
+                    navController.navigate("game/$key") { launchSingleTop = true }
+                } catch (failure: Exception) {
+                    wordGameTickets.discard(key)
+                    throw failure
+                }
+            } finally {
+                operation.revoke()
+                stopObserving()
+            }
+        }
+        if (!operation.isActive()) pendingJob?.cancel()
+    }
+
     LaunchedEffect(Unit) {
         if (onboardingChecked) return@LaunchedEffect
         val settings = container.settings
@@ -255,6 +374,73 @@ fun TajikDictionaryRoot(
         activity?.let { AdsManager.start(it) }
     }
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
+    // Private links never use LaunchRequest or saved navigation arguments.
+    // The prior genuinely mounted owner must have been observed before paused
+    // onNewIntent; a new unrelated learner cannot adopt that pending link.
+    val rootVisit = remember { Any() }
+    val privateOwner by container.settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val privateFrame by container.settings.practicePresentation.collectAsStateWithLifecycle()
+    val privateLanguage by container.settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
+    var privateMounted by remember(privateOwner, privateFrame, rootVisit) { mutableStateOf<PrivateCallMountedOwner?>(null) }
+    LaunchedEffect(privateCallIngress, privateOwner, privateFrame, rootVisit) {
+        val expected = privateOwner ?: return@LaunchedEffect
+        val frame = privateFrame
+        if (privateCallIngress == null || !expected.registered || expected.kind != ProfileKind.ADULT || !frame.allows(expected)) return@LaunchedEffect
+        val receipt = container.userData.captureLearnOwnerReceipt(expected) ?: return@LaunchedEffect
+        if (container.settings.practicePresentation.value === frame && frame.allows(receipt.settingsOwner) &&
+            receipt.settingsOwner == expected && privateOwner == expected) {
+            privateMounted = PrivateCallMountedOwner(receipt, frame, rootVisit)
+        }
+    }
+    val ingressForeground = if (privateCallIngress != null) {
+        privateCallIngress.foreground.collectAsStateWithLifecycle().value
+    } else false
+    val privateOffer = if (privateCallIngress != null) {
+        privateCallIngress.offer.collectAsStateWithLifecycle().value
+    } else null
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    fun mountedPrivateCurrent(mounted: PrivateCallMountedOwner): Boolean =
+        privateMounted === mounted && mounted.rootVisit === rootVisit &&
+            mounted.receipt.settingsOwner == privateOwner && mounted.receipt.settingsOwner.registered &&
+            mounted.receipt.settingsOwner.kind == ProfileKind.ADULT &&
+            mounted.receipt.profileId == activeProfile.id && !activeProfile.isChild &&
+            container.settings.practicePresentation.value === mounted.frame &&
+            mounted.frame.allows(mounted.receipt.settingsOwner)
+    fun privateRouteCurrent(entry: NavBackStackEntry): Boolean =
+        onboardingChecked && !showOnboarding && navController.currentBackStackEntry === entry &&
+            TopTab.entries.any { it.route == entry.destination.route } &&
+            entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            (activity as? LifecycleOwner)?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+            activity?.hasWindowFocus() == true && ingressForeground
+    if (privateCallIngress != null) {
+        DisposableEffect(privateCallIngress, navController, rootVisit) {
+            val observer = NavController.OnDestinationChangedListener { controller, destination, _ ->
+                privateCallIngress.routeChanged(controller.currentBackStackEntry, destination.route == TopTab.DUELS.route)
+            }
+            navController.addOnDestinationChangedListener(observer)
+            onDispose {
+                navController.removeOnDestinationChangedListener(observer)
+                privateCallIngress.retireObservation()
+            }
+        }
+        SideEffect {
+            val mount = privateMounted?.takeIf(::mountedPrivateCurrent)
+            val entry = backStackEntry?.takeIf { e ->
+                onboardingChecked && !showOnboarding && TopTab.entries.any { it.route == e.destination.route }
+            }
+            // Keep the exact prior observation through Android's mandatory
+            // delivery pause only. Never create a replacement while paused.
+            privateCallIngress.observe(mount, entry,
+                entry != null && windowFocused && privateRouteCurrent(entry))
+        }
+    }
+    val renderedPrivateOwner = privateMounted
+    val renderedPrivateEntry = backStackEntry
+    val visiblePrivateOffer = privateOffer?.takeIf { offer ->
+        privateCallIngress != null && renderedPrivateOwner != null && renderedPrivateEntry != null &&
+            windowFocused && mountedPrivateCurrent(renderedPrivateOwner) && privateRouteCurrent(renderedPrivateEntry) &&
+            privateCallIngress.canOffer(offer, renderedPrivateOwner, renderedPrivateEntry)
+    }
     val visibleTabs = remember(activeProfile.isChild) {
         if (activeProfile.isChild) {
             listOf(TopTab.LEARN, TopTab.DICTIONARY, TopTab.WATCH)
@@ -268,7 +454,7 @@ fun TajikDictionaryRoot(
     LaunchedEffect(onboardingChecked, showOnboarding) {
         if (!onboardingChecked || showOnboarding || defaultTabApplied) return@LaunchedEffect
         defaultTabApplied = true
-        if (launchRequest.entryId != null || launchRequest.query.isNotBlank() || launchRequest.openPractice || launchRequest.openSearch || launchRequest.referralCode.isNotBlank() || launchRequest.challengeCode.isNotBlank() || launchRequest.duelInviteCode.isNotBlank() || launchRequest.grammarTargetId.isNotBlank() || launchRequest.watchLessonId.isNotBlank()) {
+        if (localLaunchRequest.entryId != null || localLaunchRequest.query.isNotBlank() || localLaunchRequest.openPractice || localLaunchRequest.openSearch || localLaunchRequest.grammarTargetId.isNotBlank() || localLaunchRequest.watchLessonId.isNotBlank()) {
             return@LaunchedEffect
         }
         if (activeProfile.isChild) {
@@ -327,6 +513,42 @@ fun TajikDictionaryRoot(
         bottomBar = {
             if (showBottomBar || visiblePlacement != null) {
                 Column {
+                    if (visiblePrivateOffer != null && privateCallIngress != null &&
+                        renderedPrivateOwner != null && renderedPrivateEntry != null) {
+                        val offered = visiblePrivateOffer
+                        val owner = renderedPrivateOwner
+                        val entry = renderedPrivateEntry
+                        Row {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    fun current(): Boolean = mountedPrivateCurrent(owner) && privateRouteCurrent(entry)
+                                    if (!current() || !privateCallIngress.canOffer(offered, owner, entry)) return@launch
+                                    var consumed: PrivateCallIngress.Preview<PrivateCallMountedOwner>? = null
+                                    val admitted = container.userData.withCurrentLearnOwnerReceipt(owner.receipt) {
+                                        if (current()) consumed = privateCallIngress.consume(offered, owner, entry)
+                                    }
+                                    val preview = consumed ?: return@launch
+                                    if (!admitted || !current() || !privateCallIngress.beginDestination(preview, owner, entry)) {
+                                        privateCallIngress.discardPreview(preview)
+                                        return@launch
+                                    }
+                                    try {
+                                        // No bearer, claim, room or service call: generic preview only.
+                                        navController.navigate(TopTab.DUELS.route) { launchSingleTop = true }
+                                        val destination = navController.currentBackStackEntry
+                                        if (!privateCallIngress.finishDestination(preview, destination,
+                                                destination?.destination?.route == TopTab.DUELS.route)) return@launch
+                                        Toast.makeText(context, R.string.app_link_unavailable, Toast.LENGTH_SHORT).show()
+                                    } catch (failure: RuntimeException) {
+                                        privateCallIngress.discardPreview(preview)
+                                    }
+                                }
+                            }) { Text(privateCallOpenLabel(privateLanguage)) }
+                            TextButton(onClick = { privateCallIngress.dismiss(offered) }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                    }
                     if (visiblePlacement != null) PinnedBanner(visiblePlacement)
                     if (!showBottomBar) {
                         // No navigation bar on this screen: keep the banner above the system nav bar.
@@ -389,28 +611,31 @@ fun TajikDictionaryRoot(
             enterTransition = { fadeIn(animationSpec = tween(180)) },
             exitTransition = { fadeOut(animationSpec = tween(140)) },
         ) {
-            composable(TopTab.DICTIONARY.route) {
+            composable(TopTab.DICTIONARY.route) { entry ->
+                val dictOrigin by container.settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+                val renderedDictionaryOrigin = dictOrigin
+                val savedSource = rememberWordGameSourceSnapshot(container.userData, container.settings, includeSaved = true)
                 val vm: SearchViewModel = viewModel(
                     factory = SearchViewModel.Factory(
                         dictionary = container.dictionary,
                         userData = container.userData,
                         settings = container.settings,
-                        initialQuery = launchRequest.query,
+                        initialQuery = localLaunchRequest.query,
                     ),
                 )
-                LaunchedEffect(launchRequest.seq) {
-                    if (launchRequest.seq > 0L && launchRequest.query.isNotBlank()) {
-                        vm.onQueryChange(launchRequest.query)
+                LaunchedEffect(localLaunchRequest.seq) {
+                    if (localLaunchRequest.seq > 0L && localLaunchRequest.query.isNotBlank()) {
+                        vm.onQueryChange(localLaunchRequest.query)
                     }
                 }
                 SearchScreen(
                     viewModel = vm,
                     userData = container.userData,
                     onEntryClick = openEntry,
-                    onPracticeSaved = {
-                        scope.launch {
-                            container.settings.setStudyMode(container.settings.mode.first())
-                            navController.navigate("game?source=saved")
+                    practiceSnapshot = savedSource?.takeIf { it.settings.owner == renderedDictionaryOrigin?.owner },
+                    onPracticeSaved = { snapshot ->
+                        renderedDictionaryOrigin?.let { origin ->
+                            openWordGame(entry, snapshot, GameDeckSource.Saved, dictionaryOrigin = origin)
                         }
                     },
                     initialSegment = pendingDictionarySegment,
@@ -426,12 +651,14 @@ fun TajikDictionaryRoot(
                             TodayDashboardSection(
                                 userData = container.userData,
                                 settings = container.settings,
-                                onContinuePractice = { size, isStarter ->
-                                    navController.navigate("game?source=smart&roundSize=$size&starter=$isStarter")
+                                onContinuePractice = { snapshot, size, isStarter ->
+                                    openWordGame(entry, snapshot, GameDeckSource.SmartMix, size, isStarter)
                                 },
-                                onStartComeback = { cardIds ->
-                                    val idsArg = cardIds.joinToString(",")
-                                    navController.navigate("game?source=smart&roundSize=${cardIds.size.coerceIn(3, 10)}&starter=false&cardIds=${Uri.encode(idsArg)}")
+                                onStartComeback = { snapshot, cardIds, comebackAtMs ->
+                                    if (cardIds.isNotEmpty() && cardIds.size <= 7) {
+                                        openWordGame(entry, snapshot, GameDeckSource.SmartMix,
+                                            cardIds.size, false, cardIds, comebackAtMs)
+                                    }
                                 },
                                 onOpenListening = { navController.navigate("listening") },
                                 onOpenReader = { navController.navigate("reader") },
@@ -467,17 +694,18 @@ fun TajikDictionaryRoot(
                 arguments = listOf(navArgument("topic") { type = NavType.StringType }),
             ) { entry ->
                 val topic = entry.arguments?.getString("topic") ?: return@composable
+                val dictOrigin by container.settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+                val topicSource = rememberWordGameSourceSnapshot(container.userData, container.settings)
                 TopicEntriesScreen(
                     topic = topic,
                     dictionary = container.dictionary,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
                     onEntryClick = openEntry,
-                    onStudyTopic = { t ->
-                        scope.launch {
-                            container.settings.setStudyMode(container.settings.mode.first())
-                            navController.navigate("game?source=topic&topic=${Uri.encode(t)}")
-                        }
+                    dictionaryOrigin = dictOrigin,
+                    practiceSnapshot = topicSource,
+                    onStudyTopic = { topicId, origin, snapshot ->
+                        openWordGame(entry, snapshot, GameDeckSource.Topic(topicId), dictionaryOrigin = origin)
                     },
                 )
             }
@@ -546,16 +774,20 @@ fun TajikDictionaryRoot(
                     },
                 )
             }
-            composable(TopTab.DUELS.route) {
+            composable(TopTab.DUELS.route) { entry ->
+                val sourceSnapshot = rememberWordGameSourceSnapshot(container.userData, container.settings)
                 DuelsHubScreen(
                     duelEngine = container.duelEngine,
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
                     isChildProfile = activeProfile.isChild,
-                    initialInviteCode = pendingDuelInviteCode,
-                    onConsumeInviteCode = { pendingDuelInviteCode = "" },
-                    onStartWeeklySprint = { navController.navigate("game?source=weekly&roundSize=10") },
+                    onStartWeeklySprint = {
+                        sourceSnapshot?.takeIf { !it.settings.profile.isChild }?.let {
+                            openWordGame(entry, it, GameDeckSource.WeeklySprint, roundSize = 10)
+                        }
+                    },
+                    weeklySprintAvailable = sourceSnapshot?.settings?.profile?.isChild == false,
                     onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(
@@ -599,16 +831,20 @@ fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable("fluency_sprint") {
+            composable("fluency_sprint") { entry ->
+                val sourceSnapshot = rememberWordGameSourceSnapshot(container.userData, container.settings)
                 FluencySprintScreen(
                     userData = container.userData,
                     settings = container.settings,
-                    onStartNormalPractice = { navController.navigate("game?source=smart&roundSize=5") },
+                    onStartNormalPractice = {
+                        sourceSnapshot?.let { openWordGame(entry, it, GameDeckSource.SmartMix, roundSize = 5) }
+                    },
+                    normalPracticeAvailable = sourceSnapshot != null,
                     onBack = { navController.popBackStack() },
                 )
             }
             listOf(TopTab.LEARN.route, LEARN_OPTIONS_ROUTE).forEach { learnRoute ->
-                composable(learnRoute) {
+                composable(learnRoute) { entry ->
                     LearnScreen(
                         dictionary = container.dictionary,
                         userData = container.userData,
@@ -618,17 +854,11 @@ fun TajikDictionaryRoot(
                         onBack = if (learnRoute == LEARN_OPTIONS_ROUTE) {
                             { navController.popBackStack() }
                         } else null,
-                        onStartGame = { source, roundSize, isStarter ->
-                            val base = when (source) {
-                                GameDeckSource.SmartMix -> "game?source=smart"
-                                GameDeckSource.WeeklySprint -> "game?source=weekly"
-                                GameDeckSource.DueReviews -> "game?source=due"
-                                GameDeckSource.WeakWords -> "game?source=weak"
-                                GameDeckSource.Saved -> "game?source=saved"
-                                is GameDeckSource.Topic -> "game?source=topic&topic=${Uri.encode(source.topic)}"
-                                is GameDeckSource.ExamPack -> "game?source=exam&topic=${Uri.encode(source.examTag)}"
-                            }
-                            navController.navigate("$base&roundSize=$roundSize&starter=$isStarter") { launchSingleTop = true }
+                        onStartGame = { snapshot, source, roundSize, isStarter ->
+                            val deck = if (source is GameDeckSource.ExamPack && source.examTag == "torfl_patent") {
+                                GameDeckSource.ExamPack(source.examTag, "TORFL / Work-Patent RU")
+                            } else source
+                            openWordGame(entry, snapshot, deck, roundSize, isStarter)
                         },
                         onOpenFlashcards = { topic ->
                             val route = if (topic == null) "study" else "study?topic=${Uri.encode(topic)}"
@@ -671,68 +901,76 @@ fun TajikDictionaryRoot(
                 )
             }
             composable(
-                route = "game?source={source}&topic={topic}&roundSize={roundSize}&starter={starter}&cardIds={cardIds}",
-                arguments = listOf(
-                    navArgument("source") {
-                        type = NavType.StringType
-                        defaultValue = "smart"
-                    },
-                    navArgument("topic") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                    navArgument("roundSize") {
-                        type = NavType.IntType
-                        defaultValue = -1
-                    },
-                    navArgument("starter") {
-                        type = NavType.BoolType
-                        defaultValue = false
-                    },
-                    navArgument("cardIds") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                ),
+                route = "game/{launchKey}",
+                arguments = listOf(navArgument("launchKey") { type = NavType.StringType }),
             ) { entry ->
-                val src = entry.arguments?.getString("source") ?: "smart"
-                val topic = entry.arguments?.getString("topic")
-                val roundSizeArg = entry.arguments?.getInt("roundSize")?.takeIf { it > 0 }
-                val starterArg = entry.arguments?.getBoolean("starter") ?: false
-                val cardIdsArg = entry.arguments?.getString("cardIds")
-                    ?.split(',')
-                    ?.mapNotNull { it.trim().toLongOrNull() }
-                    .orEmpty()
-                val deckSource = when {
-                    src == "weekly" -> GameDeckSource.WeeklySprint
-                    src == "due" -> GameDeckSource.DueReviews
-                    src == "weak" -> GameDeckSource.WeakWords
-                    src == "saved" -> GameDeckSource.Saved
-                    src == "topic" && !topic.isNullOrBlank() -> GameDeckSource.Topic(topic)
-                    src == "exam" && !topic.isNullOrBlank() -> {
-                        val label = when (topic) {
-                            "ielts" -> "IELTS Academic"
-                            "toefl" -> "TOEFL Core"
-                            "torfl_patent" -> "TORFL / Work-Patent RU"
-                            else -> topic.uppercase()
-                        }
-                        GameDeckSource.ExamPack(topic, label)
+                val key = entry.arguments?.getString("launchKey")
+                var ticket by remember(entry, key) { mutableStateOf<WordGameLaunchTicket?>(null) }
+                var checked by remember(entry, key) { mutableStateOf(false) }
+                LaunchedEffect(entry, key) {
+                    val offered = key?.let { wordGameTickets.take(it) }
+                    if (offered != null &&
+                        container.userData.withCurrentLearnOwnerReceipt(offered.snapshot.receipt) {} &&
+                        (offered.dictionaryOrigin?.let { container.settings.withCurrentDictionaryStudyOrigin(it) {} } ?: true)
+                    ) {
+                        ticket = offered
                     }
-                    else -> GameDeckSource.SmartMix
+                    checked = true
                 }
-                WordGameScreen(
-                    source = deckSource,
-                    roundSize = roundSizeArg,
-                    isStarterRound = starterArg,
-                    priorityCardIds = cardIdsArg,
-                    dictionary = container.dictionary,
-                    userData = container.userData,
-                    settings = container.settings,
-                    wordImages = container.wordImages,
-                    onBack = { navController.popBackStack() },
-                )
+                val offered = ticket
+                if (offered != null) {
+                    val visit = remember(entry, offered) {
+                        com.shohlabs.langlearn.data.user.UserDataRepository.WordGameGradeVisit(
+                            offered.snapshot.receipt, offered.dictionaryOrigin,
+                        )
+                    }
+                    DisposableEffect(entry, offered, visit) {
+                        fun activateIfCurrent() {
+                            if (navController.currentBackStackEntry === entry &&
+                                entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                            ) visit.activate()
+                        }
+                        val lifecycleObserver = LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_RESUME -> activateIfCurrent()
+                                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY ->
+                                    visit.revoke()
+                                else -> Unit
+                            }
+                        }
+                        val destinationObserver = NavController.OnDestinationChangedListener { controller, _, _ ->
+                            if (controller.currentBackStackEntry !== entry) visit.revoke()
+                            else activateIfCurrent()
+                        }
+                        entry.lifecycle.addObserver(lifecycleObserver)
+                        navController.addOnDestinationChangedListener(destinationObserver)
+                        activateIfCurrent()
+                        onDispose {
+                            visit.revoke()
+                            entry.lifecycle.removeObserver(lifecycleObserver)
+                            navController.removeOnDestinationChangedListener(destinationObserver)
+                        }
+                    }
+                    WordGameScreen(
+                        ticket = offered,
+                        gradeVisit = visit,
+                        dictionary = container.dictionary,
+                        userData = container.userData,
+                        settings = container.settings,
+                        wordImages = container.wordImages,
+                        onBack = {
+                            visit.revoke()
+                            navController.popBackStack()
+                        },
+                    )
+                } else if (checked) {
+                    Column(modifier = Modifier.padding(24.dp)) {
+                        Text(stringResource(R.string.wordgame_session_unavailable))
+                        TextButton(onClick = { navController.popBackStack() }) {
+                            Text(stringResource(R.string.back))
+                        }
+                    }
+                }
             }
             composable(
                 route = "study?topic={topic}",
@@ -838,14 +1076,18 @@ fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable("vocabulary") {
+            composable("vocabulary") { entry ->
+                val sourceSnapshot = rememberWordGameSourceSnapshot(container.userData, container.settings)
                 VocabularyListScreen(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
                     onBack = { navController.popBackStack() },
                     onEntryClick = openEntry,
-                    onDrillWeak = { navController.navigate("game?source=weak") },
+                    practiceSnapshot = sourceSnapshot,
+                    onDrillWeak = { snapshot ->
+                        openWordGame(entry, snapshot, GameDeckSource.WeakWords)
+                    },
                 )
             }
             composable(

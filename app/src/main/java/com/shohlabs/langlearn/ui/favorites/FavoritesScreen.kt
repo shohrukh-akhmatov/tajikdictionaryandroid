@@ -36,6 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedSnapshotsScreen
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedSnapshotPage
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedPresentationAdmission
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.ScopedSavedWord
 import com.shohlabs.langlearn.data.user.toSavedWordSnapshot
@@ -156,4 +161,17 @@ fun FavoritesScreen(
             }
         }
     }
+}
+
+/** Explicit future migrated mount only; the original production caller does not use this overload. */
+@Composable
+internal fun FavoritesScreen(
+    userData: UserDataRepository,
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
+    qualifiedAdmission: QualifiedSavedPresentationAdmission,
+    modifier: Modifier = Modifier,
+) {
+    QualifiedSavedSnapshotsScreen(QualifiedSavedSnapshotPage.FAVORITES, userData, dictionary,
+        settings, qualifiedAdmission, R.string.tab_saved, modifier)
 }

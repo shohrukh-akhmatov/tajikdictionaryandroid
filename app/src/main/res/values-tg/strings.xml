@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Zabono</string>
-    <string name="process_text_label">ЗАБОНОМУЗ</string>
+    <string name="app_name">Jahon</string>
+    <string name="process_text_label">Jahon</string>
     <string name="tab_dictionary">Луғат</string>
     <string name="tab_saved">Захирашуда</string>
     <string name="tab_history">Таърих</string>
@@ -485,6 +485,10 @@
     <string name="summary_competence_title">Имрӯз чӣ беҳтар шуд</string>
     <string name="listening_mode_title">Гӯшкунии бедаст</string>
     <string name="listening_mode_sub">Такрори овозӣ дар роҳ ё сайр</string>
+    <string name="listening_previous_card">Корти қаблӣ</string>
+    <string name="listening_play_audio">Пахши аудио</string>
+    <string name="listening_pause_audio">Таваққуфи аудио</string>
+    <string name="listening_next_card">Корти навбатӣ</string>
     <string name="reader_mode_title">Хониш бо тарҷума</string>
     <string name="reader_mode_sub">Матнро гузоред ва калимаҳоро захира кунед</string>
     <string name="reader_paste_text">Матнро часпонед</string>
@@ -496,7 +500,7 @@
     <string name="wallet_how_to_earn">Тангаҳоро барои ҳадафҳои ҳафтаина ва даъватҳо гиред. Омӯзиш ҳамеша ройгон аст.</string>
     <string name="referral_title">Даъвати дӯст (30 + 30 танга)</string>
     <string name="referral_rule">Шумо ва дӯстатон пас аз 5 машқи аввали ӯ 30 танга мегиред. Пахши оддии пайванд танга намедиҳад.</string>
-    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_title">Jahon Plus</string>
     <string name="plus_remove_ads_only">Якдафъаина: танҳо бе реклама</string>
     <string name="plus_restore">Барқарорсозии харидҳо</string>
     <string name="ad_badge_label">Реклама</string>
@@ -713,7 +717,8 @@
     <string name="sentence_sheet_key_words">Калимаҳо ва ибораҳои калидӣ</string>
     <string name="sentence_sheet_tap_hint">Ба калимаҳои матн зер кунед, то дар луғат ёбед.</string>
     <string name="sentence_sheet_close">Пӯшидан</string>
-    <string name="ambient_channel_desc">Кортҳои ихтиёрии 3-сониягии микро-дарс</string>
+    <string name="ambient_channel_desc">Ёдраскуниҳои ихтиёрӣ барои омӯзиш</string>
+    <string name="ambient_notif_open_app">Барои машқ барномаро кушоед.</string>
     <string name="ambient_notif_remember">Маънои онро дар ёд доред?</string>
     <string name="trial_channel_name">Хотиррасонии озмоиши Plus</string>
     <string name="trial_channel_desc">Хотиррасонӣ пеш аз анҷоми давраи озмоишии ройгон</string>
@@ -744,6 +749,7 @@
     <string name="reader_limit_body">Ройгон хонед. Барои тарҷумаи бештар Plus-ро интихоб кунед ё фардо баргардед.</string>
     <string name="reader_word_not_found">Тарҷумаи ин калима ёфт нашуд. Ягон кӯшиш сарф нашуд.</string>
     <string name="reader_tap_word_to_translate">Барои тарҷума калимаеро аз боло пахш кунед.</string>
+    <string name="reader_allowance_unconfirmed">Тарҷумаро тасдиқ карда натавонистем. Пеш аз кӯшиши нав ин равзанаро пӯшед.</string>
     <string name="exam_packs_title">Бастаҳои имтиҳонӣ ва спринт</string>
     <string name="gate_exam_packs_msg">Бастаҳои калимаҳо ва нақшаҳои омодагиро барои IELTS, TOEFL ва ТРКИ кушоед.</string>
     <string name="gate_writing_studio_msg">Студияи навиштан, супоришҳо ва санҷиши офлайни грамматикаро кушоед.</string>

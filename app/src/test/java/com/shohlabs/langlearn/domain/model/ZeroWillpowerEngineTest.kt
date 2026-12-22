@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.domain.model
 
+import com.shohlabs.langlearn.data.user.SavedRowsOrigin
+import com.shohlabs.langlearn.data.user.TodayDueRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -66,6 +68,52 @@ class ZeroWillpowerEngineTest {
         assertEquals(NotificationCadence.EVERY_TWO_DAYS, ZeroWillpowerEngine.nextNotificationCadence(NotificationCadence.DAILY, 3, false))
         assertEquals(NotificationCadence.WEEKLY_SUMMARY, ZeroWillpowerEngine.nextNotificationCadence(NotificationCadence.EVERY_TWO_DAYS, 7, false))
         assertEquals(NotificationCadence.DAILY, ZeroWillpowerEngine.nextNotificationCadence(NotificationCadence.WEEKLY_SUMMARY, 7, true))
+    }
+
+    @Test
+    fun dynamicDueCapUsesGoalAndExistingComebackRule() {
+        for ((goal, expected) in listOf(
+            Int.MIN_VALUE to 25, 0 to 25, 5 to 25, 10 to 25, 15 to 25, 20 to 25,
+            25 to 25, 35 to 35, 40 to 40, 50 to 50, 51 to 50, Int.MAX_VALUE to 50,
+        )) {
+            assertEquals(expected, ZeroWillpowerEngine.effectiveDueCap(goal, false))
+            assertEquals(7, ZeroWillpowerEngine.effectiveDueCap(goal, true))
+        }
+        val today = LocalDate.of(2026, 12, 10)
+        val now = 1_700_000_000_000L
+        val cards = (1L..60L).map { id ->
+            WordProgressSnapshot(id, stabilityDays = id.toDouble(), repetitions = 1,
+                lastReviewedAtMs = now - 86_400_000L, nextReviewAtMs = now - id)
+        } + listOf(
+            WordProgressSnapshot(61L, lastReviewedAtMs = now - 86_400_000L, nextReviewAtMs = now + 1),
+            WordProgressSnapshot(62L, isKnownSkipped = true, lastReviewedAtMs = now - 86_400_000L, nextReviewAtMs = now - 1),
+            WordProgressSnapshot(63L, lastReviewedAtMs = null, nextReviewAtMs = now - 1),
+        )
+        val baseline = ZeroWillpowerEngine.capVisibleDueQueue(cards, now, 60)
+        assertEquals(60, baseline.size)
+        fun logs(date: String, reviewed: Int) =
+            listOf(DailyStudySnapshot(date, wordsReviewed = reviewed, wordsLearned = 0, xpEarned = 0, roundsCompleted = 0))
+        assertEquals(baseline.take(50), ZeroWillpowerEngine.capVisibleDueQueue(cards, emptyList(), 50, now, today))
+        assertEquals(baseline.take(50), ZeroWillpowerEngine.capVisibleDueQueue(cards, logs("2026-12-06", 0), 50, now, today))
+        assertEquals(baseline.take(40), ZeroWillpowerEngine.capVisibleDueQueue(cards, logs("2026-12-08", 1), 40, now, today))
+        assertEquals(baseline.take(7), ZeroWillpowerEngine.capVisibleDueQueue(cards, logs("2026-12-07", 1), 50, now, today))
+        assertEquals(3, ZeroWillpowerEngine.capVisibleDueQueue(cards.take(3), emptyList(), 50, now, today).size)
+    }
+
+    @Test
+    fun visibleDueRowsFailClosedForOtherLearnerActivationOrGoal() {
+        val now = 1_700_000_000_000L
+        val selection = SavedRowsOrigin("learner-a", "epoch-1") to 50
+        val cards = (1L..60L).map { id ->
+            WordProgressSnapshot(id, stabilityDays = 5.0, repetitions = 1,
+                lastReviewedAtMs = now - 86_400_000L, nextReviewAtMs = now - id)
+        }
+        val rows = TodayDueRows(selection, cards, emptyList())
+        assertEquals(50, rows.cappedDue(selection, now).size)
+        assertTrue(rows.cappedDue(null, now).isEmpty())
+        assertTrue(rows.cappedDue(SavedRowsOrigin("learner-b", "epoch-1") to 50, now).isEmpty())
+        assertTrue(rows.cappedDue(SavedRowsOrigin("learner-a", "epoch-2") to 50, now).isEmpty())
+        assertTrue(rows.cappedDue(selection.first to 35, now).isEmpty())
     }
 
     @Test

@@ -29,6 +29,8 @@ object AmbientLessonScheduler {
     const val ACTION_KNOW = "com.shohlabs.langlearn.ACTION_AMBIENT_KNOW"
     const val ACTION_REVEAL = "com.shohlabs.langlearn.ACTION_AMBIENT_REVEAL"
     const val ACTION_TRIAL_REMINDER = "com.shohlabs.langlearn.ACTION_TRIAL_REMINDER"
+    // Different PendingIntent identity from pre-containment entry-specific opens.
+    private const val ACTION_OPEN_REMINDER_APP = "com.shohlabs.langlearn.ACTION_OPEN_REMINDER_APP"
 
     const val EXTRA_ENTRY_ID = "extra_entry_id"
     const val EXTRA_LANG = "extra_lang"
@@ -98,21 +100,36 @@ object AmbientLessonScheduler {
         alarm.setInexactRepeating(AlarmManager.RTC_WAKEUP, cal.timeInMillis, intervalMs, pi)
     }
 
-    fun postLessonNotification(
-        context: Context,
-        entryId: Long,
-        langCode: String,
-        headword: String,
-        preview: String,
-        revealImmediately: Boolean,
-        lockScreenPrivate: Boolean,
-    ) {
+    /**
+     * The old action PendingIntents can outlive a package update. Revoke only
+     * the exact lesson notification and its two action-specific old broadcast
+     * handles; leave alarms, trial reminders, cadence and preferences untouched.
+     * Do not cancel the old null-action MainActivity token: a public Word of
+     * the Day widget whose widget ID is 7011 can share that PendingIntent identity.
+     */
+    fun retireLegacyLessonNotification(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        }
+        val lookupFlags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        for ((requestCode, action) in listOf(NOTIFICATION_ID + 1 to ACTION_KNOW, NOTIFICATION_ID + 2 to ACTION_REVEAL)) {
+            runCatching {
+                val legacy = Intent(context, AmbientActionReceiver::class.java).apply { this.action = action }
+                PendingIntent.getBroadcast(context, requestCode, legacy, lookupFlags)?.cancel()
+            }
+        }
+    }
+
+    // Personalized words and inline grading require an admitted, durable
+    // occurrence receipt. Until then, issue neutral reminders only.
+    fun postLessonNotification(context: Context, lockScreenPrivate: Boolean) {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_REMINDER_APP
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(com.shohlabs.langlearn.widget.WordOfTheDayWidget.EXTRA_ENTRY_ID, entryId)
         }
         val openPi = PendingIntent.getActivity(
             context,
@@ -120,56 +137,18 @@ object AmbientLessonScheduler {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
-        val knowIntent = Intent(context, AmbientActionReceiver::class.java).apply {
-            action = ACTION_KNOW
-            putExtra(EXTRA_ENTRY_ID, entryId)
-            putExtra(EXTRA_LANG, langCode)
-            putExtra(EXTRA_HEADWORD, headword)
-            putExtra(EXTRA_PREVIEW, preview)
-            putExtra(EXTRA_PRIVATE, lockScreenPrivate)
-        }
-        val knowPi = PendingIntent.getBroadcast(
-            context,
-            NOTIFICATION_ID + 1,
-            knowIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val revealIntent = Intent(context, AmbientActionReceiver::class.java).apply {
-            action = ACTION_REVEAL
-            putExtra(EXTRA_ENTRY_ID, entryId)
-            putExtra(EXTRA_LANG, langCode)
-            putExtra(EXTRA_HEADWORD, headword)
-            putExtra(EXTRA_PREVIEW, preview)
-            putExtra(EXTRA_PRIVATE, lockScreenPrivate)
-        }
-        val revealPi = PendingIntent.getBroadcast(
-            context,
-            NOTIFICATION_ID + 2,
-            revealIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         val visibility = if (lockScreenPrivate) {
             NotificationCompat.VISIBILITY_PRIVATE
         } else {
             NotificationCompat.VISIBILITY_PUBLIC
         }
-
-        val bodyText = if (revealImmediately) preview else context.getString(R.string.ambient_notif_remember)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(headword)
-            .setContentText(bodyText)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.ambient_notif_open_app))
             .setContentIntent(openPi)
             .setAutoCancel(true)
             .setVisibility(visibility)
-            .addAction(0, context.getString(R.string.ambient_notif_know), knowPi)
-
-        if (!revealImmediately) {
-            builder.addAction(0, context.getString(R.string.ambient_notif_reveal), revealPi)
-        }
 
         runCatching { nm.notify(NOTIFICATION_ID, builder.build()) }
     }

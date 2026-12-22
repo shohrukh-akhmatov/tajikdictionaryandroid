@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_voice_search_unavailable">Qurilmada ovozli qidiruv mavjud emas. So‘zni yozib qidiring.</string>
+    <string name="local_voice_search_permission">Mikrofonga ruxsat bering, keyin boshlash uchun mikrofonni yana bosing.</string>
+    <string name="local_voice_search_stop">Ovozli qidiruvni to‘xtatish</string>
+</resources>

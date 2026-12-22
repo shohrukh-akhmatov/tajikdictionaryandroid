@@ -1,6 +1,5 @@
 package com.shohlabs.langlearn.ambient
 
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,8 +9,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.TajikDictionaryApp
-import com.shohlabs.langlearn.domain.model.Language
-import com.shohlabs.langlearn.domain.model.LearningSkill
 import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.util.Calendar
@@ -40,17 +37,20 @@ open class NotificationLessonReceiver : BroadcastReceiver() {
 class AmbientActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action !in CUSTOM_ACTIONS) return
+        // Old KNOW/REVEAL handles are not authorization. Ignore before any
+        // asynchronous work, preferences, learner storage, or notification mutation.
+        if (!acceptsCustomAction(action)) return
         handleAmbientIntent(context, intent, goAsync())
     }
 
     companion object {
         val CUSTOM_ACTIONS = setOf(
             AmbientLessonScheduler.ACTION_SHOW_LESSON,
-            AmbientLessonScheduler.ACTION_KNOW,
-            AmbientLessonScheduler.ACTION_REVEAL,
             AmbientLessonScheduler.ACTION_TRIAL_REMINDER,
         )
+
+        internal fun acceptsCustomAction(action: String?): Boolean =
+            action != null && action in CUSTOM_ACTIONS
     }
 }
 
@@ -70,12 +70,14 @@ private fun handleAmbientIntent(
             val container = app.container
             val settings = container.settings
             val userData = container.userData
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
             when (intent.action) {
                 Intent.ACTION_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED,
                 Intent.ACTION_TIMEZONE_CHANGED -> {
+                    if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                        AmbientLessonScheduler.retireLegacyLessonNotification(context)
+                    }
                     val enabled = settings.notificationsEnabled.first()
                     val anchor = com.shohlabs.langlearn.domain.model.RoutineAnchor.fromCode(settings.routineAnchor.first())
                     val cadence = NotificationCadence.fromCode(settings.notificationCadence.first())
@@ -113,41 +115,17 @@ private fun handleAmbientIntent(
                         .filter { it.isKnownSkipped || it.isSuspended != 0 }
                         .map { it.entryId }
                         .toSet()
-                    val cand = container.dictionary.learningCandidates(
-                        mode = mode,
-                        limit = 25,
-                        excludingIds = excluded,
-                    ).firstOrNull() ?: return@launch
-                    val isPriv = settings.lockScreenPrivate.first()
+                    // Keep the prior candidate eligibility check; no entry identity
+                    // or content is passed to the reminder or its PendingIntent.
+                    if (container.dictionary.learningCandidates(
+                            mode = mode,
+                            limit = 25,
+                            excludingIds = excluded,
+                        ).isEmpty()) return@launch
                     AmbientLessonScheduler.postLessonNotification(
                         context = context,
-                        entryId = cand.entryId,
-                        langCode = cand.language.code,
-                        headword = cand.headword,
-                        preview = cand.preview,
-                        revealImmediately = false,
-                        lockScreenPrivate = isPriv,
+                        lockScreenPrivate = settings.lockScreenPrivate.first(),
                     )
-                }
-
-                AmbientLessonScheduler.ACTION_KNOW -> {
-                    val id = intent.getLongExtra(AmbientLessonScheduler.EXTRA_ENTRY_ID, -1L)
-                    val langCode = intent.getStringExtra(AmbientLessonScheduler.EXTRA_LANG) ?: "tg"
-                    val headword = intent.getStringExtra(AmbientLessonScheduler.EXTRA_HEADWORD).orEmpty().take(120)
-                    val preview = intent.getStringExtra(AmbientLessonScheduler.EXTRA_PREVIEW).orEmpty().take(300)
-                    val language = runCatching { Language.fromCode(langCode) }.getOrNull()
-                    if (id > 0L && headword.isNotBlank() && language != null) {
-                        userData.recordAmbientReview(
-                            entryId = id,
-                            language = language,
-                            headword = headword,
-                            preview = preview,
-                            knewIt = true,
-                            skill = LearningSkill.RECOGNITION,
-                        )
-                        settings.setNotificationCadence(NotificationCadence.DAILY.code, 0)
-                    }
-                    nm.cancel(AmbientLessonScheduler.NOTIFICATION_ID)
                 }
 
                 AmbientLessonScheduler.ACTION_TRIAL_REMINDER -> {
@@ -157,35 +135,6 @@ private fun handleAmbientIntent(
                         return@launch
                     }
                     AmbientLessonScheduler.postTrialReminderNotification(context)
-                }
-
-                AmbientLessonScheduler.ACTION_REVEAL -> {
-                    val id = intent.getLongExtra(AmbientLessonScheduler.EXTRA_ENTRY_ID, -1L)
-                    val langCode = intent.getStringExtra(AmbientLessonScheduler.EXTRA_LANG) ?: "tg"
-                    val headword = intent.getStringExtra(AmbientLessonScheduler.EXTRA_HEADWORD).orEmpty().take(120)
-                    val preview = intent.getStringExtra(AmbientLessonScheduler.EXTRA_PREVIEW).orEmpty().take(300)
-                    val isPriv = intent.getBooleanExtra(AmbientLessonScheduler.EXTRA_PRIVATE, true)
-                    val language = runCatching { Language.fromCode(langCode) }.getOrNull()
-                    if (id > 0L && headword.isNotBlank() && language != null) {
-                        userData.recordAmbientReview(
-                            entryId = id,
-                            language = language,
-                            headword = headword,
-                            preview = preview,
-                            knewIt = false,
-                            skill = LearningSkill.RECOGNITION,
-                        )
-                        settings.setNotificationCadence(NotificationCadence.DAILY.code, 0)
-                        AmbientLessonScheduler.postLessonNotification(
-                            context = context,
-                            entryId = id,
-                            langCode = langCode,
-                            headword = headword,
-                            preview = preview,
-                            revealImmediately = true,
-                            lockScreenPrivate = isPriv,
-                        )
-                    }
                 }
             }
         } finally {

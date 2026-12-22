@@ -3,6 +3,8 @@ package com.shohlabs.langlearn.ui.study
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +53,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,12 +65,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -79,6 +87,52 @@ import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 enum class ListeningModeTab {
     HANDS_FREE,
     FILL_IN_BLANK_QUIZ,
+}
+
+/** Main-thread fence for an exact mounted visit and its cancellable playback generation. */
+internal class HandsFreeVisitFence {
+    private var currentVisit: Any? = null
+    private var currentPlayback: Any? = null
+
+    fun open(): Any = Any().also {
+        currentVisit = it
+        currentPlayback = Any()
+    }
+
+    fun allows(
+        visit: Any,
+        mounted: Boolean,
+        handsFree: Boolean,
+        ownerCurrent: Boolean,
+        hasCard: Boolean,
+    ): Boolean = currentVisit === visit && mounted && handsFree && ownerCurrent && hasCard
+
+    fun playback(visit: Any): Any? = currentPlayback.takeIf { currentVisit === visit }
+
+    fun invalidatePlayback(visit: Any): Any? =
+        if (currentVisit === visit) Any().also { currentPlayback = it } else null
+
+    fun allowsPlayback(visit: Any, generation: Any): Boolean =
+        currentVisit === visit && currentPlayback === generation
+
+    /** A retiring old effect cannot stop the audio belonging to its replacement. */
+    fun retire(visit: Any): Boolean {
+        if (currentVisit !== visit) return false
+        currentVisit = null
+        currentPlayback = null
+        return true
+    }
+}
+
+private class HandsFreeBinding(
+    val visit: Any,
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val session: MediaSession,
+)
+
+private enum class HandsFreeCommand {
+    PLAY, PAUSE, TOGGLE, NEXT, PREVIOUS, RATE,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,100 +149,268 @@ fun ListeningSessionScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val dictationUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
-    var installId by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        installId = settings.getOrCreateInstallId()
-    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val neutralMediaTitle = stringResource(R.string.listening_mode_title)
 
     var selectedTab by remember { mutableStateOf(ListeningModeTab.HANDS_FREE) }
     var studyMode by remember { mutableStateOf(DictionaryMode.TJ_EN) }
+    var deckOwner by remember(settings, dictionary) { mutableStateOf<PracticeOwnership?>(null) }
+    var deckFrame by remember(settings, dictionary) { mutableStateOf<PracticePresentation?>(null) }
 
-    val deck by produceState<List<WordCardCandidate>?>(initialValue = null) {
+    // The deck is still local. Hands-Free may speak only the exact owner/mode captured
+    // before loading; a transition during loading must not authorize the old deck.
+    val deck by produceState<List<WordCardCandidate>?>(initialValue = null, settings, dictionary) {
+        deckOwner = null
+        deckFrame = null
         val mode = settings.studyMode.first()
         studyMode = mode
+        val owner = settings.generalLearningOwnership.first()?.takeIf { it.mode == mode }
+        val frame = settings.practicePresentation.value
         val cards = dictionary.learningCandidates(topic = null, mode = mode, limit = 25)
+        if (owner != null && frame.allows(owner)) {
+            settings.withCurrentGeneralLearningOwnership(owner) { committed ->
+                if (committed == owner && settings.practicePresentation.value === frame && frame.allows(owner)) {
+                    deckOwner = owner
+                    deckFrame = frame
+                }
+            }
+        }
         value = cards
     }
 
-    val currentIndexState = remember { mutableIntStateOf(0) }
-    var currentIndex by currentIndexState
+    var currentIndex by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var slowMode by remember { mutableStateOf(false) }
     var showMeaning by remember { mutableStateOf(false) }
-
     val cards = deck.orEmpty()
     val latestCards by rememberUpdatedState(cards)
     val card = cards.getOrNull(currentIndex)
 
-    val mediaSession = remember(context) {
-        MediaSession(context, "ZabonomuzListeningSession").apply {
-            isActive = true
-        }
+    val observedOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val renderedFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val fence = remember(settings, dictionary, lifecycleOwner, speaker) { HandsFreeVisitFence() }
+    var binding by remember(fence) { mutableStateOf<HandsFreeBinding?>(null) }
+    var playbackGeneration by remember(fence) { mutableStateOf<Any?>(null) }
+    var resumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
-    DisposableEffect(mediaSession) {
-        mediaSession.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() { isPlaying = true }
-            override fun onPause() { isPlaying = false }
-            override fun onSkipToNext() {
-                if (currentIndexState.intValue < latestCards.lastIndex) currentIndexState.intValue += 1
-            }
-            override fun onSkipToPrevious() {
-                if (currentIndexState.intValue > 0) currentIndexState.intValue -= 1
-            }
-        })
-        onDispose {
-            mediaSession.isActive = false
-            mediaSession.release()
-        }
+
+    fun isCurrent(target: HandsFreeBinding): Boolean = fence.allows(
+        visit = target.visit,
+        mounted = binding === target && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        handsFree = selectedTab == ListeningModeTab.HANDS_FREE,
+        ownerCurrent = deckOwner == target.owner && deckFrame === target.frame &&
+            observedOwner == target.owner &&
+            settings.practicePresentation.value === target.frame && target.frame.allows(target.owner),
+        hasCard = latestCards.getOrNull(currentIndex) != null,
+    )
+
+    fun retire(target: HandsFreeBinding?) {
+        if (target == null || !fence.retire(target.visit)) return
+        // Synchronous revocation precedes stopping/disabling the session. Old queued
+        // callbacks and cleanup cannot touch a newer visit or the quiz's audio.
+        target.session.isActive = false
+        playbackGeneration = null
+        isPlaying = false
+        showMeaning = false
+        speaker.stop()
     }
-    LaunchedEffect(card, isPlaying, selectedTab) {
-        if (selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
-        val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-        mediaSession.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or
-                        PlaybackState.ACTION_PAUSE or
-                        PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or
-                        PlaybackState.ACTION_SKIP_TO_PREVIOUS,
-                )
-                .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (isPlaying) 1f else 0f)
-                .build(),
-        )
-        if (card != null) {
-            mediaSession.setMetadata(
-                MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, card.headword)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, card.preview)
-                    .build(),
-            )
+
+    fun control(target: HandsFreeBinding?, expectedGeneration: Any?, command: HandsFreeCommand) {
+        if (target == null || expectedGeneration == null) return
+        fun eligible() = isCurrent(target) && fence.allowsPlayback(target.visit, expectedGeneration)
+        if (!eligible()) return
+        scope.launch {
+            val admitted = settings.withCurrentGeneralLearningOwnership(target.owner) { current ->
+                if (current != target.owner || !eligible()) return@withCurrentGeneralLearningOwnership
+                val index = currentIndex
+                val lastIndex = latestCards.lastIndex
+                // A no-op button must not interrupt the current pronunciation.
+                if ((command == HandsFreeCommand.NEXT && index >= lastIndex) ||
+                    (command == HandsFreeCommand.PREVIOUS && index <= 0) ||
+                    (command == HandsFreeCommand.PLAY && isPlaying) ||
+                    (command == HandsFreeCommand.PAUSE && !isPlaying)) {
+                    return@withCurrentGeneralLearningOwnership
+                }
+                playbackGeneration = fence.invalidatePlayback(target.visit)
+                speaker.stop()
+                showMeaning = false
+                when (command) {
+                    HandsFreeCommand.PLAY -> isPlaying = true
+                    HandsFreeCommand.PAUSE -> isPlaying = false
+                    HandsFreeCommand.TOGGLE -> isPlaying = !isPlaying
+                    HandsFreeCommand.NEXT -> currentIndex++
+                    HandsFreeCommand.PREVIOUS -> currentIndex--
+                    HandsFreeCommand.RATE -> slowMode = !slowMode
+                }
+            }
+            if (!admitted && fence.allowsPlayback(target.visit, expectedGeneration)) retire(target)
         }
     }
 
-    // Hands-Free playback loop
-    LaunchedEffect(card, isPlaying, slowMode, speaker.isReady, selectedTab) {
-        if (selectedTab != ListeningModeTab.HANDS_FREE || !isPlaying || card == null) return@LaunchedEffect
-        showMeaning = false
-        val rate = if (slowMode) 0.65f else 1.0f
-        if (speaker.canSpeak(card.language, card.headword)) {
-            speaker.speak(card.headword, card.language, rate, "listen_w_${card.entryId}")
+    DisposableEffect(lifecycleOwner, fence) {
+        val observer = LifecycleEventObserver { _, _ ->
+            resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (!resumed) retire(binding)
         }
-        delay(2800L)
-        if (!isPlaying || selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
-        showMeaning = true
-        val partnerLang = studyMode.translationTarget(card.language)
-        if (speaker.canSpeak(partnerLang, card.preview)) {
-            speaker.speak(card.preview, partnerLang, rate, "listen_m_${card.entryId}")
-        }
-        delay(2800L)
-        if (!isPlaying || selectedTab != ListeningModeTab.HANDS_FREE) return@LaunchedEffect
-        if (currentIndex < cards.lastIndex) {
-            currentIndex += 1
-        } else {
-            isPlaying = false
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            retire(binding)
         }
     }
+
+    val eligibleOwner = deckOwner?.takeIf {
+        deckFrame != null && deckFrame === renderedFrame &&
+            settings.practicePresentation.value === renderedFrame && renderedFrame.allows(it) &&
+            observedOwner == it && resumed && selectedTab == ListeningModeTab.HANDS_FREE && card != null
+    }
+
+    // Keep a separate inactive-at-construction MediaSession per admitted mounted tab.
+    // Retiring the visit is independent of when Android delivers old queued callbacks.
+    DisposableEffect(context, eligibleOwner, renderedFrame, fence) {
+        if (eligibleOwner == null) {
+            onDispose { }
+        } else {
+            retire(binding)
+            val session = MediaSession(context, "JahonListeningSession").apply { isActive = false }
+            val target = HandsFreeBinding(fence.open(), eligibleOwner, renderedFrame, session)
+            binding = target
+            playbackGeneration = fence.playback(target.visit)
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, neutralMediaTitle)
+                    .build(),
+            )
+            onDispose {
+                retire(target)
+                session.isActive = false
+                session.setCallback(null)
+                session.release()
+                if (binding === target) binding = null
+            }
+        }
+    }
+
+    // A retained callback object is bound to one playback generation, not merely
+    // the visit. Rotation denies prior callbacks even before Compose installs the
+    // replacement. Android events not yet delivered to a callback require native proof.
+    DisposableEffect(binding, playbackGeneration) {
+        val target = binding
+        val generation = playbackGeneration
+        if (target != null && generation != null && isCurrent(target) &&
+            fence.allowsPlayback(target.visit, generation)
+        ) {
+            target.session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = control(target, generation, HandsFreeCommand.PLAY)
+                override fun onPause() = control(target, generation, HandsFreeCommand.PAUSE)
+                override fun onSkipToNext() = control(target, generation, HandsFreeCommand.NEXT)
+                override fun onSkipToPrevious() = control(target, generation, HandsFreeCommand.PREVIOUS)
+            }, Handler(Looper.getMainLooper()))
+        }
+        // Only the visit owner releases the session. A stale generation's disposal
+        // must never clear a callback already installed for its successor.
+        onDispose { }
+    }
+
+    // Observe ownership directly so a transition stops ongoing speech, not only the next
+    // media callback. The synchronous frame check also denies callbacks queued before it.
+    LaunchedEffect(settings, binding) {
+        val target = binding ?: return@LaunchedEffect
+        settings.practicePresentation.collect { current ->
+            if (current !== target.frame || !current.allows(target.owner)) retire(target)
+        }
+    }
+    LaunchedEffect(settings, binding, observedOwner) {
+        val target = binding ?: return@LaunchedEffect
+        if (!isCurrent(target)) retire(target)
+    }
+
+    LaunchedEffect(binding, playbackGeneration, card, isPlaying, neutralMediaTitle) {
+        val target = binding ?: return@LaunchedEffect
+        val generation = playbackGeneration ?: return@LaunchedEffect
+        fun eligible() = isCurrent(target) && fence.allowsPlayback(target.visit, generation)
+        if (!eligible()) return@LaunchedEffect
+        val admitted = settings.withCurrentGeneralLearningOwnership(target.owner) { current ->
+            if (current != target.owner || !eligible()) return@withCurrentGeneralLearningOwnership
+            target.session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, neutralMediaTitle)
+                    .build(),
+            )
+            val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            target.session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(
+                        PlaybackState.ACTION_PLAY or
+                            PlaybackState.ACTION_PAUSE or
+                            PlaybackState.ACTION_PLAY_PAUSE or
+                            PlaybackState.ACTION_SKIP_TO_NEXT or
+                            PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                    )
+                    .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (isPlaying) 1f else 0f)
+                    .build(),
+            )
+            target.session.isActive = true
+        }
+        if (!admitted && fence.allowsPlayback(target.visit, generation)) retire(target)
+    }
+
+    // Hands-Free playback loop. The old owner, card or playback generation cannot speak
+    // or advance after a pause, skip, owner transition, disposal or switch to the quiz.
+    LaunchedEffect(binding, playbackGeneration, card, currentIndex, isPlaying, slowMode, speaker.isReady) {
+        val target = binding ?: return@LaunchedEffect
+        val generation = playbackGeneration ?: return@LaunchedEffect
+        val spokenCard = card ?: return@LaunchedEffect
+        val index = currentIndex
+        fun eligible() = isCurrent(target) && isPlaying && currentIndex == index &&
+            latestCards.getOrNull(index) === spokenCard &&
+            fence.allowsPlayback(target.visit, generation)
+
+        suspend fun playbackStep(action: () -> Unit): Boolean {
+            if (!eligible()) return false
+            var performed = false
+            val admitted = settings.withCurrentGeneralLearningOwnership(target.owner) { current ->
+                if (current == target.owner && eligible()) {
+                    action()
+                    performed = true
+                }
+            }
+            if (!admitted && fence.allowsPlayback(target.visit, generation)) retire(target)
+            return performed
+        }
+
+        val rate = if (slowMode) 0.65f else 1.0f
+        if (!playbackStep {
+                showMeaning = false
+                if (speaker.canSpeak(spokenCard.language, spokenCard.headword)) {
+                    speaker.speak(spokenCard.headword, spokenCard.language, rate, "listen_w_${spokenCard.entryId}")
+                }
+            }) return@LaunchedEffect
+        delay(2800L)
+        if (!playbackStep {
+                showMeaning = true
+                val partnerLang = target.owner.mode.translationTarget(spokenCard.language)
+                if (speaker.canSpeak(partnerLang, spokenCard.preview)) {
+                    speaker.speak(spokenCard.preview, partnerLang, rate, "listen_m_${spokenCard.entryId}")
+                }
+            }) return@LaunchedEffect
+        delay(2800L)
+        playbackStep {
+            playbackGeneration = fence.invalidatePlayback(target.visit)
+            speaker.stop()
+            if (currentIndex < latestCards.lastIndex) {
+                currentIndex++
+            } else {
+                isPlaying = false
+            }
+        }
+    }
+    val renderedBinding = binding
+    val renderedGeneration = playbackGeneration
+    val handsFreeAvailable = renderedBinding?.let {
+        renderedGeneration != null && isCurrent(it) && fence.allowsPlayback(it.visit, renderedGeneration)
+    } == true
 
     Scaffold(
         modifier = modifier,
@@ -199,7 +421,7 @@ fun ListeningSessionScreen(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = { Text(stringResource(R.string.listening_mode_title), fontWeight = FontWeight.Bold) },
                     navigationIcon = {
-                        IconButton(onClick = { isPlaying = false; onBack() }) {
+                        IconButton(onClick = { retire(binding); isPlaying = false; onBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                         }
                     },
@@ -207,16 +429,21 @@ fun ListeningSessionScreen(
                 SecondaryTabRow(selectedTabIndex = selectedTab.ordinal) {
                     Tab(
                         selected = selectedTab == ListeningModeTab.HANDS_FREE,
-                        onClick = { selectedTab = ListeningModeTab.HANDS_FREE },
+                        onClick = {
+                            if (selectedTab != ListeningModeTab.HANDS_FREE) {
+                                speaker.stop()
+                                selectedTab = ListeningModeTab.HANDS_FREE
+                            }
+                        },
                         text = { Text("Hands-Free") },
                         icon = { Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
                         selected = selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ,
                         onClick = {
-                            selectedTab = ListeningModeTab.FILL_IN_BLANK_QUIZ
+                            retire(binding)
                             isPlaying = false
-                            speaker.stop()
+                            selectedTab = ListeningModeTab.FILL_IN_BLANK_QUIZ
                         },
                         text = { Text("Fill in Blank") },
                         icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -249,7 +476,6 @@ fun ListeningSessionScreen(
                     speaker = speaker,
                     studyMode = studyMode,
                     audioCatalog = audioCatalog,
-                    installId = installId,
                     onAnswerEvaluated = { isCorrect, isAppeal ->
                         scope.launch {
                             if (isAppeal) {
@@ -331,7 +557,8 @@ fun ListeningSessionScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     FilterChip(
                         selected = slowMode,
-                        onClick = { slowMode = !slowMode },
+                        onClick = { control(renderedBinding, renderedGeneration, HandsFreeCommand.RATE) },
+                        enabled = handsFreeAvailable,
                         leadingIcon = { Icon(Icons.Filled.SlowMotionVideo, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.detail_slow_audio)) },
                     )
@@ -340,30 +567,29 @@ fun ListeningSessionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
-                            onClick = { if (currentIndex > 0) currentIndex -= 1 },
-                            enabled = currentIndex > 0,
+                            onClick = { control(renderedBinding, renderedGeneration, HandsFreeCommand.PREVIOUS) },
+                            enabled = handsFreeAvailable && currentIndex > 0,
                         ) {
-                            Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(34.dp))
+                            Icon(Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.listening_previous_card), modifier = Modifier.size(34.dp))
                         }
                         FloatingActionButton(
-                            onClick = { isPlaying = !isPlaying },
+                            // FAB has no enabled parameter; control itself fails closed.
+                            onClick = { control(renderedBinding, renderedGeneration, HandsFreeCommand.TOGGLE) },
                             shape = CircleShape,
                         ) {
                             Icon(
-                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
+                                if (handsFreeAvailable && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (handsFreeAvailable && isPlaying) R.string.listening_pause_audio else R.string.listening_play_audio,
+                                ),
                                 modifier = Modifier.size(32.dp),
                             )
                         }
                         IconButton(
-                            onClick = {
-                                scope.launch {
-                                    if (currentIndex < cards.lastIndex) currentIndex += 1
-                                }
-                            },
-                            enabled = currentIndex < cards.lastIndex,
+                            onClick = { control(renderedBinding, renderedGeneration, HandsFreeCommand.NEXT) },
+                            enabled = handsFreeAvailable && currentIndex < cards.lastIndex,
                         ) {
-                            Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(34.dp))
+                            Icon(Icons.Filled.SkipNext, contentDescription = stringResource(R.string.listening_next_card), modifier = Modifier.size(34.dp))
                         }
                     }
                     Spacer(Modifier.height(8.dp))

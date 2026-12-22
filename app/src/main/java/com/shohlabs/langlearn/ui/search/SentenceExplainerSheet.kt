@@ -21,6 +21,8 @@ import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -32,20 +34,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.reader.ReadingAssistance
 import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.ReaderSentenceVisit
+import com.shohlabs.langlearn.data.settings.ReaderTranslationAllowance
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.SentenceExplainerAnalyzer
-import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.reader.ReaderAllowanceLabel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
 
 private data class TokenLookupItem(
     val query: String,
@@ -54,7 +58,7 @@ private data class TokenLookupItem(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SentenceExplainerSheet(
+internal fun SentenceExplainerSheet(
     sentence: String,
     mode: DictionaryMode,
     dictionary: DictionaryRepository,
@@ -64,6 +68,7 @@ fun SentenceExplainerSheet(
     modifier: Modifier = Modifier,
     settings: SettingsRepository? = null,
     enforceReaderAllowance: Boolean = false,
+    ownedVisit: ReaderSentenceVisit? = null,
 ) {
     val scope = rememberCoroutineScope()
     val patterns = remember(sentence) {
@@ -72,7 +77,9 @@ fun SentenceExplainerSheet(
     val tokens = remember(sentence) {
         SentenceExplainerAnalyzer.extractLookupTokens(sentence)
     }
-    val gatedMode = enforceReaderAllowance && settings != null
+    val gatedMode = enforceReaderAllowance
+    if (gatedMode && (settings == null || ownedVisit == null || ownedVisit.sentence != sentence || ownedVisit.mode != mode)) return
+    DisposableEffect(ownedVisit) { onDispose { ownedVisit?.revoke() } }
     val resolvedWords by produceState<List<TokenLookupItem>?>(initialValue = null, sentence, mode, gatedMode) {
         if (gatedMode) {
             value = emptyList()
@@ -91,11 +98,50 @@ fun SentenceExplainerSheet(
     }
     var selectedToken by remember(sentence) { mutableStateOf<String?>(null) }
     var selectedResult by remember(sentence) { mutableStateOf<ReadingTranslationResult?>(null) }
-    var blockedResult by remember(sentence) { mutableStateOf<ReadingTranslationResult?>(null) }
+    var selectedAttempt by remember(ownedVisit) { mutableStateOf<ReaderSentenceVisit.Attempt?>(null) }
+    var limitReached by remember(ownedVisit) { mutableStateOf(false) }
+    var allowanceUnconfirmed by remember(ownedVisit) { mutableStateOf(false) }
     var tokenNotFound by remember(sentence) { mutableStateOf(false) }
     var loadingToken by remember(sentence) { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismissRequest, modifier = modifier) {
+    // This belongs to the mounted sheet, not a selected-token lookup job.
+    // A canceled DataStore acknowledgement still retires that entire visit.
+    LaunchedEffect(ownedVisit, settings, gatedMode) {
+        if (!gatedMode || ownedVisit == null || settings == null) return@LaunchedEffect
+        ownedVisit.unconfirmedSignal.collect { unknown ->
+            if (unknown) settings.withCurrentReaderSentenceUnconfirmed(ownedVisit) {
+                selectedResult = null
+                selectedAttempt = null
+                selectedToken = null
+                limitReached = false
+                tokenNotFound = false
+                loadingToken = false
+                allowanceUnconfirmed = true
+            }
+        }
+    }
+
+    fun dismissOwned() {
+        ownedVisit?.revoke()
+        onDismissRequest()
+    }
+    fun navigate(attempt: ReaderSentenceVisit.Attempt? = null, action: () -> Unit) {
+        if (!gatedMode) {
+            dismissOwned()
+            action()
+        } else {
+            val ownerSettings = settings ?: return
+            val visit = ownedVisit ?: return
+            scope.launch {
+                ownerSettings.withCurrentReaderSentence(visit, attempt) {
+                    dismissOwned()
+                    action()
+                }
+            }
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = ::dismissOwned, modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -131,8 +177,7 @@ fun SentenceExplainerSheet(
                 patterns.forEach { pattern ->
                     AppCard(
                         onClick = {
-                            onDismissRequest()
-                            onOpenGrammarTopic(pattern.topicId)
+                            navigate { onOpenGrammarTopic(pattern.topicId) }
                         },
                     ) {
                         Column(
@@ -178,8 +223,9 @@ fun SentenceExplainerSheet(
             )
 
             if (gatedMode) {
-                val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
-                ReaderAllowanceLabel(settings = settings)
+                val ownerSettings = requireNotNull(settings)
+                val visit = requireNotNull(ownedVisit)
+                ReaderAllowanceLabel(settings = ownerSettings)
                 if (tokens.isEmpty()) {
                     Text(
                         text = stringResource(R.string.sentence_sheet_tap_hint),
@@ -194,24 +240,42 @@ fun SentenceExplainerSheet(
                         tokens.forEach { token ->
                             val isSelected = selectedToken == token
                             Surface(
+                                enabled = !allowanceUnconfirmed,
                                 onClick = {
-                                    selectedToken = token
-                                    selectedResult = null
-                                    blockedResult = null
-                                    tokenNotFound = false
-                                    loadingToken = true
-                                    scope.launch {
-                                        val res = runCatching {
-                                            ReadingAssistance.translate(dictionary, token, mode)
-                                        }.getOrNull()
-                                        if (selectedToken != token) return@launch
-                                        loadingToken = false
-                                        if (res == null) {
-                                            tokenNotFound = true
-                                        } else if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
-                                            selectedResult = res
-                                        } else {
-                                            blockedResult = res
+                                    val attempt = if (allowanceUnconfirmed) null else visit.begin(token)
+                                    if (attempt != null) {
+                                        selectedAttempt = attempt
+                                        selectedToken = token
+                                        selectedResult = null
+                                        limitReached = false
+                                        allowanceUnconfirmed = false
+                                        tokenNotFound = false
+                                        loadingToken = true
+                                        scope.launch {
+                                            val res = try {
+                                                ReadingAssistance.translate(dictionary, token, visit.mode)
+                                            } catch (cancelled: CancellationException) { throw cancelled }
+                                            catch (_: Exception) { null }
+                                            if (res == null) {
+                                                ownerSettings.withCurrentReaderSentence(visit, attempt) {
+                                                    loadingToken = false
+                                                    tokenNotFound = true
+                                                }
+                                            } else {
+                                                val outcome = ownerSettings.consumeReaderTranslationForOrigin(visit, attempt)
+                                                // The visit collector publishes any admitted unknown even
+                                                // when this attempt coroutine is canceled or superseded.
+                                                if (outcome == ReaderTranslationAllowance.UNCONFIRMED && visit.isUnconfirmed()) return@launch
+                                                ownerSettings.withCurrentReaderSentence(visit, attempt) {
+                                                    loadingToken = false
+                                                    when (outcome) {
+                                                        ReaderTranslationAllowance.ADMITTED -> selectedResult = res
+                                                        ReaderTranslationAllowance.LIMIT -> limitReached = true
+                                                        ReaderTranslationAllowance.UNCONFIRMED -> allowanceUnconfirmed = true
+                                                        ReaderTranslationAllowance.STALE -> Unit
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -240,15 +304,23 @@ fun SentenceExplainerSheet(
                                 CircularProgressIndicator()
                             }
                         }
-                        blockedResult != null && !plusActive -> {
+                        limitReached -> {
                             StudyGateCard(
                                 title = stringResource(R.string.reader_limit_title),
                                 message = stringResource(R.string.reader_limit_body),
-                                settings = settings,
+                                settings = ownerSettings,
                             )
                         }
-                        selectedResult != null || blockedResult != null -> {
-                            val res = selectedResult ?: blockedResult!!
+                        allowanceUnconfirmed -> {
+                            Text(
+                                text = stringResource(R.string.reader_allowance_unconfirmed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        selectedResult != null -> {
+                            val res = selectedResult!!
+                            val attempt = selectedAttempt
                             AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -265,8 +337,7 @@ fun SentenceExplainerSheet(
                                     )
                                     TextButton(
                                         onClick = {
-                                            onDismissRequest()
-                                            onOpenEntry(res.detail.entry.id)
+                                            if (attempt != null) navigate(attempt) { onOpenEntry(res.detail.entry.id) }
                                         },
                                     ) {
                                         Text(stringResource(R.string.quick_lookup_open_full))
@@ -313,8 +384,7 @@ fun SentenceExplainerSheet(
                         words.forEach { item ->
                             Surface(
                                 onClick = {
-                                    onDismissRequest()
-                                    onOpenEntry(item.match.id)
+                                    navigate { onOpenEntry(item.match.id) }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -342,7 +412,7 @@ fun SentenceExplainerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onDismissRequest) {
+                TextButton(onClick = ::dismissOwned) {
                     Text(stringResource(R.string.sentence_sheet_close))
                 }
             }

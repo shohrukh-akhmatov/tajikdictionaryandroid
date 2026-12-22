@@ -96,14 +96,21 @@ import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.OfflinePracticeBotEngine
 import com.shohlabs.langlearn.domain.model.PeerVerifyResult
 import com.shohlabs.langlearn.domain.model.hasSpecificDuelTopic
+import com.shohlabs.langlearn.domain.model.localPracticePlayerDeadline
+import com.shohlabs.langlearn.domain.model.localPracticeTurnDurationMs
+import com.shohlabs.langlearn.domain.model.localBotMissOutcome
+import com.shohlabs.langlearn.domain.model.validatePlannedPracticeBotReply
+import com.shohlabs.langlearn.domain.model.canApplyLocalBotReply
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
-import kotlin.random.Random
 
 data class BoardChainMove(
     val turnSeq: Int,
@@ -157,7 +164,7 @@ fun DuelMatchScreen(
     var requiredLetter by remember { mutableStateOf(config.initialMatch?.requiredLetter ?: "a") }
     var minWordLength by remember { mutableIntStateOf(config.initialMatch?.minWordLength ?: 2) }
     var turnSeq by remember { mutableIntStateOf(config.initialMatch?.turnSeq ?: 0) }
-    var isMyTurn by remember { mutableStateOf(!config.isOnline) }
+    var isMyTurn by remember { mutableStateOf(false) }
     var isBotThinking by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var myLives by remember { mutableIntStateOf(3) }
@@ -181,10 +188,10 @@ fun DuelMatchScreen(
     val timerPolicy = activeMatch?.timerPolicy ?: config.timerPolicy
     val topicFilter = activeMatch?.topicFilter ?: config.topicFilter
     val needsTopicOpener = !config.isOnline && hasSpecificDuelTopic(topicFilter)
-    var topicOpenerFound by remember(needsTopicOpener, duelLanguage, topicFilter, botRestartNonce) {
+    var topicOpenerFound by remember(config.isOnline, duelLanguage, topicFilter, botRestartNonce) {
         mutableStateOf<Boolean?>(null)
     }
-    val localOpeningReady = !needsTopicOpener || topicOpenerFound == true
+    val localOpeningReady = config.isOnline || topicOpenerFound == true
     val targetLanguageObj = if (duelLanguage == "ru") Language.RUSSIAN else Language.ENGLISH
     val glossMode = remember(duelLanguage, studyMode) {
         val target = targetLanguageObj
@@ -225,10 +232,19 @@ fun DuelMatchScreen(
     }
 
     // Initialize Offline Practice Bot game OR Online match
-    LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce, needsTopicOpener, duelLanguage.takeIf { needsTopicOpener }, topicFilter.takeIf { needsTopicOpener }) {
-        myInstallId = settings.getOrCreateInstallId()
-        mySecret = settings.getOrCreateDuelSessionSecret()
-        if (!config.isOnline) {
+    LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce, needsTopicOpener, duelLanguage.takeUnless { config.isOnline }, topicFilter.takeUnless { config.isOnline }) {
+        if (config.isOnline) {
+            myInstallId = settings.getOrCreateInstallId()
+            mySecret = settings.getOrCreateDuelSessionSecret()
+        } else {
+            isMyTurn = false
+            isBotThinking = false
+            botTurnDeadlineMs = 0L
+            typedWord = ""
+            turnSeq = 0
+            requiredLetter = "a"
+            minWordLength = 2
+            topicOpenerFound = null
             chainMoves.clear()
             verifiedPeerTurns.clear()
             matchEndedReason = null
@@ -239,13 +255,13 @@ fun DuelMatchScreen(
             myLives = 3
             oppLives = 3
             val opener = bot.pickOpeningWord(duelLanguage, config.botDifficulty, topicFilter)
-            if (needsTopicOpener && opener == null) {
-                isMyTurn = false
-                turnSeq = 0
-                botTurnDeadlineMs = 0L
+            val openingValid = opener?.let {
+                val check = engine.validateLocalMove(duelLanguage, it.norm, it.start, emptySet(), 3, topicFilter)
+                check is DuelValidationResult.Accepted && check.lemmaEntryId == it.id
+            } == true
+            if (opener == null || !openingValid) {
                 topicOpenerFound = false
-            }
-            if (opener != null) {
+            } else {
                 val (nxt, _) = engine.pickFallbackNextLetter(duelLanguage, opener.next, setOf(opener.id), 2, topicFilter)
                 chainMoves.add(
                     BoardChainMove(
@@ -262,13 +278,11 @@ fun DuelMatchScreen(
                 requiredLetter = nxt
                 turnSeq = 1
                 minWordLength = 2
+                val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
+                nowMs = System.currentTimeMillis()
+                botTurnDeadlineMs = if (duration > 0L) nowMs + duration else 0L
                 isMyTurn = true
-                botTurnDeadlineMs = when (matchFormat) {
-                    "escalating", "classic" -> System.currentTimeMillis() + 30_000L
-                    "three_lives" -> System.currentTimeMillis() + 35_000L
-                    else -> 0L
-                }
-                if (needsTopicOpener) topicOpenerFound = true
+                topicOpenerFound = true
             }
         }
     }
@@ -370,7 +384,8 @@ fun DuelMatchScreen(
         if (!localOpeningReady || matchEndedReason != null) return@LaunchedEffect
         while (matchEndedReason == null) {
             nowMs = System.currentTimeMillis()
-            val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L else botTurnDeadlineMs
+            val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
+                else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
             if (deadline > 0L && nowMs > deadline + 850L) {
                 if (!config.isOnline) {
                     if (matchFormat == "three_lives") {
@@ -382,7 +397,8 @@ fun DuelMatchScreen(
                             break
                         } else {
                             localError = "Time's up! Lost 1 life ($myLives left)."
-                            botTurnDeadlineMs = System.currentTimeMillis() + 35_000L
+                            val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
+                            botTurnDeadlineMs = if (duration > 0L) nowMs + duration else 0L
                         }
                     } else {
                         matchEndedReason = "timeout"
@@ -405,11 +421,14 @@ fun DuelMatchScreen(
 
     fun submitMove() {
         if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
-        val raw = typedWord.trim()
+        val raw = if (duelLanguage == "en") typedWord else typedWord.trim()
         if (raw.isEmpty()) return
 
         // 1. Always check locally FIRST (< 1 ms). Invalid words NEVER hit Supabase.
-        when (val check = engine.validateLocalMove(duelLanguage, raw, requiredLetter, usedLemmaIds, minWordLength, topicFilter)) {
+        // Offline taps may arrive before a new composition observes the bot's last
+        // move. Freeze the actual current chain, never yesterday's rendered set.
+        val currentUsed = if (config.isOnline) usedLemmaIds else chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
+        when (val check = engine.validateLocalMove(duelLanguage, raw, requiredLetter, currentUsed, minWordLength, topicFilter)) {
             is DuelValidationResult.Rejected -> {
                 localError = when (check.reason) {
                     com.shohlabs.langlearn.domain.model.DuelRejectReason.WRONG_START_LETTER ->
@@ -447,41 +466,87 @@ fun DuelMatchScreen(
                             else -> 2
                         }
                     }
+                    botTurnDeadlineMs = 0L
                     isMyTurn = false
                     isBotThinking = true
+                    val expectedRound = botRestartNonce
+                    val expectedPlayerMove = chainMoves.last()
+                    val replyLetter = requiredLetter
+                    val replyMinLength = minWordLength
+                    val replyUsed = currentUsed + check.lemmaEntryId
+                    val replyLanguage = duelLanguage
+                    val replyTopic = topicFilter
+                    val replyTurn = newSeq / 2
+                    fun currentBotTurn(): Boolean =
+                        canApplyLocalBotReply(expectedRound, botRestartNonce, newSeq, turnSeq,
+                            isMyTurn, isBotThinking, matchEndedReason != null,
+                            samePlayerMove = chainMoves.lastOrNull() === expectedPlayerMove) &&
+                            requiredLetter == replyLetter && minWordLength == replyMinLength
 
                     scope.launch {
-                        val think = Random.nextLong(config.botDifficulty.thinkRangeMs.first, config.botDifficulty.thinkRangeMs.last)
-                        delay(think)
-                        val reply = bot.pickReply(
-                            lang = duelLanguage,
-                            requiredLetter = requiredLetter,
-                            usedLemmaIds = usedLemmaIds + check.lemmaEntryId,
-                            difficulty = config.botDifficulty,
-                            minLength = minWordLength,
-                            topicFilter = topicFilter,
-                        )
-                        isBotThinking = false
-                        if (reply == null) {
-                            matchEndedReason = "bot_out_of_words"
-                            matchWon = true
-                            showPostMatchSheet = true
-                        } else {
-                            val botSeq = turnSeq + 1
-                            val (botNext, _) = engine.pickFallbackNextLetter(
-                                duelLanguage,
-                                reply.next,
-                                usedLemmaIds + check.lemmaEntryId + reply.id,
-                                minWordLength,
-                                topicFilter,
+                        // One full wait for each actual bot attempt; no human deadline
+                        // until a legal reply returns control. Three-lives misses retry
+                        // only while the same original turn and round remain current.
+                        while (currentBotTurn()) {
+                            val plan = try {
+                                withContext(Dispatchers.Default) {
+                                    bot.planTurn(
+                                        lang = replyLanguage, requiredLetter = replyLetter,
+                                        usedLemmaIds = replyUsed, difficulty = config.botDifficulty,
+                                        minLength = replyMinLength, topicFilter = replyTopic, turn = replyTurn,
+                                    )
+                                }
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) {
+                                if (currentBotTurn()) {
+                                    isBotThinking = false
+                                    matchEndedReason = "bot_reply_unavailable"
+                                    matchWon = null
+                                    showPostMatchSheet = true
+                                }
+                                return@launch
+                            }
+                            if (!currentBotTurn()) return@launch
+                            delay(plan.delayMs)
+                            if (!currentBotTurn()) return@launch
+                            val reply = plan.word
+                            if (reply == null) {
+                                val missed = localBotMissOutcome(matchFormat, oppLives, plan.exhausted)
+                                oppLives = missed.remainingLives
+                                if (missed.retry) {
+                                    localError = context.getString(R.string.duel_bot_missed_life, oppLives)
+                                    continue
+                                }
+                                isBotThinking = false
+                                matchEndedReason = missed.endReason
+                                matchWon = true
+                                showPostMatchSheet = true
+                                return@launch
+                            }
+                            // Do not turn a malformed candidate or unexpected mapping
+                            // into an invented accepted word or a false lexical win.
+                            val validated = if (plan.exhausted) null else validatePlannedPracticeBotReply(
+                                engine, replyLanguage, reply, replyLetter, replyUsed, replyMinLength, replyTopic,
                             )
+                            if (validated == null) {
+                                isBotThinking = false
+                                matchEndedReason = "bot_reply_unavailable"
+                                matchWon = null
+                                showPostMatchSheet = true
+                                return@launch
+                            }
+                            val botSeq = turnSeq + 1
+                            // validateLocalMove already resolved the legal fallback
+                            // against these frozen round inputs; do not reject or
+                            // re-resolve a valid alternate next letter.
+                            val botNext = validated.nextLetter
                             chainMoves.add(
                                 BoardChainMove(
                                     turnSeq = botSeq,
                                     isMine = false,
-                                    playerLabel = "Practice Bot",
-                                    displayWord = reply.display,
-                                    normWord = reply.norm,
+                                    playerLabel = "Practice Bot (${config.botDifficulty.label})",
+                                    displayWord = validated.displayWord,
+                                    normWord = validated.normWord,
                                     startLetter = reply.start,
                                     nextLetter = botNext,
                                     lemmaEntryId = reply.id,
@@ -489,15 +554,13 @@ fun DuelMatchScreen(
                             )
                             turnSeq = botSeq
                             requiredLetter = botNext
+                            localError = null
+                            val baseDur = localPracticeTurnDurationMs(matchFormat, timerPolicy, botSeq)
+                            nowMs = System.currentTimeMillis()
+                            botTurnDeadlineMs = if (baseDur > 0L) nowMs + baseDur else 0L
+                            isBotThinking = false
                             isMyTurn = true
-                            val baseDur = when {
-                                matchFormat == "escalating" && botSeq >= 24 -> 15_000L
-                                matchFormat == "escalating" && botSeq >= 12 -> 20_000L
-                                matchFormat == "three_lives" -> 35_000L
-                                timerPolicy == "untimed" -> 0L
-                                else -> 30_000L
-                            }
-                            botTurnDeadlineMs = if (baseDur > 0L) System.currentTimeMillis() + baseDur else 0L
+                            return@launch
                         }
                     }
                 } else {
@@ -558,7 +621,8 @@ fun DuelMatchScreen(
         }
     }
 
-    val deadlineMs = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L else botTurnDeadlineMs
+    val deadlineMs = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
+        else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
     val remainingSec = if (deadlineMs > 0L) ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt() else null
     val totalWindowSec = when {
         timerPolicy.startsWith("async_") -> 24 * 3600
@@ -991,7 +1055,7 @@ fun DuelMatchScreen(
             opponentId = activeMatch?.let { if (it.player1Id == myInstallId) it.player2Id else it.player1Id },
             onToggleSave = ::toggleSaveWord,
             onReportMissingWord = { word ->
-                scope.launch {
+                if (config.isOnline) scope.launch {
                     SupabaseSyncClient.submitContentFeedback(
                         installId = myInstallId,
                         entryId = null,
@@ -1011,6 +1075,9 @@ fun DuelMatchScreen(
             onRematch = {
                 showPostMatchSheet = false
                 if (!config.isOnline) {
+                    isMyTurn = false
+                    isBotThinking = false
+                    botTurnDeadlineMs = 0L
                     botRestartNonce += 1
                 } else {
                     val m = activeMatch ?: return@DuelPostMatchSheet
@@ -1181,12 +1248,24 @@ private fun DuelPostMatchSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val title = when (won) {
+            val title = if (!isOnline && endReason == "bot_reply_unavailable") {
+                stringResource(R.string.duel_bot_unavailable_title)
+            } else when (won) {
                 true -> "Victory!"
                 false -> "Defeat"
                 null -> if (endReason == "peer_dispute") "Match Voided (Dispute)" else "Match Draw"
             }
             Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            val botReason = if (!isOnline) when (endReason) {
+                "bot_out_of_words" -> R.string.duel_bot_exhausted_result
+                "bot_timeout" -> R.string.duel_bot_missed_result
+                "bot_reply_unavailable" -> R.string.duel_bot_unavailable_result
+                else -> null
+            } else null
+            botReason?.let { reason ->
+                Text(stringResource(reason), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             val longest = moves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
             Text(
                 text = "Chain length: ${moves.size} words" + if (longest.isNotBlank()) " · Longest: $longest" else "",
@@ -1243,7 +1322,7 @@ private fun DuelPostMatchSheet(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isOnline) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = reportInput,
                     onValueChange = { reportInput = it },

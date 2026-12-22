@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_voice_search_unavailable">Голосовой поиск на устройстве недоступен. Введите слово вручную.</string>
+    <string name="local_voice_search_permission">Разрешите доступ к микрофону, затем нажмите на микрофон ещё раз.</string>
+    <string name="local_voice_search_stop">Остановить голосовой поиск</string>
+</resources>

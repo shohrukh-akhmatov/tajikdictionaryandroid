@@ -1,8 +1,5 @@
 package com.shohlabs.langlearn.ui.you
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,13 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
@@ -59,20 +52,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.data.cloud.StudyBuddyStatus
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.ImmersionMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.VocabState
@@ -85,6 +79,19 @@ import com.shohlabs.langlearn.ui.study.ProfileHeaderChip
 import com.shohlabs.langlearn.ui.study.ProfileSwitcherSheet
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+
+/** Informational unavailable notices only: neither feature has an admitted data-action path. */
+internal fun showUnavailableOnlineProfileFeatures(
+    observedOwner: PracticeOwnership?,
+    activeProfile: LearnerProfile,
+    renderedFrame: PracticePresentation,
+    currentFrame: PracticePresentation,
+): Boolean = observedOwner != null &&
+    observedOwner.registered && observedOwner.kind == ProfileKind.ADULT &&
+    activeProfile.kind == ProfileKind.ADULT &&
+    observedOwner.learner.profileId == activeProfile.id &&
+    observedOwner.createdAtMs == activeProfile.createdAtMs &&
+    renderedFrame === currentFrame && currentFrame.allows(observedOwner)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -107,38 +114,18 @@ fun YouScreen(
     val activeImmersion = remember(immersionLevelRaw) { ImmersionMode.fromCode(immersionLevelRaw) }
     val ifThenPlanSaved by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
     var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
-    val syncCode by settings.syncCode.collectAsStateWithLifecycle(initialValue = "")
-    val linkedBuddyCode by settings.linkedBuddyCode.collectAsStateWithLifecycle(initialValue = "")
+    val onlineNoticeOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val onlineNoticeFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val showOnlineUnavailable = showUnavailableOnlineProfileFeatures(
+        onlineNoticeOwner, activeProfile, onlineNoticeFrame, settings.practicePresentation.value,
+    )
     val analyticsOptIn by settings.analyticsOptIn.collectAsStateWithLifecycle(initialValue = false)
 
     val habit = remember(dailyStats, weeklyGoalDays) {
         ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
     }
-    var buddyStatus by remember { mutableStateOf<StudyBuddyStatus?>(null) }
-    var buddyCodeInput by remember { mutableStateOf("") }
-    var myBuddyCode by remember { mutableStateOf("") }
-    val lastActiveDay = remember(dailyStats) { dailyStats.maxByOrNull { it.dateKey }?.dateKey }
-    androidx.compose.runtime.LaunchedEffect(habit.completedDaysThisWeek, weeklyGoalDays, activeProfile.name, linkedBuddyCode, lastActiveDay) {
-        val inst = settings.getOrCreateInstallId()
-        val code = "BD-" + inst.replace("-", "").take(6).uppercase()
-        myBuddyCode = code
-        val alias = activeProfile.name.ifBlank { "Learner" }
-        val sig = "$inst|$alias|${habit.completedDaysThisWeek}|${habit.goalDays}|${lastActiveDay.orEmpty()}"
-        if (settings.getLastSyncedBuddySignature() != sig) {
-            val synced = SupabaseSyncClient.upsertStudyBuddyProfile(
-                installId = inst,
-                buddyCode = code,
-                displayAlias = alias,
-                weeklyActiveDays = habit.completedDaysThisWeek,
-                weeklyGoalDays = habit.goalDays,
-                lastActiveDay = lastActiveDay,
-            )
-            if (synced != null) settings.setLastSyncedBuddySignature(sig)
-        }
-        if (linkedBuddyCode.isNotBlank() && buddyStatus == null) {
-            buddyStatus = SupabaseSyncClient.linkStudyBuddy(inst, linkedBuddyCode)
-        }
-    }
+    // Study Buddy must not create an installation identity or disclose a learner's
+    // name/habit merely by visiting You. Keep the stored link untouched while held.
     val recognitionCount = remember(flashcards) { flashcards.count { it.recognitionReps > 0 || it.repetitions > 0 } }
     val contextRecallCount = remember(flashcards) { flashcards.count { it.contextReps > 0 || it.masteryStage >= 2 } }
     val productionCount = remember(flashcards) { flashcards.count { it.productionReps > 0 || it.vocabState == VocabState.KNOWN.code } }
@@ -154,9 +141,6 @@ fun YouScreen(
     val scope = rememberCoroutineScope()
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     var showProfileSwitcher by remember { mutableStateOf(false) }
-    var showRestoreDialog by remember { mutableStateOf(false) }
-    var restoreInput by remember { mutableStateOf("") }
-    var syncBusy by remember { mutableStateOf(false) }
     var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val guardAdultAction: (() -> Unit) -> Unit = { action ->
@@ -353,113 +337,23 @@ fun YouScreen(
 
             item(key = "plans") { PlansButton(settings) }
             item(key = "accountless_sync") {
-                if (!plan.includesPlus) {
-                    Text(stringResource(R.string.plan_backup))
-                    return@item
-                }
-                SectionHeader(title = stringResource(R.string.sync_code_title))
-                Spacer(Modifier.height(6.dp))
-                AppCard {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.sync_code_sub),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val displayCode = syncCode.ifBlank { "Tap Backup to generate" }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                if (showOnlineUnavailable) {
+                    SectionHeader(title = stringResource(R.string.settings_backup))
+                    Spacer(Modifier.height(6.dp))
+                    AppCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            Text(stringResource(R.string.cloud_backup_temporarily_unavailable))
+                            // Manual JSON remains an existing separate Settings path.
                             Text(
-                                text = displayCode,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                stringResource(R.string.tab_settings) + " · " +
+                                    stringResource(R.string.backup_export_profiles_title) + "\n" +
+                                    stringResource(R.string.backup_import_profiles_title),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (syncCode.isNotBlank()) {
-                                IconButton(onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Sync Code", syncCode))
-                                    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
-                                }) {
-                                    Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = !syncBusy,
-                                onClick = {
-                                    syncBusy = true
-                                    scope.launch {
-                                        val hadExistingCode = syncCode.isNotBlank()
-                                        val code = syncCode.ifBlank {
-                                            val chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-                                            val generated = buildString {
-                                                repeat(12) { idx ->
-                                                    if (idx > 0 && idx % 4 == 0) append('-')
-                                                    append(chars.random())
-                                                }
-                                            }
-                                            settings.setSyncCode(generated)
-                                            generated
-                                        }
-                                        var abortPush = false
-                                        var backupMessage = "Backed up anonymously"
-                                        if (hadExistingCode) {
-                                            when (val pulled = SupabaseSyncClient.pullSyncSnapshotResult(code)) {
-                                                is SupabaseSyncClient.PullSnapshotResult.Found -> {
-                                                    val imported = runCatching {
-                                                        userData.importProfilesBackup(pulled.payload, settings)
-                                                    }
-                                                    if (imported.isFailure) {
-                                                        abortPush = true
-                                                        backupMessage = "Could not restore remote backup — local backup not pushed"
-                                                    }
-                                                }
-                                                SupabaseSyncClient.PullSnapshotResult.NotFound -> Unit
-                                                SupabaseSyncClient.PullSnapshotResult.Failed -> {
-                                                    abortPush = true
-                                                    backupMessage = "Offline — backup not pushed to protect remote data"
-                                                }
-                                            }
-                                        }
-                                        var ok = false
-                                        if (!abortPush) {
-                                            val json = userData.exportAllProfiles(settings)
-                                            ok = SupabaseSyncClient.pushSyncSnapshot(code, json)
-                                            backupMessage = if (ok) "Backed up anonymously" else "Offline — backup will wait"
-                                        }
-                                        syncBusy = false
-                                        Toast.makeText(
-                                            context,
-                                            backupMessage,
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Backup Now")
-                            }
-                            OutlinedButton(
-                                enabled = !syncBusy,
-                                onClick = { showRestoreDialog = true },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Restore")
-                            }
                         }
                     }
                 }
@@ -548,104 +442,14 @@ fun YouScreen(
             }
 
             item(key = "study_buddy") {
-                SectionHeader(title = "1-on-1 Study Buddy")
-                Spacer(Modifier.height(6.dp))
-                AppCard {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                if (showOnlineUnavailable) {
+                    AppCard {
                         Text(
-                            "Share your weekly goal days with 1 trusted friend and send 1 encouraging nudge per day.",
+                            stringResource(R.string.study_buddy_temporarily_unavailable),
+                            modifier = Modifier.padding(16.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = myBuddyCode.ifBlank { "BD-......" },
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            IconButton(onClick = {
-                                if (myBuddyCode.isNotBlank()) {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Buddy Code", myBuddyCode))
-                                    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
-                                }
-                            }) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
-                            }
-                        }
-                        if (buddyStatus != null && (buddyStatus!!.partnerCode.isNotBlank() || buddyStatus!!.partnerAlias.isNotBlank())) {
-                            val b = buddyStatus!!
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column {
-                                    Text("${b.partnerAlias} (${b.partnerCode})", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "${b.partnerActiveDays} / ${b.partnerGoalDays} days this week",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = LocalExtendedColors.current.success,
-                                    )
-                                }
-                                Button(
-                                    enabled = b.canNudgeToday && b.partnerCode.isNotBlank(),
-                                    onClick = {
-                                        guardAdultAction {
-                                            scope.launch {
-                                                val inst = settings.getOrCreateInstallId()
-                                                val ok = SupabaseSyncClient.sendBuddyNudgeByCode(inst, b.partnerCode)
-                                                Toast.makeText(
-                                                    context,
-                                                    if (ok) "Encouraging nudge sent!" else "Already nudged today.",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                ) { Text("Nudge 1/day") }
-                            }
-                        } else {
-                            OutlinedTextField(
-                                value = buddyCodeInput,
-                                onValueChange = { buddyCodeInput = it.uppercase() },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text("Friend's BD-XXXXXX code") },
-                            )
-                            OutlinedButton(
-                                enabled = buddyCodeInput.trim().length >= 5,
-                                onClick = {
-                                    guardAdultAction {
-                                        scope.launch {
-                                            val inst = settings.getOrCreateInstallId()
-                                            val codeClean = buddyCodeInput.trim()
-                                            val linked = SupabaseSyncClient.linkStudyBuddy(inst, codeClean)
-                                            if (linked != null) {
-                                                settings.setLinkedBuddyCode(linked.partnerCode.ifBlank { codeClean })
-                                            }
-                                            buddyStatus = linked
-                                            Toast.makeText(
-                                                context,
-                                                if (linked != null) "Linked with ${linked.partnerAlias}!" else "Buddy code not found yet.",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            ) { Text("Link Study Buddy") }
-                        }
                     }
                 }
             }
@@ -719,54 +523,6 @@ fun YouScreen(
                 onOpenSettings()
             },
             onDismiss = { showProfileSwitcher = false },
-        )
-    }
-
-    if (showRestoreDialog && plan.includesPlus) {
-        AlertDialog(
-            onDismissRequest = { showRestoreDialog = false },
-            title = { Text(stringResource(R.string.sync_code_title)) },
-            text = {
-                OutlinedTextField(
-                    value = restoreInput,
-                    onValueChange = { restoreInput = it.uppercase() },
-                    singleLine = true,
-                    label = { Text("XXXX-XXXX-XXXX") },
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = restoreInput.trim().length >= 8 && !syncBusy,
-                    onClick = {
-                        val code = restoreInput.trim()
-                        showRestoreDialog = false
-                        syncBusy = true
-                        scope.launch {
-                            val result = SupabaseSyncClient.pullSyncSnapshotResult(code)
-                            val imported = when (result) {
-                                is SupabaseSyncClient.PullSnapshotResult.Found ->
-                                    runCatching { userData.importProfilesBackup(result.payload, settings) }
-                                else -> null
-                            }
-                            val count = imported?.getOrNull()
-                            if (count != null) settings.setSyncCode(code)
-                            syncBusy = false
-                            val message = when {
-                                imported?.exceptionOrNull() is UserDataRepository.ProfileLimitException -> context.getString(R.string.plan_restore_pro)
-                                count != null -> "Restored $count words"
-                                result is SupabaseSyncClient.PullSnapshotResult.Failed -> "Offline — could not reach sync service"
-                                else -> "Sync code not found"
-                            }
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                ) { Text("Restore") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRestoreDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
         )
     }
 

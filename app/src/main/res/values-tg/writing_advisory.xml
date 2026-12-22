@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_target_words">Калимаҳои ҳадаф (калимаҳои ёфтшуда ҷудо нишон дода мешаванд):</string>
+    <string name="writing_advisory_title">Эзоҳҳо барои машқ</string>
+    <string name="writing_advisory_limits">Ин санҷиши офлайн танҳо чанд қолабро месанҷад. Матнро аз нав хонед: оё ҳар калимаи ҷудошуда ба маънои дилхоҳатон мувофиқ аст?</string>
+    <string name="writing_advisory_matches">Мувофиқат бо калимаҳои ҳадаф: %1$d/%2$d</string>
+    <string name="writing_advisory_no_patterns">Хатои маъмуле ёфт нашуд. Ба матн баҳо дода нашуд.</string>
+    <string name="writing_advisory_connectors">Пайвандҳои ёфтшуда: %1$s</string>
+    <string name="writing_advisory_unavailable">Ин машқи навиштан дастрас нест. Студияи навиштанро аз нав кушоед.</string>
+</resources>

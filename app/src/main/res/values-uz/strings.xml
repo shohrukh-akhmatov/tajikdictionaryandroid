@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Zabono</string>
-    <string name="process_text_label">ZABONOMUZ</string>
+    <string name="app_name">Jahon</string>
+    <string name="process_text_label">Jahon</string>
     <string name="tab_dictionary">Lugʻat</string>
     <string name="tab_saved">Saqlangan</string>
     <string name="tab_history">Tarix</string>
@@ -485,6 +485,10 @@
     <string name="summary_competence_title">Bugun nima yaxshilandi</string>
     <string name="listening_mode_title">Qoʻlsiz tinglash rejimi</string>
     <string name="listening_mode_sub">Yoʻlda yoki sayrda ovozli takrorlash</string>
+    <string name="listening_previous_card">Oldingi karta</string>
+    <string name="listening_play_audio">Audioni ijro etish</string>
+    <string name="listening_pause_audio">Audioni vaqtincha toʻxtatish</string>
+    <string name="listening_next_card">Keyingi karta</string>
     <string name="reader_mode_title">Matn orqali oʻqish</string>
     <string name="reader_mode_sub">Matn joylashtiring, soʻzlarni bosing va saqlang</string>
     <string name="reader_paste_text">Matnni qoʻyish</string>
@@ -496,7 +500,7 @@
     <string name="wallet_how_to_earn">Haftalik maqsadlar va takliflar orqali tanga yigʻing. Oʻrganish har doim bepul.</string>
     <string name="referral_title">Doʻst taklif qilish (30 + 30 tanga)</string>
     <string name="referral_rule">Doʻstingiz birinchi 5 ta mashqni tugatgandan soʻng ikkalangiz ham 30 tadan tanga olasiz. Oddiy bosishga tanga berilmaydi.</string>
-    <string name="plus_title">ZABONOMUZ Plus</string>
+    <string name="plus_title">Jahon Plus</string>
     <string name="plus_remove_ads_only">Bir martalik: faqat reklamani oʻchirish</string>
     <string name="plus_restore">Xaridlarni tiklash</string>
     <string name="ad_badge_label">Reklama</string>
@@ -713,7 +717,8 @@
     <string name="sentence_sheet_key_words">Asosiy so\'z va iboralar</string>
     <string name="sentence_sheet_tap_hint">Matndagi so\'zlarga bosib, lug\'atdan toping.</string>
     <string name="sentence_sheet_close">Yopish</string>
-    <string name="ambient_channel_desc">Ixtiyoriy 3 soniyalik mikro-dars kartalari</string>
+    <string name="ambient_channel_desc">Ixtiyoriy o‘rganish eslatmalari</string>
+    <string name="ambient_notif_open_app">Mashq qilish uchun ilovani oching.</string>
     <string name="ambient_notif_remember">Ma\'nosini eslaysizmi?</string>
     <string name="trial_channel_name">Plus sinov eslatmasi</string>
     <string name="trial_channel_desc">Bepul sinov muddati tugashidan oldin eslatma</string>
@@ -744,6 +749,7 @@
     <string name="reader_limit_body">Bepul o‘qing. Ko‘proq tarjima uchun Plus tanlang yoki ertaga qayting.</string>
     <string name="reader_word_not_found">Bu so\'zning tarjimasi topilmadi. Limit sarflanmadi.</string>
     <string name="reader_tap_word_to_translate">Tarjima qilish uchun yuqoridagi so\'zni bosing.</string>
+    <string name="reader_allowance_unconfirmed">Tarjimani tasdiqlab bo\'lmadi. Qayta urinishdan oldin bu oynani yoping.</string>
     <string name="exam_packs_title">Imtihon to\'plamlari va sprint</string>
     <string name="gate_exam_packs_msg">IELTS, TOEFL va rus tili TORFL / Patent uchun to\'plamlar va sprint rejalarini oching.</string>
     <string name="gate_writing_studio_msg">Yozish studiyasi, topshiriqlar va oflayn grammatika tekshiruvini oching.</string>

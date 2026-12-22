@@ -11,26 +11,48 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.shohlabs.langlearn.core.json.MiniJson
 import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.data.user.FreshCommittedQualifiedStoreBinding
+import com.shohlabs.langlearn.data.user.FreshLocalQualifiedIntent
+import com.shohlabs.langlearn.data.user.FreshQualifiedPristineFrame
+import com.shohlabs.langlearn.data.user.FreshQualifiedPristineSource
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublication
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublicationCodec
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublicationOrigin
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublicationOutcome
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublicationRecord
+import com.shohlabs.langlearn.data.user.FreshQualifiedPublicationVisit
+import com.shohlabs.langlearn.data.user.FreshQualifiedStoreRegistration
 import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import java.io.IOException
+import java.io.StringReader
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -44,12 +66,246 @@ enum class FontScaleSetting(val scale: Float) {
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
 
+/** A committed Settings observation, not by itself permission to write Room or reveal stale UI. */
+internal data class PracticeOwnership(
+    val learner: SavedRowsOrigin,
+    val mode: DictionaryMode,
+    val studyModeEpoch: String,
+    val kind: ProfileKind,
+    val createdAtMs: Long,
+    val registered: Boolean,
+    internal val settingsIdentity: Any,
+)
+
+/**
+ * Exact local committed Plus-capable plan for this learner, not a remote billing proof.
+ * Retain this receipt before asynchronous work; never mint its replacement on return.
+ */
+internal data class PaidWritingEntitlement(
+    val owner: PracticeOwnership,
+    val plan: StudyPlan,
+    val epoch: String,
+    internal val presentation: PracticePresentation,
+)
+
+internal const val MAX_QUALIFIED_STORE_CREATION_MS = 9_007_199_254_740_991L
+
+/** Internal, exact raw registry observation; never durable historical registration evidence. */
+internal data class QualifiedStoreRegistryObservation(
+    val owner: PracticeOwnership,
+    val registeredProfiles: List<QualifiedStoreRegistryProfile>,
+    internal val rawRegistry: String,
+    internal val presentation: PracticePresentation,
+) {
+    // Registry names and raw profile content must not appear in logs.
+    override fun toString(): String = "QualifiedStoreRegistryObservation"
+}
+
+internal data class QualifiedStoreRegistryProfile(
+    val id: String,
+    val createdAtMs: Long,
+    val kind: ProfileKind,
+)
+
+/** Frozen dictionary screen origin; study ownership stays independent of dictionary changes. */
+internal data class DictionaryStudyOrigin(
+    val owner: PracticeOwnership,
+    val dictionaryMode: DictionaryMode,
+    val dictionaryModeEpoch: String,
+)
+
+/** One mounted Reader sentence and one fresh token attempt; no ambient remint. */
+internal class ReaderSentenceVisit(
+    val origin: DictionaryStudyOrigin,
+    val frame: PracticePresentation,
+    val sentence: String,
+    val mode: DictionaryMode,
+) {
+    internal class Attempt internal constructor(val token: String, internal val visit: ReaderSentenceVisit) {
+        internal var admitted = false
+    }
+    private var retired = false
+    private val mutableUnconfirmed = MutableStateFlow(false)
+    val unconfirmedSignal: StateFlow<Boolean> = mutableUnconfirmed.asStateFlow()
+    private var current: Attempt? = null
+
+    @Synchronized
+    fun begin(token: String): Attempt? {
+        if (retired || mutableUnconfirmed.value || token.isBlank()) return null
+        return Attempt(token, this).also { current = it }
+    }
+
+    /** The edit admission and synchronous revoke are ordered on this visit. */
+    @Synchronized
+    fun admit(attempt: Attempt, action: () -> Unit): Boolean {
+        if (retired || mutableUnconfirmed.value || current !== attempt || attempt.admitted) return false
+        attempt.admitted = true
+        action()
+        return true
+    }
+
+    @Synchronized
+    fun publish(attempt: Attempt?, action: () -> Unit): Boolean {
+        if (retired || mutableUnconfirmed.value || (attempt != null && current !== attempt)) return false
+        action()
+        return true
+    }
+
+    /**
+     * Only an already-admitted edit can have an uncertain debit. Retire ALL
+     * attempts of this visit, including a newer token selected while the old
+     * DataStore acknowledgement was pending.
+     */
+    @Synchronized
+    fun markUnconfirmed(attempt: Attempt) {
+        if (attempt.visit === this && attempt.admitted) {
+            current = null
+            mutableUnconfirmed.value = true
+        }
+    }
+
+    @Synchronized
+    fun isUnconfirmed(): Boolean = mutableUnconfirmed.value
+
+    /** One current mounted visit can show the neutral failure, not any result. */
+    @Synchronized
+    fun publishUnconfirmed(action: () -> Unit): Boolean {
+        if (retired || !mutableUnconfirmed.value) return false
+        action()
+        return true
+    }
+
+    @Synchronized
+    fun revoke() { retired = true; current = null }
+}
+
+internal enum class ReaderTranslationAllowance { ADMITTED, LIMIT, STALE, UNCONFIRMED }
+
+/** Owner-qualified fields used when assembling an actual WordGame round. No draft/report bytes. */
+internal data class WordGameLaunchSettings(
+    val owner: PracticeOwnership,
+    val profile: LearnerProfile,
+    val dailyGoal: Int,
+    val weeklyGoalDays: Int,
+    val placementLevel: CefrLevel?,
+    val placementStartOffset: Int,
+    val aiMemoryEnabled: Boolean,
+    val analyticsOptIn: Boolean,
+    val focusHeadwords: Set<String>,
+)
+
+internal data class EnglishPracticeSnapshot(
+    val identity: PracticeOwnership,
+    val draft: String?,
+    val report: String?,
+    internal val storageScope: String,
+    val hasLegacyData: Boolean,
+)
+
+internal enum class EnglishPracticeSave { SAVED, DENIED, UNCONFIRMED }
+
+internal enum class EnglishPracticeReportState { CONFIRMED, RETRYABLE, UNCONFIRMED, BLOCKED }
+
+/** In-process evidence only. Owned values do not contain a per-attempt durable receipt. */
+internal class EnglishPracticeReportPlan internal constructor(
+    internal val settings: SettingsRepository,
+    internal val visit: EnglishPracticeVisit,
+    internal val attempt: EnglishPracticeVisit.Attempt,
+    internal val revision: Any,
+    internal val before: EnglishPracticeSnapshot,
+    internal val value: String,
+) {
+    internal var acknowledged = false
+}
+
+internal data class EnglishPracticeReportOutcome(
+    val state: EnglishPracticeReportState,
+    val plan: EnglishPracticeReportPlan? = null,
+)
+
+/** Only a current mounted attempt may admit an edit. A newer action retires queued older drafts. */
+internal class EnglishPracticeVisit {
+    class Attempt internal constructor()
+    class Mutation internal constructor(val attempt: Attempt)
+
+    val initialAttempt = Attempt()
+    private var activeAttempt: Attempt? = initialAttempt
+    private var latestMutation: Mutation? = null
+    private var usedMutation: Mutation? = null
+
+    @Synchronized fun advance(expected: Attempt): Attempt? {
+        if (activeAttempt !== expected) return null
+        latestMutation = null
+        usedMutation = null
+        return Attempt().also { activeAttempt = it }
+    }
+
+    @Synchronized fun owns(attempt: Attempt): Boolean = activeAttempt === attempt
+
+    @Synchronized fun issue(attempt: Attempt): Mutation? {
+        if (!owns(attempt)) return null
+        usedMutation = null
+        return Mutation(attempt).also { latestMutation = it }
+    }
+
+    @Synchronized fun admits(mutation: Mutation): Boolean =
+        activeAttempt === mutation.attempt && latestMutation === mutation
+
+    // Do not hold this monitor across a suspend/disk acknowledgment.
+    @Synchronized fun editIfCurrent(
+        mutation: Mutation,
+        stillMounted: () -> Boolean,
+        mutate: () -> Unit,
+    ): Boolean {
+        if (!admits(mutation) || usedMutation === mutation || !stillMounted()) return false
+        usedMutation = mutation
+        mutate()
+        return true
+    }
+
+    @Synchronized fun close() {
+        activeAttempt = null
+        latestMutation = null
+        usedMutation = null
+    }
+}
+
+/** A process-local presentation frame. A transition retires the previous one before its edit. */
+internal class PracticePresentation(
+    private val savedEpoch: String? = null,
+    private val profileId: String? = null,
+    private val modeEpoch: String? = null,
+    private val blocked: Boolean = false,
+) {
+    fun allows(owner: PracticeOwnership): Boolean = !blocked &&
+        (savedEpoch == null || savedEpoch == owner.learner.epoch) &&
+        (profileId == null || profileId == owner.learner.profileId) &&
+        (modeEpoch == null || modeEpoch == owner.studyModeEpoch)
+}
+
+internal sealed interface EnglishPracticeRead {
+    data class Ready(val snapshot: EnglishPracticeSnapshot) : EnglishPracticeRead
+    data object Failed : EnglishPracticeRead
+}
+
+/**
+ * Read-only pre-open candidate disposition, not a startup routing decision.
+ * Even Absent grants no permission to open legacy storage or allocate fresh
+ * storage. Exact retained evidence is process-local and not a Published receipt.
+ */
+internal sealed interface FreshQualifiedStartupCandidateDisposition {
+    data object Absent : FreshQualifiedStartupCandidateDisposition
+    data object Hold : FreshQualifiedStartupCandidateDisposition
+    data class RetainedExact(val record: FreshQualifiedPublicationRecord) : FreshQualifiedStartupCandidateDisposition
+}
+
 /** App preferences and multi-learner profile registry backed by Jetpack DataStore. */
 class SettingsRepository(private val store: DataStore<Preferences>) {
 
     constructor(context: Context) : this(context.settingsStore)
 
     private val modeKey = stringPreferencesKey("dictionary_mode")
+    private val dictionaryModeLaunchEpochKey = stringPreferencesKey("dictionary_mode_launch_epoch_v1")
     private val studyModeKey = stringPreferencesKey("study_mode")
     private val themeKey = stringPreferencesKey("theme")
     private val appLanguageKey = stringPreferencesKey("app_language")
@@ -69,6 +325,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val askWhoIsLearningKey = booleanPreferencesKey("ask_who_is_learning")
     private val lastProfileSwitchMsKey = longPreferencesKey("last_profile_switch_ms")
     private val savedRowsEpochKey = stringPreferencesKey("saved_rows_epoch_v1")
+    // Existing v1 practice bytes lack an incarnation receipt. Never overwrite or elevate them.
+    private val ownedPracticeRestorePendingKey = booleanPreferencesKey("english_practice_owned_v2_restore_pending")
+    // Only a candidate receipt. No existing active-profile resolver, backup
+    // writer, mount or onboarding route consumes this new key.
+    private val freshQualifiedPublicationCandidateKey = stringPreferencesKey("fresh_qualified_publication_candidate_v1")
 
     // ZABONOMUZ v2 keys (Zero-Willpower, Accountless Sync, Ambient Learning, Ads & Plus)
     private val installIdKey = stringPreferencesKey("install_id_v2")
@@ -84,6 +345,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
     private val planKey = stringPreferencesKey("study_plan_v3")
     private val plusActiveKey = booleanPreferencesKey("plus_active_v2")
+    private val paidWritingPlanEpochKey = stringPreferencesKey("paid_writing_plan_epoch_v1")
+    // A known subscription update that did not acknowledge its edit cannot authorize
+    // a new paid action in this process. A later successful subscription update can recover.
+    private val paidWritingPlanUnconfirmed = MutableStateFlow(false)
     private val adsRemovedKey = booleanPreferencesKey("ads_removed_v2")
     private val adFreeUntilEpochMsKey = longPreferencesKey("ad_free_until_epoch_ms_v2")
     private val studyUsageDayKey = longPreferencesKey("study_daily_usage_day_v1")
@@ -115,6 +380,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     )
 
     private fun studyModeKeyFor(profileId: String) = stringPreferencesKey("study_mode_$profileId")
+    private fun practiceStudyModeEpochKeyFor(profileId: String) =
+        stringPreferencesKey(practiceStudyModeEpochKeyName(profileId))
+    private fun ownedPracticeRegistrationKey(profileId: String) =
+        stringPreferencesKey("english_practice_owned_v2_registration_${ownedPracticePart(profileId)}")
+    private fun ownedPracticeIdentityUncertainKey(profileId: String) =
+        booleanPreferencesKey("english_practice_owned_v2_identity_uncertain_${ownedPracticePart(profileId)}")
     private fun dailyGoalKeyFor(profileId: String) = intPreferencesKey("daily_goal_$profileId")
     private fun placementLevelKeyFor(profileId: String) = stringPreferencesKey("placement_level_$profileId")
     private fun placementCeilingFreqKeyFor(profileId: String) = intPreferencesKey("placement_ceiling_freq_$profileId")
@@ -185,19 +456,153 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     val activeProfileId: Flow<String> = activeProfile.map { it.id }
 
+    // Unlike the legacy UI resolver, an ownership receipt cannot infer a learner
+    // from a corrupt registry, duplicate ID, unknown role or dangling active ID.
+    private fun resolvePracticeProfile(prefs: Preferences): LearnerProfile? {
+        val raw = prefs[profilesJsonKey]
+        val activeId = prefs[activeProfileIdKey]
+        if (raw == null) {
+            val guest = LearnerProfile.defaultProfile()
+            return guest.takeIf { activeId == null || activeId == guest.id }
+        }
+        val rows = runCatching {
+            val scanner = MiniJson.Scanner(StringReader(raw), strict = true)
+            val parsed = scanner.parseValue() as? List<*> ?: return null
+            scanner.skipWhitespace()
+            if (scanner.peek() != -1) return null
+            parsed
+        }.getOrNull() ?: return null
+        if (rows.isEmpty() || rows.size > LearnerProfile.MAX_PROFILES) return null
+        val decoded = FavoritesBackup.decodeProfileList(raw)
+        if (rows.size != decoded.size) return null
+        val ids = mutableSetOf<String>()
+        for ((index, value) in rows.withIndex()) {
+            val row = value as? Map<*, *> ?: return null
+            val id = row["id"] as? String ?: return null
+            val role = row["kind"] as? String ?: return null
+            val kind = ProfileKind.entries.firstOrNull {
+                it.code.equals(role, ignoreCase = true) || it.name.equals(role, ignoreCase = true)
+            } ?: return null
+            val createdAt = row["createdAt"] as? Long ?: return null
+            val profile = decoded[index]
+            if (createdAt < 0 || !ids.add(id) || profile.id != id ||
+                profile.kind != kind || profile.createdAtMs != createdAt) return null
+        }
+        return if (activeId == null) {
+            decoded.firstOrNull()?.takeIf { it.id == LearnerProfile.DEFAULT_PROFILE_ID }
+        } else {
+            decoded.singleOrNull { it.id == activeId }
+        }
+    }
+
+    private fun resolvePracticeMode(prefs: Preferences, profile: LearnerProfile): DictionaryMode? {
+        val scoped = prefs[studyModeKeyFor(profile.id)]
+        val raw = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
+            prefs[studyModeKey]
+        } else scoped
+        return if (raw == null) DictionaryMode.TJ_EN else parseMode(raw)
+    }
+
+    private val practiceSettingsIdentity = Any()
+    private val mutablePracticePresentation = MutableStateFlow(PracticePresentation())
+    internal val practicePresentation: StateFlow<PracticePresentation> = mutablePracticePresentation
+
+    private fun resolvePracticeOwnership(prefs: Preferences): PracticeOwnership? {
+        val profile = resolvePracticeProfile(prefs) ?: return null
+        val mode = resolvePracticeMode(prefs, profile) ?: return null
+        return PracticeOwnership(
+            learner = SavedRowsOrigin(profile.id, prefs[savedRowsEpochKey].orEmpty()),
+            mode = mode,
+            studyModeEpoch = prefs[practiceStudyModeEpochKeyFor(profile.id)].orEmpty(),
+            kind = profile.kind,
+            createdAtMs = profile.createdAtMs,
+            registered = prefs[profilesJsonKey] != null,
+            settingsIdentity = practiceSettingsIdentity,
+        )
+    }
+
+    /**
+     * General local Learn navigation does not expose an owned English practice record.
+     * Its receipt still needs a settled restore and an exact committed learner/mode.
+     */
+    private fun admittedGeneralLearningOwner(prefs: Preferences): PracticeOwnership? {
+        if (prefs[ownedPracticeRestorePendingKey] == true) return null
+        return resolvePracticeOwnership(prefs)
+    }
+
+    private fun admittedDictionaryStudyOrigin(prefs: Preferences): DictionaryStudyOrigin? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        val raw = prefs[modeKey]
+        val dictionaryMode = if (raw == null) DictionaryMode.TJ_RU else parseMode(raw) ?: return null
+        return DictionaryStudyOrigin(owner, dictionaryMode, prefs[dictionaryModeLaunchEpochKey].orEmpty())
+    }
+
+    private fun admittedPracticeOwner(prefs: Preferences): PracticeOwnership? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        return owner.takeUnless {
+            prefs[ownedPracticeIdentityUncertainKey(it.learner.profileId)] == true
+        }
+    }
+
+    /** Observation of one committed Preferences snapshot; callers must re-admit before use. */
+    internal val practiceOwnership: Flow<PracticeOwnership?> = store.data
+        .map { prefs -> runCatching { resolvePracticeOwnership(prefs) }.getOrNull() }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /** General local learning display only; the tap must still re-admit the exact owner. */
+    internal val generalLearningOwnership: Flow<PracticeOwnership?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching {
+                admittedGeneralLearningOwner(prefs)?.takeIf {
+                    frame === practicePresentation.value && frame.allows(it)
+                }
+            }.getOrNull()
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /** Dictionary-to-study launch origin only; a rendered tap must use this exact receipt. */
+    internal val dictionaryStudyOrigin: Flow<DictionaryStudyOrigin?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching {
+                admittedDictionaryStudyOrigin(prefs)?.takeIf {
+                    frame === practicePresentation.value && frame.allows(it.owner)
+                }
+            }.getOrNull()
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
     /** Identity for a read of user-owned rows, independent of wall time and dictionary IDs. */
     internal val savedRowsOrigin: Flow<SavedRowsOrigin> = store.data.map { prefs ->
         SavedRowsOrigin(resolveActiveProfile(prefs).id, prefs[savedRowsEpochKey].orEmpty())
     }.distinctUntilChanged()
 
     private fun renewSavedRowsEpoch(prefs: MutablePreferences) {
-        prefs[savedRowsEpochKey] = UUID.randomUUID().toString()
+        val epoch = UUID.randomUUID().toString()
+        if (!practiceRestoreUnconfirmed) {
+            mutablePracticePresentation.value = PracticePresentation(savedEpoch = epoch)
+        }
+        prefs[savedRowsEpochKey] = epoch
     }
 
     // The lock order for scoped Room operations is repository writeMutex -> this fence.
     // Plain profile transitions take only this fence; none acquires the repository lock.
     private val savedRowsTransitionFence = Mutex()
+    private var englishPracticeRevision = Any()
+    // A failed restore boundary may have committed. Do not silently reopen practice
+    // under an uncertain generation; a later successfully fenced restore can recover.
+    private var practiceRestoreUnconfirmed = false
     private var unavailableRestoreEpoch: String? = null
+    private var freshQualifiedPublicationOriginIssued = false
+    private var freshQualifiedPublicationOrigin: FreshQualifiedPublicationOrigin? = null
+    private class RetainedFreshCandidate(
+        val outcome: FreshQualifiedPublicationOutcome.CandidateStored,
+        val origin: FreshQualifiedPublicationOrigin,
+        val encoded: String,
+    )
+    private var retainedFreshCandidate: RetainedFreshCandidate? = null
 
     internal suspend fun withCurrentSavedRows(origin: SavedRowsOrigin, action: suspend () -> Unit) {
         savedRowsTransitionFence.withLock {
@@ -210,19 +615,505 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
+    /**
+     * Read/acknowledge only, under the existing transition fence. The callback must
+     * be synchronous and must not acquire a Room writer, re-enter this fence or
+     * schedule a later write based on this admission.
+     */
+    internal suspend fun withCurrentPracticeOwnership(
+        expected: PracticeOwnership,
+        action: (PracticeOwnership) -> Unit,
+    ): Boolean = withCurrentLearningOwnership(expected, ::admittedPracticeOwner, action)
+
+    /**
+     * General local Learn navigation only. An unresolved owned-English-record identity
+     * does not disable unrelated local learning, but a pending/unconfirmed restore or
+     * an old learner/mode receipt does. Do not use this admission for owned records,
+     * asynchronous writes, or a callback that re-enters the transition fence.
+     */
+    internal suspend fun withCurrentGeneralLearningOwnership(
+        expected: PracticeOwnership,
+        action: (PracticeOwnership) -> Unit,
+    ): Boolean = withCurrentLearningOwnership(expected, ::admittedGeneralLearningOwner, action)
+
+    private suspend fun withCurrentLearningOwnership(
+        expected: PracticeOwnership,
+        admit: (Preferences) -> PracticeOwnership?,
+        action: (PracticeOwnership) -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
+            expected.learner.epoch == unavailableRestoreEpoch) return@withLock false
+        val current = try {
+            val prefs = store.data.first()
+            admit(prefs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current == null || current != expected) return@withLock false
+        currentCoroutineContext().ensureActive()
+        action(current)
+        true
+    }
+
+    /**
+     * One local WordGame Room transaction may execute under this transition fence.
+     * The repository must already hold its writeMutex and exact mounted registration.
+     * No callback may re-enter Settings, the repository, network or other stores.
+     * Unlike read-only admission, the fence remains held until withTransaction returns
+     * (including rollback or an unknown commit acknowledgement on cancellation).
+     * This is not a mounted-screen, exercise nonce, or per-card admission.
+     */
+    internal suspend fun <T : Any> withCurrentWordGameWriterOwnership(
+        expected: PracticeOwnership,
+        dictionaryOrigin: DictionaryStudyOrigin?,
+        qualifiedFavoriteEntryId: Long? = null,
+        transaction: suspend () -> T,
+    ): T? = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
+            expected.learner.epoch == unavailableRestoreEpoch ||
+            (dictionaryOrigin != null && (dictionaryOrigin.owner != expected ||
+                dictionaryOrigin.dictionaryMode != expected.mode))
+        ) return@withLock null
+        val current = try {
+            val prefs = store.data.first()
+            val owner = admittedGeneralLearningOwner(prefs)
+            if (dictionaryOrigin != null && admittedDictionaryStudyOrigin(prefs) != dictionaryOrigin) null
+            else if (qualifiedFavoriteEntryId != null && (
+                !expected.registered || dictionaryOrigin == null ||
+                    !admitsQualifiedFavoriteAgainstLegacyTombstones(
+                        prefs[deletedFavoriteIdsKeyFor(expected.learner.profileId)], qualifiedFavoriteEntryId,
+                    )
+                )) null
+            else owner
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current != expected || !mutablePracticePresentation.value.allows(expected)) {
+            return@withLock null
+        }
+        currentCoroutineContext().ensureActive()
+        // Do not convert an exception during the transaction to an admission denial:
+        // its caller must distinguish and retire an uncertain write, not blindly retry.
+        transaction()
+    }
+
+    /**
+     * Strict read-only current qualified-store candidate. Unlike generic learning, require
+     * an actual raw registration and explicit active ID, not the legacy default fallback.
+     * This only observes current Settings; it does not assign an incarnation or prove an
+     * existing database belongs to this learner. Re-read the exact observation after
+     * independent file checks. Do not acquire Room or inspect filesystem under this fence.
+     */
+    internal suspend fun readQualifiedStoreRegistry(
+        expected: PracticeOwnership,
+    ): QualifiedStoreRegistryObservation? = savedRowsTransitionFence.withLock {
+        if (!expected.registered || expected.createdAtMs !in 1L..MAX_QUALIFIED_STORE_CREATION_MS ||
+            practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
+            expected.learner.epoch == unavailableRestoreEpoch
+        ) return@withLock null
+        val observation = try {
+            val prefs = store.data.first()
+            val owner = admittedPracticeOwner(prefs) ?: return@withLock null
+            val activeId = prefs[activeProfileIdKey] ?: return@withLock null
+            val raw = prefs[profilesJsonKey] ?: return@withLock null
+            val frame = mutablePracticePresentation.value
+            if (owner != expected || activeId != expected.learner.profileId || !frame.allows(expected)) {
+                return@withLock null
+            }
+            // admittedPracticeOwner already validated every raw row against the strict
+            // decoder, including duplicate/malformed IDs, roles and creation timestamps.
+            val profiles = FavoritesBackup.decodeProfileList(raw).map {
+                QualifiedStoreRegistryProfile(it.id, it.createdAtMs, it.kind)
+            }
+            if (profiles.any { it.createdAtMs !in 0L..MAX_QUALIFIED_STORE_CREATION_MS }) return@withLock null
+            QualifiedStoreRegistryObservation(owner, profiles, raw, frame)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        observation
+    }
+
+    /**
+     * Future original pre-open Settings witness, before the intent can allocate
+     * anything. Actual startup ownership/complete raw-domain evidence is still
+     * a separate prerequisite; no auto-registration or profile mutation.
+     */
+    internal suspend fun captureFreshQualifiedPublicationOrigin(
+        visit: FreshQualifiedPublicationVisit,
+        intent: FreshLocalQualifiedIntent,
+    ): FreshQualifiedPublicationOrigin? = savedRowsTransitionFence.withLock {
+        if (freshQualifiedPublicationOriginIssued || !visit.isActive() || !intent.isUnconsumed() ||
+            practiceRestoreUnconfirmed || unavailableRestoreEpoch != null
+        ) return@withLock null
+        val pristine = try {
+            store.data.first().asMap().isEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { false }
+        currentCoroutineContext().ensureActive()
+        if (!pristine || !visit.isActive() || !intent.isUnconsumed()) return@withLock null
+        val origin = FreshQualifiedPublicationOrigin(this, visit, intent, mutablePracticePresentation.value)
+        freshQualifiedPublicationOriginIssued = true
+        freshQualifiedPublicationOrigin = origin
+        origin
+    }
+
+    /**
+     * One immutable candidate key only. The actual producer instance privately
+     * owns a successful in-memory binding/frame; consume that capability even
+     * if verification denies, cancellation occurs or the commit is unconfirmed.
+     * No marker-only authority, Settings profile publication or startup wiring.
+     */
+    internal suspend fun publishFreshQualifiedCandidate(
+        context: Context,
+        producer: FreshQualifiedStoreRegistration,
+        binding: FreshCommittedQualifiedStoreBinding,
+        frame: FreshQualifiedPristineFrame,
+        source: FreshQualifiedPristineSource,
+    ): FreshQualifiedPublicationOutcome {
+        val verifyClosedImage = producer.consumePublicationSuccess(binding, frame)
+            ?: return FreshQualifiedPublicationOutcome.Denied
+        val origin = frame.publicationOrigin ?: return FreshQualifiedPublicationOutcome.Denied
+        if (origin.settings !== this || origin.visit !== frame.startupVisit || origin.intent !== frame.intent ||
+            !origin.visit.isActive()
+        ) return FreshQualifiedPublicationOutcome.Denied
+
+        // All marker/path/other-domain evidence is checked outside the Settings
+        // mutex. The future real exclusive startup visit must remain current;
+        // this does not claim a globally atomic filesystem/preferences commit.
+        val record = FreshQualifiedPublication.verifyRetained(context, frame, binding, source, verifyClosedImage)
+            ?: return FreshQualifiedPublicationOutcome.Denied
+        val encoded = FreshQualifiedPublicationCodec.encode(record) ?: return FreshQualifiedPublicationOutcome.Denied
+        // Last exact image/path check before the fenced preference edit. Never
+        // perform filesystem IO under the Settings mutex; actual startup
+        // exclusivity remains a separate required future proof.
+        if (!verifyClosedImage()) return FreshQualifiedPublicationOutcome.Denied
+        return savedRowsTransitionFence.withLock {
+            val callerContext = currentCoroutineContext()
+            fun liveOriginal(): Boolean =
+                origin.visit.isActive() && origin.settings === this &&
+                    mutablePracticePresentation.value === origin.presentation &&
+                    !practiceRestoreUnconfirmed && unavailableRestoreEpoch == null
+            if (freshQualifiedPublicationOrigin !== origin || !liveOriginal()) {
+                return@withLock FreshQualifiedPublicationOutcome.Denied
+            }
+            // Retire the original one-time witness; the producer has already
+            // consumed the exact success. There is no retry/adopt/remint path.
+            freshQualifiedPublicationOrigin = null
+            var inserted = false
+            try {
+                callerContext.ensureActive()
+                val committed = store.edit { prefs ->
+                    callerContext.ensureActive()
+                    currentCoroutineContext().ensureActive()
+                    // Exact current raw pristine domain inside the edit, not a
+                    // lossy default learner resolver or a prior observation.
+                    if (!liveOriginal() || prefs.asMap().isNotEmpty() ||
+                        prefs[freshQualifiedPublicationCandidateKey] != null
+                    ) return@edit
+                    prefs[freshQualifiedPublicationCandidateKey] = encoded
+                    inserted = true
+                }
+                if (!inserted) return@withLock FreshQualifiedPublicationOutcome.Denied
+
+                fun exactReadback(prefs: Preferences): Boolean =
+                    prefs.asMap() == mapOf(freshQualifiedPublicationCandidateKey to encoded) &&
+                        FreshQualifiedPublicationCodec.decode(prefs[freshQualifiedPublicationCandidateKey].orEmpty()) == record
+                if (!liveOriginal() || !exactReadback(committed)) {
+                    return@withLock FreshQualifiedPublicationOutcome.Unconfirmed
+                }
+                val readback = store.data.first()
+                callerContext.ensureActive()
+                if (!liveOriginal() || !exactReadback(readback)) {
+                    return@withLock FreshQualifiedPublicationOutcome.Unconfirmed
+                }
+                val result = FreshQualifiedPublicationOutcome.CandidateStored(record)
+                // Only the actual successful readback can mint this exact
+                // process-local result reference. A lost return cannot be
+                // reconstructed from marker files, the preference or a new DTO.
+                retainedFreshCandidate = RetainedFreshCandidate(result, origin, encoded)
+                result
+            } catch (cancelled: CancellationException) {
+                // A cancellation can hide a committed edit. Do not announce
+                // success, undo bytes or retry with a new binding.
+                throw cancelled
+            } catch (_: Exception) {
+                FreshQualifiedPublicationOutcome.Unconfirmed
+            }
+        }
+    }
+
+    /**
+     * Future pre-open adapter may classify the candidate, but cannot adopt or
+     * activate it from this observation. Consume the private retained result on
+     * ANY attempted classification, including absent/foreign/malformed/unknown
+     * reads. No DataStore edit, profile registration, route or epoch mutation.
+     */
+    internal suspend fun inspectFreshQualifiedStartupCandidate(
+        receipt: FreshQualifiedPublicationOutcome.CandidateStored? = null,
+    ): FreshQualifiedStartupCandidateDisposition = savedRowsTransitionFence.withLock {
+        val retained = retainedFreshCandidate
+        retainedFreshCandidate = null
+        val prefs = try {
+            store.data.first()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        }
+        currentCoroutineContext().ensureActive()
+        val raw = prefs.asMap()
+        if (practiceRestoreUnconfirmed || unavailableRestoreEpoch != null ||
+            raw.keys.any { it.name == ownedPracticeRestorePendingKey.name }
+        ) return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+
+        val candidate = raw.entries.filter { it.key.name == freshQualifiedPublicationCandidateKey.name }
+        if (candidate.isEmpty()) {
+            // Absence means only that this key was not present on the read.
+            // A previously retained or caller-supplied receipt without its
+            // exact raw bytes is ambiguous, not a fresh/pristine fallback.
+            return@withLock if (retained == null && receipt == null) {
+                FreshQualifiedStartupCandidateDisposition.Absent
+            } else FreshQualifiedStartupCandidateDisposition.Hold
+        }
+
+        val encoded = candidate.singleOrNull()?.value as? String
+            ?: return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        if (raw != mapOf(freshQualifiedPublicationCandidateKey to encoded)) {
+            return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        }
+        val decoded = FreshQualifiedPublicationCodec.decode(encoded)
+            ?: return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        val actual = retained ?: return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        val origin = actual.origin
+        if (receipt !== actual.outcome || actual.encoded != encoded || actual.outcome.record != decoded ||
+            origin.settings !== this || !origin.visit.isActive() ||
+            mutablePracticePresentation.value !== origin.presentation ||
+            origin.intent.profileId != decoded.profileId ||
+            origin.intent.createdAtMs != decoded.profileCreatedAtMs ||
+            origin.intent.incarnationUuid != decoded.incarnationUuid ||
+            origin.intent.requestUuid != decoded.requestUuid || origin.intent.kind.code != decoded.initialRole
+        ) return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        currentCoroutineContext().ensureActive()
+        if (!origin.visit.isActive() || mutablePracticePresentation.value !== origin.presentation) {
+            return@withLock FreshQualifiedStartupCandidateDisposition.Hold
+        }
+        FreshQualifiedStartupCandidateDisposition.RetainedExact(decoded)
+    }
+
+    /** Read-only dictionary launch admission; no study-mode change or Room I/O. */
+    internal suspend fun withCurrentDictionaryStudyOrigin(
+        expected: DictionaryStudyOrigin,
+        action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || expected.owner.settingsIdentity !== practiceSettingsIdentity ||
+            expected.owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+        val current = try {
+            admittedDictionaryStudyOrigin(store.data.first())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current != expected || !mutablePracticePresentation.value.allows(expected.owner)) {
+            return@withLock false
+        }
+        currentCoroutineContext().ensureActive()
+        action()
+        true
+    }
+
+    private fun resolveWordGameLaunchSettings(prefs: Preferences): WordGameLaunchSettings? {
+        val current = admittedGeneralLearningOwner(prefs) ?: return null
+        val profile = resolvePracticeProfile(prefs) ?: return null
+        val id = current.learner.profileId
+        if (profile.id != id || profile.kind != current.kind ||
+            profile.createdAtMs != current.createdAtMs
+        ) return null
+        val goalRaw = prefs[dailyGoalKeyFor(id)]
+            ?: if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[dailyGoalKey] else null
+        val goal = goalRaw?.takeIf { it > 0 } ?: profile.kind.defaultDailyGoal
+        val weeklyRaw = prefs[weeklyGoalDaysKeyFor(id)]
+            ?: if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] else null
+
+        // Only a current mode-qualified level/baseline can affect round selection.
+        // An old generic or diagnostic report is not a training grade.
+        val personalHistoryAdmitted = admittedPracticeOwner(prefs) == current
+        val placed = personalHistoryAdmitted && !hasLegacyDiagnostic(prefs, id, current.mode) &&
+            prefs[hasCompletedPlacementKeyFor(id, current.mode)] == true
+        val level = if (placed) safeCefr(prefs[placementLevelKeyFor(id, current.mode)]) else null
+        val baseline = if (placed && level != null) {
+            (prefs[placementBaselineWordsKeyFor(id, current.mode)] ?: 0).coerceAtLeast(0)
+        } else 0
+        val memoryEnabled = prefs[aiMemoryEnabledKey] ?: true
+        // Never promote legacy/global recurring memory to this owner.
+        val focus = if (memoryEnabled && personalHistoryAdmitted) {
+            recurringFocusWords(decodeMistakeCounts(prefs[recurringMistakesJsonKeyFor(id)]))
+                .map { it.lowercase() }.toSet()
+        } else emptySet()
+
+        return WordGameLaunchSettings(
+            owner = current,
+            profile = profile,
+            dailyGoal = goal,
+            weeklyGoalDays = (weeklyRaw ?: 3).coerceIn(1, 7),
+            placementLevel = level,
+            placementStartOffset = baseline,
+            aiMemoryEnabled = memoryEnabled,
+            analyticsOptIn = prefs[analyticsOptInKey] ?: false,
+            focusHeadwords = focus,
+        )
+    }
+
+    /** Committed input-change signal for the already mounted source, not write authority. */
+    internal val wordGameLaunchSettings: Flow<WordGameLaunchSettings?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching {
+                resolveWordGameLaunchSettings(prefs)?.takeIf {
+                    frame === practicePresentation.value && frame.allows(it.owner)
+                }
+            }.getOrNull()
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /**
+     * Read the actual owner's learning inputs from a single committed preferences snapshot.
+     * This method does not take a Room lock or expose any diagnostic/report payload.
+     */
+    internal suspend fun readWordGameLaunchSettings(expected: PracticeOwnership): WordGameLaunchSettings? =
+        savedRowsTransitionFence.withLock {
+            if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
+                expected.learner.epoch == unavailableRestoreEpoch) return@withLock null
+            val current = try {
+                resolveWordGameLaunchSettings(store.data.first())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: return@withLock null
+            if (current.owner != expected || !mutablePracticePresentation.value.allows(expected)) return@withLock null
+            currentCoroutineContext().ensureActive()
+            current
+        }
+
+    /** Exact last committed input check; callback synchronous, no Room I/O or writes. */
+    internal suspend fun withCurrentWordGameLaunchSettings(
+        expected: WordGameLaunchSettings,
+        dictionaryOrigin: DictionaryStudyOrigin? = null,
+        action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val owner = expected.owner
+        if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+        val current = try {
+            val prefs = store.data.first()
+            if (dictionaryOrigin != null &&
+                (dictionaryOrigin.owner != owner || dictionaryOrigin.dictionaryMode != owner.mode ||
+                    admittedDictionaryStudyOrigin(prefs) != dictionaryOrigin)
+            ) return@withLock false
+            resolveWordGameLaunchSettings(prefs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current != expected || !mutablePracticePresentation.value.allows(owner)) return@withLock false
+        currentCoroutineContext().ensureActive()
+        action()
+        true
+    }
+
+    /** Recover identity-only presentation from a fresh committed general owner.
+     * Owned English records still require their separate strict read and admission.
+     */
+    internal suspend fun refreshPracticePresentation() = savedRowsTransitionFence.withLock {
+        val current = try {
+            val prefs = store.data.first()
+            admittedGeneralLearningOwner(prefs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return@withLock
+        if (practiceRestoreUnconfirmed || current.learner.epoch == unavailableRestoreEpoch) return@withLock
+        currentCoroutineContext().ensureActive()
+        if (!mutablePracticePresentation.value.allows(current)) {
+            mutablePracticePresentation.value = PracticePresentation(
+                savedEpoch = current.learner.epoch,
+                profileId = current.learner.profileId,
+                modeEpoch = current.studyModeEpoch,
+            )
+        }
+    }
+
     internal suspend fun <T> withSavedRowsRestore(action: suspend () -> T): T =
         savedRowsTransitionFence.withLock {
             // Invalidate callbacks before any imported rows can change. No rows loaded during
             // an unfinished restore may become authorized just because its caller was canceled.
             val restoringEpoch = UUID.randomUUID().toString()
-            store.edit { it[savedRowsEpochKey] = restoringEpoch }
+            practiceRestoreUnconfirmed = true
+            mutablePracticePresentation.value = PracticePresentation(blocked = true)
+            var startingEpoch: String? = null
+            var startedTransform = false
+            try {
+                store.edit {
+                    startingEpoch = it[savedRowsEpochKey]
+                    startedTransform = true
+                    it[savedRowsEpochKey] = restoringEpoch
+                    // Temporary admission fence, not an incarnation change.
+                    it[ownedPracticeRestorePendingKey] = true
+                }
+            } catch (failure: Exception) {
+                // No restore action was entered. A fresh absent marker and unchanged
+                // epoch prove the initial edit did not commit; preserve old access.
+                withContext(NonCancellable) {
+                    val observed = runCatching { store.data.first() }.getOrNull()
+                    if (observed != null && observed[ownedPracticeRestorePendingKey] != true &&
+                        observed[savedRowsEpochKey] != restoringEpoch &&
+                        (!startedTransform || observed[savedRowsEpochKey] == startingEpoch)) {
+                        practiceRestoreUnconfirmed = false
+                        mutablePracticePresentation.value = PracticePresentation(
+                            savedEpoch = observed[savedRowsEpochKey].orEmpty(),
+                        )
+                    }
+                }
+                throw failure
+            }
             unavailableRestoreEpoch = restoringEpoch
             try {
                 action()
             } finally {
                 // The action can be canceled after Room committed. Revoke its epoch even then.
                 withContext(NonCancellable) {
-                    store.edit { renewSavedRowsEpoch(it) }
+                    var revokedEpoch: String? = null
+                    fun acceptConfirmedBoundary(prefs: Preferences) {
+                        val expected = revokedEpoch ?: return
+                        if (prefs[ownedPracticeRestorePendingKey] == true ||
+                            prefs[savedRowsEpochKey] != expected) return
+                        practiceRestoreUnconfirmed = false
+                        mutablePracticePresentation.value = PracticePresentation(savedEpoch = expected)
+                    }
+                    try {
+                        val committed = store.edit {
+                            renewSavedRowsEpoch(it)
+                            revokedEpoch = it[savedRowsEpochKey]
+                            it.remove(ownedPracticeRestorePendingKey)
+                        }
+                        acceptConfirmedBoundary(committed)
+                    } catch (failure: Exception) {
+                        // A lost ACK can still prove this exact final revoke by reading
+                        // its committed epoch and absent marker. Do not retry the import.
+                        runCatching { store.data.first() }.getOrNull()?.let(::acceptConfirmedBoundary)
+                        throw failure
+                    }
                 }
                 unavailableRestoreEpoch = null
             }
@@ -278,6 +1169,83 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private fun plan(prefs: Preferences): StudyPlan =
         StudyPlan.entries.firstOrNull { it.name == prefs[planKey] }
             ?: if (prefs[plusActiveKey] == true) StudyPlan.PLUS else StudyPlan.FREE
+
+    private fun resolvePaidWritingEntitlement(
+        prefs: Preferences,
+        frame: PracticePresentation,
+    ): PaidWritingEntitlement? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner)) return null
+        val raw = prefs[planKey]
+        val legacy = prefs[plusActiveKey]
+        // Preserve the original legacy Plus cache when the canonical key is absent.
+        // A malformed canonical or contradictory cached pair is not paid authority.
+        val committed = if (raw == null) {
+            if (legacy == true) StudyPlan.PLUS else StudyPlan.FREE
+        } else {
+            StudyPlan.entries.firstOrNull { it.name == raw } ?: return null
+        }
+        if (legacy != null && legacy != committed.includesPlus) return null
+        if (!committed.includesPlus) return null
+        // The timed ad-free reward is not a Plus entitlement. Play's verified local
+        // subscription cache has no expiry field; do not infer one or claim remote validity.
+        return PaidWritingEntitlement(owner, committed, prefs[paidWritingPlanEpochKey].orEmpty(), frame)
+    }
+
+    /** A rendered paid Writing action must carry this exact receipt, not a Compose plan flag. */
+    internal val paidWritingEntitlement: Flow<PaidWritingEntitlement?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching {
+                resolvePaidWritingEntitlement(prefs, frame)?.takeIf {
+                    frame === practicePresentation.value
+                }
+            }.getOrNull()
+        }
+        .combine(paidWritingPlanUnconfirmed) { receipt, unconfirmed ->
+            receipt?.takeUnless {
+                unconfirmed || paidWritingPlanUnconfirmed.value ||
+                    it.presentation !== practicePresentation.value
+            }
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /**
+     * Re-admit a rendered receipt immediately before a local synchronous action.
+     * Re-admit the very same receipt after any Room read. If the result depends
+     * on learning inputs, supply the original [expectedLearning] too: both are
+     * resolved from one committed Preferences snapshot, never nested fences.
+     * Do not acquire a Room writer, re-enter this fence, or schedule later writes
+     * in [action]. Repository writeMutex may already be held.
+     */
+    internal suspend fun withCurrentPaidWritingEntitlement(
+        expected: PaidWritingEntitlement,
+        expectedLearning: WordGameLaunchSettings? = null,
+        action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val owner = expected.owner
+        if (paidWritingPlanUnconfirmed.value || practiceRestoreUnconfirmed ||
+            owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch ||
+            (expectedLearning != null && expectedLearning.owner != owner)) return@withLock false
+        val current = try {
+            val prefs = store.data.first()
+            if (expectedLearning != null && resolveWordGameLaunchSettings(prefs) != expectedLearning) {
+                return@withLock false
+            }
+            resolvePaidWritingEntitlement(prefs, mutablePracticePresentation.value)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (current != expected || !mutablePracticePresentation.value.allows(owner)) {
+            return@withLock false
+        }
+        currentCoroutineContext().ensureActive()
+        action()
+        true
+    }
 
     val studyPlan = store.data.map(::plan)
     val plusActive: Flow<Boolean> = studyPlan.map { it.includesPlus }
@@ -354,6 +1322,90 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             }
         }
         return consumed
+    }
+
+    /**
+     * Installation allowance policy stays unchanged. Owner/visit checks occur
+     * inside the actual committed Preferences transform before any reset or
+     * debit. A debit already admitted may finish after departure; no refund or
+     * retry is inferred from cancellation/uncertain commit.
+     */
+    internal suspend fun consumeReaderTranslationForOrigin(
+        visit: ReaderSentenceVisit,
+        attempt: ReaderSentenceVisit.Attempt,
+        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+    ): ReaderTranslationAllowance = savedRowsTransitionFence.withLock {
+        val caller = currentCoroutineContext()
+        val expected = visit.origin
+        if (practiceRestoreUnconfirmed || expected.owner.settingsIdentity !== practiceSettingsIdentity ||
+            expected.owner.learner.epoch == unavailableRestoreEpoch
+        ) return@withLock ReaderTranslationAllowance.STALE
+        if (visit.isUnconfirmed()) return@withLock ReaderTranslationAllowance.UNCONFIRMED
+        var outcome = ReaderTranslationAllowance.STALE
+        try {
+            store.edit { prefs ->
+                caller.ensureActive()
+                if (admittedDictionaryStudyOrigin(prefs) != expected ||
+                    mutablePracticePresentation.value !== visit.frame || !visit.frame.allows(expected.owner)
+                ) return@edit
+                visit.admit(attempt) {
+                    caller.ensureActive()
+                    if (plan(prefs).includesPlus) {
+                        outcome = ReaderTranslationAllowance.ADMITTED
+                    } else {
+                        if (prefs[studyUsageDayKey] != todayEpoch) {
+                            prefs[studyUsageDayKey] = todayEpoch
+                            prefs[studyUsageSentencesKey] = 0
+                            prefs[studyUsageTranslationsKey] = 0
+                        }
+                        val allowance = StudyAllowance.TRANSLATIONS
+                        if (computeRemaining(prefs, allowance, todayEpoch) >= 1) {
+                            val key = usageKey(allowance)
+                            prefs[key] = (prefs[key] ?: 0) + 1
+                            outcome = ReaderTranslationAllowance.ADMITTED
+                        } else outcome = ReaderTranslationAllowance.LIMIT
+                    }
+                }
+            }
+            outcome
+        } catch (cancelled: CancellationException) {
+            // The original admitted edit may have committed. This latch occurs
+            // before the Settings fence releases to any later token attempt.
+            visit.markUnconfirmed(attempt)
+            throw cancelled
+        } catch (_: Exception) {
+            visit.markUnconfirmed(attempt)
+            ReaderTranslationAllowance.UNCONFIRMED
+        }
+    }
+
+    /** Neutral failure admission belongs to the current visit, not the superseded token. */
+    internal suspend fun withCurrentReaderSentenceUnconfirmed(
+        visit: ReaderSentenceVisit,
+        action: () -> Unit,
+    ): Boolean {
+        var published = false
+        withCurrentDictionaryStudyOrigin(visit.origin) {
+            if (mutablePracticePresentation.value === visit.frame && visit.frame.allows(visit.origin.owner)) {
+                published = visit.publishUnconfirmed(action)
+            }
+        }
+        return published
+    }
+
+    /** Final synchronous presentation/navigation only; no reentrant Settings or I/O. */
+    internal suspend fun withCurrentReaderSentence(
+        visit: ReaderSentenceVisit,
+        attempt: ReaderSentenceVisit.Attempt? = null,
+        action: () -> Unit,
+    ): Boolean {
+        var published = false
+        withCurrentDictionaryStudyOrigin(visit.origin) {
+            if (mutablePracticePresentation.value === visit.frame && visit.frame.allows(visit.origin.owner)) {
+                published = visit.publish(attempt, action)
+            }
+        }
+        return published
     }
 
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }
@@ -465,15 +1517,29 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[learnerGoalTagKey] = goal
         }
     }
-    suspend fun updatePurchases(subscription: StudyPlan?, lifetimeAdsRemoved: Boolean?) {
-        store.edit { prefs ->
-            if (subscription != null) {
-                prefs[planKey] = subscription.name
-                prefs[plusActiveKey] = subscription.includesPlus
+    suspend fun updatePurchases(subscription: StudyPlan?, lifetimeAdsRemoved: Boolean?): Unit =
+        savedRowsTransitionFence.withLock {
+            // Billing's refresh mutex may be held by the caller. No SDK call, Room
+            // operation, or other mutex acquisition occurs within this fence.
+            val recovering = paidWritingPlanUnconfirmed.value
+            if (subscription != null) paidWritingPlanUnconfirmed.value = true
+            store.edit { prefs ->
+                if (subscription != null) {
+                    if (recovering || prefs[planKey] != subscription.name ||
+                        prefs[plusActiveKey] != subscription.includesPlus) {
+                        // Same committed edit retires paid -> free -> paid and
+                        // legacy/canonical changes without disturbing other learners.
+                        prefs[paidWritingPlanEpochKey] = UUID.randomUUID().toString()
+                    }
+                    prefs[planKey] = subscription.name
+                    prefs[plusActiveKey] = subscription.includesPlus
+                }
+                if (lifetimeAdsRemoved != null) prefs[adsRemovedKey] = lifetimeAdsRemoved
             }
-            if (lifetimeAdsRemoved != null) prefs[adsRemovedKey] = lifetimeAdsRemoved
+            // Null subscription means its store query failed: keep the existing
+            // cache policy and do not clear an already unconfirmed known update.
+            if (subscription != null) paidWritingPlanUnconfirmed.value = false
         }
-    }
     suspend fun setAdFreeUntilEpochMs(untilEpochMs: Long) {
         store.edit { 
             val current = it[adFreeUntilEpochMsKey] ?: 0L
@@ -561,6 +1627,33 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             prefs.remove(recurringMistakesJsonKeyFor(profile.id))
             if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs.remove(recurringMistakesJsonKey)
         }
+    }
+
+    /**
+     * Read-only evidence for a new qualified favorite. Legacy tombstones may
+     * contain bare historical IDs or canonical ID:timestamp rows. Any unknown
+     * token blocks this operation; never normalize or rewrite the original raw
+     * preference. Absence of a retained marker is not cross-package identity
+     * proof or proof of all historical deletes (the legacy writer capped rows).
+     */
+    private fun admitsQualifiedFavoriteAgainstLegacyTombstones(raw: String?, entryId: Long): Boolean {
+        if (entryId !in 1L..9_007_199_254_740_991L) return false
+        if (raw == null) return true
+        fun canonicalNonnegative(value: String): Long? {
+            if (value.isEmpty() || value.length > 19 ||
+                (value.length > 1 && value[0] == '0') ||
+                value.any { it !in '0'..'9' }) return null
+            return value.toLongOrNull()
+        }
+        val seen = mutableSetOf<Long>()
+        for (token in raw.split(',')) {
+            val parts = token.split(':')
+            if (parts.size !in 1..2) return false
+            val id = canonicalNonnegative(parts[0]) ?: return false
+            if (id == 0L || id == entryId || !seen.add(id)) return false
+            if (parts.size == 2 && canonicalNonnegative(parts[1]) == null) return false
+        }
+        return true
     }
 
     private fun parseTombstones(raw: String?): Map<Long, Long> {
@@ -658,7 +1751,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             ?: FontScaleSetting.MEDIUM
     }
 
-    val dailyGoal: Flow<Int> = store.data.map { prefs ->
+    internal val dailyGoalSelection: Flow<Pair<SavedRowsOrigin, Int>> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val scoped = prefs[dailyGoalKeyFor(profile.id)]
         val goal = if (scoped == null && profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
@@ -666,8 +1759,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         } else {
             scoped ?: profile.kind.defaultDailyGoal
         }
-        if (goal > 0) goal else profile.kind.defaultDailyGoal
+        val resolvedGoal = if (goal > 0) goal else profile.kind.defaultDailyGoal
+        SavedRowsOrigin(profile.id, prefs[savedRowsEpochKey].orEmpty()) to resolvedGoal
     }
+
+    val dailyGoal: Flow<Int> = dailyGoalSelection.map { it.second }
 
 
     private fun englishPracticeResultKey(profileId: String, mode: DictionaryMode) =
@@ -682,26 +1778,250 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     fun englishPracticeDraft(profileId: String, mode: DictionaryMode): Flow<String?> =
         store.data.map { it[englishPracticeDraftKey(profileId, mode)] }
 
-    suspend fun saveEnglishPracticeDraft(profileId: String, mode: DictionaryMode, value: String) {
-        store.edit { prefs ->
-            if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH &&
-                resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
-                prefs[englishPracticeDraftKey(profileId, mode)] = value
+    // Retain callers of the old storage API, but never let their edits look like our plan's recovery.
+    suspend fun saveEnglishPracticeDraft(profileId: String, mode: DictionaryMode, value: String): Unit =
+        savedRowsTransitionFence.withLock {
+            store.edit { prefs ->
+                if (mode.partner == Language.ENGLISH &&
+                    resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
+                    englishPracticeRevision = Any()
+                    prefs[englishPracticeDraftKey(profileId, mode)] = value
+                }
             }
+            Unit
+        }
+
+    suspend fun saveEnglishPracticeResult(profileId: String, mode: DictionaryMode, value: String): Boolean =
+        savedRowsTransitionFence.withLock {
+            var saved = false
+            store.edit { prefs ->
+                if (mode.partner == Language.ENGLISH &&
+                    resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
+                    englishPracticeRevision = Any()
+                    prefs[englishPracticeResultKey(profileId, mode)] = value
+                    prefs.remove(englishPracticeDraftKey(profileId, mode))
+                    saved = true
+                }
+            }
+            saved
+        }
+
+    private fun ownedPracticePart(value: String): String =
+        value.map { it.code.toString(16).padStart(4, '0') }.joinToString("")
+
+    private fun ownedPracticeScope(prefs: Preferences, identity: PracticeOwnership): String =
+        listOf(
+            ownedPracticePart(identity.learner.profileId),
+            identity.kind.code,
+            identity.createdAtMs.toString(),
+            // addProfile can materialize the built-in guest without replacing that learner.
+            // A newly registered incarnation has its own token; a same-owner backup merge does not.
+            if (identity.learner.profileId == LearnerProfile.DEFAULT_PROFILE_ID &&
+                identity.kind == ProfileKind.ADULT && identity.createdAtMs == 0L) "default"
+            else if (identity.registered) "registered" else "implicit",
+            ownedPracticePart(prefs[ownedPracticeRegistrationKey(identity.learner.profileId)].orEmpty()),
+            identity.mode.name,
+        ).joinToString("_")
+
+    private fun ownedPracticeDraftKey(scope: String) = stringPreferencesKey("english_practice_owned_draft_v2_$scope")
+    private fun ownedPracticeReportKey(scope: String) = stringPreferencesKey("english_practice_owned_report_v2_$scope")
+
+    private fun englishPracticeSnapshot(prefs: Preferences): EnglishPracticeSnapshot? {
+        val identity = admittedPracticeOwner(prefs) ?: return null
+        val id = identity.learner.profileId
+        val mode = identity.mode
+        val scope = ownedPracticeScope(prefs, identity)
+        val english = mode.partner == Language.ENGLISH
+        return EnglishPracticeSnapshot(
+            identity = identity,
+            draft = if (english) prefs[ownedPracticeDraftKey(scope)] else null,
+            report = if (english) prefs[ownedPracticeReportKey(scope)] else null,
+            storageScope = scope,
+            hasLegacyData = english && (prefs[englishPracticeDraftKey(id, mode)] != null ||
+                prefs[englishPracticeResultKey(id, mode)] != null),
+        )
+    }
+
+    internal val englishPracticeRead: Flow<EnglishPracticeRead> = store.data
+        .map { prefs ->
+            val snapshot = runCatching { englishPracticeSnapshot(prefs) }.getOrNull()
+            if (snapshot == null) EnglishPracticeRead.Failed else EnglishPracticeRead.Ready(snapshot)
+        }
+        .catch { error ->
+            if (error is IOException) emit(EnglishPracticeRead.Failed) else throw error
+        }
+        .distinctUntilChanged()
+
+    private fun ownedEnglishPractice(
+        prefs: Preferences,
+        expected: PracticeOwnership,
+    ): EnglishPracticeSnapshot? {
+        if (practiceRestoreUnconfirmed || expected.mode.partner != Language.ENGLISH ||
+            expected.learner.epoch == unavailableRestoreEpoch) return null
+        return englishPracticeSnapshot(prefs)?.takeIf { it.identity == expected }
+    }
+
+    /** Reveal retained data or acknowledge a committed result only from a fresh fenced read. */
+    internal suspend fun withOwnedEnglishPractice(
+        expected: PracticeOwnership,
+        action: (EnglishPracticeSnapshot) -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val fresh = try {
+            ownedEnglishPractice(store.data.first(), expected)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return@withLock false
+        currentCoroutineContext().ensureActive()
+        action(fresh)
+        true
+    }
+
+    /** Same-lock and same-edit ownership check: a caller-supplied profile string is not authority. */
+    internal suspend fun saveOwnedEnglishPracticeDraft(
+        expected: PracticeOwnership,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        value: String,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeSave = savedRowsTransitionFence.withLock {
+        val caller = currentCoroutineContext()
+        var edited = false
+        var writtenScope: String? = null
+        try {
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                val before = ownedEnglishPractice(prefs, expected) ?: return@edit
+                edited = visit.editIfCurrent(mutation, isMounted) {
+                    englishPracticeRevision = Any()
+                    writtenScope = before.storageScope
+                    prefs[ownedPracticeDraftKey(before.storageScope)] = value
+                }
+            }
+            if (!edited) return@withLock EnglishPracticeSave.DENIED
+            val fresh = ownedEnglishPractice(committed, expected)
+            if (fresh != null && fresh.storageScope == writtenScope && fresh.draft == value) EnglishPracticeSave.SAVED
+            else EnglishPracticeSave.UNCONFIRMED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EnglishPracticeSave.UNCONFIRMED
         }
     }
 
-    suspend fun saveEnglishPracticeResult(profileId: String, mode: DictionaryMode, value: String): Boolean {
-        var saved = false
-        store.edit { prefs ->
-            if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH &&
-                resolveActiveProfile(prefs).let { it.id == profileId && resolveStudyMode(prefs, it) == mode }) {
-                prefs[englishPracticeResultKey(profileId, mode)] = value
-                prefs.remove(englishPracticeDraftKey(profileId, mode))
-                saved = true
-            }
+    internal suspend fun saveOwnedEnglishPracticeReport(
+        expected: PracticeOwnership,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        value: String,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeReportOutcome = savedRowsTransitionFence.withLock {
+        saveEnglishPracticeReportLocked(expected, visit, mutation, value, null, isMounted)
+    }
+
+    /** Inspect first even with a fresh UI ticket; only an exact unchanged preimage permits this explicit retry. */
+    internal suspend fun retryOwnedEnglishPracticeReport(
+        plan: EnglishPracticeReportPlan,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeReportOutcome = savedRowsTransitionFence.withLock {
+        val state = inspectEnglishPracticeReportLocked(plan, visit, mutation, isMounted)
+        if (state != EnglishPracticeReportState.RETRYABLE) return@withLock EnglishPracticeReportOutcome(state, plan)
+        saveEnglishPracticeReportLocked(plan.before.identity, visit, mutation, plan.value, plan, isMounted)
+    }
+
+    /** A read-only check plus synchronous acknowledgment under the original owner/attempt fence. */
+    internal suspend fun inspectOwnedEnglishPracticeReport(
+        plan: EnglishPracticeReportPlan,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        isMounted: () -> Boolean,
+        onConfirmed: () -> Unit,
+    ): EnglishPracticeReportState = savedRowsTransitionFence.withLock {
+        val state = inspectEnglishPracticeReportLocked(plan, visit, mutation, isMounted)
+        if (state == EnglishPracticeReportState.CONFIRMED &&
+            ownsEnglishPracticeReportPlan(plan, visit, mutation, isMounted)
+        ) {
+            currentCoroutineContext().ensureActive()
+            onConfirmed()
         }
-        return saved
+        state
+    }
+
+    private fun ownsEnglishPracticeReportPlan(
+        plan: EnglishPracticeReportPlan,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        isMounted: () -> Boolean,
+    ): Boolean = plan.settings === this && plan.visit === visit && plan.attempt === mutation.attempt &&
+        plan.revision === englishPracticeRevision && visit.admits(mutation) && isMounted()
+
+    private suspend fun inspectEnglishPracticeReportLocked(
+        plan: EnglishPracticeReportPlan,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeReportState {
+        fun stillOwns() = ownsEnglishPracticeReportPlan(plan, visit, mutation, isMounted)
+        if (!stillOwns()) return EnglishPracticeReportState.BLOCKED
+        val observed = try {
+            ownedEnglishPractice(store.data.first(), plan.before.identity)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return EnglishPracticeReportState.UNCONFIRMED
+        } ?: return EnglishPracticeReportState.BLOCKED
+        if (!stillOwns() || observed.storageScope != plan.before.storageScope) return EnglishPracticeReportState.BLOCKED
+        val distinguishable = plan.before.report != plan.value || plan.before.draft != null
+        return when {
+            observed.report == plan.value && observed.draft == null && (plan.acknowledged || distinguishable) ->
+                EnglishPracticeReportState.CONFIRMED
+            !distinguishable || plan.acknowledged -> EnglishPracticeReportState.BLOCKED
+            observed == plan.before -> EnglishPracticeReportState.RETRYABLE
+            else -> EnglishPracticeReportState.BLOCKED
+        }
+    }
+
+    /** The retry preimage is compared AGAIN inside the edit, not only in the read-only check. */
+    private suspend fun saveEnglishPracticeReportLocked(
+        expected: PracticeOwnership,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        value: String,
+        retry: EnglishPracticeReportPlan?,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeReportOutcome {
+        val caller = currentCoroutineContext()
+        var prepared: EnglishPracticeReportPlan? = null
+        return try {
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                val before = ownedEnglishPractice(prefs, expected) ?: return@edit
+                if (retry != null && (before != retry.before || !ownsEnglishPracticeReportPlan(retry, visit, mutation, isMounted))) {
+                    return@edit
+                }
+                visit.editIfCurrent(mutation, isMounted) {
+                    val revision = Any()
+                    englishPracticeRevision = revision
+                    prepared = EnglishPracticeReportPlan(this, visit, mutation.attempt, revision, before, value)
+                    prefs[ownedPracticeReportKey(before.storageScope)] = value
+                    prefs.remove(ownedPracticeDraftKey(before.storageScope))
+                }
+            }
+            val plan = prepared ?: return EnglishPracticeReportOutcome(EnglishPracticeReportState.BLOCKED)
+            val fresh = ownedEnglishPractice(committed, expected)
+            if (fresh != null && fresh.storageScope == plan.before.storageScope &&
+                fresh.report == value && fresh.draft == null) {
+                plan.acknowledged = true
+                EnglishPracticeReportOutcome(EnglishPracticeReportState.CONFIRMED, plan)
+            } else EnglishPracticeReportOutcome(EnglishPracticeReportState.UNCONFIRMED, plan)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EnglishPracticeReportOutcome(EnglishPracticeReportState.UNCONFIRMED, prepared)
+        }
     }
 
     // Keep legacy data readable for backups, but don't reuse identified diagnostic scores in training.
@@ -754,6 +2074,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val hasCompletedPlacement: Flow<Boolean> = store.data.map { prefs ->
         val profile = resolveActiveProfile(prefs)
         val activeStudyMode = resolveStudyMode(prefs, profile)
+        if (runCatching { englishPracticeSnapshot(prefs)?.report }.getOrNull() != null) return@map true
         if (prefs[englishPracticeResultKey(profile.id, activeStudyMode)] != null) return@map true
         if (hasLegacyDiagnostic(prefs, profile.id, activeStudyMode)) return@map false
         val modeScoped = prefs[hasCompletedPlacementKeyFor(profile.id, activeStudyMode)]
@@ -838,19 +2159,101 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         prefs[hasCompletedOnboardingKey] ?: legacyUsageMarkers.any { prefs.contains(it) }
     }
 
-    suspend fun setMode(mode: DictionaryMode) {
-        store.edit { it[modeKey] = mode.name }
+    suspend fun setMode(mode: DictionaryMode): Unit = savedRowsTransitionFence.withLock {
+        store.edit { prefs ->
+            val raw = prefs[modeKey]
+            val previous = if (raw == null) DictionaryMode.TJ_RU else parseMode(raw)
+            if (previous != mode) prefs[dictionaryModeLaunchEpochKey] = UUID.randomUUID().toString()
+            prefs[modeKey] = mode.name
+        }
+        Unit
     }
 
-    suspend fun setStudyMode(mode: DictionaryMode) {
-        store.edit { prefs ->
-            val profile = resolveActiveProfile(prefs)
-            prefs[studyModeKeyFor(profile.id)] = mode.name
-            if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) {
-                prefs[studyModeKey] = mode.name
+    private fun writeStudyMode(
+        prefs: MutablePreferences,
+        profileId: String,
+        previous: DictionaryMode?,
+        mode: DictionaryMode,
+    ) {
+        prefs[studyModeKeyFor(profileId)] = mode.name
+        if (profileId == LearnerProfile.DEFAULT_PROFILE_ID) {
+            prefs[studyModeKey] = mode.name
+        }
+        // The same DataStore edit revokes earlier requests on A -> B -> A.
+        // Dictionary lookup mode has no effect on this independent authority.
+        if (previous != mode) {
+            val epoch = UUID.randomUUID().toString()
+            if (!practiceRestoreUnconfirmed) {
+                mutablePracticePresentation.value = PracticePresentation(profileId = profileId, modeEpoch = epoch)
             }
+            prefs[practiceStudyModeEpochKeyFor(profileId)] = epoch
         }
     }
+
+    suspend fun setStudyMode(mode: DictionaryMode): Unit = savedRowsTransitionFence.withLock {
+        store.edit { prefs ->
+            val profile = resolveActiveProfile(prefs)
+            writeStudyMode(prefs, profile.id, resolvePracticeMode(prefs, profile), mode)
+        }
+        Unit
+    }
+
+    /**
+     * Adopt a rendered dictionary direction for the same current learner only.
+     * No Room access or navigation under the fence. Unknown acknowledgement returns
+     * null; the caller must not retry the old tap or sample a replacement learner.
+     */
+    internal suspend fun adoptDictionaryStudyMode(expected: DictionaryStudyOrigin): PracticeOwnership? =
+        savedRowsTransitionFence.withLock {
+            if (practiceRestoreUnconfirmed || expected.owner.settingsIdentity !== practiceSettingsIdentity ||
+                expected.owner.learner.epoch == unavailableRestoreEpoch) return@withLock null
+            val callerContext = currentCoroutineContext()
+            fun matches(prefs: Preferences): Boolean =
+                admittedDictionaryStudyOrigin(prefs) == expected &&
+                    mutablePracticePresentation.value.allows(expected.owner)
+            try {
+                if (!matches(store.data.first())) return@withLock null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock null
+            }
+            callerContext.ensureActive()
+
+            var selected: DictionaryStudyOrigin? = null
+            val committed = try {
+                store.edit { prefs ->
+                    callerContext.ensureActive()
+                    // The dictionary mode itself can change outside this fence.
+                    // Recheck the exact origin inside the actual DataStore edit.
+                    if (!matches(prefs)) return@edit
+                    writeStudyMode(
+                        prefs, expected.owner.learner.profileId,
+                        expected.owner.mode, expected.dictionaryMode,
+                    )
+                    selected = admittedDictionaryStudyOrigin(prefs)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock null
+            }
+            val result = selected ?: return@withLock null
+            if (result.owner.mode != expected.dictionaryMode) return@withLock null
+            val confirmed = try {
+                if (admittedDictionaryStudyOrigin(committed) != result) return@withLock null
+                admittedDictionaryStudyOrigin(store.data.first())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock null
+            }
+            callerContext.ensureActive()
+            if (confirmed != result || !mutablePracticePresentation.value.allows(result.owner)) {
+                return@withLock null
+            }
+            result.owner
+        }
 
     suspend fun setTheme(theme: ThemeSetting) {
         store.edit { it[themeKey] = theme.name }
@@ -1039,6 +2442,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             )
             val updated = current + profile
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+            prefs[ownedPracticeRegistrationKey(newId)] = UUID.randomUUID().toString()
+            prefs.remove(ownedPracticeIdentityUncertainKey(newId))
             prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
             val defaultStudyMode = parseMode(prefs[modeKey]) ?: DictionaryMode.TJ_EN
             prefs[studyModeKeyFor(newId)] = defaultStudyMode.name
@@ -1106,6 +2511,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
             clearScopedKeys(prefs, id)
             if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                if (prefs[modeKey] != null) {
+                    prefs[dictionaryModeLaunchEpochKey] = UUID.randomUUID().toString()
+                }
                 prefs.remove(modeKey)
                 prefs.remove(studyModeKey)
                 prefs.remove(dailyGoalKey)
@@ -1209,6 +2617,12 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (singleSlot && current.getOrNull(matchIndex)?.id != resolveActiveProfile(prefs).id) return@edit
             val target: LearnerProfile = if (matchIndex >= 0) {
                 val existing = current[matchIndex]
+                // The legacy importer merges into this registration and does not prove
+                // a new learner. If incoming identity disagrees, hold this profile's
+                // practice reads/writes; never erase its old bytes or affect other profiles.
+                if (existing.id != incoming.id || existing.createdAtMs != incoming.createdAtMs) {
+                    prefs[ownedPracticeIdentityUncertainKey(existing.id)] = true
+                }
                 val merged = existing.copy(
                     name = incoming.name.ifBlank { existing.name },
                     avatar = incoming.avatar.ifBlank { existing.avatar },
@@ -1219,6 +2633,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 merged
             } else if (current.size < plan(prefs).profileLimit) {
                 current += incoming
+                prefs[ownedPracticeRegistrationKey(incoming.id)] = UUID.randomUUID().toString()
+                prefs.remove(ownedPracticeIdentityUncertainKey(incoming.id))
                 incoming
             } else {
                 return@edit
@@ -1297,7 +2713,18 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     private fun clearScopedKeys(prefs: MutablePreferences, profileId: String) {
+        // Only reached by explicit profile deletion. Fixed-width hex plus the separator
+        // selects this exact registration ID, including all of its earlier v2 scopes.
+        val prefix = ownedPracticePart(profileId) + "_"
+        val draftPrefix = "english_practice_owned_draft_v2_$prefix"
+        val reportPrefix = "english_practice_owned_report_v2_$prefix"
+        prefs.asMap().keys.map { it.name }
+            .filter { it.startsWith(draftPrefix) || it.startsWith(reportPrefix) }
+            .forEach { prefs.remove(stringPreferencesKey(it)) }
+        prefs.remove(ownedPracticeRegistrationKey(profileId))
+        prefs.remove(ownedPracticeIdentityUncertainKey(profileId))
         prefs.remove(studyModeKeyFor(profileId))
+        prefs.remove(practiceStudyModeEpochKeyFor(profileId))
         prefs.remove(dailyGoalKeyFor(profileId))
         prefs.remove(placementLevelKeyFor(profileId))
         prefs.remove(placementCeilingFreqKeyFor(profileId))
@@ -1331,6 +2758,19 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     internal companion object {
+        /** Offer the approved ladder while retaining an existing positive custom value. */
+        fun dailyGoalOptions(current: Int): List<Int> {
+            val ladder = listOf(5, 10, 15, 25, 35, 50)
+            return if (current > 0 && current !in ladder) (ladder + current).sorted() else ladder
+        }
+
+        /** Cards/day for the 120-card exam deck, without addition overflow. */
+        fun sprinterDailyPace(daysLeft: Long): Long {
+            val days = daysLeft.coerceAtLeast(1L)
+            val roundedUp = 120L / days + (if (120L % days == 0L) 0L else 1L)
+            return roundedUp.coerceIn(5L, 50L)
+        }
+
         /** Largest value of the 24-bit `senderTag` field (spec §6.1); zero is reserved/invalid. */
         const val MAX_SENDER_TAG = 0xFFFFFF
 
@@ -1350,6 +2790,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         fun resolveStudyMode(studyRaw: String?, dictionaryRaw: String?): DictionaryMode {
             return parseMode(studyRaw) ?: DictionaryMode.TJ_EN
         }
+
+        // Fixed-width UTF-16 code units are injective even for unfamiliar profile IDs.
+        internal fun practiceStudyModeEpochKeyName(profileId: String): String =
+            "practice_study_mode_epoch_v1_" +
+                profileId.map { it.code.toString(16).padStart(4, '0') }.joinToString("")
 
         fun recurringFocusWords(
             counts: Map<String, Int>,

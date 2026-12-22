@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.duels
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -42,6 +43,7 @@ import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,24 +55,100 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.BotDifficulty
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.DayOfWeek
+import java.time.temporal.TemporalAdjusters
 
 enum class DuelsSegment { CHAIN, LEAGUES, SPRINT }
+
+internal const val PUBLIC_CHAMPIONS_HALL_URL = "https://jahon.web.app/champions"
+internal enum class ExplicitMatchesStatus { NOT_CHECKED, CHECKING, UNCONFIRMED, AVAILABLE }
+
+/** An explicit Hub action cannot survive an away-and-back gate transition. */
+internal class ExplicitHubVisit {
+    var token by mutableStateOf(Any())
+        private set
+
+    fun retire() {
+        token = Any()
+    }
+
+    fun <T> beforeChange(previous: T, next: T): Boolean {
+        if (previous == next) return false
+        retire()
+        return true
+    }
+}
+
+internal fun allowsAdultHubOwner(owner: PracticeOwnership?, childUi: Boolean, registeredOnly: Boolean): Boolean =
+    !childUi && owner != null && owner.kind == ProfileKind.ADULT && (!registeredOnly || owner.registered)
+
+internal fun permitsExplicitHubAction(
+    segment: DuelsSegment,
+    inMatch: Boolean,
+    queueing: Boolean,
+    resumed: Boolean,
+): Boolean = segment == DuelsSegment.CHAIN && !inMatch && !queueing && resumed
+
+/** The legacy endpoint collapses a transport failure and a real empty list. */
+internal fun explicitMatchesStatus(hasMatches: Boolean): ExplicitMatchesStatus =
+    if (hasMatches) ExplicitMatchesStatus.AVAILABLE else ExplicitMatchesStatus.UNCONFIRMED
+
+internal fun shouldReadLegacyLeague(
+    segment: DuelsSegment,
+    adult: Boolean,
+    enabled: Boolean,
+    inMatch: Boolean,
+    updatingOptOut: Boolean,
+): Boolean = segment == DuelsSegment.LEAGUES && adult && enabled && !inMatch && !updatingOptOut
+
+internal data class LegacyLeagueCacheStamp(
+    val owner: SavedRowsOrigin,
+    val language: String,
+    val optOut: Boolean,
+    val loadedAtMs: Long,
+    val utcWeekStart: LocalDate,
+) {
+    fun isFresh(owner: SavedRowsOrigin?, language: String, optOut: Boolean, nowMs: Long, week: LocalDate): Boolean =
+        this.owner == owner && this.language == language && this.optOut == optOut &&
+            utcWeekStart == week && nowMs >= loadedAtMs && nowMs - loadedAtMs < 600_000L
+}
+
+private fun currentLeagueWeek(): LocalDate =
+    LocalDate.now(ZoneOffset.UTC).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+private data class LegacyLeagueSnapshot(
+    val stamp: LegacyLeagueCacheStamp,
+    val cohort: SupabaseSyncClient.DuelLeagueCohort,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,10 +164,26 @@ fun DuelsHubScreen(
     onOpenEntry: (Long) -> Unit,
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
+    weeklySprintAvailable: Boolean = false,
 ) {
     var segment by rememberSaveable { mutableStateOf(DuelsSegment.CHAIN) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val hubVisit = remember(lifecycle) { ExplicitHubVisit() }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) hubVisit.retire()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            hubVisit.retire()
+        }
+    }
+    val renderedVisit = hubVisit.token
 
     // EN and RU only per product rule
     var selectedLang by rememberSaveable { mutableStateOf("en") }
@@ -101,25 +195,167 @@ fun DuelsHubScreen(
     var isQueueing by remember { mutableStateOf(false) }
     var queueWaitSeconds by remember { mutableIntStateOf(0) }
     var joinCodeInput by remember { mutableStateOf("") }
-    var activeMatches by remember { mutableStateOf<List<SupabaseSyncClient.RemoteDuelMatch>>(emptyList()) }
-    var leagueCohort by remember { mutableStateOf<SupabaseSyncClient.DuelLeagueCohort?>(null) }
-    val leagueOptOut by settings.duelLeagueOptOut.collectAsStateWithLifecycle(initialValue = false)
+    val observedHubOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val hubPresentation by settings.practicePresentation.collectAsStateWithLifecycle()
+    val adultOwner = observedHubOwner?.takeIf {
+        settings.practicePresentation.value === hubPresentation && hubPresentation.allows(it) &&
+            allowsAdultHubOwner(it, isChildProfile, registeredOnly = false)
+    }
+    LaunchedEffect(settings, hubPresentation) {
+        settings.refreshPracticePresentation()
+    }
+    val hallOwner = adultOwner?.takeIf { allowsAdultHubOwner(it, isChildProfile, registeredOnly = true) }
+    var activeMatches by remember(adultOwner, renderedVisit) { mutableStateOf<List<SupabaseSyncClient.RemoteDuelMatch>>(emptyList()) }
+    var matchesStatus by remember(adultOwner, renderedVisit) { mutableStateOf(ExplicitMatchesStatus.NOT_CHECKED) }
+    val leagueOptOutValue by settings.duelLeagueOptOut.collectAsStateWithLifecycle(initialValue = null)
+    val leagueOptOut = leagueOptOutValue ?: false
+    val leagueOrigin by settings.savedRowsOrigin.collectAsStateWithLifecycle(initialValue = null)
+    val leagueProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
+    val leagueAdult = !isChildProfile && leagueProfile?.isChild == false &&
+        leagueProfile?.id == leagueOrigin?.profileId && leagueOptOutValue != null
+    val leaguesEnabled = SupabaseSyncClient.cachedConfig.duelLeaguesEnabled
+    var leagueSnapshot by remember(leagueOrigin, selectedLang, leagueOptOut, leagueAdult, leaguesEnabled) {
+        mutableStateOf<LegacyLeagueSnapshot?>(null)
+    }
+    var updatingLeagueOptOut by remember(leagueOrigin, selectedLang) { mutableStateOf(false) }
+    val readLeague = shouldReadLegacyLeague(segment, leagueAdult, leaguesEnabled,
+        activeDuelConfig != null, updatingLeagueOptOut)
+    val leagueCohort = if (readLeague) {
+        leagueSnapshot?.takeIf {
+            it.stamp.isFresh(leagueOrigin, selectedLang, leagueOptOut,
+                SystemClock.elapsedRealtime(), currentLeagueWeek())
+        }?.cohort
+    } else null
 
     var myInstallId by remember { mutableStateOf("") }
     var mySecret by remember { mutableStateOf("") }
 
-    suspend fun refreshMatchesAndLeague() {
-        if (isChildProfile) return
-        if (myInstallId.isBlank()) myInstallId = settings.getOrCreateInstallId()
-        if (mySecret.isBlank()) mySecret = settings.getOrCreateDuelSessionSecret()
-        activeMatches = SupabaseSyncClient.duelGetActiveMatches(myInstallId, mySecret)
-        leagueCohort = SupabaseSyncClient.duelGetLeagueCohort(myInstallId, selectedLang)
+    fun currentHubVisit(expectedVisit: Any): Boolean =
+        hubVisit.token === expectedVisit && permitsExplicitHubAction(
+            segment, activeDuelConfig != null, isQueueing,
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+
+    fun selectSegment(next: DuelsSegment) {
+        if (hubVisit.beforeChange(segment, next)) segment = next
     }
 
-    LaunchedEffect(isChildProfile, selectedLang, activeDuelConfig == null) {
-        if (!isChildProfile && activeDuelConfig == null) {
-            refreshMatchesAndLeague()
+    fun setQueueing(next: Boolean) {
+        if (hubVisit.beforeChange(isQueueing, next)) isQueueing = next
+    }
+
+    fun setActiveDuel(next: DuelLaunchConfig?) {
+        if (hubVisit.beforeChange(activeDuelConfig, next)) activeDuelConfig = next
+    }
+
+    suspend fun refreshMatches(expected: PracticeOwnership?, expectedVisit: Any) {
+        if (expected == null || matchesStatus == ExplicitMatchesStatus.CHECKING) return
+        var allowed = false
+        settings.withCurrentGeneralLearningOwnership(expected) { current ->
+            if (settings.practicePresentation.value.allows(current) &&
+                allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
+                currentHubVisit(expectedVisit) && matchesStatus != ExplicitMatchesStatus.CHECKING
+            ) {
+                activeMatches = emptyList()
+                matchesStatus = ExplicitMatchesStatus.CHECKING
+                allowed = true
+            }
         }
+        if (!allowed) return
+        try {
+            val installId = settings.getOrCreateInstallId()
+            val secret = settings.getOrCreateDuelSessionSecret()
+            currentCoroutineContext().ensureActive()
+            var requestAllowed = false
+            settings.withCurrentGeneralLearningOwnership(expected) { current ->
+                if (settings.practicePresentation.value.allows(current) &&
+                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
+                    currentHubVisit(expectedVisit)
+                ) {
+                    myInstallId = installId
+                    mySecret = secret
+                    requestAllowed = true
+                }
+            }
+            if (!requestAllowed) return
+            // Explicit user action only; the legacy transport currently cannot distinguish empty from failure.
+            val returned = SupabaseSyncClient.duelGetActiveMatches(installId, secret)
+            currentCoroutineContext().ensureActive()
+            settings.withCurrentGeneralLearningOwnership(expected) { current ->
+                if (settings.practicePresentation.value.allows(current) &&
+                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
+                    currentHubVisit(expectedVisit)
+                ) {
+                    activeMatches = returned
+                    matchesStatus = explicitMatchesStatus(returned.isNotEmpty())
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Never show an empty-success claim if the legacy read cannot be confirmed.
+            settings.withCurrentGeneralLearningOwnership(expected) { current ->
+                if (settings.practicePresentation.value.allows(current) &&
+                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
+                    currentHubVisit(expectedVisit)
+                ) {
+                    activeMatches = emptyList()
+                    matchesStatus = ExplicitMatchesStatus.UNCONFIRMED
+                }
+            }
+        } finally {
+            if (matchesStatus == ExplicitMatchesStatus.CHECKING) {
+                matchesStatus = ExplicitMatchesStatus.NOT_CHECKED
+            }
+        }
+    }
+
+    fun openPublicHall(expected: PracticeOwnership, expectedVisit: Any) {
+        scope.launch {
+            settings.withCurrentGeneralLearningOwnership(expected) { current ->
+                if (settings.practicePresentation.value.allows(current) &&
+                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = true) &&
+                    currentHubVisit(expectedVisit) && matchesStatus != ExplicitMatchesStatus.CHECKING
+                ) {
+                    try {
+                        uriHandler.openUri(PUBLIC_CHAMPIONS_HALL_URL)
+                    } catch (_: Exception) {
+                        Toast.makeText(context, R.string.duels_public_hall_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(readLeague, leagueOrigin, selectedLang, leagueOptOut) {
+        if (!readLeague || leagueCohort != null) return@LaunchedEffect
+        val origin = leagueOrigin ?: return@LaunchedEffect
+        val language = selectedLang
+        val optOut = leagueOptOut
+        val week = currentLeagueWeek()
+        var allowed = false
+        settings.withCurrentSavedRows(origin) {
+            allowed = !settings.activeProfile.first().isChild && settings.duelLeagueOptOut.first() == optOut
+        }
+        if (!allowed) return@LaunchedEffect
+        val installId = settings.getOrCreateInstallId()
+        currentCoroutineContext().ensureActive()
+        // Do not cache failures, nor send hidden-tab or disabled-feature cohort reads.
+        val cohort = SupabaseSyncClient.duelGetLeagueCohort(installId, language) ?: return@LaunchedEffect
+        currentCoroutineContext().ensureActive()
+        if (cohort.seasonId.isBlank() || cohort.leagueOptOut != optOut) return@LaunchedEffect
+        settings.withCurrentSavedRows(origin) {
+            if (!settings.activeProfile.first().isChild && settings.duelLeagueOptOut.first() == optOut &&
+                currentLeagueWeek() == week) {
+                leagueSnapshot = LegacyLeagueSnapshot(
+                    LegacyLeagueCacheStamp(origin, language, optOut, SystemClock.elapsedRealtime(), week), cohort,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(isChildProfile) {
+        if (isChildProfile && segment == DuelsSegment.LEAGUES) selectSegment(DuelsSegment.CHAIN)
     }
 
     // Handle zabonomuz://duel/<CODE> deep link
@@ -131,14 +367,14 @@ fun DuelsHubScreen(
             val sec = settings.getOrCreateDuelSessionSecret()
             val res = SupabaseSyncClient.duelMatchmake(inst, sec, "join_friend_invite", code = initialInviteCode)
             if (res.match != null) {
-                activeDuelConfig = DuelLaunchConfig(
+                setActiveDuel(DuelLaunchConfig(
                     isOnline = true,
                     language = res.match.language,
                     matchFormat = res.match.matchFormat,
                     timerPolicy = res.match.timerPolicy,
                     topicFilter = res.match.topicFilter,
                     initialMatch = res.match,
-                )
+                ))
             } else {
                 Toast.makeText(context, res.error ?: "Invite expired or unavailable", Toast.LENGTH_SHORT).show()
             }
@@ -159,15 +395,15 @@ fun DuelsHubScreen(
                 it.status == "active" && it.mode == "ranked_classic" && it.language == selectedLang
             }
             if (matched != null) {
-                isQueueing = false
-                activeDuelConfig = DuelLaunchConfig(
+                setQueueing(false)
+                setActiveDuel(DuelLaunchConfig(
                     isOnline = true,
                     language = matched.language,
                     matchFormat = matched.matchFormat,
                     timerPolicy = matched.timerPolicy,
                     topicFilter = matched.topicFilter,
                     initialMatch = matched,
-                )
+                ))
                 break
             }
         }
@@ -181,7 +417,7 @@ fun DuelsHubScreen(
             userData = userData,
             settings = settings,
             onOpenEntry = onOpenEntry,
-            onBack = { activeDuelConfig = null },
+            onBack = { setActiveDuel(null) },
             modifier = modifier,
         )
         return
@@ -219,19 +455,19 @@ fun DuelsHubScreen(
             ) {
                 FilterChip(
                     selected = segment == DuelsSegment.CHAIN,
-                    onClick = { segment = DuelsSegment.CHAIN },
+                    onClick = { selectSegment(DuelsSegment.CHAIN) },
                     label = { Text(stringResource(R.string.duels_segment_chain)) },
                 )
                 if (!isChildProfile) {
                     FilterChip(
                         selected = segment == DuelsSegment.LEAGUES,
-                        onClick = { segment = DuelsSegment.LEAGUES },
+                        onClick = { selectSegment(DuelsSegment.LEAGUES) },
                         label = { Text(stringResource(R.string.duels_segment_leagues)) },
                     )
                 }
                 FilterChip(
                     selected = segment == DuelsSegment.SPRINT,
-                    onClick = { segment = DuelsSegment.SPRINT },
+                    onClick = { selectSegment(DuelsSegment.SPRINT) },
                     label = { Text(stringResource(R.string.duels_segment_sprint)) },
                 )
             }
@@ -246,7 +482,7 @@ fun DuelsHubScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                when (segment) {
+                when (if (isChildProfile && segment == DuelsSegment.LEAGUES) DuelsSegment.CHAIN else segment) {
                     DuelsSegment.CHAIN -> {
                         // Language & Format setup (EN and RU only)
                         item(key = "lang_picker") {
@@ -326,18 +562,36 @@ fun DuelsHubScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            activeDuelConfig = DuelLaunchConfig(
+                                            setActiveDuel(DuelLaunchConfig(
                                                 isOnline = false,
                                                 language = selectedLang,
                                                 matchFormat = selectedFormat,
                                                 timerPolicy = if (selectedFormat == "classic") "per_turn_30s" else "per_turn_30s",
                                                 topicFilter = selectedTopic,
                                                 botDifficulty = botDifficulty,
-                                            )
+                                            ))
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text("Start Practice Bot Duel")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (hallOwner != null) {
+                            item(key = "public_champions_hall") {
+                                AppCard {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(
+                                            onClick = { openPublicHall(hallOwner, renderedVisit) },
+                                            enabled = !isQueueing && matchesStatus != ExplicitMatchesStatus.CHECKING,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(stringResource(R.string.duels_public_hall))
+                                        }
                                     }
                                 }
                             }
@@ -367,7 +621,7 @@ fun DuelsHubScreen(
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        isQueueing = false
+                                                        setQueueing(false)
                                                         scope.launch {
                                                             SupabaseSyncClient.duelMatchmake(myInstallId, mySecret, "cancel", selectedLang)
                                                         }
@@ -377,18 +631,18 @@ fun DuelsHubScreen(
                                                 if (queueWaitSeconds >= 16) {
                                                     Button(
                                                         onClick = {
-                                                            isQueueing = false
+                                                            setQueueing(false)
                                                             scope.launch {
                                                                 SupabaseSyncClient.duelMatchmake(myInstallId, mySecret, "cancel", selectedLang)
                                                             }
-                                                            activeDuelConfig = DuelLaunchConfig(
+                                                            setActiveDuel(DuelLaunchConfig(
                                                                 isOnline = false,
                                                                 language = selectedLang,
                                                                 matchFormat = selectedFormat,
                                                                 timerPolicy = "per_turn_30s",
                                                                 topicFilter = selectedTopic,
                                                                 botDifficulty = botDifficulty,
-                                                            )
+                                                            ))
                                                         },
                                                         modifier = Modifier.weight(1f),
                                                     ) { Text("Play Bot Instead") }
@@ -413,16 +667,16 @@ fun DuelsHubScreen(
                                                                 topicFilter = selectedTopic,
                                                             )
                                                             if (res.match != null) {
-                                                                activeDuelConfig = DuelLaunchConfig(
+                                                                setActiveDuel(DuelLaunchConfig(
                                                                     isOnline = true,
                                                                     language = res.match.language,
                                                                     matchFormat = res.match.matchFormat,
                                                                     timerPolicy = res.match.timerPolicy,
                                                                     topicFilter = res.match.topicFilter,
                                                                     initialMatch = res.match,
-                                                                )
+                                                                ))
                                                             } else if (res.status == "queued") {
-                                                                isQueueing = true
+                                                                setQueueing(true)
                                                             } else {
                                                                 Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
                                                             }
@@ -448,17 +702,17 @@ fun DuelsHubScreen(
                                                                 topicFilter = selectedTopic,
                                                             )
                                                             if (res.match != null) {
-                                                                activeDuelConfig = DuelLaunchConfig(
+                                                                setActiveDuel(DuelLaunchConfig(
                                                                     isOnline = true,
                                                                     language = res.match.language,
                                                                     matchFormat = res.match.matchFormat,
                                                                     timerPolicy = res.match.timerPolicy,
                                                                     topicFilter = res.match.topicFilter,
                                                                     initialMatch = res.match,
-                                                                )
+                                                                ))
                                                             } else if (res.status == "queued") {
                                                                 Toast.makeText(context, "Async match queued — check back anytime!", Toast.LENGTH_SHORT).show()
-                                                                refreshMatchesAndLeague()
+                                                                refreshMatches(adultOwner, renderedVisit)
                                                             } else {
                                                                 Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
                                                             }
@@ -499,7 +753,7 @@ fun DuelsHubScreen(
                                                         topicFilter = selectedTopic,
                                                     )
                                                     if (res.match != null) {
-                                                        activeDuelConfig = DuelLaunchConfig(
+                                                        setActiveDuel(DuelLaunchConfig(
                                                             isOnline = true,
                                                             language = res.match.language,
                                                             matchFormat = res.match.matchFormat,
@@ -507,7 +761,7 @@ fun DuelsHubScreen(
                                                             topicFilter = res.match.topicFilter,
                                                             initialMatch = res.match,
                                                             friendInviteCode = res.code,
-                                                        )
+                                                        ))
                                                     } else {
                                                         Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
                                                     }
@@ -544,14 +798,14 @@ fun DuelsHubScreen(
                                                         )
                                                         if (res.match != null) {
                                                             joinCodeInput = ""
-                                                            activeDuelConfig = DuelLaunchConfig(
+                                                            setActiveDuel(DuelLaunchConfig(
                                                                 isOnline = true,
                                                                 language = res.match.language,
                                                                 matchFormat = res.match.matchFormat,
                                                                 timerPolicy = res.match.timerPolicy,
                                                                 topicFilter = res.match.topicFilter,
                                                                 initialMatch = res.match,
-                                                            )
+                                                            ))
                                                         } else {
                                                             Toast.makeText(context, res.error ?: "Code not found", Toast.LENGTH_SHORT).show()
                                                         }
@@ -563,8 +817,27 @@ fun DuelsHubScreen(
                                 }
                             }
 
-                            // Active Live/Async Matches
-                            if (activeMatches.isNotEmpty()) {
+                            // Active Live/Async Matches: no automatic entry or return read.
+                            if (adultOwner != null) {
+                                item(key = "check_online_matches") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { scope.launch { refreshMatches(adultOwner, renderedVisit) } },
+                                            enabled = !isQueueing && matchesStatus != ExplicitMatchesStatus.CHECKING,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(stringResource(R.string.duels_check_online_matches))
+                                        }
+                                        if (matchesStatus == ExplicitMatchesStatus.CHECKING) {
+                                            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        } else if (matchesStatus == ExplicitMatchesStatus.UNCONFIRMED) {
+                                            Text(stringResource(R.string.duels_online_matches_unconfirmed),
+                                                style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                            if (adultOwner != null && matchesStatus == ExplicitMatchesStatus.AVAILABLE && activeMatches.isNotEmpty()) {
                                 item(key = "active_matches_hdr") {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -572,21 +845,29 @@ fun DuelsHubScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text("Active & Recent Matches", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        TextButton(onClick = { scope.launch { refreshMatchesAndLeague() } }) { Text("Refresh") }
                                     }
                                 }
                                 items(activeMatches, key = { it.id }) { m ->
                                     val yourTurn = m.status == "active" && m.currentTurnPlayer == myInstallId
                                     AppCard(
-                                        modifier = Modifier.clickable {
-                                            activeDuelConfig = DuelLaunchConfig(
-                                                isOnline = true,
-                                                language = m.language,
-                                                matchFormat = m.matchFormat,
-                                                timerPolicy = m.timerPolicy,
-                                                topicFilter = m.topicFilter,
-                                                initialMatch = m,
-                                            )
+                                        modifier = Modifier.clickable(enabled = !isQueueing) {
+                                            scope.launch {
+                                                settings.withCurrentGeneralLearningOwnership(adultOwner) { current ->
+                                                    if (settings.practicePresentation.value.allows(current) &&
+                                                        allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
+                                                        currentHubVisit(renderedVisit) && activeMatches.contains(m)
+                                                    ) {
+                                                        setActiveDuel(DuelLaunchConfig(
+                                                            isOnline = true,
+                                                            language = m.language,
+                                                            matchFormat = m.matchFormat,
+                                                            timerPolicy = m.timerPolicy,
+                                                            topicFilter = m.topicFilter,
+                                                            initialMatch = m,
+                                                        ))
+                                                    }
+                                                }
+                                            }
                                         },
                                     ) {
                                         Row(
@@ -632,7 +913,6 @@ fun DuelsHubScreen(
 
                     DuelsSegment.LEAGUES -> {
                         item(key = "leagues_card") {
-                            val leaguesEnabled = SupabaseSyncClient.cachedConfig.duelLeaguesEnabled
                             AppCard {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
@@ -678,13 +958,24 @@ fun DuelsHubScreen(
                                         Text("Opt out of public leaderboards", style = MaterialTheme.typography.bodyMedium)
                                         Switch(
                                             checked = leagueOptOut,
+                                            enabled = leagueAdult && leaguesEnabled && !updatingLeagueOptOut,
                                             onCheckedChange = { optOut ->
-                                                scope.launch {
-                                                    settings.setDuelLeagueOptOut(optOut)
-                                                    val inst = settings.getOrCreateInstallId()
-                                                    val sec = settings.getOrCreateDuelSessionSecret()
-                                                    SupabaseSyncClient.duelSetLeagueOptOut(inst, sec, selectedLang, optOut)
-                                                    refreshMatchesAndLeague()
+                                                val origin = leagueOrigin
+                                                if (origin != null && leagueAdult && leaguesEnabled && !updatingLeagueOptOut) {
+                                                    val language = selectedLang
+                                                    leagueSnapshot = null
+                                                    updatingLeagueOptOut = true
+                                                    scope.launch {
+                                                        try {
+                                                            // Preserve the existing explicit preference action; only invalidate the read cache.
+                                                            settings.setDuelLeagueOptOut(optOut)
+                                                            val inst = settings.getOrCreateInstallId()
+                                                            val sec = settings.getOrCreateDuelSessionSecret()
+                                                            SupabaseSyncClient.duelSetLeagueOptOut(inst, sec, language, optOut)
+                                                        } finally {
+                                                            updatingLeagueOptOut = false
+                                                        }
+                                                    }
                                                 }
                                             },
                                         )
@@ -749,7 +1040,7 @@ fun DuelsHubScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.height(4.dp))
-                                    Button(onClick = onStartWeeklySprint) {
+                                    Button(onClick = onStartWeeklySprint, enabled = weeklySprintAvailable) {
                                         Text(stringResource(R.string.study_action))
                                     }
                                 }

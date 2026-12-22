@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_bot_missed_life">The practice bot missed its turn. Bot lives left: %1$d.</string>
+    <string name="duel_bot_exhausted_result">No eligible words remain for the practice bot.</string>
+    <string name="duel_bot_missed_result">The practice bot missed its turn.</string>
+    <string name="duel_bot_unavailable_title">Practice unavailable</string>
+    <string name="duel_bot_unavailable_result">The practice bot reply could not be verified. This round is neither a win nor a loss.</string>
+</resources>

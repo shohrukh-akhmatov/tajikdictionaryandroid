@@ -170,6 +170,58 @@ class LearnerProfilesSettingsTest {
     }
 
     @Test
+    fun dailyGoalLadderRetainsCurrentAndPersistsSelections() = runBlocking {
+        val ladder = listOf(5, 10, 15, 25, 35, 50)
+        for (goal in ladder) assertEquals(ladder, SettingsRepository.dailyGoalOptions(goal))
+        assertEquals(listOf(5, 10, 15, 20, 25, 35, 50), SettingsRepository.dailyGoalOptions(20))
+        assertEquals(listOf(5, 10, 15, 17, 25, 35, 50), SettingsRepository.dailyGoalOptions(17))
+        assertEquals(ladder, SettingsRepository.dailyGoalOptions(0))
+
+        val prefs = InMemoryPreferences()
+        for (goal in listOf(20, 17, 50)) {
+            SettingsRepository(prefs).setDailyGoal(goal)
+            val restored = SettingsRepository(prefs).dailyGoal.first()
+            assertEquals(goal, restored)
+            assertTrue(restored in SettingsRepository.dailyGoalOptions(restored))
+        }
+        assertEquals(ladder, SettingsRepository.dailyGoalOptions(SettingsRepository(prefs).dailyGoal.first()))
+    }
+
+    @Test
+    fun dailyGoalMenuRejectsStaleProfileAndReactivation() = runBlocking {
+        settings.setDailyGoal(17)
+        val selection = settings.dailyGoalSelection.first()
+        val original = selection.first
+        assertEquals(17, selection.second)
+        val child = settings.addProfile(name = "Second", avatar = "", colorHex = "", kind = ProfileKind.CHILD)!!
+        assertEquals(child.id, settings.activeProfileId.first())
+        val childSelection = settings.dailyGoalSelection.first()
+        assertEquals(child.id, childSelection.first.profileId)
+        assertEquals(5, childSelection.second)
+        settings.withCurrentSavedRows(original) { settings.setDailyGoal(50) }
+        assertEquals(5, settings.dailyGoal.first())
+
+        settings.switchProfile(original.profileId)
+        assertEquals(17, settings.dailyGoal.first())
+        settings.withCurrentSavedRows(original) { settings.setDailyGoal(35) }
+        assertEquals(17, settings.dailyGoal.first())
+
+        val current = settings.savedRowsOrigin.first()
+        assertNotEquals(original, current)
+        settings.withCurrentSavedRows(current) { settings.setDailyGoal(50) }
+        assertEquals(50, settings.dailyGoal.first())
+    }
+
+    @Test
+    fun sprinterPaceCapsFiftyAndAvoidsLongOverflow() {
+        val vectors = listOf(
+            0L to 50L, 1L to 50L, 2L to 50L, 3L to 40L, 4L to 30L,
+            8L to 15L, 14L to 9L, 30L to 5L, -10L to 50L, Long.MAX_VALUE to 5L,
+        )
+        for ((days, pace) in vectors) assertEquals(pace, SettingsRepository.sprinterDailyPace(days))
+    }
+
+    @Test
     fun updateDeleteAndStatsSnapshotsWorkCorrectly() = runBlocking {
         // Cannot delete the only profile
         assertFalse(settings.deleteProfile(LearnerProfile.DEFAULT_PROFILE_ID))

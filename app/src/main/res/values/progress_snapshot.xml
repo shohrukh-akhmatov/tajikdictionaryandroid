@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_snapshot_unavailable">Progress unavailable. Reopen this screen to try again.</string>
+</resources>

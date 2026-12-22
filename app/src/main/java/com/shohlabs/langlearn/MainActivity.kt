@@ -3,6 +3,9 @@ package com.shohlabs.langlearn
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -13,9 +16,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import com.shohlabs.langlearn.core.AppLinks
+import com.shohlabs.langlearn.core.AppLinkTarget
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.ui.LaunchRequest
+import com.shohlabs.langlearn.ui.PrivateCallIngress
+import com.shohlabs.langlearn.ui.PrivateCallMountedOwner
 import com.shohlabs.langlearn.ui.TajikDictionaryRoot
 import com.shohlabs.langlearn.ui.theme.TajikDictionaryTheme
 import com.shohlabs.langlearn.widget.WordOfTheDayWidget
@@ -26,8 +33,18 @@ import com.shohlabs.langlearn.widget.WordOfTheDayWidget
  */
 class MainActivity : AppCompatActivity() {
     private val launchRequest = MutableStateFlow(LaunchRequest())
+    private val privateCallIngress = PrivateCallIngress<PrivateCallMountedOwner>(SystemClock::elapsedRealtime)
+    private val privateCallExpiry = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Cold/recreated startup has no previously confirmed mounted owner.
+        // Scrub private-shaped VIEW data before application-owned callbacks;
+        // do not retain an unbound capability through startup or restoration.
+        val coldPrivate = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.let {
+            val privateShape = it.path == "/duel/private" || AppLinks.parse(it.toString()) is AppLinkTarget.PrivateCall
+            if (privateShape) intent?.data = null
+            privateShape
+        } == true
         enableEdgeToEdge()
         val initialAppLocales = AppCompatDelegate.getApplicationLocales()
         val syncedLanguage: String? = if (initialAppLocales.isEmpty) {
@@ -72,6 +89,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (coldPrivate && savedInstanceState == null) {
+            android.widget.Toast.makeText(this, R.string.app_link_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+        }
         launchRequest.value = extractLaunchRequest(
             intent,
             seq = if (savedInstanceState == null) 1L else 0L,
@@ -81,19 +101,47 @@ class MainActivity : AppCompatActivity() {
             val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
             val request by launchRequest.collectAsStateWithLifecycle()
             TajikDictionaryTheme(themeSetting = theme) {
-                TajikDictionaryRoot(container = container, launchRequest = request)
+                TajikDictionaryRoot(container = container, launchRequest = request, privateCallIngress = privateCallIngress)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
+        // Every competing incoming intent retires the prior in-memory offer.
+        // Android delivers onNewIntent while paused, not yet RESUMED.
+        privateCallExpiry.removeCallbacksAndMessages(null)
+        privateCallIngress.competingIntent()
+        val nextSeq = launchRequest.value.seq + 1L
+        val request = extractLaunchRequest(intent, seq = nextSeq, allowPrivateQuarantine = true)
         super.onNewIntent(intent)
         setIntent(intent)
-        val nextSeq = launchRequest.value.seq + 1L
-        launchRequest.value = extractLaunchRequest(intent, seq = nextSeq)
+        launchRequest.value = request
     }
 
-    private fun extractLaunchRequest(intent: Intent?, seq: Long): LaunchRequest {
+    override fun onPostResume() {
+        super.onPostResume()
+        privateCallIngress.resume()
+    }
+
+    override fun onPause() {
+        privateCallIngress.pause()
+        privateCallExpiry.removeCallbacksAndMessages(null)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        privateCallIngress.stop()
+        privateCallExpiry.removeCallbacksAndMessages(null)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        privateCallIngress.stop()
+        privateCallExpiry.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    private fun extractLaunchRequest(intent: Intent?, seq: Long, allowPrivateQuarantine: Boolean = false): LaunchRequest {
         val data = intent?.data
         var widgetEntryId = intent?.getLongExtra(WordOfTheDayWidget.EXTRA_ENTRY_ID, -1L)
             ?.takeIf { it > 0L }
@@ -106,82 +154,46 @@ class MainActivity : AppCompatActivity() {
                 intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
             else -> ""
         }
-        var referralCode = ""
-        var challengeCode = ""
-        var duelInviteCode = ""
         var grammarTargetId = ""
         var watchLessonId = ""
-        if (data != null && (data.scheme == "zabonomuz" || data.scheme == "tajikdictionary" || data.scheme == "https" || data.scheme == "http")) {
-            val host = data.host?.lowercase().orEmpty()
-            val segments = data.pathSegments.orEmpty()
-            when (host) {
-                "zabonomuz.app", "www.zabonomuz.app" -> {
-                    val pathFirst = segments.firstOrNull()
-                    if (pathFirst == "grammar") {
-                        val id = segments.drop(1).firstOrNull()?.trim().orEmpty()
-                        if (id.isNotEmpty()) {
-                            grammarTargetId = id
-                        } else {
-                            openPractice = true
-                        }
-                    }
-                    if (pathFirst == "watch") {
-                        watchLessonId = segments.drop(1).firstOrNull()?.trim().orEmpty()
-                    }
-                    if (pathFirst == "duel") {
-                        duelInviteCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
-                    }
-                    if (pathFirst == "r" || pathFirst == "invite") {
-                        referralCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
-                    }
-                    if (pathFirst == "c") {
-                        challengeCode = segments.drop(1).firstOrNull()?.trim().orEmpty()
-                    }
-                    if (pathFirst == "lookup") {
-                        openSearch = true
-                        val q = data.getQueryParameter("q")?.trim().orEmpty()
-                        if (q.isNotEmpty()) query = q
+        if (intent?.action == Intent.ACTION_VIEW) {
+            // An external VIEW link cannot smuggle unrelated widget/action extras.
+            widgetEntryId = null
+            openPractice = false
+            openSearch = false
+            query = ""
+            when (val target = data?.toString()?.let(AppLinks::parse)) {
+                is AppLinkTarget.Entry -> widgetEntryId = target.entryId
+                AppLinkTarget.Practice -> openPractice = true
+                is AppLinkTarget.Search -> { openSearch = true; query = target.query }
+                is AppLinkTarget.Grammar -> grammarTargetId = target.id
+                is AppLinkTarget.Watch -> watchLessonId = target.id
+                is AppLinkTarget.PrivateCall -> {
+                    // Scrub before handing this Intent to application-owned
+                    // callbacks. Raw token never enters the LaunchRequest.
+                    intent?.data = null
+                    val offer = if (allowPrivateQuarantine) privateCallIngress.receive(target.capability) else null
+                    if (offer != null) {
+                        val generation = offer.generation
+                        val remaining = (offer.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                        privateCallExpiry.postDelayed({ privateCallIngress.expire(generation) }, remaining)
+                    } else if (seq != 0L) {
+                        android.widget.Toast.makeText(this, R.string.app_link_unavailable, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
-                "shohrukh-akhmatov.github.io" -> {
-                    val path = data.path.orEmpty()
-                    if (path.startsWith("/tajikdictionary/download")) {
-                        val c = data.getQueryParameter("c")?.trim().orEmpty()
-                        if (c.isNotEmpty()) challengeCode = c
-                    }
+                is AppLinkTarget.Deferred -> {
+                    // Social ingress can join/import/attribute and the word route records history.
+                    // Keep these public routes dormant until a safe preview/admission exists.
+                    if (seq != 0L) android.widget.Toast.makeText(this, R.string.app_link_unavailable, android.widget.Toast.LENGTH_SHORT).show()
                 }
-                "lookup", "search" -> {
-                    openSearch = true
-                    val q = data.getQueryParameter("q")?.trim().orEmpty()
-                    if (q.isNotEmpty()) query = q
-                }
-                "practice" -> openPractice = true
-                "entry" -> {
-                    val id = segments.firstOrNull()?.toLongOrNull()
-                    if (id != null && id > 0L) widgetEntryId = id
-                }
-                "c" -> {
-                    challengeCode = segments.firstOrNull()?.trim().orEmpty()
-                }
-                "r", "invite" -> {
-                    referralCode = segments.firstOrNull()?.trim().orEmpty()
-                }
-                "duel" -> {
-                    duelInviteCode = segments.firstOrNull()?.trim().orEmpty()
-                }
+                null -> if (data?.path == "/duel/private") { intent?.data = null }
             }
-        }
-        if (referralCode.isNotEmpty() && !com.shohlabs.langlearn.core.AppLinks.isValidReferralCode(referralCode)) {
-            referralCode = ""
         }
         return LaunchRequest(
             query = query,
             entryId = widgetEntryId,
             openPractice = openPractice,
             openSearch = openSearch,
-            referralCode = referralCode,
-            challengeCode = challengeCode,
-            duelInviteCode = duelInviteCode,
             grammarTargetId = grammarTargetId,
             watchLessonId = watchLessonId,
             seq = seq,

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="diagnostic_blank_number">%1$d-bo‘sh joy</string>
+    <string name="diagnostic_reporting_unavailable">Hozir xabar yuborib bo‘lmaydi</string>
 </resources>

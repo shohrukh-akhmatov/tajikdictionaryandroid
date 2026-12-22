@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="diagnostic_blank_number">Ҷойи холӣ %1$d</string>
+    <string name="diagnostic_reporting_unavailable">Фиристодани гузориш дастнорас аст</string>
 </resources>

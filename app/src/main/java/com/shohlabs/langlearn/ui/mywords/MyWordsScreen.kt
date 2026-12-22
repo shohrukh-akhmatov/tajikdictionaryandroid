@@ -51,7 +51,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.FavoriteEntity
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.SavedWordSnapshot
@@ -80,10 +83,11 @@ private data class MyWordRowItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MyWordsScreen(
+internal fun MyWordsScreen(
     userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
-    onPracticeSaved: () -> Unit,
+    practiceSnapshot: WordGameLaunchSnapshot?,
+    onPracticeSaved: (WordGameLaunchSnapshot) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -99,6 +103,7 @@ fun MyWordsScreen(
         SavedWordsPane(
             userData = userData,
             onEntryClick = onEntryClick,
+            practiceSnapshot = practiceSnapshot,
             onPracticeSaved = onPracticeSaved,
             modifier = Modifier.fillMaxSize().padding(padding),
         )
@@ -107,10 +112,11 @@ fun MyWordsScreen(
 
 /** Reusable Saved/Learning/Known pane embedded inside Dictionary -> Saved. */
 @Composable
-fun SavedWordsPane(
+internal fun SavedWordsPane(
     userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
-    onPracticeSaved: () -> Unit,
+    practiceSnapshot: WordGameLaunchSnapshot?,
+    onPracticeSaved: (WordGameLaunchSnapshot) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val origin by remember(userData) { userData.observeSavedRowsOrigin() }.collectAsStateWithLifecycle(null)
@@ -118,6 +124,11 @@ fun SavedWordsPane(
     val batch = loaded?.takeIf { it.origin == origin }
     val favorites = batch?.favorites.orEmpty()
     val flashcards = batch?.flashcards.orEmpty()
+    val verifiedPractice = practiceSnapshot?.takeIf { snapshot ->
+        batch != null && snapshot.settings.owner.learner == batch.origin &&
+            snapshot.rows.savedFavorites?.toSet() == favorites.toSet() &&
+            snapshot.rows.flashcards.toSet() == flashcards.toSet()
+    }
     val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedWord by remember(origin) { mutableStateOf<ScopedSavedWord?>(null) }
 
@@ -195,11 +206,14 @@ fun SavedWordsPane(
             if (favorites.isNotEmpty() || flashcards.isNotEmpty()) {
                 FilledTonalButton(
                     onClick = {
-                        val captured = batch?.origin
+                        val captured = verifiedPractice
                         if (captured != null) scope.launch {
-                            userData.withAuthorizedSavedRows(captured, onPracticeSaved)
+                            if (userData.withCurrentLearnOwnerReceipt(captured.receipt) {}) {
+                                onPracticeSaved(captured)
+                            }
                         }
                     },
+                    enabled = verifiedPractice != null,
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -364,4 +378,17 @@ internal fun SavedWordSnapshotDialog(snapshot: SavedWordSnapshot, onDismiss: () 
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.sentence_sheet_close)) }
         },
     )
+}
+
+/** Explicit future migrated mount only; no legacy callbacks are adopted. */
+@Composable
+internal fun MyWordsScreen(
+    userData: UserDataRepository,
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
+    qualifiedAdmission: QualifiedSavedPresentationAdmission,
+    modifier: Modifier = Modifier,
+) {
+    QualifiedSavedSnapshotsScreen(QualifiedSavedSnapshotPage.MY_WORDS, userData, dictionary,
+        settings, qualifiedAdmission, R.string.tab_my_words, modifier)
 }

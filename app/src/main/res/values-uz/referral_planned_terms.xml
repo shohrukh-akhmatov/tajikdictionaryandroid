@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="referral_planned_terms_title">Rejalashtirilgan taklif shartlari</string>
+    <string name="referral_planned_terms_body">Bu bo‘limda takliflar hozircha mavjud emas. Rejalashtirilgan shartlarga ko‘ra, yangi o‘rganuvchi taklif orqali shartlarga mos ilk tashrifidan boshlab 14 kun ichida kamida 5 ta haqiqiy o‘quv topshirig‘ini bajarishi kerak. Tekshiruvdan so‘ng ikkala ishtirokchi ham oldindan ko‘rsatilgan reklamasiz yoki Plus imtiyozidan 7 kundan foydalanadi. Cheklovlar: taklif qiluvchi uchun oyiga 5 ta mukofotlanadigan taklif va har bir kishi uchun yiliga 60 bonus kuni. Havolani bosishning o‘zi mukofot bermaydi.</string>
+</resources>

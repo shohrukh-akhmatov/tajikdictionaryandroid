@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_target_words">Target words (matches are highlighted):</string>
+    <string name="writing_advisory_title">Practice notes</string>
+    <string name="writing_advisory_limits">These offline tips check a few patterns. Reread your draft to see whether each highlighted word fits what you meant.</string>
+    <string name="writing_advisory_matches">Target word matches: %1$d/%2$d</string>
+    <string name="writing_advisory_no_patterns">No common patterns were flagged. Your writing has not been graded.</string>
+    <string name="writing_advisory_connectors">Connectors found: %1$s</string>
+    <string name="writing_advisory_unavailable">This writing session is unavailable. Open Writing Studio again.</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_check_online_matches">Onlayn o‘yinlarni tekshirish</string>
+    <string name="duels_online_matches_unconfirmed">Onlayn o‘yinlar borligini tasdiqlab bo‘lmadi. Qayta urinib ko‘ring.</string>
+    <string name="duels_public_hall">Chempionlar zali</string>
+    <string name="duels_public_hall_unavailable">Chempionlar zalini ochib bo‘lmadi.</string>
+</resources>

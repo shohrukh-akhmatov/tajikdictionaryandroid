@@ -2,6 +2,7 @@ package com.shohlabs.langlearn.data.dictionary
 
 import android.database.Cursor
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.core.text.LanguageDetector
@@ -47,11 +48,127 @@ internal data class CurriculumMeta(
 
 internal const val LEARNER_SENSE_ROWS_SQL = "SELECT id, order_seq, pos, cefr_level, def_en, grammar_pattern FROM senses WHERE entry_id = ? ORDER BY order_seq ASC"
 
+/**
+ * Read-side only qualification of one exact current package entry. Preview is
+ * verified display metadata but not part of entry identity. This receipt is
+ * process-local and cannot prove equivalence to any other package revision.
+ */
+internal class QualifiedDictionaryEntryProof private constructor(
+    private val authority: Any,
+    internal val pin: DictionaryDatabase.PackagePin,
+    val entry: DictionaryIdentityEntry,
+    val fingerprint: String,
+    val previewTarget: Language,
+    val preview: String,
+    val partnerRelationCount: Int,
+) {
+    val packageSha256: String get() = pin.packageSha256
+    internal fun belongsTo(expected: Any): Boolean = authority === expected
+
+    companion object {
+        internal fun issue(
+            authority: Any,
+            pin: DictionaryDatabase.PackagePin,
+            rows: QualifiedEntryRows,
+            previewTarget: Language,
+        ) = QualifiedDictionaryEntryProof(
+            authority, pin, rows.entry, rows.fingerprint,
+            previewTarget, rows.preview, rows.partnerRelationCount,
+        )
+    }
+}
+
+// CAST text to raw bytes and validate original SQLite types, including nullable
+// fields. LEFT JOIN preserves malformed orphan relations so qualification fails
+// instead of silently omitting them. Rows are ordered by actual relation ID.
+internal const val QUALIFIED_ENTRY_SQL = """
+    SELECT e.id, CAST(e.lang AS BLOB), CAST(e.headword AS BLOB), CAST(e.pos AS BLOB),
+           CASE WHEN typeof(e.id) = 'integer' AND typeof(e.lang) = 'text'
+             AND typeof(e.headword) = 'text' AND typeof(e.pos) IN ('null','text')
+             THEN 1 ELSE 0 END
+    FROM entries e WHERE e.id = ?
+"""
+internal const val QUALIFIED_RELATIONS_SQL = """
+    SELECT t.id, t.to_id, CAST(e.lang AS BLOB), CAST(e.headword AS BLOB),
+           CAST(e.pos AS BLOB), t.position, CAST(t.note AS BLOB),
+           CASE WHEN typeof(t.id) = 'integer' AND typeof(t.from_id) = 'integer'
+             AND typeof(t.to_id) = 'integer' AND typeof(e.id) = 'integer'
+             AND typeof(e.lang) = 'text' AND typeof(e.headword) = 'text'
+             AND typeof(e.pos) IN ('null','text') AND typeof(t.position) = 'integer'
+             AND typeof(t.note) IN ('null','text') THEN 1 ELSE 0 END
+    FROM translations t LEFT JOIN entries e ON e.id = t.to_id
+    WHERE t.from_id = ? ORDER BY t.id ASC
+"""
+
+internal data class QualifiedEntryRows(
+    val entry: DictionaryIdentityEntry,
+    val fingerprint: String,
+    val preview: String,
+    val partnerRelationCount: Int,
+)
+
+/** Actual row extraction used only after a package pin, testable with a synthetic SQLite fixture. */
+internal fun readQualifiedEntryRows(
+    database: android.database.sqlite.SQLiteDatabase,
+    entryId: Long,
+    previewTarget: Language,
+): QualifiedEntryRows? {
+    if (!DictionaryEntryFingerprint.validId(entryId)) return null
+    // The shared package is UTF-8; other encodings would make raw CAST bytes
+    // differ from the strict UTF-8 representation on the other platform.
+    val utf8 = database.rawQuery("PRAGMA encoding", null).use { c ->
+        c.moveToFirst() && c.getString(0) == "UTF-8" && !c.moveToNext()
+    }
+    if (!utf8) return null
+    val entry = database.rawQuery(QUALIFIED_ENTRY_SQL, arrayOf(entryId.toString())).use { c ->
+        if (!c.moveToFirst() || c.getInt(4) != 1) return null
+        val lang = dictionaryIdentityText(c.getBlob(1)) ?: return null
+        val headword = dictionaryIdentityText(c.getBlob(2)) ?: return null
+        val pos = if (c.isNull(3)) null else {
+            dictionaryIdentityText(c.getBlob(3)) ?: return null
+        }
+        val found = DictionaryIdentityEntry(c.getLong(0), lang, headword, pos)
+        if (c.moveToNext()) return null
+        found
+    }
+    if (entry.id != entryId || entry.lang == previewTarget.code) return null
+    val relations = database.rawQuery(QUALIFIED_RELATIONS_SQL, arrayOf(entryId.toString())).use { c ->
+        val result = ArrayList<DictionaryIdentityRelation>()
+        while (c.moveToNext()) {
+            if (c.getInt(7) != 1) return null
+            val lang = dictionaryIdentityText(c.getBlob(2)) ?: return null
+            val headword = dictionaryIdentityText(c.getBlob(3)) ?: return null
+            val pos = if (c.isNull(4)) null else { dictionaryIdentityText(c.getBlob(4)) ?: return null }
+            val note = if (c.isNull(6)) null else { dictionaryIdentityText(c.getBlob(6)) ?: return null }
+            result.add(DictionaryIdentityRelation(
+                c.getLong(0), c.getLong(1), lang, headword, pos, c.getLong(5), note,
+            ))
+        }
+        result
+    }
+    val fingerprint = DictionaryEntryFingerprint.fingerprint(entry, relations) ?: return null
+    val partnerCount = relations.count { it.lang == previewTarget.code }
+    if (partnerCount == 0) return null
+    val preview = database.rawQuery(
+        "SELECT CAST(${DictionaryRepository.previewColumn("e", 4, fixedPartner = true)} AS BLOB) FROM entries e WHERE e.id = ?",
+        arrayOf(previewTarget.code, entryId.toString()),
+    ).use { c ->
+        if (!c.moveToFirst() || c.isNull(0)) return null
+        val found = dictionaryIdentityText(c.getBlob(0)) ?: return null
+        if (c.moveToNext()) return null
+        found
+    }
+    if (preview.none { it != ' ' && it !in '\u0009'..'\u000D' }) return null
+    return QualifiedEntryRows(entry, fingerprint, preview, partnerCount)
+}
+
 /** Read-only access to the bundled dictionary. SQL follows docs/DATA_AND_SEARCH.md §4. */
 class DictionaryRepository(
     private val db: DictionaryDatabase,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
+
+    private val qualifiedEntryAuthority = Any()
 
     private val hasV4Schema: Boolean by lazy {
         runCatching {
@@ -842,20 +959,37 @@ class DictionaryRepository(
             val start = Math.floorMod(date.toEpochDay(), pool.size.toLong()).toInt()
             for (step in 0 until minOf(pool.size, 8)) {
                 val headword = pool[(start + step) % pool.size]
-                val found = db.get().rawQuery(
-                    """
-                    SELECT id, lang, headword, pos, frequency, topic FROM entries
-                    WHERE lang = 'tg' AND lower(headword) = lower(?)
-                    ORDER BY (pos = 'n') DESC, frequency DESC, id ASC
-                    LIMIT 1
-                    """.trimIndent(),
-                    arrayOf(headword),
-                ).use { c -> c.mapRows { toEntry() }.firstOrNull() }
+                val found = exactIllustratedTajikEntry(headword)
                 if (found != null) return@withContext found
             }
         }
         wordOfTheDay(date)
     }
+
+    /** Strict Home-only selection. Unlike widget selection, it cannot return an unpictured entry. */
+    internal suspend fun <Picture : Any> picturedHomeWordOfTheDay(
+        imageCatalog: WordImageCatalog,
+        date: LocalDate,
+        loadPicture: suspend (String) -> Picture?,
+    ): PicturedDailyWord<Entry, Picture>? = withContext(io) {
+        selectPicturedDailyWord(
+            pool = imageCatalog.dailyPool,
+            date = date,
+            lookupWord = ::exactIllustratedTajikEntry,
+            imageKeyFor = { entry -> imageCatalog.imageKeyFor(entry.language, entry.headword) },
+            loadPicture = loadPicture,
+        )
+    }
+
+    private fun exactIllustratedTajikEntry(headword: String): Entry? = db.get().rawQuery(
+        """
+        SELECT id, lang, headword, pos, frequency, topic FROM entries
+        WHERE lang = 'tg' AND lower(headword) = lower(?)
+        ORDER BY (pos = 'n') DESC, frequency DESC, id ASC
+        LIMIT 1
+        """.trimIndent(),
+        arrayOf(headword),
+    ).use { c -> c.mapRows { toEntry() }.firstOrNull() }
 
     /**
      * Curated illustrated candidates in [mode]'s base language, ordered by curriculum rank.
@@ -905,6 +1039,34 @@ class DictionaryRepository(
             arrayOf(mode.partner.code, id.toString()),
         ).use { c -> if (c.moveToFirst()) c.stringOrNull(0).orEmpty() else "" }
     }
+
+    /**
+     * Opt-in background identity lookup for a newly rendered, exact entry ID.
+     * It never searches, ranks, relinks or resolves an older stored numeric ID.
+     * The actual immutable opened package is pinned before and after the query.
+     * No production save/learning route is activated by this prerequisite.
+     */
+    internal suspend fun qualifyCurrentEntry(
+        entryId: Long,
+        previewTarget: Language,
+    ): QualifiedDictionaryEntryProof? = withContext(io) {
+        if (!DictionaryEntryFingerprint.validId(entryId)) return@withContext null
+        val pin = db.immutablePackagePin() ?: return@withContext null
+        try {
+            if (!db.isCurrentPackagePin(pin)) return@withContext null
+            val rows = readQualifiedEntryRows(pin.database, entryId, previewTarget) ?: return@withContext null
+            if (!db.isCurrentPackagePin(pin)) return@withContext null
+            QualifiedDictionaryEntryProof.issue(qualifiedEntryAuthority, pin, rows, previewTarget)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Background metadata/handle recheck, never a repeated byte digest or remapping. */
+    internal suspend fun isCurrentQualifiedEntry(proof: QualifiedDictionaryEntryProof): Boolean =
+        withContext(io) { proof.belongsTo(qualifiedEntryAuthority) && db.isCurrentPackagePin(proof.pin) }
 
     suspend fun info(): DictionaryInfo = withContext(io) {
         val meta = db.get().rawQuery("SELECT key, value FROM metadata", null).use { c ->

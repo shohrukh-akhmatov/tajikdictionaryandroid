@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qualified_saved_inbox">Маълумоти ҳалнашудаи нусхаи эҳтиётӣ нигоҳ дошта шудааст.</string>
+    <string name="qualified_saved_unresolved">Сабтҳои захирашудаи бе пайванди тасдиқшуда</string>
+    <string name="qualified_saved_identity">Бо шиносаи луғат захирашуда</string>
+    <string name="qualified_saved_vocabulary">Вожаҳои захирашудаи бе пайванди тасдиқшуда</string>
+    <string name="qualified_saved_progress">Пешрафти захирашуда</string>
+    <string name="qualified_saved_unavailable">Маълумоти захирашуда дастнорас аст</string>
+    <string name="qualified_saved_search">Ҷустуҷӯ дар луғати ҷорӣ</string>
+    <string name="qualified_saved_check">Санҷиш дар луғати ҷорӣ</string>
+    <string name="qualified_saved_match_verified">Мутобиқат бо луғати ҷорӣ тасдиқ шуд</string>
+    <string name="qualified_saved_match_unavailable">Мутобиқат бо луғати ҷорӣ тасдиқ нашуд</string>
+    <string name="qualified_saved_progress_values">Марҳилаи %1$d · %2$d такрор</string>
+    <string name="qualified_saved_empty">Вожаи захирашудаи мувофиқ нест</string>
+    <string name="qualified_saved_retry">Аз нав кӯшиш кардан</string>
+</resources>

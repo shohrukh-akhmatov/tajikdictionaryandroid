@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_voice_search_unavailable">Ҷустуҷӯи овозӣ дар дастгоҳ дастрас нест. Калимаро нависед.</string>
+    <string name="local_voice_search_permission">Ба микрофон иҷозаи дастрасӣ диҳед, сипас барои оғоз дубора онро пахш кунед.</string>
+    <string name="local_voice_search_stop">Қатъ кардани ҷустуҷӯи овозӣ</string>
+</resources>

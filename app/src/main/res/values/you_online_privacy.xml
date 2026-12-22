@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_backup_temporarily_unavailable">Cloud backup and sync are temporarily unavailable.</string>
+    <string name="study_buddy_temporarily_unavailable">Study Buddy is temporarily unavailable.</string>
+</resources>

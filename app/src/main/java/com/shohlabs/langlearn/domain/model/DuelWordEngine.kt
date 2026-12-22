@@ -295,6 +295,10 @@ class DuelWordEngine(
         if (!supportsLanguage(lang)) {
             return DuelValidationResult.Rejected(DuelRejectReason.UNSUPPORTED_LANG, requiredLetter, minLength)
         }
+        // Gameplay requires original English ASCII letters; the shared analyzer remains normalization-friendly.
+        if (lang == "en" && (rawInput.isEmpty() || rawInput.any { it !in 'A'..'Z' && it !in 'a'..'z' })) {
+            return DuelValidationResult.Rejected(DuelRejectReason.INVALID_SCRIPT, requiredLetter, minLength)
+        }
         val analysis = LetterTransitionEngine.analyze(lang, rawInput)
         if (!analysis.valid) {
             return DuelValidationResult.Rejected(

@@ -3,7 +3,10 @@ package com.shohlabs.langlearn.data.user
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +21,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.QualifiedDictionaryEntryProof
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.data.settings.PaidWritingEntitlement
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.WordGameLaunchSettings
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.ChallengeCodeData
 import com.shohlabs.langlearn.domain.model.ChallengeCodePlatform
@@ -44,9 +53,112 @@ import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.io.IOException
 import java.util.Calendar
 import java.util.Date
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+internal data class TodayDueRows(
+    val selection: Pair<SavedRowsOrigin, Int>,
+    val cards: List<WordProgressSnapshot>,
+    val logs: List<DailyStudySnapshot>,
+) {
+    fun cappedDue(
+        expected: Pair<SavedRowsOrigin, Int>?,
+        nowMs: Long,
+        today: java.time.LocalDate = java.time.LocalDate.now(),
+    ): List<WordProgressSnapshot> =
+        if (expected != selection) emptyList()
+        else ZeroWillpowerEngine.capVisibleDueQueue(cards, logs, selection.second, nowMs, today)
+}
+
+/** A mounted activation names a reference identity rather than a Room path or learner ID. */
+internal class LearnStoreActivation<Db : Any>(val profileId: String, val database: Db)
+
+internal class LearnStoreActivations<Db : Any> {
+    // Production calls are serialized by UserDataRepository.writeMutex.
+    private var mounted: LearnStoreActivation<Db>? = null
+
+    fun willSwitch(profileId: String) {
+        if (mounted?.profileId != profileId) mounted = null
+    }
+
+    fun didSwitch(profileId: String, database: Db) {
+        val current = mounted
+        if (current == null || current.profileId != profileId || current.database !== database) {
+            mounted = LearnStoreActivation(profileId, database)
+        }
+    }
+
+    fun revokeForClear(database: Db) {
+        val current = mounted
+        if (current != null && current.database === database) {
+            mounted = LearnStoreActivation(current.profileId, database)
+        }
+    }
+
+    fun current(
+        profileId: String,
+        database: Db,
+        initialized: Boolean,
+        registered: Map<String, Db>,
+    ): LearnStoreActivation<Db>? = mounted?.takeIf {
+        initialized && it.profileId == profileId && it.database === database &&
+            registered[profileId] === database && registered.values.count { db -> db === database } == 1
+    }
+}
+
+internal class LearnSettingsAttachment<S : Any>(val settings: S?)
+
+internal class LearnSettingsAttachments<S : Any> {
+    private val latest = AtomicReference(LearnSettingsAttachment<S>(null))
+    fun current(): LearnSettingsAttachment<S> = latest.get()
+
+    @Synchronized
+    fun attach(settings: S) {
+        if (latest.get().settings !== settings) latest.set(LearnSettingsAttachment(settings))
+    }
+
+    /** Serialize the last attachment check and the synchronous, no-I/O callback. */
+    @Synchronized
+    fun withCurrent(expected: LearnSettingsAttachment<S>, action: () -> Unit): Boolean {
+        if (latest.get() !== expected) return false
+        action()
+        return true
+    }
+}
+
+internal class LearnOwnerReceipt(
+    internal val settingsAttachment: LearnSettingsAttachment<SettingsRepository>,
+    internal val settingsOwner: PracticeOwnership,
+    internal val mountedStore: LearnStoreActivation<UserDatabase>,
+) {
+    val profileId: String get() = settingsOwner.learner.profileId
+    val studyMode get() = settingsOwner.mode
+}
+
+internal data class WordGameLaunchRows(
+    val flashcards: List<FlashcardEntity>,
+    val dailyStats: List<DailyStatsEntity>,
+    // Null means this source did not request saved rows, not an empty saved list.
+    val savedFavorites: List<FavoriteEntity>?,
+) {
+    val savedEntryIds: List<Long>? get() = savedFavorites?.map { it.entryId }
+
+    /** Comeback IDs must name distinct currently eligible persisted cards. */
+    fun admitsPriorityIds(ids: List<Long>): Boolean {
+        if (ids.isEmpty() || ids.any { it <= 0L } || ids.distinct().size != ids.size) return false
+        val eligible = flashcards.filter { it.isSuspended == 0 && !it.isKnownSkipped }.map { it.entryId }.toSet()
+        return ids.all { it in eligible }
+    }
+}
+
+/** Immutable, process-local data from the exact admitted source; never remint its receipt. */
+internal data class WordGameLaunchSnapshot(
+    val receipt: LearnOwnerReceipt,
+    val settings: WordGameLaunchSettings,
+    val rows: WordGameLaunchRows,
+)
 
 /**
  * Favorites + history + flashcard & game progress on top of [UserDatabase].
@@ -58,6 +170,14 @@ class UserDataRepository(
     initialDb: UserDatabase,
     private val dbFactory: (String) -> UserDatabase = { initialDb },
 ) {
+    constructor(
+        initialDb: UserDatabase,
+        initialSettings: SettingsRepository,
+        dbFactory: (String) -> UserDatabase = { initialDb },
+    ) : this(initialDb, dbFactory) {
+        // Install the initial attachment before this repository is published.
+        settingsAttachments.attach(initialSettings)
+    }
 
     private val writeMutex = Mutex()
     private val dbsByProfile = linkedMapOf(LearnerProfile.DEFAULT_PROFILE_ID to initialDb)
@@ -65,13 +185,15 @@ class UserDataRepository(
     private val db: UserDatabase get() = activeDbFlow.value
     @Volatile
     private var activeProfileId: String = LearnerProfile.DEFAULT_PROFILE_ID
-    @Volatile
-    private var settingsRef: SettingsRepository? = null
+    private val settingsAttachments = LearnSettingsAttachments<SettingsRepository>()
+    private val settingsRef: SettingsRepository? get() = settingsAttachments.current().settings
+    private val learnStoreActivations = LearnStoreActivations<UserDatabase>()
     @Volatile
     private var dictionaryRef: DictionaryRepository? = null
 
-    fun attachSettings(settings: SettingsRepository) {
-        settingsRef = settings
+    // Replacements cannot cross a suspended owned Room transaction.
+    suspend fun attachSettings(settings: SettingsRepository) = writeMutex.withLock {
+        settingsAttachments.attach(settings)
     }
 
     fun attachDictionary(dictionary: DictionaryRepository) {
@@ -86,7 +208,7 @@ class UserDataRepository(
         val settings = settingsRef ?: return flowOf(null)
         return settings.savedRowsOrigin.flatMapLatest { origin ->
             // Bind the origin before subscribing to DAO flows, never from a separate UI observer.
-            val originDb = databaseForProfile(origin.profileId)
+            val originDb = writeMutex.withLock { databaseForProfileLocked(origin.profileId) }
             activeDbFlow.flatMapLatest { activeDb ->
                 if (activeDb !== originDb) {
                     flowOf<SavedRowsBatch?>(null)
@@ -105,11 +227,327 @@ class UserDataRepository(
         }
     }
 
+    internal fun observeTodayDueRows(): Flow<TodayDueRows?> {
+        val settings = settingsRef ?: return flowOf(null)
+        return settings.dailyGoalSelection.distinctUntilChanged().flatMapLatest { selection ->
+            val origin = selection.first
+            val originDb = writeMutex.withLock { databaseForProfileLocked(origin.profileId) }
+            activeDbFlow.flatMapLatest { activeDb ->
+                if (activeDb !== originDb) {
+                    flowOf<TodayDueRows?>(null)
+                } else {
+                    combine(
+                        originDb.flashcards().observeAll(),
+                        originDb.dailyStats().observeAll(),
+                    ) { flashcards, logs ->
+                        val batch = TodayDueRows(selection, flashcards.map { it.toSnapshot() }, logs.map { it.toSnapshot() })
+                        var authorized: TodayDueRows? = null
+                        settings.withCurrentSavedRows(origin) {
+                            if (activeProfileId == origin.profileId && activeDbFlow.value === originDb) {
+                                authorized = batch
+                            }
+                        }
+                        authorized
+                    }.onStart { emit(null) }
+                }
+            }.onStart { emit(null) }
+        }.catch { failure ->
+            if (failure is IOException) emit(null) else throw failure
+        }
+    }
+
     internal fun observeSavedRowsOrigin(): Flow<SavedRowsOrigin?> {
         val origins: Flow<SavedRowsOrigin?> = settingsRef?.savedRowsOrigin ?: flowOf(null)
         return origins.catch { failure ->
             if (failure is IOException) emit(null) else throw failure
         }
+    }
+
+    /**
+     * Read-only origin receipt. The expected Settings owner must come from the rendered
+     * screen, not from a newly sampled current learner. Never lazily open or register Room.
+     */
+    internal suspend fun captureLearnOwnerReceipt(expected: PracticeOwnership): LearnOwnerReceipt? =
+        writeMutex.withLock {
+            val callerContext = currentCoroutineContext()
+            val attachment = settingsAttachments.current()
+            val settings = attachment.settings ?: return@withLock null
+            val mounted = currentLearnStoreLocked() ?: return@withLock null
+            if (expected.learner.profileId != mounted.profileId) return@withLock null
+
+            var receipt: LearnOwnerReceipt? = null
+            settings.withCurrentGeneralLearningOwnership(expected) { committed ->
+                settingsAttachments.withCurrent(attachment) {
+                    synchronized(dbsByProfile) {
+                        callerContext.ensureActive()
+                        if (currentLearnStoreLocked() === mounted &&
+                            committed.learner.profileId == mounted.profileId &&
+                            settings.practicePresentation.value.allows(committed)
+                        ) {
+                            receipt = LearnOwnerReceipt(attachment, committed, mounted)
+                        }
+                    }
+                }
+            }
+            receipt
+        }
+
+    /**
+     * Verify the exact frozen Settings and mounted Room activation. The callback is
+     * synchronous, must do no I/O or writes, and must not re-enter either lock.
+     * This is not authority for a WordGame writer or a later asynchronous operation.
+     */
+    internal suspend fun withCurrentLearnOwnerReceipt(receipt: LearnOwnerReceipt, action: () -> Unit): Boolean =
+        writeMutex.withLock { withCurrentLearnOwnerReceiptLocked(receipt, action = action) }
+
+    private suspend fun withCurrentLearnOwnerReceiptLocked(
+        receipt: LearnOwnerReceipt,
+        dictionaryOrigin: DictionaryStudyOrigin? = null,
+        action: () -> Unit,
+    ): Boolean {
+        val callerContext = currentCoroutineContext()
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return false
+        if (attachment !== receipt.settingsAttachment || currentLearnStoreLocked() !== receipt.mountedStore ||
+            receipt.profileId != receipt.mountedStore.profileId
+        ) return false
+
+        var admitted = false
+        val publish: (PracticeOwnership) -> Unit = { committed ->
+            settingsAttachments.withCurrent(attachment) {
+                synchronized(dbsByProfile) {
+                    callerContext.ensureActive()
+                    if (currentLearnStoreLocked() === receipt.mountedStore &&
+                        committed.learner.profileId == receipt.mountedStore.profileId &&
+                        settings.practicePresentation.value.allows(committed)
+                    ) {
+                        action()
+                        admitted = true
+                    }
+                }
+            }
+        }
+        if (dictionaryOrigin == null) {
+            settings.withCurrentGeneralLearningOwnership(receipt.settingsOwner, publish)
+        } else {
+            if (dictionaryOrigin.owner != receipt.settingsOwner) return false
+            settings.withCurrentDictionaryStudyOrigin(dictionaryOrigin) { publish(receipt.settingsOwner) }
+        }
+        return admitted
+    }
+
+    /**
+     * Admit a future local WordGame writer against one exact frozen receipt and
+     * execute one Room transaction. Only the captured DB's DAOs may be used in
+     * the block; never call another repository method, Settings, network, or
+     * external storage. Commit/rollback is inside both coroutine mutexes.
+     *
+     * Null is denied before the transaction. Exceptions/cancellation propagate:
+     * no failure is proof of rollback after an ambiguous Room commit. This
+     * prerequisite does not authorize any UI action, nonce, grade, or retry.
+     */
+    internal suspend fun <T : Any> withOwnedWordGameTransaction(
+        receipt: LearnOwnerReceipt,
+        dictionaryOrigin: DictionaryStudyOrigin? = null,
+        transaction: suspend (UserDatabase) -> T,
+    ): T? = withOwnedLearningTransaction(receipt, dictionaryOrigin, null, transaction)
+
+    private suspend fun <T : Any> withOwnedLearningTransaction(
+        receipt: LearnOwnerReceipt,
+        dictionaryOrigin: DictionaryStudyOrigin?,
+        qualifiedFavoriteEntryId: Long?,
+        transaction: suspend (UserDatabase) -> T,
+    ): T? = writeMutex.withLock {
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock null
+        val mounted = currentLearnStoreLocked() ?: return@withLock null
+        if (attachment !== receipt.settingsAttachment || mounted !== receipt.mountedStore ||
+            receipt.profileId != mounted.profileId
+        ) return@withLock null
+
+        // All registration insertions, switch/clear/delete and attachment
+        // replacements share writeMutex, so no alias or replacement may become
+        // registered during suspension. Settings transitions take only its fence.
+        settings.withCurrentWordGameWriterOwnership(receipt.settingsOwner, dictionaryOrigin,
+            qualifiedFavoriteEntryId = qualifiedFavoriteEntryId) {
+            currentCoroutineContext().ensureActive()
+            check(settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted)
+            val database = mounted.database
+            val committed = database.withTransaction {
+                currentCoroutineContext().ensureActive()
+                check(settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted)
+                val result = transaction(database)
+                // Cancellation during the action must not return a successful ACK.
+                currentCoroutineContext().ensureActive()
+                check(settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted)
+                result
+            }
+            // A cancellation here can be a lost ACK; never return success or retry.
+            currentCoroutineContext().ensureActive()
+            committed
+        }
+    }
+
+    /**
+     * Read only from the exact cached, open Room store in the already rendered receipt.
+     * Settings is admitted before and after the DAO read, never held during Room I/O.
+     * Null is denied/unknown; an empty confirmed row list is a valid empty learner.
+     */
+    internal suspend fun readWordGameLaunchSnapshot(
+        receipt: LearnOwnerReceipt,
+        includeSaved: Boolean,
+    ): WordGameLaunchSnapshot? = writeMutex.withLock {
+        readWordGameLaunchSnapshotLocked(receipt, includeSaved)
+    }
+
+    private suspend fun readWordGameLaunchSnapshotLocked(
+        receipt: LearnOwnerReceipt,
+        includeSaved: Boolean,
+    ): WordGameLaunchSnapshot? {
+        if (!withCurrentLearnOwnerReceiptLocked(receipt) {}) return null
+        val settings = receipt.settingsAttachment.settings ?: return null
+        val before = settings.readWordGameLaunchSettings(receipt.settingsOwner) ?: return null
+        if (!withCurrentLearnOwnerReceiptLocked(receipt) {}) return null
+
+        val database = receipt.mountedStore.database
+        val rows = try {
+            database.withTransaction {
+                WordGameLaunchRows(
+                    flashcards = database.flashcards().getAll().sortedBy { it.nextReviewAt },
+                    dailyStats = database.dailyStats().getAll().toList(),
+                    savedFavorites = if (includeSaved) {
+                        database.favorites().getAll().sortedByDescending { it.addedAt }
+                    } else null,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+        val cardIds = rows.flashcards.map { it.entryId }
+        val savedIds = rows.savedEntryIds
+        if (cardIds.any { it <= 0L } || cardIds.distinct().size != cardIds.size ||
+            (savedIds != null && (savedIds.any { it <= 0L } || savedIds.distinct().size != savedIds.size))
+        ) return null
+        val after = settings.readWordGameLaunchSettings(receipt.settingsOwner) ?: return null
+        if (before != after) return null
+        currentCoroutineContext().ensureActive()
+        var result: WordGameLaunchSnapshot? = null
+        withCurrentLearnOwnerReceiptLocked(receipt) {
+            result = WordGameLaunchSnapshot(receipt, after, rows)
+        }
+        return result
+    }
+
+    /** Same original registered store + exact committed paid receipt. No nested Settings lock. */
+    internal suspend fun withCurrentPaidWritingOwnerReceipt(
+        receipt: LearnOwnerReceipt, paid: PaidWritingEntitlement, action: () -> Unit,
+    ): Boolean = writeMutex.withLock { withCurrentPaidWritingOwnerReceiptLocked(receipt, paid, null, action) }
+
+    private suspend fun withCurrentPaidWritingOwnerReceiptLocked(
+        receipt: LearnOwnerReceipt, paid: PaidWritingEntitlement,
+        expectedLearning: WordGameLaunchSettings?, action: () -> Unit,
+    ): Boolean {
+        val callerContext = currentCoroutineContext()
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return false
+        if (receipt.settingsOwner != paid.owner ||
+            attachment !== receipt.settingsAttachment || currentLearnStoreLocked() !== receipt.mountedStore ||
+            receipt.profileId != receipt.mountedStore.profileId
+        ) return false
+        var published = false
+        settings.withCurrentPaidWritingEntitlement(paid, expectedLearning) {
+            settingsAttachments.withCurrent(attachment) {
+                synchronized(dbsByProfile) {
+                    callerContext.ensureActive()
+                    if (currentLearnStoreLocked() === receipt.mountedStore &&
+                        settings.practicePresentation.value.allows(receipt.settingsOwner)
+                    ) {
+                        action()
+                        published = true
+                    }
+                }
+            }
+        }
+        return published
+    }
+
+    /** Read actual rows without holding Settings, then admit exact paid and learning inputs together. */
+    internal suspend fun withCurrentPaidWritingLaunchSnapshot(
+        receipt: LearnOwnerReceipt, paid: PaidWritingEntitlement, action: (WordGameLaunchSnapshot) -> Unit,
+    ): Boolean = writeMutex.withLock {
+        if (!withCurrentPaidWritingOwnerReceiptLocked(receipt, paid, null) {}) return@withLock false
+        val snapshot = readWordGameLaunchSnapshotLocked(receipt, includeSaved = false) ?: return@withLock false
+        withCurrentPaidWritingOwnerReceiptLocked(receipt, paid, snapshot.settings) { action(snapshot) }
+    }
+
+    /**
+     * Final publication/navigation only for the same rendered paid receipt and
+     * actual unchanged rows/settings. The Room transaction is finished before
+     * the single Settings fence read of both the entitlement and learning inputs.
+     */
+    internal suspend fun withUnchangedPaidWritingSnapshot(
+        expected: WordGameLaunchSnapshot, paid: PaidWritingEntitlement, action: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        val receipt = expected.receipt
+        if (expected.rows.savedFavorites != null ||
+            !withCurrentPaidWritingOwnerReceiptLocked(receipt, paid, null) {}
+        ) return@withLock false
+        val current = readWordGameLaunchSnapshotLocked(receipt, includeSaved = false) ?: return@withLock false
+        if (current != expected) return@withLock false
+        withCurrentPaidWritingOwnerReceiptLocked(receipt, paid, expected.settings, action)
+    }
+
+    /**
+     * Re-read and compare the exact proposed queue input after dictionary I/O, then
+     * synchronously publish under the same repository ownership and fresh Settings check.
+     * No Room I/O inside the Settings callback. Mounted write authority is separate.
+     */
+    internal suspend fun withUnchangedWordGameLaunchSnapshot(
+        expected: WordGameLaunchSnapshot,
+        dictionaryOrigin: DictionaryStudyOrigin?,
+        action: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        val receipt = expected.receipt
+        val current = readWordGameLaunchSnapshotLocked(
+            receipt, includeSaved = expected.rows.savedFavorites != null,
+        ) ?: return@withLock false
+        if (current != expected) return@withLock false
+
+        val callerContext = currentCoroutineContext()
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock false
+        if (attachment !== receipt.settingsAttachment || currentLearnStoreLocked() !== receipt.mountedStore) {
+            return@withLock false
+        }
+        var published = false
+        settings.withCurrentWordGameLaunchSettings(expected.settings, dictionaryOrigin) {
+            settingsAttachments.withCurrent(attachment) {
+                synchronized(dbsByProfile) {
+                    callerContext.ensureActive()
+                    if (currentLearnStoreLocked() === receipt.mountedStore &&
+                        settings.practicePresentation.value.allows(expected.settings.owner)
+                    ) {
+                        action()
+                        published = true
+                    }
+                }
+            }
+        }
+        published
+    }
+
+    private fun currentLearnStoreLocked(): LearnStoreActivation<UserDatabase>? = synchronized(dbsByProfile) {
+        val active = activeDbFlow.value
+        val opened = try {
+            active.isOpen
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        learnStoreActivations.current(activeProfileId, active, opened, dbsByProfile)
     }
 
     internal suspend fun withAuthorizedSavedRows(origin: SavedRowsOrigin, action: () -> Unit) {
@@ -124,7 +562,7 @@ class UserDataRepository(
             val settings = settingsRef ?: return@withLock
             if (activeProfileId != origin.profileId) return@withLock
             settings.withCurrentSavedRows(origin) {
-                val favoritesDao = databaseForProfile(origin.profileId).favorites()
+                val favoritesDao = databaseForProfileLocked(origin.profileId).favorites()
                 if (favoritesDao.get(row.entryId) != row) return@withCurrentSavedRows
                 favoritesDao.delete(row.entryId)
                 settings.recordDeletedFavoriteId(origin.profileId, row.entryId)
@@ -137,7 +575,7 @@ class UserDataRepository(
             val settings = settingsRef ?: return@withLock
             if (activeProfileId != origin.profileId) return@withLock
             settings.withCurrentSavedRows(origin) {
-                val cards = databaseForProfile(origin.profileId).flashcards()
+                val cards = databaseForProfileLocked(origin.profileId).flashcards()
                 if (cards.get(row.entryId) != row) return@withCurrentSavedRows
                 writeSuspendedState(cards, row, row.isSuspended == 0)
             }
@@ -276,7 +714,9 @@ class UserDataRepository(
 
     fun flashcard(entryId: Long): Flow<FlashcardEntity?> = activeDbFlow.flatMapLatest { it.flashcards().observeOne(entryId) }
 
-    fun databaseForProfile(profileId: String): UserDatabase = synchronized(dbsByProfile) {
+    // Every registry insertion needs writeMutex, including the two DAO-flow
+    // registration sites. No raw DB is published through the repository API.
+    private fun databaseForProfileLocked(profileId: String): UserDatabase = synchronized(dbsByProfile) {
         dbsByProfile.getOrPut(profileId) { dbFactory(profileId) }
     }
 
@@ -285,16 +725,21 @@ class UserDataRepository(
     }
 
     private suspend fun switchProfileLocked(profileId: String) {
+        // Revoke before the profile ID changes, even if opening the target later fails.
+        learnStoreActivations.willSwitch(profileId)
         activeProfileId = profileId
-        val target = databaseForProfile(profileId)
+        val target = databaseForProfileLocked(profileId)
         if (activeDbFlow.value !== target) {
             activeDbFlow.value = target
         }
+        learnStoreActivations.didSwitch(profileId, target)
     }
 
     suspend fun deleteProfileData(context: Context?, profileId: String) = writeMutex.withLock {
         if (profileId == LearnerProfile.DEFAULT_PROFILE_ID) {
-            val defaultDb = databaseForProfile(LearnerProfile.DEFAULT_PROFILE_ID)
+            val defaultDb = databaseForProfileLocked(LearnerProfile.DEFAULT_PROFILE_ID)
+            // Revoke before clear: a cancelled operation may have already changed Room.
+            learnStoreActivations.revokeForClear(defaultDb)
             defaultDb.withTransaction {
                 defaultDb.favorites().clearAll()
                 defaultDb.history().clear()
@@ -311,6 +756,13 @@ class UserDataRepository(
                 defaultDb.mediaLessonProgress().clearAll()
                 defaultDb.chunkCards().clearAll()
                 defaultDb.gradedStoryProgress().clearAll()
+                // Only the existing deliberate profile-clear transaction, not migration/restore.
+                defaultDb.qualifiedFavorites().let { qualified ->
+                    qualified.clearInboxForExplicitProfileDeletion()
+                    qualified.clearStatesForExplicitProfileDeletion()
+                    qualified.clearOperationsForExplicitProfileDeletion()
+                    qualified.clearRegistrationForExplicitProfileDeletion()
+                }
             }
         } else {
             if (activeProfileId == profileId) {
@@ -318,11 +770,302 @@ class UserDataRepository(
                 switchProfileLocked(LearnerProfile.DEFAULT_PROFILE_ID)
             }
             val removed = synchronized(dbsByProfile) { dbsByProfile.remove(profileId) }
+            removed?.let { learnStoreActivations.revokeForClear(it) }
             removed?.close()
             if (context != null) {
                 UserDatabase.deleteForProfile(context, profileId)
             }
         }
+    }
+
+    /**
+     * Unmounted candidate only. Freeze the actual rendered original owner,
+     * matching dictionary direction, authentic immutable package proof, explicit
+     * local registration, and expected state. Never re-read an ambient owner.
+     */
+    internal class QualifiedFavoriteWriteVisit(
+        internal val receipt: LearnOwnerReceipt,
+        internal val dictionaryOrigin: DictionaryStudyOrigin,
+    ) {
+        private var revoked = false
+        private var queued: Any? = null
+        private var started = false
+        private var admitted = false
+        private var published = false
+
+        @Synchronized
+        internal fun begin(token: Any): Boolean {
+            if (revoked || started || queued != null || dictionaryOrigin.owner != receipt.settingsOwner) return false
+            started = true
+            queued = token
+            admitted = false
+            published = false
+            return true
+        }
+
+        @Synchronized
+        internal fun admit(token: Any): Boolean {
+            if (revoked || queued !== token || admitted) return false
+            admitted = true
+            return true
+        }
+
+        @Synchronized
+        fun revoke() {
+            revoked = true
+            queued = null
+        }
+
+        @Synchronized
+        internal fun canAcknowledge(token: Any): Boolean =
+            !revoked && queued === token && admitted && !published
+
+        /** The actual final UI callback is synchronous, not a later Boolean navigation grant. */
+        @Synchronized
+        internal fun publish(token: Any, action: () -> Unit): Boolean {
+            if (!canAcknowledge(token)) return false
+            published = true
+            action()
+            return true
+        }
+
+        @Synchronized
+        internal fun finish(token: Any) {
+            if (queued === token) queued = null
+        }
+    }
+
+    internal class QualifiedFavoriteWriteRequest(
+        internal val visit: QualifiedFavoriteWriteVisit,
+        internal val proof: QualifiedDictionaryEntryProof,
+        internal val input: QualifiedFavoriteStorageInput,
+    ) {
+        internal val receipt get() = visit.receipt
+        internal val dictionaryOrigin get() = visit.dictionaryOrigin
+        private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun consumeOnce(): Boolean = started.compareAndSet(false, true)
+    }
+
+    /**
+     * Only publishCommitted can present success to a future mounted route,
+     * synchronously under exact owner/store/source + one-use visit admission.
+     * Returned outcomes are evidence for the coordinator, not an async UI grant.
+     */
+    internal suspend fun recordQualifiedFavorite(
+        request: QualifiedFavoriteWriteRequest,
+        publishCommitted: (QualifiedFavoriteOutcome.Committed) -> Unit = {},
+    ): QualifiedFavoriteOutcome {
+        val input = request.input
+        val visit = request.visit
+        fun denied(reason: QualifiedFavoriteDenial) = QualifiedFavoriteOutcome.Denied(reason)
+        if (!request.consumeOnce() || !visit.begin(request)) return denied(QualifiedFavoriteDenial.CONFLICT)
+        try {
+            if (!request.receipt.settingsOwner.registered || request.receipt.settingsOwner.createdAtMs <= 0L)
+                return denied(QualifiedFavoriteDenial.OWNER_UNREGISTERED)
+            val dictionary = dictionaryRef ?: return denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+            val proof = request.proof
+            val rendered = input.rendered
+            val sourceLanguage = Language.entries.firstOrNull { it.code == proof.entry.lang }
+                ?: return denied(QualifiedFavoriteDenial.INVALID)
+            // The existing writer-origin fence supports exact same-direction
+            // dictionary/study actions only. Different direction is held, not remapped.
+            if (request.dictionaryOrigin.owner != request.receipt.settingsOwner ||
+                request.dictionaryOrigin.dictionaryMode != request.receipt.studyMode ||
+                !qualifiedFavoriteDirectionMatches(request.dictionaryOrigin.dictionaryMode, sourceLanguage, proof.previewTarget) ||
+                rendered.identity != QualifiedFavoriteBackup.Identity(
+                    proof.packageSha256, proof.entry.id, proof.fingerprint,
+                ) || rendered.lang != proof.entry.lang || rendered.headword != proof.entry.headword ||
+                rendered.previewTarget != proof.previewTarget.code || rendered.preview != proof.preview
+            ) return denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+            val sourceCurrent = try { dictionary.isCurrentQualifiedEntry(proof) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (!sourceCurrent || dictionaryRef !== dictionary)
+                return denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+
+            // No dictionary I/O inside the actual Settings/Room transaction.
+            // A visit revoked BEFORE actual admission cannot mutate; after
+            // admission, original exact historical data may finish isolated.
+            val result = performQualifiedFavoriteStorage(
+                request.receipt, request.dictionaryOrigin, input, admit = { visit.admit(request) },
+            )
+            if (result !is QualifiedFavoriteOutcome.Committed) {
+                if (result is QualifiedFavoriteOutcome.Unknown) visit.revoke()
+                return result
+            }
+            val confirmed = try { confirmQualifiedFavorite(request, dictionary, result, publishCommitted) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (!confirmed) {
+                visit.revoke()
+                return QualifiedFavoriteOutcome.Unknown(input.operationId)
+            }
+            return result
+        } catch (cancelled: CancellationException) {
+            visit.revoke()
+            throw cancelled
+        } finally {
+            visit.finish(request)
+        }
+    }
+
+    private suspend fun performQualifiedFavoriteStorage(
+        receipt: LearnOwnerReceipt, origin: DictionaryStudyOrigin, input: QualifiedFavoriteStorageInput,
+        admit: () -> Boolean,
+    ): QualifiedFavoriteOutcome {
+        if (!receipt.settingsOwner.registered || receipt.settingsOwner.createdAtMs <= 0L)
+            return QualifiedFavoriteOutcome.Denied(QualifiedFavoriteDenial.OWNER_UNREGISTERED)
+        if (origin.owner != receipt.settingsOwner || origin.dictionaryMode != receipt.studyMode)
+            return QualifiedFavoriteOutcome.Denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+        return try {
+            // Same single committed Settings snapshot includes strict raw legacy
+            // tombstone absence for THIS numeric ID, exact owner and dictionary
+            // epoch; unknown/malformed raw is denied without rewriting it.
+            withOwnedLearningTransaction(receipt, origin, input.rendered.identity.entryId) { database ->
+                if (!admit()) return@withOwnedLearningTransaction QualifiedFavoriteOutcome.Denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+                QualifiedFavoriteStoreTransaction.apply(database, receipt.profileId,
+                    receipt.settingsOwner.createdAtMs, receipt.settingsOwner.registered, input)
+            } ?: QualifiedFavoriteOutcome.Denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+        } catch (cancelled: CancellationException) {
+            // A cancellation near commit can be a lost acknowledgement.
+            // Request UUID is consumed; no blind retry or false success.
+            throw cancelled
+        } catch (_: Exception) {
+            QualifiedFavoriteOutcome.Unknown(input.operationId)
+        }
+    }
+
+    /**
+     * Storage-boundary instrumentation only, using actual synthetic Room,
+     * strict legacy Settings fence and captured owner. Production source must
+     * go through recordQualifiedFavorite's authentic package/rendered proof.
+     */
+    @androidx.annotation.VisibleForTesting(otherwise = androidx.annotation.VisibleForTesting.PRIVATE)
+    internal suspend fun recordQualifiedFavoriteStorageFixture(
+        receipt: LearnOwnerReceipt, origin: DictionaryStudyOrigin, input: QualifiedFavoriteStorageInput,
+        visit: QualifiedFavoriteWriteVisit = QualifiedFavoriteWriteVisit(receipt, origin),
+    ): QualifiedFavoriteOutcome {
+        val token = Any()
+        if (visit.receipt !== receipt || visit.dictionaryOrigin != origin || !visit.begin(token))
+            return QualifiedFavoriteOutcome.Denied(QualifiedFavoriteDenial.OWNER_OR_SOURCE_STALE)
+        return try {
+            val result = performQualifiedFavoriteStorage(receipt, origin, input, admit = { visit.admit(token) })
+            if (result is QualifiedFavoriteOutcome.Committed && !visit.canAcknowledge(token)) {
+                visit.revoke()
+                QualifiedFavoriteOutcome.Unknown(input.operationId)
+            } else {
+                if (result is QualifiedFavoriteOutcome.Unknown) visit.revoke()
+                result
+            }
+        } catch (cancelled: CancellationException) {
+            visit.revoke()
+            throw cancelled
+        } finally { visit.finish(token) }
+    }
+
+    /** Exact durable operation + materialized tip read back before returning an ACK. */
+    private suspend fun confirmQualifiedFavorite(
+        request: QualifiedFavoriteWriteRequest, dictionary: DictionaryRepository,
+        committed: QualifiedFavoriteOutcome.Committed,
+        publishCommitted: (QualifiedFavoriteOutcome.Committed) -> Unit,
+    ): Boolean = writeMutex.withLock {
+        val receipt = request.receipt
+        val origin = request.dictionaryOrigin
+        if (!request.visit.canAcknowledge(request) || dictionaryRef !== dictionary ||
+            !withCurrentLearnOwnerReceiptLocked(receipt, origin) {})
+            return@withLock false
+        val db = receipt.mountedStore.database
+        val observed = db.withTransaction {
+            QualifiedFavoriteStoreTransaction.matchesCommittedReadback(db, committed)
+        }
+        if (!observed || dictionaryRef !== dictionary || !dictionary.isCurrentQualifiedEntry(request.proof))
+            return@withLock false
+        // No Room/dictionary I/O under this final exact owner + legacy marker
+        // admission. A stale package/owner/store or unknown exposes no success.
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock false
+        if (attachment !== receipt.settingsAttachment || currentLearnStoreLocked() !== receipt.mountedStore)
+            return@withLock false
+        settings.withCurrentWordGameWriterOwnership(receipt.settingsOwner, origin,
+            qualifiedFavoriteEntryId = committed.operation.entryId) {
+            currentCoroutineContext().ensureActive()
+            if (settingsAttachments.current() !== attachment || currentLearnStoreLocked() !== receipt.mountedStore ||
+                dictionaryRef !== dictionary) false
+            else request.visit.publish(request) { publishCommitted(committed) }
+        } == true
+    }
+
+    /**
+     * Read only the explicitly captured, existing learner/store scope. The
+     * future mounted caller supplies its immutable frame and current-route
+     * predicate; neither this adapter nor the projector remints a registration.
+     * No Settings lock spans the Room read, and publication is synchronous
+     * under final exact owner/store/route admission (no I/O in the callback).
+     */
+    internal suspend fun readQualifiedLearningSnapshots(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin,
+        expectedFrame: PracticePresentation,
+        scope: QualifiedFavoriteReadScope,
+        isCurrentRenderedRoute: () -> Boolean,
+        publish: (QualifiedFavoriteReadSnapshot) -> Unit,
+    ): Boolean = writeMutex.withLock {
+        if (!receipt.settingsOwner.registered || receipt.profileId != scope.profileId ||
+            receipt.settingsOwner.createdAtMs != scope.profileCreatedAtMs || origin.owner != receipt.settingsOwner
+        ) return@withLock false
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock false
+        fun currentFrame(): Boolean =
+            settingsAttachments.current() === receipt.settingsAttachment &&
+                currentLearnStoreLocked() === receipt.mountedStore &&
+                settings.practicePresentation.value === expectedFrame && expectedFrame.allows(receipt.settingsOwner)
+        var admitted = false
+        withCurrentLearnOwnerReceiptLocked(receipt, origin) {
+            admitted = currentFrame() && isCurrentRenderedRoute()
+        }
+        if (!admitted) return@withLock false
+        val snapshot = QualifiedFavoriteStoreReader.read(receipt.mountedStore.database, scope) ?: return@withLock false
+        currentCoroutineContext().ensureActive()
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(receipt, origin) {
+            if (currentFrame() && isCurrentRenderedRoute()) {
+                publish(snapshot)
+                published = true
+            }
+        }
+        published
+    }
+
+    /**
+     * Final read-only mounted publication gate after a scoped reader and the
+     * dictionary package recheck. No Room/dictionary I/O inside the callback;
+     * it cannot initiate another operation or claim the newest journal tip.
+     */
+    internal suspend fun withCurrentQualifiedLookupRead(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin,
+        expectedFrame: PracticePresentation,
+        scope: QualifiedFavoriteReadScope,
+        isCurrentRenderedRoute: () -> Boolean,
+        publish: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        if (!receipt.settingsOwner.registered || receipt.profileId != scope.profileId ||
+            receipt.settingsOwner.createdAtMs != scope.profileCreatedAtMs || origin.owner != receipt.settingsOwner
+        ) return@withLock false
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock false
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(receipt, origin) {
+            if (settingsAttachments.current() === receipt.settingsAttachment &&
+                currentLearnStoreLocked() === receipt.mountedStore &&
+                settings.practicePresentation.value === expectedFrame && expectedFrame.allows(receipt.settingsOwner) &&
+                isCurrentRenderedRoute()
+            ) {
+                publish()
+                published = true
+            }
+        }
+        published
     }
 
     suspend fun setFavorite(entryId: Long, language: Language, headword: String, preview: String, favorite: Boolean) =
@@ -549,6 +1292,432 @@ class UserDataRepository(
             )
         }
         eval.xpAwarded to eval.newlyLearned
+    }
+
+    /**
+     * Local reveal evidence only. It is neither analytics nor an external report.
+     * The future mounted caller must freeze the exact prompt and answer before dispatch.
+     */
+    internal data class OwnedWordGameError(
+        val sessionId: String,
+        val expectedText: String,
+        val actualText: String,
+    )
+
+    /**
+     * One attempted grade of an already-admitted persisted card. The row preimage
+     * must come from the rendered exercise or the preceding exact committed ACK,
+     * and must never be reminted after denial. Candidate scalars are frozen here.
+     * No persisted row means no authority to insert a new card in this phase.
+     */
+    internal class OwnedWordGameGradeRequest(
+        val receipt: LearnOwnerReceipt,
+        val dictionaryOrigin: DictionaryStudyOrigin?,
+        val expectedCard: FlashcardEntity,
+        candidate: WordCardCandidate,
+        val isCorrect: Boolean,
+        val usedHintOrNearMiss: Boolean,
+        val responseMs: Long,
+        val wasRetriedInRound: Boolean,
+        val skill: LearningSkill,
+        val assessment: Confidence?,
+        val explicitRatingOverride: FsrsRating? = null,
+        val error: OwnedWordGameError? = null,
+    ) {
+        val entryId = candidate.entryId
+        val language = candidate.language
+        val headword = candidate.headword
+        val preview = candidate.preview
+        val collocation = ' ' in headword.trim() || !candidate.clozeEn.isNullOrBlank()
+        val errorCategory = "vocab:${candidate.topic ?: candidate.pos?.code ?: "general"}"
+        private val retired = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        // A caller must not re-create this object after denial or uncertain ACK.
+        // This process-local guard is not a durable round/exercise nonce ledger.
+        fun consume(): Boolean = retired.compareAndSet(false, true)
+    }
+
+    internal sealed interface OwnedWordGameGradeOutcome {
+        data object Denied : OwnedWordGameGradeOutcome
+        data object Unknown : OwnedWordGameGradeOutcome
+        data class Committed(
+            val savedCard: FlashcardEntity,
+            val xp: Int,
+            val newlyLearned: Boolean,
+            val independentCorrect: Boolean,
+        ) : OwnedWordGameGradeOutcome
+    }
+
+    /**
+     * One exact destination visit. A pause/departure permanently retires this
+     * ticket; the same visit must never reactivate after an away-and-back event.
+     * The monitor only serializes event/state transitions; never held over I/O.
+     */
+    internal class WordGameGradeVisit(
+        val receipt: LearnOwnerReceipt,
+        val dictionaryOrigin: DictionaryStudyOrigin?,
+    ) {
+        enum class State { AWAITING, ACTIVE, REVOKED }
+        private val mutableState = MutableStateFlow(State.AWAITING)
+        val state: kotlinx.coroutines.flow.StateFlow<State> get() = mutableState
+        private var shown: WordGameGradeExercise? = null
+        private var queued: WordGameGradeOperation? = null
+        private var admittedRound: Any? = null
+        private val alreadyShownItems = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<com.shohlabs.langlearn.domain.model.GameRoundItem, Boolean>(),
+        )
+
+        @Synchronized
+        fun activate() {
+            if (mutableState.value == State.AWAITING) mutableState.value = State.ACTIVE
+        }
+
+        @Synchronized
+        fun revoke() {
+            mutableState.value = State.REVOKED
+            shown = null
+            queued = null
+            alreadyShownItems.clear()
+        }
+
+        @Synchronized
+        fun show(round: Any, item: com.shohlabs.langlearn.domain.model.GameRoundItem, card: FlashcardEntity): WordGameGradeExercise? {
+            if (mutableState.value != State.ACTIVE || shown != null || queued != null ||
+                (admittedRound != null && admittedRound !== round) || alreadyShownItems.contains(item) ||
+                card.entryId != item.card.entryId || card.lang != item.card.language.code ||
+                card.headword != item.card.headword || card.preview != item.card.preview ||
+                card.isSuspended != 0 || card.isKnownSkipped
+            ) return null
+            admittedRound = round
+            alreadyShownItems.add(item)
+            return WordGameGradeExercise(this, round, item, card).also { shown = it }
+        }
+
+        @Synchronized
+        fun isShown(exercise: WordGameGradeExercise): Boolean =
+            mutableState.value == State.ACTIVE && shown === exercise
+
+        @Synchronized
+        fun withShown(exercise: WordGameGradeExercise, action: () -> Unit): Boolean {
+            if (!isShown(exercise)) return false
+            action()
+            return true
+        }
+
+        @Synchronized
+        fun begin(exercise: WordGameGradeExercise, request: OwnedWordGameGradeRequest): WordGameGradeOperation? {
+            if (mutableState.value != State.ACTIVE || shown !== exercise || queued != null ||
+                exercise.attempted || request.receipt !== receipt || request.dictionaryOrigin != dictionaryOrigin ||
+                request.expectedCard != exercise.card || request.entryId != exercise.item.card.entryId ||
+                request.language != exercise.item.card.language || request.headword != exercise.item.card.headword ||
+                request.preview != exercise.item.card.preview
+            ) return null
+            exercise.attempted = true
+            return WordGameGradeOperation(exercise, request).also { queued = it }
+        }
+
+        @Synchronized
+        fun admitTransaction(operation: WordGameGradeOperation): Boolean {
+            if (mutableState.value != State.ACTIVE || queued !== operation || shown !== operation.exercise ||
+                operation.admitted
+            ) return false
+            // This exact original learner's transaction has begun. Revocation
+            // denies any new/queued admission, not retroactive cancellation of
+            // an operation already linearized within the locked Room transaction.
+            operation.admitted = true
+            return true
+        }
+
+        @Synchronized
+        fun recordCommitted(operation: WordGameGradeOperation, ack: OwnedWordGameGradeOutcome.Committed) {
+            if (mutableState.value == State.ACTIVE && queued === operation && operation.admitted) {
+                operation.ack = ack
+            }
+        }
+
+        @Synchronized
+        fun fail(operation: WordGameGradeOperation) {
+            if (queued === operation) revoke()
+        }
+
+        @Synchronized
+        fun canPublish(operation: WordGameGradeOperation, ack: OwnedWordGameGradeOutcome.Committed): Boolean =
+            mutableState.value == State.ACTIVE && queued === operation && shown === operation.exercise &&
+                operation.ack === ack && !operation.published
+
+        @Synchronized
+        fun publish(operation: WordGameGradeOperation, ack: OwnedWordGameGradeOutcome.Committed, action: () -> Unit): Boolean {
+            if (!canPublish(operation, ack)) return false
+            operation.published = true
+            queued = null
+            // Synchronous UI state changes only; no I/O or lock re-entry.
+            action()
+            return true
+        }
+
+        @Synchronized
+        fun retireShown(exercise: WordGameGradeExercise): Boolean {
+            if (mutableState.value != State.ACTIVE || shown !== exercise || queued != null) return false
+            shown = null
+            return true
+        }
+    }
+
+    internal class WordGameGradeExercise internal constructor(
+        val visit: WordGameGradeVisit,
+        val round: Any,
+        val item: com.shohlabs.langlearn.domain.model.GameRoundItem,
+        val card: FlashcardEntity,
+    ) {
+        internal var attempted = false // guarded only by the visit monitor
+    }
+
+    internal class WordGameGradeOperation internal constructor(
+        val exercise: WordGameGradeExercise,
+        val request: OwnedWordGameGradeRequest,
+    ) {
+        internal var admitted = false
+        internal var ack: OwnedWordGameGradeOutcome.Committed? = null
+        internal var published = false
+    }
+
+    internal suspend fun withCurrentMountedGradeExercise(
+        exercise: WordGameGradeExercise,
+        action: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        val visit = exercise.visit
+        if (!visit.isShown(exercise)) return@withLock false
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {
+            published = visit.withShown(exercise, action)
+        }
+        published
+    }
+
+    internal suspend fun recordMountedOwnedWordGameGrade(
+        operation: WordGameGradeOperation,
+    ): OwnedWordGameGradeOutcome {
+        val visit = operation.exercise.visit
+        val result = try {
+            performOwnedWordGameGrade(operation.request, operation)
+        } catch (cancelled: CancellationException) {
+            visit.fail(operation)
+            throw cancelled
+        }
+        if (result is OwnedWordGameGradeOutcome.Committed) visit.recordCommitted(operation, result)
+        else visit.fail(operation)
+        return result
+    }
+
+    /**
+     * Publish only the actual acknowledgement of this same still-mounted operation
+     * and exact committed card. No I/O or async action in the final callback.
+     */
+    internal suspend fun withCurrentMountedGradeAcknowledgement(
+        operation: WordGameGradeOperation,
+        ack: OwnedWordGameGradeOutcome.Committed,
+        action: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        val visit = operation.exercise.visit
+        if (!visit.canPublish(operation, ack) ||
+            !withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {}
+        ) return@withLock false
+        val observed = try {
+            visit.receipt.mountedStore.database.flashcards().get(ack.savedCard.entryId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock false
+        }
+        if (observed != ack.savedCard) return@withLock false
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {
+            published = visit.publish(operation, ack, action)
+        }
+        published
+    }
+
+    /**
+     * Actual local card + daily + optional reveal error transaction for a persisted
+     * exercise preimage. No old ambient writer, Settings mistake memory, telemetry,
+     * new-card insertion, completion reward, known/appeal or network side effect.
+     * This remains unmounted until the exact exercise/round lifecycle gates exist.
+     */
+    // Existing unmounted instrumented storage fixture only. Actual screen calls
+    // recordMountedOwnedWordGameGrade with the exact visit's one-shot operation.
+    @androidx.annotation.VisibleForTesting(otherwise = androidx.annotation.VisibleForTesting.PRIVATE)
+    internal suspend fun recordOwnedWordGameGrade(
+        request: OwnedWordGameGradeRequest,
+    ): OwnedWordGameGradeOutcome = performOwnedWordGameGrade(request, null)
+
+    private suspend fun performOwnedWordGameGrade(
+        request: OwnedWordGameGradeRequest,
+        operation: WordGameGradeOperation?,
+    ): OwnedWordGameGradeOutcome {
+        if (!request.consume()) return OwnedWordGameGradeOutcome.Denied
+        val proposed = request.expectedCard
+        if (request.entryId <= 0L || request.language != request.receipt.studyMode.base ||
+            request.headword.isBlank() || request.preview.isBlank() ||
+            proposed.entryId != request.entryId || proposed.lang != request.language.code ||
+            proposed.headword != request.headword || proposed.preview != request.preview ||
+            proposed.isSuspended != 0 || proposed.isKnownSkipped ||
+            proposed.vocabState == VocabState.SUSPENDED.code ||
+            VocabState.entries.none { it.code == proposed.vocabState } || request.responseMs < 0L ||
+            (request.isCorrect && request.error != null) ||
+            (!request.isCorrect && (request.error == null || request.error.sessionId.isBlank() ||
+                request.error.expectedText.isBlank())) ||
+            (request.isCorrect && request.explicitRatingOverride == FsrsRating.AGAIN) ||
+            (!request.isCorrect && request.explicitRatingOverride != null &&
+                request.explicitRatingOverride != FsrsRating.AGAIN)
+        ) return OwnedWordGameGradeOutcome.Denied
+
+        return try {
+            withOwnedWordGameTransaction<OwnedWordGameGradeOutcome>(
+                request.receipt, request.dictionaryOrigin,
+            ) { database ->
+                if (operation != null && !operation.exercise.visit.admitTransaction(operation)) {
+                    return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
+                }
+                val cards = database.flashcards()
+                val existing = cards.get(proposed.entryId)
+                    ?: return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
+                if (existing != proposed) return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
+
+                val now = System.currentTimeMillis()
+                val assistedCorrect = request.isCorrect && (
+                    request.usedHintOrNearMiss || request.wasRetriedInRound ||
+                        request.assessment == Confidence.GUESSED ||
+                        request.explicitRatingOverride == FsrsRating.HARD
+                )
+                val independentCorrect = request.isCorrect && !assistedCorrect
+                val eval = WordGameEngine.evaluateAnswer(
+                    existing = existing.toSnapshot(),
+                    entryId = existing.entryId,
+                    isCorrect = request.isCorrect,
+                    usedHintOrNearMiss = request.usedHintOrNearMiss || assistedCorrect,
+                    responseMs = request.responseMs,
+                    wasRetriedInRound = request.wasRetriedInRound,
+                    nowMs = now,
+                )
+                val prior = existing.toFsrsState()
+                // Legacy conversion may infer recognition from SM-2 repetitions;
+                // never turn an assisted/failed event into independent skill credit.
+                // Preserve every explicitly stored skill or confidence counter.
+                val currentFsrs = prior.copy(
+                    recognitionReps = existing.recognitionReps,
+                    productionReps = existing.productionReps,
+                    contextReps = existing.contextReps,
+                    listeningReps = existing.listeningReps,
+                    formReps = existing.formReps,
+                    collocationReps = existing.collocationReps,
+                    calibratedGuesses = existing.calibratedGuesses,
+                    overconfidentErrors = existing.overconfidentErrors,
+                    vocabState = VocabState.fromCode(existing.vocabState),
+                )
+                val rating = when {
+                    !request.isCorrect -> FsrsRating.AGAIN
+                    assistedCorrect -> FsrsRating.HARD
+                    else -> FsrsScheduler.ratingForGameOutcome(
+                        isCorrect = true,
+                        usedHintOrNearMiss = false,
+                        wasRetriedInRound = false,
+                        explicitOverride = request.explicitRatingOverride,
+                    )
+                }
+                val confidence = when (request.assessment) {
+                    Confidence.CERTAIN -> ConfidenceLevel.CERTAIN
+                    Confidence.UNSURE -> ConfidenceLevel.UNSURE
+                    Confidence.GUESSED -> ConfidenceLevel.GUESSED
+                    null -> null
+                }
+                val elapsedDays = existing.lastReviewedAt?.let {
+                    max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
+                } ?: 0.0
+                val scheduled = FsrsScheduler.review(
+                    current = currentFsrs,
+                    rating = rating,
+                    elapsedDays = elapsedDays,
+                    nowMs = now,
+                    skill = request.skill,
+                    isCollocation = request.collocation,
+                    isFormPrompt = request.skill == LearningSkill.PRODUCTION,
+                    confidence = confidence,
+                )
+                // Hard is still a real FSRS review, but assisted/retried/guessed
+                // exposure is not evidence of independent productive or other skill.
+                val state = if (assistedCorrect) scheduled.state.copy(
+                    vocabState = currentFsrs.vocabState,
+                    recognitionReps = currentFsrs.recognitionReps,
+                    productionReps = currentFsrs.productionReps,
+                    contextReps = currentFsrs.contextReps,
+                    listeningReps = currentFsrs.listeningReps,
+                    formReps = currentFsrs.formReps,
+                    collocationReps = currentFsrs.collocationReps,
+                ) else scheduled.state
+                val newlyLearned = independentCorrect && eval.newlyLearned
+                val reviewedAt = if (existing.lastReviewedAt == null && !independentCorrect) null else now
+                // copy retains the exact persisted identity and all unrelated fields.
+                val updated = existing.copy(
+                    repetitions = state.reps,
+                    intervalDays = max(1, scheduled.intervalDays),
+                    nextReviewAt = scheduled.nextReviewAtMs,
+                    masteryStage = eval.updated.masteryStage,
+                    stabilityDays = state.stabilityDays,
+                    lapses = state.lapses,
+                    lastReviewedAt = reviewedAt,
+                    difficulty = state.difficulty,
+                    vocabState = state.vocabState.code,
+                    recognitionReps = state.recognitionReps,
+                    productionReps = state.productionReps,
+                    contextReps = state.contextReps,
+                    listeningReps = state.listeningReps,
+                    formReps = state.formReps,
+                    collocationReps = state.collocationReps,
+                    calibratedGuesses = state.calibratedGuesses,
+                    overconfidentErrors = state.overconfidentErrors,
+                )
+                cards.upsert(updated)
+                check(cards.get(existing.entryId) == updated)
+
+                val stats = database.dailyStats()
+                val dateKey = WordGameEngine.dateKey(now)
+                val today = stats.get(dateKey) ?: DailyStatsEntity(dateKey, 0, 0, 0, 0)
+                val activeSecs = max(1, ((min(60_000L, request.responseMs) + 500L) / 1000L).toInt())
+                val daily = today.copy(
+                    wordsReviewed = today.wordsReviewed + 1,
+                    wordsLearned = today.wordsLearned + if (newlyLearned) 1 else 0,
+                    xpEarned = today.xpEarned + eval.xpAwarded,
+                    studySeconds = today.studySeconds + activeSecs,
+                    correctReviews = today.correctReviews + if (independentCorrect) 1 else 0,
+                )
+                stats.upsert(daily)
+                check(stats.get(dateKey) == daily)
+
+                request.error?.let { error ->
+                    val event = ErrorEventEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        category = request.errorCategory,
+                        source = "word_game",
+                        itemId = existing.entryId.toString(),
+                        sessionId = error.sessionId,
+                        expectedText = error.expectedText,
+                        actualText = error.actualText,
+                        createdAtMs = now,
+                    )
+                    val dao = database.errorEvents()
+                    dao.upsert(event)
+                    dao.trimToRollingCap()
+                    check(dao.getAll().any { it == event })
+                }
+                OwnedWordGameGradeOutcome.Committed(updated, eval.xpAwarded, newlyLearned, independentCorrect)
+            } ?: OwnedWordGameGradeOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            // The consumed request cannot be used again; commit may be unknown.
+            throw cancelled
+        } catch (_: Exception) {
+            // Do not report success, recreate the receipt or retry an uncertain commit.
+            OwnedWordGameGradeOutcome.Unknown
+        }
     }
 
     /**
@@ -1017,7 +2186,7 @@ class UserDataRepository(
         val profileList = settings.profiles.first()
         val activeId = settings.activeProfileId.first()
         val entries = profileList.map { profile ->
-            val targetDb = databaseForProfile(profile.id)
+            val targetDb = databaseForProfileLocked(profile.id)
             val profileSettings = settings.getProfileSettingsBackup(profile.id)
             val tombstones = settings.getDeletedFavoriteTombstones(profile.id)
             FavoritesBackup.ProfileEntryBackup(
@@ -1063,7 +2232,7 @@ class UserDataRepository(
         if (!isMultiFormat) {
             val decoded = FavoritesBackup.decodeFull(json)
             val activeId = settings.activeProfileId.first()
-            val targetDb = databaseForProfile(activeId)
+            val targetDb = databaseForProfileLocked(activeId)
             val count = importIntoDbLocked(targetDb, decoded.favorites, decoded.flashcards, decoded.dailyLogs)
             decoded.placement?.let { p ->
                 settings.applyPlacementBackup(p.cefrLevel, p.ceilingFreq, p.baselineWords)
@@ -1085,7 +2254,7 @@ class UserDataRepository(
                 settingsBackup = entry.settings,
                 makeActive = shouldMakeActive,
             ) ?: throw ProfileLimitException()
-            val targetDb = databaseForProfile(targetProfile.id)
+            val targetDb = databaseForProfileLocked(targetProfile.id)
             val incomingTombstones = buildMap<Long, Long> {
                 entry.deletedFavoriteIds.forEach { id -> put(id, Long.MAX_VALUE) }
                 putAll(entry.deletedFavoriteTombstones)
@@ -1133,7 +2302,7 @@ class UserDataRepository(
 
     suspend fun computeAndSaveActiveProfileStats(settings: SettingsRepository) = writeMutex.withLock {
         val activeId = settings.activeProfileId.first()
-        refreshProfileStatsLocked(activeId, databaseForProfile(activeId), settings)
+        refreshProfileStatsLocked(activeId, databaseForProfileLocked(activeId), settings)
     }
 
     private suspend fun refreshProfileStatsLocked(
@@ -1553,6 +2722,244 @@ class UserDataRepository(
         val newPreview = runCatching { dict.preview(baseId, mode) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: preview
         return CanonicalCard(baseId, entry.language, entry.headword, newPreview)
+    }
+
+    /**
+     * One screen visit, one original learner/store, and one successful read ticket.
+     * The monitor guards only in-memory admission state: never held across I/O.
+     * A departed or failed read cannot award stage bits; no exercise/test credit.
+     */
+    internal class GrammarLessonStageVisit(
+        val receipt: LearnOwnerReceipt,
+        private val topicId: String,
+    ) {
+        private var revoked = false
+        private var loading: Any? = null
+        private var loaded: Any? = null
+        private var detail: com.shohlabs.langlearn.domain.model.GrammarTopicDetail? = null
+        private var queued: GrammarLessonStageOperation? = null
+        private var navigation: GrammarLessonNavigation? = null
+        private var attemptedMask: Int = 0
+
+        @Synchronized
+        fun startRead(ticket: Any): Boolean {
+            if (revoked || loaded != null) return false
+            loading = ticket
+            return true
+        }
+
+        @Synchronized
+        fun acceptRead(ticket: Any, value: com.shohlabs.langlearn.domain.model.GrammarTopicDetail): Boolean {
+            if (revoked || loading !== ticket || loaded != null || value.index.id != topicId ||
+                topicId.isBlank() || value.index.unitId.isBlank() || value.index.level.isBlank() ||
+                receipt.studyMode.partner != Language.ENGLISH
+            ) return false
+            loading = null
+            loaded = ticket
+            detail = value
+            return true
+        }
+
+        @Synchronized
+        fun begin(ticket: Any, value: com.shohlabs.langlearn.domain.model.GrammarTopicDetail,
+                  step: Int): GrammarLessonStageOperation? {
+            if (revoked || loaded !== ticket || detail !== value || step !in 0..3 || queued != null || navigation != null)
+                return null
+            val sections = when (step) {
+                0 -> listOf("Discover")
+                1 -> listOf("Meaning and Use")
+                2 -> listOf("Form", "Spelling and Sound")
+                else -> listOf("Learner Language Notes", "Common Mistakes", "Examples",
+                    "Key Points", "Remediation and Review")
+            }
+            val bit = 1 shl step
+            if (attemptedMask and bit != 0 || sections.none { value.sections[it]?.isNotBlank() == true })
+                return null
+            attemptedMask = attemptedMask or bit
+            return GrammarLessonStageOperation(this, ticket, value.index.id,
+                value.index.unitId, value.index.level, bit).also { queued = it }
+        }
+
+        @Synchronized
+        fun retireStage() { queued = null; navigation = null }
+
+        @Synchronized
+        fun revoke() {
+            revoked = true
+            loading = null
+            loaded = null
+            detail = null
+            queued = null
+            navigation = null
+        }
+
+        @Synchronized
+        internal fun admitTransaction(operation: GrammarLessonStageOperation): Boolean {
+            if (revoked || queued !== operation || loaded !== operation.ticket || operation.admitted)
+                return false
+            // Exactly this operation may finish its already admitted transaction
+            // for the original locked learner. Revocation denies every queued/new one.
+            operation.admitted = true
+            return true
+        }
+
+        @Synchronized
+        internal fun finish(operation: GrammarLessonStageOperation) {
+            if (queued === operation) queued = null
+        }
+
+        /** Freeze the exact displayed read and its real topic/exercise target. */
+        @Synchronized
+        fun beginNavigation(ticket: Any, value: com.shohlabs.langlearn.domain.model.GrammarTopicDetail,
+                            kind: GrammarLessonNavigationKind, target: String): GrammarLessonNavigation? {
+            if (revoked || loaded !== ticket || detail !== value || navigation != null || target.isBlank())
+                return null
+            val present = when (kind) {
+                GrammarLessonNavigationKind.TOPIC -> target in value.index.prerequisites || target in value.index.recycles
+                GrammarLessonNavigationKind.PRACTICE -> value.practice.count { it.id == target } == 1 &&
+                    value.practice.any { it.id == target && it.topicId == topicId }
+                GrammarLessonNavigationKind.TOPIC_TEST -> value.test != null &&
+                    target == topicId && value.test.targetId == topicId
+            }
+            if (!present) return null
+            queued = null
+            return GrammarLessonNavigation(this, ticket, kind, target).also { navigation = it }
+        }
+
+        /**
+         * Linearize this exact one-use navigation under the original owner/store
+         * callback. A denied event must never pop/navigate a successor.
+         */
+        @Synchronized
+        internal fun dispatchNavigation(action: GrammarLessonNavigation, dispatch: () -> Unit): Boolean {
+            if (revoked || navigation !== action || loaded !== action.ticket) return false
+            revoke()
+            dispatch()
+            return true
+        }
+
+        @Synchronized
+        internal fun abandonNavigation(action: GrammarLessonNavigation) {
+            if (navigation === action) navigation = null
+        }
+
+        @Synchronized
+        internal fun withRead(ticket: Any, expectedTopic: String,
+                              action: (com.shohlabs.langlearn.domain.model.GrammarTopicDetail) -> Unit): Boolean {
+            val current = detail ?: return false
+            if (revoked || loaded !== ticket || topicId != expectedTopic) return false
+            action(current)
+            return true
+        }
+    }
+
+    internal enum class GrammarLessonNavigationKind { TOPIC, PRACTICE, TOPIC_TEST }
+
+    internal class GrammarLessonNavigation internal constructor(
+        internal val visit: GrammarLessonStageVisit,
+        internal val ticket: Any,
+        val kind: GrammarLessonNavigationKind,
+        val target: String,
+    )
+
+    /** Current owner/store and route/read admission precede one synchronous dispatch. */
+    internal suspend fun withCurrentGrammarLessonNavigation(
+        navigation: GrammarLessonNavigation, isCurrentRenderedRoute: () -> Boolean,
+        dispatch: (GrammarLessonNavigation) -> Unit,
+    ): Boolean = try {
+        var published = false
+        withCurrentLearnOwnerReceipt(navigation.visit.receipt) {
+            if (isCurrentRenderedRoute()) {
+                published = navigation.visit.dispatchNavigation(navigation) { dispatch(navigation) }
+            }
+        }
+        published
+    } finally {
+        navigation.visit.abandonNavigation(navigation)
+    }
+
+    internal class GrammarLessonStageOperation internal constructor(
+        internal val visit: GrammarLessonStageVisit,
+        internal val ticket: Any,
+        internal val topicId: String,
+        internal val unitId: String,
+        internal val levelId: String,
+        internal val stageBit: Int,
+    ) {
+        internal var admitted = false
+    }
+
+    internal sealed interface GrammarLessonStageOutcome {
+        data object Denied : GrammarLessonStageOutcome
+        data object Unknown : GrammarLessonStageOutcome
+        data class Committed(val row: GrammarTopicProgressEntity) : GrammarLessonStageOutcome
+    }
+
+    /**
+     * Actual stage-only transaction. Old ambient method remains separate until
+     * all of its callers have an independently reviewed owner/read receipt.
+     */
+    internal suspend fun recordOwnedGrammarLessonStage(
+        operation: GrammarLessonStageOperation,
+        nowMs: Long = System.currentTimeMillis(),
+    ): GrammarLessonStageOutcome {
+        val visit = operation.visit
+        return try {
+            withOwnedWordGameTransaction<GrammarLessonStageOutcome>(visit.receipt) { database ->
+                if (visit.receipt.studyMode.partner != Language.ENGLISH ||
+                    operation.stageBit !in setOf(1, 2, 4, 8) || nowMs < 0L ||
+                    !visit.admitTransaction(operation)
+                ) return@withOwnedWordGameTransaction GrammarLessonStageOutcome.Denied
+                val dao = database.grammarTopicProgress()
+                val existing = dao.get(operation.topicId)
+                if (existing != null && (existing.unitId != operation.unitId || existing.levelId != operation.levelId))
+                    return@withOwnedWordGameTransaction GrammarLessonStageOutcome.Denied
+                // Idempotent already-seen bit: no timestamp change, never reset
+                // mastery, test, scheduling, practice bits or any other field.
+                if (existing != null && existing.lessonStageMask and operation.stageBit != 0)
+                    return@withOwnedWordGameTransaction GrammarLessonStageOutcome.Committed(existing)
+                val updated = (existing ?: GrammarTopicProgressEntity(
+                    topicId = operation.topicId, unitId = operation.unitId, levelId = operation.levelId,
+                )).let { current ->
+                    current.copy(lessonStageMask = current.lessonStageMask or operation.stageBit,
+                        updatedAtMs = maxOf(current.updatedAtMs, nowMs))
+                }
+                dao.upsert(updated)
+                check(dao.get(operation.topicId) == updated)
+                GrammarLessonStageOutcome.Committed(updated)
+            } ?: GrammarLessonStageOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            // May be a lost acknowledgement; this request is permanently consumed.
+            throw cancelled
+        } catch (_: Exception) {
+            GrammarLessonStageOutcome.Unknown
+        } finally {
+            visit.finish(operation)
+        }
+    }
+
+    /** Read badge/progress only from the same original registered store. */
+    internal suspend fun withCurrentGrammarLessonProgress(
+        visit: GrammarLessonStageVisit, ticket: Any, topicId: String,
+        action: (GrammarTopicProgressEntity?) -> Unit,
+    ): Boolean = writeMutex.withLock {
+        if (!visit.withRead(ticket, topicId) {} || !withCurrentLearnOwnerReceiptLocked(visit.receipt) {})
+            return@withLock false
+        val row = try {
+            visit.receipt.mountedStore.database.grammarTopicProgress().get(topicId)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock false }
+        currentCoroutineContext().ensureActive()
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(visit.receipt) {
+            visit.withRead(ticket, topicId) { current ->
+                if (row == null || (row.unitId == current.index.unitId && row.levelId == current.index.level)) {
+                    action(row)
+                    published = true
+                }
+            }
+        }
+        published
     }
 
     suspend fun recordGrammarLessonStage(

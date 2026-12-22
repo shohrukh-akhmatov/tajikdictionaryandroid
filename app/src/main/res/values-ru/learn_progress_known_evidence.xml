@@ -1,4 +1,5 @@
 <resources>
     <string name="learn_progress_known_title">Знаю</string>
     <string name="learn_progress_known_explanation">Сюда входят слова на высшей ступени повторения и слова, отмеченные как знакомые.</string>
+    <string name="learn_progress_english_practice_check">Практическая проверка английского</string>
 </resources>

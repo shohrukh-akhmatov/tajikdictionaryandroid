@@ -6,6 +6,9 @@ import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +48,33 @@ private object WordImageCache {
             cache.put(imageKey, decoded)
         }
         return decoded
+    }
+}
+
+internal suspend fun loadWordIllustration(context: Context, imageKey: String): ImageBitmap? =
+    WordImageCache.load(context, imageKey)
+
+/** Home hero for a prepared picture. Never substitute a placeholder or crop the illustration. */
+@Composable
+internal fun PicturedDailyWordHero(bitmap: ImageBitmap, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 216.dp).fillMaxWidth().aspectRatio(1f),
+            shape = RoundedCornerShape(16.dp),
+            color = CreamBackdrop,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        ) {
+            Image(
+                bitmap = bitmap,
+                // The adjacent headword already names this illustration for screen readers.
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 

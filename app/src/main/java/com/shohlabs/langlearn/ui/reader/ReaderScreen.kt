@@ -53,6 +53,9 @@ import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -80,6 +83,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.reader.EpubTextExtractor
 import com.shohlabs.langlearn.core.text.TextNormalizer
@@ -106,6 +112,8 @@ import com.shohlabs.langlearn.ui.components.PosBadge
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
+import com.shohlabs.langlearn.data.settings.ReaderSentenceVisit
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -157,7 +165,62 @@ fun ReaderScreen(
     var text by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
     var activeLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
     var blockedLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
-    var explainSentence by remember { mutableStateOf<String?>(null) }
+    var sentenceVisit by remember(settings, dictionary) { mutableStateOf<ReaderSentenceVisit?>(null) }
+    var sentenceRoute by remember(settings, dictionary) { mutableStateOf(Any()) }
+    var sentenceMountedOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
+    var sentenceOwnerCaptureClosed by remember { mutableStateOf(false) }
+    val sentenceOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+    val sentenceFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val renderedSentenceRoute = sentenceRoute
+    val renderedSentenceOrigin = sentenceOrigin
+    val renderedSentenceFrame = sentenceFrame
+    val renderedSentenceStudyMode = studyMode
+    val renderedSentenceReaderMode = readerMode
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    fun retireSentenceRoute(privateSourceChanged: Boolean = false) {
+        if (privateSourceChanged && sentenceMountedOwner == null) sentenceOwnerCaptureClosed = true
+        sentenceVisit?.revoke()
+        sentenceVisit = null
+        sentenceRoute = Any()
+    }
+
+    fun openSentence(sentence: String, lookupMode: DictionaryMode) {
+        val origin = renderedSentenceOrigin ?: return
+        val mounted = sentenceMountedOwner ?: return
+        // An old Reader document must not be relabeled for a replacement learner.
+        // Mode changes within the same exact learner incarnation remain usable.
+        if (mounted.learner != origin.owner.learner || mounted.createdAtMs != origin.owner.createdAtMs ||
+            mounted.kind != origin.owner.kind || mounted.registered != origin.owner.registered ||
+            mounted.settingsIdentity !== origin.owner.settingsIdentity
+        ) return
+        if (sentence.isBlank() || sentenceRoute !== renderedSentenceRoute ||
+            lifecycle.currentState != Lifecycle.State.RESUMED ||
+            sentenceOrigin != origin || settings.practicePresentation.value !== renderedSentenceFrame ||
+            !renderedSentenceFrame.allows(origin.owner)
+        ) return
+        sentenceVisit?.revoke()
+        sentenceVisit = ReaderSentenceVisit(origin, renderedSentenceFrame, sentence, lookupMode)
+    }
+
+    LaunchedEffect(sentenceOrigin, sentenceFrame) {
+        val origin = sentenceOrigin
+        if (!sentenceOwnerCaptureClosed && sentenceMountedOwner == null && origin != null && sentenceFrame.allows(origin.owner)) {
+            sentenceMountedOwner = origin.owner
+        }
+        val visit = sentenceVisit
+        if (visit != null && (visit.origin != sentenceOrigin || visit.frame !== sentenceFrame)) retireSentenceRoute()
+    }
+    DisposableEffect(lifecycle, settings, dictionary) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) retireSentenceRoute()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            sentenceVisit?.revoke()
+            lifecycle.removeObserver(observer)
+        }
+    }
 
     fun openTranslatedWord(result: ReadingTranslationResult) {
         scope.launch {
@@ -240,6 +303,7 @@ fun ReaderScreen(
                         updatedAtMs = System.currentTimeMillis(),
                     )
                     userData.insertReaderDocument(entity)
+                    retireSentenceRoute(privateSourceChanged = true)
                     activeSavedDocId = entity.id
                     text = cleaned
                     Toast.makeText(context, "Saved '${entity.title}' to Library", Toast.LENGTH_SHORT).show()
@@ -289,6 +353,7 @@ fun ReaderScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
+                            retireSentenceRoute()
                             if (activeStory != null) activeStory = null else onBack()
                         }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -297,7 +362,7 @@ fun ReaderScreen(
                     actions = {
                         ModeSwitcher(
                             mode = readerMode,
-                            onModeChange = { readerMode = it },
+                            onModeChange = { if (readerMode != it) { retireSentenceRoute(); readerMode = it } },
                             modifier = Modifier.padding(end = 8.dp),
                         )
                     },
@@ -306,12 +371,12 @@ fun ReaderScreen(
                     SecondaryTabRow(selectedTabIndex = readerTab) {
                         Tab(
                             selected = readerTab == 0,
-                            onClick = { readerTab = 0 },
+                            onClick = { if (readerTab != 0) { retireSentenceRoute(); readerTab = 0 } },
                             text = { Text("Graded Stories (i+1)") },
                         )
                         Tab(
                             selected = readerTab == 1,
-                            onClick = { readerTab = 1 },
+                            onClick = { if (readerTab != 1) { retireSentenceRoute(); readerTab = 1 } },
                             text = { Text("My Docs & Paste") },
                         )
                     }
@@ -331,7 +396,7 @@ fun ReaderScreen(
                 speaker = speaker,
                 alreadyCompleted = progressByStory[currentStory.id]?.completed == true,
                 onOpenLookup = { openTranslatedWord(it) },
-                onExplainSentence = { explainSentence = it },
+                onExplainSentence = { openSentence(it, renderedSentenceStudyMode) },
                 padding = padding,
                 fontScale = wordSize.scale,
             )
@@ -387,7 +452,7 @@ fun ReaderScreen(
                     val cov: GradedStoryCoverage = filteredStories[idx]
                     val prog = progressByStory[cov.story.id]
                     AppCard(
-                        onClick = { activeStory = cov.story },
+                        onClick = { retireSentenceRoute(); activeStory = cov.story },
                         borderColor = if (cov.isIdealMatch) LocalExtendedColors.current.success.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
                     ) {
                         Column(
@@ -479,6 +544,7 @@ fun ReaderScreen(
                         FilterChip(
                             selected = activeSavedDocId == null && selectedPreset == idx && text == passage,
                             onClick = {
+                                retireSentenceRoute()
                                 activeSavedDocId = null
                                 selectedPreset = idx
                                 text = passage
@@ -490,6 +556,7 @@ fun ReaderScreen(
                         FilterChip(
                             selected = activeSavedDocId == doc.id,
                             onClick = {
+                                retireSentenceRoute(privateSourceChanged = true)
                                 activeSavedDocId = doc.id
                                 text = doc.bodyText
                             },
@@ -506,6 +573,7 @@ fun ReaderScreen(
                                         scope.launch {
                                             userData.deleteReaderDocument(doc.id)
                                             if (activeSavedDocId == doc.id) {
+                                                retireSentenceRoute()
                                                 activeSavedDocId = null
                                                 text = SAMPLE_PASSAGES.first().second
                                             }
@@ -537,6 +605,7 @@ fun ReaderScreen(
                                 ?.trim()
                                 .orEmpty()
                             if (pasted.isNotEmpty()) {
+                                retireSentenceRoute(privateSourceChanged = true)
                                 activeSavedDocId = null
                                 text = pasted.take(300_000)
                             } else {
@@ -589,7 +658,7 @@ fun ReaderScreen(
                         }
                         if (activeLeadSentence.isNotBlank()) {
                             TextButton(
-                                onClick = { explainSentence = activeLeadSentence },
+                                onClick = { openSentence(activeLeadSentence, renderedSentenceReaderMode) },
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             ) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -697,17 +766,23 @@ fun ReaderScreen(
         }
     }
 
-    explainSentence?.let { sentence ->
-        SentenceExplainerSheet(
-            sentence = sentence,
-            mode = if (activeStory != null) studyMode else readerMode,
-            dictionary = dictionary,
-            onOpenEntry = onOpenEntry,
-            onOpenGrammarTopic = onOpenGrammarTopic,
-            onDismissRequest = { explainSentence = null },
-            settings = settings,
-            enforceReaderAllowance = true,
-        )
+    sentenceVisit?.takeIf { it.origin == sentenceOrigin && it.frame === sentenceFrame }?.let { visit ->
+        key(visit) {
+            SentenceExplainerSheet(
+                sentence = visit.sentence,
+                mode = visit.mode,
+                dictionary = dictionary,
+                onOpenEntry = onOpenEntry,
+                onOpenGrammarTopic = onOpenGrammarTopic,
+                onDismissRequest = {
+                    visit.revoke()
+                    if (sentenceVisit === visit) retireSentenceRoute()
+                },
+                settings = settings,
+                enforceReaderAllowance = true,
+                ownedVisit = visit,
+            )
+        }
     }
 }
 

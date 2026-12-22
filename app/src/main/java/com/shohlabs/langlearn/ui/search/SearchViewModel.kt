@@ -1,8 +1,12 @@
 package com.shohlabs.langlearn.ui.search
 
+import android.content.Context
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,18 +18,31 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.user.HistoryEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchOutcome
+import com.shohlabs.langlearn.ui.components.loadWordIllustration
+import java.time.LocalDate
 
-data class WordOfTheDayUi(val entry: Entry, val preview: String)
-
-private data class CachedWordOfTheDay(
+internal data class WordOfTheDayUi(
     val entry: Entry,
+    val preview: String,
+    val previewLanguage: Language,
+    val picture: ImageBitmap,
+)
+
+internal data class PreparedPicturedDailyWord(
+    val entry: Entry,
+    val picture: ImageBitmap,
     val previews: Map<DictionaryMode, String>,
 )
 
@@ -40,6 +57,48 @@ class SearchViewModel(
     private val _query = MutableStateFlow(initialQuery)
     val query: StateFlow<String> = _query
 
+    private val _voiceRevision = MutableStateFlow(Any())
+    internal val voiceRevision: StateFlow<Any> = _voiceRevision
+    internal val voiceDictionaryOrigin = settings.dictionaryStudyOrigin
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    internal val voicePracticeFrame = settings.practicePresentation
+
+    internal fun voiceFrameCurrent(frame: LocalVoiceSearchFrame): Boolean =
+        frame.origin.owner.registered && frame.origin == voiceDictionaryOrigin.value &&
+            frame.practiceFrame === voicePracticeFrame.value && frame.practiceFrame.allows(frame.origin.owner) &&
+            frame.revision === _voiceRevision.value && optimisticMode.value == null &&
+            mode.value == frame.origin.dictionaryMode && localVoiceLanguage(mode.value) == frame.locale &&
+            _query.value == frame.query
+
+    /** Run the actual short, non-suspending OS dispatch inside the same Settings
+     * admission that checks the rendered dictionary/learner origin. The callback
+     * must not reenter Settings; recognizer results are posted separately. */
+    internal suspend fun withCurrentVoiceSearchAction(
+        frame: LocalVoiceSearchFrame, isCurrentVisit: () -> Boolean, action: () -> Unit,
+    ): Boolean {
+        var dispatched = false
+        if (!voiceFrameCurrent(frame) || !isCurrentVisit()) return false
+        val current = settings.withCurrentDictionaryStudyOrigin(frame.origin) {
+            dispatched = dispatchCurrentVoiceAction(
+                isCurrent = { voiceFrameCurrent(frame) && isCurrentVisit() },
+                action = action,
+            )
+        }
+        return current && dispatched
+    }
+
+    internal suspend fun acceptVoiceSearch(frame: LocalVoiceSearchFrame, spoken: String, isCurrentVisit: () -> Boolean): Boolean {
+        if (spoken.isBlank() || spoken.length > 1000 || !voiceFrameCurrent(frame) || !isCurrentVisit()) return false
+        var accepted = false
+        val current = settings.withCurrentDictionaryStudyOrigin(frame.origin) {
+            if (voiceFrameCurrent(frame) && isCurrentVisit()) {
+                onQueryChange(spoken)
+                accepted = true
+            }
+        }
+        return current && accepted
+    }
+
     private val optimisticMode = MutableStateFlow<DictionaryMode?>(null)
     val mode: StateFlow<DictionaryMode> = combine(settings.mode, optimisticMode) { persisted, pending ->
         pending ?: persisted
@@ -51,19 +110,32 @@ class SearchViewModel(
     val recent: StateFlow<List<HistoryEntity>> = userData.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val cachedWordOfTheDay: StateFlow<CachedWordOfTheDay?> = flow {
-        val entry = dictionary.wordOfTheDay()
-        if (entry == null) {
-            emit(null)
-        } else {
-            val previews = DictionaryMode.entries.associateWith { dictionary.preview(entry.id, it) }
-            emit(CachedWordOfTheDay(entry, previews))
-        }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    internal val immersionLevel = settings.immersionLevel
 
-    val wordOfTheDay: StateFlow<WordOfTheDayUi?> = combine(cachedWordOfTheDay, mode) { cached, currentMode ->
-        cached?.let { WordOfTheDayUi(it.entry, it.previews[currentMode].orEmpty()) }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    internal suspend fun loadPicturedDailyWord(context: Context, date: LocalDate): PreparedPicturedDailyWord? =
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            val catalog = WordImageCatalog.fromAssets(appContext)
+            val featured = optionalHomeRead {
+                dictionary.picturedHomeWordOfTheDay(catalog, date) { key ->
+                    loadWordIllustration(appContext, key)
+                }
+            } ?: return@withContext null
+            val previews = DictionaryMode.entries.associateWith { mode ->
+                optionalHomeRead { dictionary.preview(featured.word.id, mode) }.orEmpty()
+            }
+            PreparedPicturedDailyWord(featured.word, featured.picture, previews)
+        }
+
+    private suspend fun <T> optionalHomeRead(read: suspend () -> T): T? =
+        try {
+            read()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // A failed optional offline read must not hide the rest of Explore.
+            null
+        }
 
     val outcome: StateFlow<SearchOutcome> = combine(
         _query.debounce { if (it.isBlank()) 0L else 150L },
@@ -77,16 +149,20 @@ class SearchViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchOutcome.Empty)
 
+    internal fun invalidateVoiceSearch() { _voiceRevision.value = Any() }
+
     fun onQueryChange(value: String) {
+        invalidateVoiceSearch()
         _query.value = value
     }
 
     fun appendLetter(ch: Char) {
-        _query.value += ch
+        onQueryChange(_query.value + ch)
     }
 
     fun onModeChange(newMode: DictionaryMode) {
         if (mode.value == newMode) return
+        _voiceRevision.value = Any()
         optimisticMode.value = newMode
         viewModelScope.launch {
             settings.setMode(newMode)

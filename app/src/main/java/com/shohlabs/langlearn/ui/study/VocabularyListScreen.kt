@@ -55,10 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedSnapshotsScreen
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedSnapshotPage
+import com.shohlabs.langlearn.ui.mywords.QualifiedSavedPresentationAdmission
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
@@ -77,16 +81,20 @@ enum class VocabFilter {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VocabularyListScreen(
+internal fun VocabularyListScreen(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
     onBack: () -> Unit,
     onEntryClick: (Long) -> Unit,
-    onDrillWeak: () -> Unit,
+    practiceSnapshot: WordGameLaunchSnapshot?,
+    onDrillWeak: (WordGameLaunchSnapshot) -> Unit,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
+    val renderedPractice = practiceSnapshot?.takeIf {
+        it.settings.owner.mode == studyMode && it.rows.flashcards.toSet() == flashcards.toSet()
+    }
     val resolvedById by produceState<Map<Long, WordCardCandidate>>(initialValue = emptyMap(), flashcards, studyMode) {
         val ids = flashcards.map { it.entryId }
         value = dictionary.learningCandidates(forEntryIds = ids, mode = studyMode).associateBy { it.entryId }
@@ -158,7 +166,10 @@ fun VocabularyListScreen(
                 },
                 actions = {
                     if ((counts[VocabFilter.WEAK] ?: 0) > 0) {
-                        TextButton(onClick = onDrillWeak) {
+                        TextButton(
+                            onClick = { renderedPractice?.let(onDrillWeak) },
+                            enabled = renderedPractice != null,
+                        ) {
                             Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
                             Text(stringResource(R.string.vocab_drill_weak))
@@ -331,4 +342,17 @@ fun VocabularyListScreen(
             }
         }
     }
+}
+
+/** Explicit future migrated mount only; no numeric entry-link or grade callback. */
+@Composable
+internal fun VocabularyListScreen(
+    dictionary: DictionaryRepository,
+    userData: UserDataRepository,
+    settings: SettingsRepository,
+    qualifiedAdmission: QualifiedSavedPresentationAdmission,
+    onBack: () -> Unit,
+) {
+    QualifiedSavedSnapshotsScreen(QualifiedSavedSnapshotPage.VOCABULARY, userData, dictionary,
+        settings, qualifiedAdmission, R.string.vocab_title, onBack = onBack)
 }

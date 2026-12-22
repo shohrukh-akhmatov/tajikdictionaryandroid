@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Update
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,10 +55,14 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -66,11 +73,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +95,7 @@ import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.data.user.FavoritesBackup
@@ -89,6 +103,7 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.components.PlansButton
 import com.shohlabs.langlearn.domain.model.NotificationCadence
@@ -99,6 +114,130 @@ import com.shohlabs.langlearn.ui.study.ProfileAvatarCircle
 import com.shohlabs.langlearn.ui.study.ProfileEditorDialog
 import com.shohlabs.langlearn.ui.study.ProfileSwitcherSheet
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
+
+/** Only these previously displayed, fixed public destinations may be opened. */
+internal enum class SettingsExternalTarget {
+    WEBSITE, SUPPORT, PRIVACY_POLICY, TERMS, AD_PRIVACY;
+
+    fun url(useRuLinks: Boolean): String? = when (this) {
+        WEBSITE -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/"
+        SUPPORT -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/"
+        PRIVACY_POLICY -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html"
+        TERMS -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html"
+        AD_PRIVACY -> null
+    }
+}
+
+/** An immutable, one-use tap receipt; no deferred closure may mint a new owner. */
+internal class SettingsExternalRequest(
+    val owner: PracticeOwnership,
+    val visit: Any,
+    val frame: Any,
+    val target: SettingsExternalTarget,
+    val language: String,
+)
+
+internal class SettingsExternalGate {
+    private enum class Phase { VALIDATING, WAITING_FOR_PARENT, PARENT_APPROVED }
+    var visit by mutableStateOf(Any())
+        private set
+    private var active by mutableStateOf<SettingsExternalRequest?>(null)
+    private var phase by mutableStateOf<Phase?>(null)
+    private var localeTransition by mutableStateOf<Any?>(null)
+    val changingLocale: Boolean get() = localeTransition != null
+    val busy: Boolean get() = active != null || changingLocale
+    val parentRequest: SettingsExternalRequest?
+        get() = active.takeIf { phase == Phase.WAITING_FOR_PARENT }
+
+    fun retire() {
+        visit = Any()
+        active = null
+        phase = null
+    }
+
+    /** Retire every old mounted action synchronously before a locale setter suspends. */
+    fun beginLocaleChange(): Any? {
+        if (changingLocale) return null
+        retire()
+        return Any().also { localeTransition = it }
+    }
+
+    fun finishLocaleChange(change: Any) {
+        if (localeTransition === change) {
+            retire()
+            localeTransition = null
+        }
+    }
+
+    fun retireIfOwnerChanged(current: PracticeOwnership?) {
+        if (active?.let { it.owner != current } == true) retire()
+    }
+
+    fun begin(
+        owner: PracticeOwnership?, renderedVisit: Any, frame: Any,
+        target: SettingsExternalTarget, language: String, resumed: Boolean,
+    ): SettingsExternalRequest? {
+        if (owner == null || !owner.registered || busy || visit !== renderedVisit || !resumed ||
+            language !in AppLanguage.supportedCodes ||
+            (owner.kind != ProfileKind.ADULT && owner.kind != ProfileKind.CHILD) ||
+            (target == SettingsExternalTarget.AD_PRIVACY && owner.kind != ProfileKind.ADULT)
+        ) return null
+        return SettingsExternalRequest(owner, renderedVisit, frame, target, language).also {
+            active = it
+            phase = Phase.VALIDATING
+        }
+    }
+
+    private fun matches(
+        request: SettingsExternalRequest, current: PracticeOwnership?, currentFrame: Any,
+        currentLanguage: String?, resumed: Boolean,
+    ): Boolean = active === request && visit === request.visit && request.frame === currentFrame &&
+        resumed && !changingLocale && currentLanguage == request.language &&
+        current != null && current.registered && request.owner == current
+
+    fun awaitParent(
+        request: SettingsExternalRequest, current: PracticeOwnership?, currentFrame: Any,
+        currentLanguage: String?, resumed: Boolean,
+    ): Boolean {
+        if (!matches(request, current, currentFrame, currentLanguage, resumed) || phase != Phase.VALIDATING ||
+            request.owner.kind != ProfileKind.CHILD || request.target == SettingsExternalTarget.AD_PRIVACY
+        ) return false
+        phase = Phase.WAITING_FOR_PARENT
+        return true
+    }
+
+    fun confirmParent(request: SettingsExternalRequest): Boolean {
+        if (active !== request || phase != Phase.WAITING_FOR_PARENT || visit !== request.visit || changingLocale) return false
+        phase = Phase.PARENT_APPROVED
+        return true
+    }
+
+    fun consume(
+        request: SettingsExternalRequest, current: PracticeOwnership?, currentFrame: Any,
+        currentLanguage: String?, resumed: Boolean,
+    ): Boolean {
+        if (!matches(request, current, currentFrame, currentLanguage, resumed)) return false
+        val allowed = when (request.owner.kind) {
+            ProfileKind.ADULT -> phase == Phase.VALIDATING
+            ProfileKind.CHILD -> phase == Phase.PARENT_APPROVED && request.target != SettingsExternalTarget.AD_PRIVACY
+            else -> false
+        }
+        if (!allowed) return false
+        cancel(request)
+        return true
+    }
+
+    fun cancel(request: SettingsExternalRequest) {
+        if (active === request) {
+            active = null
+            phase = null
+        }
+    }
+
+    fun cancelUnlessWaiting(request: SettingsExternalRequest) {
+        if (active === request && phase != Phase.WAITING_FOR_PARENT) cancel(request)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,7 +255,7 @@ fun SettingsScreen(
     val theme by settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
     val speechRate by settings.speechRate.collectAsStateWithLifecycle(initialValue = 1.0f)
     val fontScale by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
-    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
+    val goalSelection by settings.dailyGoalSelection.collectAsStateWithLifecycle(initialValue = null)
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
     val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
     val profiles by settings.profiles.collectAsStateWithLifecycle(initialValue = listOf(LearnerProfile.defaultProfile()))
@@ -143,6 +282,93 @@ fun SettingsScreen(
     var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val guardAdultAction: (() -> Unit) -> Unit = { action ->
         if (activeProfile.isChild) parentGateAction = action else action()
+    }
+
+    // Observations are only for rendering; every tap/gate return re-enters the
+    // existing transition fence and validates the exact original receipt.
+    val externalLifecycle = LocalLifecycleOwner.current.lifecycle
+    val externalActivity = LocalActivity.current
+    val externalGate = remember(settings, externalLifecycle) { SettingsExternalGate() }
+    val observedExternalOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val externalFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val renderedExternalOwner = observedExternalOwner?.takeIf {
+        it.registered && settings.practicePresentation.value === externalFrame && externalFrame.allows(it)
+    }
+    val renderedExternalVisit = externalGate.visit
+
+    DisposableEffect(externalLifecycle, externalGate) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) externalGate.retire()
+        }
+        externalLifecycle.addObserver(observer)
+        onDispose {
+            externalLifecycle.removeObserver(observer)
+            externalGate.retire()
+        }
+    }
+    LaunchedEffect(settings, externalFrame) { settings.refreshPracticePresentation() }
+    LaunchedEffect(renderedExternalOwner, parentGateAction, appLanguage) {
+        externalGate.retireIfOwnerChanged(renderedExternalOwner)
+        // This observation is not the dispatch check; it only dismisses an old challenge.
+        externalGate.parentRequest?.let { if (it.language != appLanguage) externalGate.retire() }
+        if (parentGateAction != null && externalGate.busy) externalGate.retire()
+    }
+
+    fun externalResumed(): Boolean =
+        externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && parentGateAction == null
+
+    fun processExternal(request: SettingsExternalRequest, parentConfirmed: Boolean) {
+        scope.launch {
+            try {
+                // Re-read committed language, not the stale Compose value. The mounted
+                // setter retires the visit before suspension, and active locale is
+                // checked again synchronously inside the current-owner admission.
+                val committedLanguage = try {
+                    settings.appLanguage.first()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (committedLanguage != request.language) return@launch
+                settings.withCurrentGeneralLearningOwnership(request.owner) { current ->
+                    val liveFrame = settings.practicePresentation.value
+                    if (liveFrame !== request.frame || !liveFrame.allows(current) || !externalResumed()) {
+                        return@withCurrentGeneralLearningOwnership
+                    }
+                    val activeLanguage = AppLanguage.currentActive()
+                    if (request.owner.kind == ProfileKind.CHILD && !parentConfirmed) {
+                        externalGate.awaitParent(request, current, liveFrame, activeLanguage, externalResumed())
+                    } else if (externalGate.consume(request, current, liveFrame, activeLanguage, externalResumed())) {
+                        // No identity, user data, arbitrary URI or delayed action is sent.
+                        // Consume the receipt before the synchronous external dispatch.
+                        if (request.target == SettingsExternalTarget.AD_PRIVACY) {
+                            val activity = externalActivity
+                            if (current.kind == ProfileKind.ADULT && activity != null &&
+                                !activity.isFinishing && !activity.isDestroyed && AdsManager.isPrivacyOptionsRequired.value
+                            ) runCatching { AdsManager.presentPrivacyOptions(activity) }
+                        } else {
+                            request.target.url(request.language != AppLanguage.ENGLISH)?.let { url ->
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                // Release only this attempt. A displayed parent challenge stays
+                // pending until its exact success, cancellation or retirement.
+                externalGate.cancelUnlessWaiting(request)
+            }
+        }
+    }
+
+    fun beginExternal(target: SettingsExternalTarget, language: String) {
+        if (language != AppLanguage.currentActive()) return
+        val request = externalGate.begin(
+            renderedExternalOwner, renderedExternalVisit, externalFrame, target, language, externalResumed(),
+        ) ?: return
+        processExternal(request, parentConfirmed = false)
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -252,11 +478,17 @@ fun SettingsScreen(
                         languages.forEachIndexed { index, (code, label) ->
                             SegmentedButton(
                                 selected = appLanguage == code,
+                                enabled = !externalGate.changingLocale,
                                 onClick = {
                                     if (appLanguage != code) {
-                                        scope.launch {
-                                            settings.setAppLanguage(code)
-                                            AppLanguage.apply(code)
+                                        val change = externalGate.beginLocaleChange()
+                                        if (change != null) scope.launch {
+                                            try {
+                                                settings.setAppLanguage(code)
+                                                AppLanguage.apply(code)
+                                            } finally {
+                                                externalGate.finishLocaleChange(change)
+                                            }
                                         }
                                     }
                                 },
@@ -383,20 +615,31 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.settings_daily_goal),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val goals = listOf(5, 10, 15, 20)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        goals.forEachIndexed { index, goal ->
-                            SegmentedButton(
-                                selected = goal == dailyGoal,
-                                onClick = { scope.launch { settings.setDailyGoal(goal) } },
-                                shape = SegmentedButtonDefaults.itemShape(index, goals.size),
-                                colors = segmentedColors,
-                            ) { Text("$goal") }
+                    val menuSelection = goalSelection?.takeIf { it.first.profileId == activeProfile.id }
+                    val menuOrigin = menuSelection?.first
+                    val dailyGoal = menuSelection?.second ?: activeProfile.kind.defaultDailyGoal
+                    var goalMenuOpen by remember(activeProfile.id, menuOrigin) { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(
+                            onClick = { goalMenuOpen = true },
+                            enabled = menuOrigin != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("${stringResource(R.string.settings_daily_goal)}: $dailyGoal") }
+                        DropdownMenu(expanded = goalMenuOpen && menuOrigin != null, onDismissRequest = { goalMenuOpen = false }) {
+                            SettingsRepository.dailyGoalOptions(dailyGoal).forEach { goal ->
+                                DropdownMenuItem(
+                                    text = { Text("$goal") },
+                                    onClick = {
+                                        goalMenuOpen = false
+                                        menuOrigin?.let { expected ->
+                                            scope.launch {
+                                                settings.withCurrentSavedRows(expected) { settings.setDailyGoal(goal) }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.semantics { selected = goal == dailyGoal },
+                                )
+                            }
                         }
                     }
                     Text(
@@ -648,30 +891,30 @@ fun SettingsScreen(
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
                 )
-                val useRuLinks = appLanguage != AppLanguage.ENGLISH
+                val renderedLanguage = appLanguage
                 val webLinks = listOf(
                     Triple(
                         Icons.Filled.Language,
                         R.string.settings_website,
-                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/",
+                        SettingsExternalTarget.WEBSITE,
                     ),
                     Triple(
                         Icons.AutoMirrored.Filled.Help,
                         R.string.settings_support,
-                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/",
+                        SettingsExternalTarget.SUPPORT,
                     ),
                     Triple(
                         Icons.Filled.PrivacyTip,
                         R.string.settings_privacy_policy,
-                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html",
+                        SettingsExternalTarget.PRIVACY_POLICY,
                     ),
                     Triple(
                         Icons.Filled.Description,
                         R.string.settings_terms_of_use,
-                        if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html",
+                        SettingsExternalTarget.TERMS,
                     ),
                 )
-                webLinks.forEach { (icon, titleRes, url) ->
+                webLinks.forEach { (icon, titleRes, target) ->
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -679,9 +922,9 @@ fun SettingsScreen(
                     )
                     ListItem(
                         colors = transparentRow,
-                        modifier = Modifier.clickable {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                        },
+                        modifier = Modifier.clickable(
+                            enabled = renderedExternalOwner != null && !externalGate.busy && parentGateAction == null,
+                        ) { beginExternal(target, renderedLanguage) },
                         leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         headlineContent = { Text(stringResource(titleRes)) },
                     )
@@ -699,8 +942,7 @@ fun SettingsScreen(
                 )
                 // GDPR: lets users in regions that need it change their ad consent (UMP privacy options).
                 val privacyRequired by AdsManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
-                val activity = LocalActivity.current
-                if (privacyRequired && activity != null) {
+                if (privacyRequired && externalActivity != null && renderedExternalOwner?.kind == ProfileKind.ADULT) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -708,7 +950,9 @@ fun SettingsScreen(
                     )
                     ListItem(
                         colors = transparentRow,
-                        modifier = Modifier.clickable { AdsManager.presentPrivacyOptions(activity) },
+                        modifier = Modifier.clickable(
+                            enabled = !externalGate.busy && parentGateAction == null,
+                        ) { beginExternal(SettingsExternalTarget.AD_PRIVACY, renderedLanguage) },
                         leadingContent = { Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         headlineContent = { Text(stringResource(R.string.settings_privacy)) },
                     )
@@ -810,6 +1054,17 @@ fun SettingsScreen(
             },
             onDismiss = { editingProfile = null },
         )
+    }
+
+    externalGate.parentRequest?.let { request ->
+        key(request) {
+            com.shohlabs.langlearn.ui.components.ParentGateDialog(
+                onSuccess = {
+                    if (externalGate.confirmParent(request)) processExternal(request, parentConfirmed = true)
+                },
+                onDismiss = { externalGate.cancel(request) },
+            )
+        }
     }
 
     parentGateAction?.let { action ->

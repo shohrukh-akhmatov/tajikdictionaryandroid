@@ -32,14 +32,13 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
-import com.shohlabs.langlearn.ui.share.ShareCardIconButton
-import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AutoAwesome
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -54,10 +53,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +75,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.DailyStatsEntity
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.data.settings.WordGameLaunchSettings
 import com.shohlabs.langlearn.data.user.toSnapshot
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LexiconStats
+import com.shohlabs.langlearn.domain.model.GamificationSummary
+import com.shohlabs.langlearn.domain.model.WordProgressSnapshot
+import com.shohlabs.langlearn.domain.model.DailyStudySnapshot
+import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -85,10 +103,83 @@ import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.IconButton
+/** A new mode is allowed within one mounted learner; a new owner must reopen Progress. */
+internal fun sameProgressVisitOwner(mounted: PracticeOwnership, current: PracticeOwnership): Boolean =
+    mounted.settingsIdentity === current.settingsIdentity &&
+        mounted.learner == current.learner &&
+        mounted.kind == current.kind &&
+        mounted.createdAtMs == current.createdAtMs &&
+        mounted.registered == current.registered
+
+/** Latch general local-learning authority independently of the strict Practice Check route. */
+internal fun latchProgressGeneralOwner(
+    previous: PracticeOwnership?,
+    observed: PracticeOwnership?,
+    frame: PracticePresentation,
+    currentFrame: PracticePresentation,
+): PracticeOwnership? = previous ?: observed?.takeIf {
+    frame === currentFrame && frame.allows(it)
+}
+
+/** One Progress visit; a stale read cannot publish after another request or mount. */
+internal class ProgressReadGate<K> {
+    class Request<K>(val visit: Any, val signal: K)
+    private var mounted: Any? = null
+    private var latest: Request<K>? = null
+
+    fun mount(): Any = mounted ?: Any().also { mounted = it }
+
+    fun retire() {
+        mounted = null
+        latest = null
+    }
+
+    fun begin(visit: Any, signal: K): Request<K>? =
+        if (mounted === visit) Request(visit, signal).also { latest = it } else null
+
+    fun admits(request: Request<K>, signal: K): Boolean =
+        mounted === request.visit && latest === request && request.signal == signal
+}
+
+/** A missing/placeholder dictionary is not evidence of zero learner progress. */
+internal fun computeOwnedProgressSummary(
+    progress: List<WordProgressSnapshot>,
+    logs: List<DailyStudySnapshot>,
+    dailyGoal: Int,
+    lexicon: LexiconStats?,
+    placementLevel: CefrLevel?,
+    placementBaselineWords: Int,
+): GamificationSummary? {
+    if (lexicon == null || lexicon === LexiconStats.FALLBACK || lexicon.totalTajik <= 0 ||
+        listOf(lexicon.tier90Count, lexicon.tier80Count, lexicon.tier70Count, lexicon.tierOtherCount).any { it < 0 }
+    ) return null
+    return WordGameEngine.computeSummary(
+        progress = progress, logs = logs, dailyGoal = dailyGoal, lexiconStats = lexicon,
+        placementLevel = placementLevel, placementBaselineWords = placementBaselineWords,
+    )
+}
+
+private data class ProgressInvalidation(
+    val owner: PracticeOwnership?,
+    val frame: PracticePresentation,
+    val cards: List<FlashcardEntity>,
+    val days: List<DailyStatsEntity>,
+    val learning: WordGameLaunchSettings?,
+)
+
+private data class ProgressPublication(
+    val request: ProgressReadGate.Request<ProgressInvalidation>,
+    val summary: GamificationSummary?, // Null is explicitly unavailable, not zero.
+)
+
 /**
  * Everything about "how am I doing": recognition level, stats, vocabulary tiers and achievements.
  * Split out of the Learn screen so that screen stays focused on starting today's practice (iOS `LearnProgressView`).
@@ -104,15 +195,194 @@ fun LearnProgressScreen(
     onOpenVocabulary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
-    val summary = rememberGamificationSummary(dictionary, userData, settings)
-    val levelTitle = levelTitle(summary.level)
+    val practiceOwnership by settings.practiceOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val observedOwnership = practiceOwnership
+    // This composition is one Progress visit. Do not remint its owner on a profile,
+    // role, restore, registry, or Settings-instance change.
+    var mountedOwnership by remember { mutableStateOf<PracticeOwnership?>(null) }
+    LaunchedEffect(observedOwnership) {
+        if (mountedOwnership == null && observedOwnership != null) {
+            mountedOwnership = observedOwnership
+        }
+    }
+    var openingPractice by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val gate = remember(settings, userData, dictionary, lifecycle) { ProgressReadGate<ProgressInvalidation>() }
+    var visit by remember(gate) { mutableStateOf<Any?>(null) }
+    var receipt by remember(gate) { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var publication by remember(gate) { mutableStateOf<ProgressPublication?>(null) }
 
-    val animatedRecognition by animateFloatAsState(
-        targetValue = (summary.textRecognitionPercent.toFloat() / 100f).coerceIn(0f, 1f),
-        animationSpec = tween(600),
-        label = "recognitionRing",
-    )
+    val generalOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    var mountedGeneralOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
+    LaunchedEffect(generalOwner, frame) {
+        mountedGeneralOwner = latchProgressGeneralOwner(
+            mountedGeneralOwner, generalOwner, frame, settings.practicePresentation.value,
+        )
+    }
+    val firstOwner = mountedGeneralOwner
+    val currentOwner = generalOwner?.takeIf {
+        firstOwner != null && sameProgressVisitOwner(firstOwner, it) &&
+            settings.practicePresentation.value === frame && frame.allows(it)
+    }
+    // Ambient emissions only invalidate the displayed read. They never supply
+    // progress rows, goals, or placement values to computeSummary.
+    val invalidatingCards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val invalidatingDays by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    val invalidatingLearning by settings.wordGameLaunchSettings.collectAsStateWithLifecycle(initialValue = null)
+    val signal = ProgressInvalidation(currentOwner, frame, invalidatingCards, invalidatingDays, invalidatingLearning)
+    val latestSignal by rememberUpdatedState(signal)
+
+    fun retireProgress() {
+        gate.retire()
+        visit = null
+        publication = null
+    }
+
+    DisposableEffect(lifecycle, gate) {
+        fun mountProgress() {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) visit = gate.mount()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mountProgress()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> retireProgress()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        mountProgress()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            retireProgress()
+        }
+    }
+    LaunchedEffect(settings, frame) { settings.refreshPracticePresentation() }
+    LaunchedEffect(visit, signal) {
+        val mounted = visit ?: return@LaunchedEffect
+        val request = gate.begin(mounted, signal) ?: return@LaunchedEffect
+        publication = null
+        fun eligible(): Boolean = gate.admits(request, latestSignal) &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            settings.practicePresentation.value === signal.frame
+        fun unavailable() {
+            if (eligible()) publication = ProgressPublication(request, null)
+        }
+        val owner = signal.owner
+        if (owner == null) {
+            unavailable()
+            return@LaunchedEffect
+        }
+        try {
+            // Once a real mounted store is captured, never replace that receipt
+            // on a same-ID restore, Room clear, mode change, or away/back transition.
+            var captured = receipt
+            if (captured == null) {
+                captured = userData.captureLearnOwnerReceipt(owner)
+                currentCoroutineContext().ensureActive()
+                if (!eligible()) return@LaunchedEffect
+                if (captured != null) receipt = captured
+            }
+            if (captured == null || captured.settingsOwner != owner) {
+                unavailable()
+                return@LaunchedEffect
+            }
+            val snapshot = userData.readWordGameLaunchSnapshot(captured, includeSaved = false)
+            if (snapshot == null || snapshot.receipt !== captured || snapshot.settings.owner != owner) {
+                unavailable()
+                return@LaunchedEffect
+            }
+            val lexicon = dictionary.lexiconStats()
+            currentCoroutineContext().ensureActive()
+            if (!eligible()) return@LaunchedEffect
+            val summary = computeOwnedProgressSummary(
+                progress = snapshot.rows.flashcards.map { it.toSnapshot() },
+                logs = snapshot.rows.dailyStats.map { it.toSnapshot() },
+                dailyGoal = snapshot.settings.dailyGoal,
+                lexicon = lexicon,
+                placementLevel = snapshot.settings.placementLevel,
+                placementBaselineWords = snapshot.settings.placementStartOffset,
+            )
+            if (summary == null) {
+                unavailable()
+                return@LaunchedEffect
+            }
+            // Publish only after the actual same receipt and rows/settings are
+            // re-admitted. No external chooser or asynchronous writer is authorized.
+            val published = userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) {
+                if (eligible() && receipt === captured) {
+                    publication = ProgressPublication(request, summary)
+                }
+            }
+            if (!published) unavailable()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            unavailable()
+        }
+    }
+
+    val rendered = publication?.takeIf {
+        gate.admits(it.request, signal) && visit != null &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            settings.practicePresentation.value === frame && currentOwner != null
+    }
+    val summary = rendered?.summary
+    val animatedRecognition by key(rendered?.request) {
+        animateFloatAsState(
+            targetValue = ((summary?.textRecognitionPercent ?: 0.0).toFloat() / 100f).coerceIn(0f, 1f),
+            animationSpec = tween(600),
+            label = "recognitionRing",
+        )
+    }
+
+    val practiceAction: @Composable () -> Unit = {
+        val renderedOwnership = observedOwnership
+        val visitOwner = mountedOwnership
+        val renderedVisit = visit
+        if (renderedOwnership != null && visitOwner != null &&
+            renderedOwnership.mode.partner == Language.ENGLISH &&
+            sameProgressVisitOwner(visitOwner, renderedOwnership)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    if (!openingPractice && renderedVisit != null && visit === renderedVisit &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        openingPractice = true
+                        scope.launch {
+                            var opened = false
+                            try {
+                                settings.withCurrentPracticeOwnership(renderedOwnership) { current ->
+                                    if (visit === renderedVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                        current == renderedOwnership &&
+                                        sameProgressVisitOwner(visitOwner, current) &&
+                                        current.mode.partner == Language.ENGLISH
+                                    ) {
+                                        onOpenPlacement()
+                                        opened = true
+                                    }
+                                }
+                            } finally {
+                                if (!opened) openingPractice = false
+                            }
+                        }
+                    }
+                },
+                enabled = !openingPractice && renderedVisit != null,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.learn_progress_english_practice_check),
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -124,19 +394,28 @@ fun LearnProgressScreen(
                 ),
                 title = { Text(stringResource(R.string.progress_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { retireProgress(); onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
-                },
-                actions = {
-                    ShareCardIconButton(
-                        content = { ctx -> ShareCardsContent.progress(ctx, summary, levelTitle) },
-                        modifier = Modifier.padding(end = 10.dp),
-                    )
                 },
             )
         },
     ) { padding ->
+        if (summary == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (currentOwner == null || rendered != null) {
+                    Text(stringResource(R.string.progress_snapshot_unavailable))
+                } else {
+                    CircularProgressIndicator()
+                }
+                practiceAction()
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -145,7 +424,7 @@ fun LearnProgressScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Text Recognition % + CEFR Placement Card
+            // Text recognition estimate and supported English practice check
             AppCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -213,23 +492,7 @@ fun LearnProgressScreen(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onOpenPlacement,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            if (hasCompletedPlacement) {
-                                stringResource(R.string.placement_cta_retake)
-                            } else {
-                                stringResource(R.string.placement_cta_check)
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                    }
+                    practiceAction()
                 }
             }
 
@@ -447,14 +710,6 @@ fun LearnProgressScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(stringResource(titleText), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                         Text(stringResource(subText), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (badge.unlocked) {
-                                        ShareCardIconButton(
-                                            content = { ctx ->
-                                                ShareCardsContent.badge(ctx, icon, ctx.getString(titleText), ctx.getString(subText), summary)
-                                            },
-                                            showLabel = false,
-                                        )
                                     }
                                 }
                             }

@@ -2,12 +2,6 @@ package com.shohlabs.langlearn.ui.search
 
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
-import android.app.Activity
-import android.content.Intent
-import android.speech.RecognizerIntent
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,7 +57,9 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
@@ -82,6 +78,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
@@ -93,6 +91,7 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
+import com.shohlabs.langlearn.ui.components.PicturedDailyWordHero
 import com.shohlabs.langlearn.ui.components.PosBadge
 import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
@@ -100,12 +99,16 @@ import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.data.dictionary.allowsPicturedDailyPreview
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.ui.history.HistoryPane
 import com.shohlabs.langlearn.ui.mywords.SavedWordsPane
 import com.shohlabs.langlearn.ui.share.ShareCardIconButton
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.share.WordSpotlight
+import java.time.LocalDate
+import java.util.Locale
 
 enum class DictionarySegment {
     EXPLORE,
@@ -121,11 +124,12 @@ private enum class SearchViewState {
 }
 
 @Composable
-fun SearchScreen(
+internal fun SearchScreen(
     viewModel: SearchViewModel,
     userData: UserDataRepository,
     onEntryClick: (Long) -> Unit,
-    onPracticeSaved: () -> Unit,
+    practiceSnapshot: WordGameLaunchSnapshot?,
+    onPracticeSaved: (WordGameLaunchSnapshot) -> Unit,
     initialSegment: DictionarySegment? = null,
     onInitialSegmentConsumed: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
@@ -135,7 +139,6 @@ fun SearchScreen(
     val query by viewModel.query.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
     val outcome by viewModel.outcome.collectAsStateWithLifecycle()
-    val wordOfTheDay by viewModel.wordOfTheDay.collectAsStateWithLifecycle()
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -149,21 +152,33 @@ fun SearchScreen(
     }
     androidx.compose.runtime.LaunchedEffect(initialSegment) {
         if (initialSegment != null) {
+            if (activeSegment != initialSegment) viewModel.invalidateVoiceSearch()
             activeSegment = initialSegment
             onInitialSegmentConsumed()
         }
     }
 
-    val voiceSearchLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-            if (spoken.isNotBlank()) {
-                fieldValue = TextFieldValue(spoken, TextRange(spoken.length))
-                viewModel.onQueryChange(spoken)
-            }
-        }
+    val localVoiceSearch = rememberLocalVoiceSearchAction(
+        context = searchContext, viewModel = viewModel, renderedMode = mode,
+        renderedQuery = query,
+        exploreVisible = activeSegment == DictionarySegment.EXPLORE && pendingMissingWord == null,
+        isExploreVisible = { activeSegment == DictionarySegment.EXPLORE && pendingMissingWord == null },
+    )
+    fun retireVoiceSearch() {
+        viewModel.invalidateVoiceSearch()
+        localVoiceSearch?.cancel?.invoke()
+    }
+    fun openMissingWordSupport() {
+        retireVoiceSearch()
+        pendingMissingWord = query.trim()
+    }
+    fun changeSegment(segment: DictionarySegment) {
+        if (activeSegment != segment) retireVoiceSearch()
+        activeSegment = segment
+    }
+    val navigateToEntry: (Long) -> Unit = { id ->
+        retireVoiceSearch()
+        onEntryClick(id)
     }
     if (fieldValue.text != query) {
         // Query changed from outside (share / "process text" intent): put the caret at the end.
@@ -206,7 +221,10 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ModeSwitcher(mode = mode, onModeChange = viewModel::onModeChange)
+                        ModeSwitcher(mode = mode, onModeChange = { next ->
+                            if (next != mode) retireVoiceSearch()
+                            viewModel.onModeChange(next)
+                        })
                         headerActions()
                     }
                 }
@@ -218,41 +236,18 @@ fun SearchScreen(
                     DictionaryMode.UZ_EN -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_english)}"
                     DictionaryMode.UZ_RU -> "${stringResource(R.string.lang_uzbek)} ⇄ ${stringResource(R.string.lang_russian)}"
                 }
-                val voiceBcp = remember(mode) {
-                    listOf(mode.partner, mode.base).firstNotNullOfOrNull { lang ->
-                        when (lang) {
-                            Language.ENGLISH -> "en-US"
-                            Language.RUSSIAN -> "ru-RU"
-                            Language.UZBEK -> "uz-UZ"
-                            Language.TAJIK -> null
-                        }
-                    }
-                }
-                val speechAvailable = remember(searchContext, voiceBcp) {
-                    voiceBcp != null && searchContext.packageManager
-                        .queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
-                        .isNotEmpty()
-                }
                 CompactSearchBar(
                     value = fieldValue,
                     placeholder = placeholder,
                     onValueChange = { v ->
                         fieldValue = v
-                        if (v.text != query) viewModel.onQueryChange(v.text)
-                    },
-                    onVoiceSearch = if (speechAvailable) {
-                        {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceBcp)
-                            }
-                            runCatching { voiceSearchLauncher.launch(intent) }.onFailure {
-                                Toast.makeText(searchContext, "Voice search unavailable on this device.", Toast.LENGTH_SHORT).show()
-                            }
+                        if (v.text != query) {
+                            retireVoiceSearch()
+                            viewModel.onQueryChange(v.text)
                         }
-                    } else {
-                        null
                     },
+                    onVoiceSearch = localVoiceSearch?.onClick,
+                    voiceListening = localVoiceSearch?.listening == true,
                     onSearchAction = { keyboard?.hide() },
                 )
 
@@ -264,6 +259,7 @@ fun SearchScreen(
                 SpecialCharKeyboardBar(
                     targetLanguage = keybarLanguage,
                     onInsert = { token ->
+                        retireVoiceSearch()
                         fieldValue = fieldValue.insertAtCaret(token)
                         viewModel.onQueryChange(fieldValue.text)
                     },
@@ -299,51 +295,72 @@ fun SearchScreen(
                         ) {
                             FilterChip(
                                 selected = activeSegment == DictionarySegment.EXPLORE,
-                                onClick = { activeSegment = DictionarySegment.EXPLORE },
+                                onClick = { changeSegment(DictionarySegment.EXPLORE) },
                                 label = { Text(stringResource(R.string.dict_segment_explore)) },
                             )
                             FilterChip(
                                 selected = activeSegment == DictionarySegment.SAVED,
-                                onClick = { activeSegment = DictionarySegment.SAVED },
+                                onClick = { changeSegment(DictionarySegment.SAVED) },
                                 label = { Text(stringResource(R.string.dict_segment_saved)) },
                             )
                             FilterChip(
                                 selected = activeSegment == DictionarySegment.HISTORY,
-                                onClick = { activeSegment = DictionarySegment.HISTORY },
+                                onClick = { changeSegment(DictionarySegment.HISTORY) },
                                 label = { Text(stringResource(R.string.dict_segment_history)) },
                             )
                         }
 
                         when (activeSegment) {
                             DictionarySegment.EXPLORE -> {
+                                val appContext = searchContext.applicationContext
+                                var day by remember { mutableStateOf(LocalDate.now()) }
+                                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                                    day = LocalDate.now()
+                                }
+                                val prepared = key(viewModel, appContext, day) {
+                                    produceState<PreparedPicturedDailyWord?>(null) {
+                                        value = viewModel.loadPicturedDailyWord(appContext, day)
+                                    }.value
+                                }
+                                val immersionLevel by viewModel.immersionLevel.collectAsStateWithLifecycle(initialValue = "")
+                                val wordOfTheDay = prepared?.let { featured ->
+                                    // Mirror the repository's preview language for reverse lookup modes.
+                                    val previewLanguage = if (featured.entry.language == mode.base) mode.partner else mode.base
+                                    WordOfTheDayUi(
+                                        entry = featured.entry,
+                                        preview = if (allowsPicturedDailyPreview(immersionLevel, previewLanguage.code)) {
+                                            featured.previews[mode].orEmpty()
+                                        } else "",
+                                        previewLanguage = previewLanguage,
+                                        picture = featured.picture,
+                                    )
+                                }
                                 LazyColumn(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                                 ) {
                                     wordOfTheDay?.let { wotd ->
                                         item(key = "wotd") {
-                                            val canSpeakWotd = speaker.canSpeak(wotd.entry.language) ||
-                                                (wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner))
-                                            
-                                            // Explicitly badge WOTD audio when tg TTS is unavailable per WS-2 Core Polish
-                                            val tgTtsMissing = wotd.entry.language == com.shohlabs.langlearn.domain.model.Language.TAJIK && !speaker.canSpeak(wotd.entry.language)
-                                            val badgeLabel = if (tgTtsMissing && wotd.preview.isNotEmpty() && speaker.canSpeak(mode.partner)) {
-                                                if (mode.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH) "🔊 EN" else "🔊 RU"
+                                            val canSpeakHeadword = speaker.canSpeak(wotd.entry.language)
+                                            val canSpeakPreview = wotd.preview.isNotEmpty() && speaker.canSpeak(wotd.previewLanguage)
+                                            // Make the fallback language explicit if the headword voice is unavailable.
+                                            val badgeLabel = if (!canSpeakHeadword && canSpeakPreview) {
+                                                "🔊 ${wotd.previewLanguage.code.uppercase(Locale.ROOT)}"
                                             } else null
 
                                             WordOfTheDayCard(
                                                 item = wotd,
-                                                canSpeak = canSpeakWotd,
+                                                canSpeak = canSpeakHeadword || canSpeakPreview,
                                                 badgeLabel = badgeLabel,
                                                 onSpeak = {
-                                                    if (speaker.canSpeak(wotd.entry.language)) {
+                                                    if (canSpeakHeadword) {
                                                         speaker.speak(wotd.entry.headword, wotd.entry.language, speechRate, "wotd")
-                                                    } else if (wotd.preview.isNotEmpty()) {
+                                                    } else if (canSpeakPreview) {
                                                         val firstMeaning = wotd.preview.substringBefore(',').trim()
-                                                        speaker.speak(firstMeaning, mode.partner, speechRate, "wotd_tr")
+                                                        speaker.speak(firstMeaning, wotd.previewLanguage, speechRate, "wotd_tr")
                                                     }
                                                 },
-                                                onClick = { onEntryClick(wotd.entry.id) },
+                                                onClick = { navigateToEntry(wotd.entry.id) },
                                                 modifier = Modifier.padding(horizontal = 16.dp),
                                             )
                                             Spacer(Modifier.height(20.dp))
@@ -365,7 +382,7 @@ fun SearchScreen(
                                             SectionHeader(
                                                 title = stringResource(R.string.recent_searches),
                                                 actionLabel = stringResource(R.string.see_all),
-                                                onAction = { activeSegment = DictionarySegment.HISTORY },
+                                                onAction = { changeSegment(DictionarySegment.HISTORY) },
                                                 modifier = Modifier.padding(horizontal = 16.dp),
                                             )
                                             Spacer(Modifier.height(4.dp))
@@ -377,7 +394,7 @@ fun SearchScreen(
                                                         language = Language.fromCode(item.lang),
                                                         headword = item.headword,
                                                         preview = item.preview,
-                                                        onClick = { onEntryClick(item.entryId) },
+                                                        onClick = { navigateToEntry(item.entryId) },
                                                     )
                                                     if (idx < recentItems.lastIndex) {
                                                         HorizontalDivider(
@@ -395,7 +412,8 @@ fun SearchScreen(
                             DictionarySegment.SAVED -> {
                                 SavedWordsPane(
                                     userData = userData,
-                                    onEntryClick = onEntryClick,
+                                    onEntryClick = navigateToEntry,
+                                    practiceSnapshot = practiceSnapshot,
                                     onPracticeSaved = onPracticeSaved,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -403,7 +421,7 @@ fun SearchScreen(
                             DictionarySegment.HISTORY -> {
                                 HistoryPane(
                                     userData = userData,
-                                    onEntryClick = onEntryClick,
+                                    onEntryClick = navigateToEntry,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -440,7 +458,10 @@ fun SearchScreen(
                             )
                             Spacer(Modifier.height(16.dp))
                             Button(
-                                onClick = { viewModel.onModeChange(suggested) },
+                                onClick = {
+                                    if (suggested != mode) retireVoiceSearch()
+                                    viewModel.onModeChange(suggested)
+                                },
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Text(stringResource(R.string.switch_to_mode, suggested.title))
@@ -463,7 +484,7 @@ fun SearchScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(
-                            onClick = { pendingMissingWord = query.trim() },
+                            onClick = { openMissingWordSupport() },
                         ) {
                             Text(stringResource(R.string.report_missing_word))
                         }
@@ -539,7 +560,7 @@ fun SearchScreen(
                                         )
                                         if (outcome.matchType == SearchMatchType.WORDS) {
                                             TextButton(
-                                                onClick = { pendingMissingWord = query.trim() },
+                                                onClick = { openMissingWordSupport() },
                                                 contentPadding = PaddingValues(0.dp),
                                             ) {
                                                 Text(
@@ -561,7 +582,7 @@ fun SearchScreen(
                                         headword = row.headword,
                                         preview = row.preview,
                                         pos = row.pos,
-                                        onClick = { onEntryClick(row.id) },
+                                        onClick = { navigateToEntry(row.id) },
                                     )
                                     if (index < filteredResults.lastIndex) {
                                         HorizontalDivider(
@@ -587,7 +608,7 @@ fun SearchScreen(
                                             headword = row.headword,
                                             preview = row.preview,
                                             pos = row.pos,
-                                            onClick = { onEntryClick(row.id) },
+                                            onClick = { navigateToEntry(row.id) },
                                         )
                                         if (index < outcome.phrases.lastIndex) {
                                             HorizontalDivider(
@@ -618,7 +639,10 @@ fun SearchScreen(
             subject = context.getString(R.string.missing_word_subject, missingWord),
             initialNote = context.getString(R.string.missing_word_body, missingWord, mode.title),
             diagnostics = diagnostics,
-            onDismiss = { pendingMissingWord = null },
+            onDismiss = {
+                retireVoiceSearch()
+                pendingMissingWord = null
+            },
         )
     }
 }
@@ -629,6 +653,7 @@ private fun CompactSearchBar(
     placeholder: String,
     onValueChange: (TextFieldValue) -> Unit,
     onVoiceSearch: (() -> Unit)?,
+    voiceListening: Boolean,
     onSearchAction: () -> Unit,
 ) {
     val query = value.text
@@ -706,8 +731,8 @@ private fun CompactSearchBar(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Mic,
-                        contentDescription = stringResource(R.string.search_voice_action),
-                        tint = MaterialTheme.colorScheme.primary,
+                        contentDescription = stringResource(if (voiceListening) R.string.local_voice_search_stop else R.string.search_voice_action),
+                        tint = if (voiceListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -782,6 +807,8 @@ private fun WordOfTheDayCard(
                 }
             }
 
+            PicturedDailyWordHero(item.picture)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -822,7 +849,7 @@ private fun WordOfTheDayCard(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Box(
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier.size(48.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -855,32 +882,35 @@ private fun WordOfTheDayCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ShareCardIconButton(
-                    content = { ctx ->
-                        val meanings = item.preview
-                            .split(",", ";")
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                            .take(3)
-                        val spotlight = WordSpotlight(
-                            headword = item.entry.headword,
-                            transliteration = if (item.entry.language == Language.TAJIK) {
-                                TajikTransliterator.toLatin(item.entry.headword).takeIf { it.isNotBlank() }
-                            } else {
-                                null
-                            },
-                            translations = meanings,
-                            exampleTg = null,
-                            examplePartner = null,
-                        )
-                        ShareCardsContent.wordSpotlight(
-                            ctx,
-                            spotlight,
-                            badgeLabel = ctx.getString(R.string.word_of_the_day),
-                        )
-                    },
-                )
+                // The share dialog remembers its content; discard it when this word or disclosure changes.
+                key(item.entry.id, item.previewLanguage, item.preview) {
+                    ShareCardIconButton(
+                        content = { ctx ->
+                            val meanings = item.preview
+                                .split(",", ";")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                                .take(3)
+                            val spotlight = WordSpotlight(
+                                headword = item.entry.headword,
+                                transliteration = if (item.entry.language == Language.TAJIK) {
+                                    TajikTransliterator.toLatin(item.entry.headword).takeIf { it.isNotBlank() }
+                                } else {
+                                    null
+                                },
+                                translations = meanings,
+                                exampleTg = null,
+                                examplePartner = null,
+                            )
+                            ShareCardsContent.wordSpotlight(
+                                ctx,
+                                spotlight,
+                                badgeLabel = ctx.getString(R.string.word_of_the_day),
+                            )
+                        },
+                    )
+                }
             }
         }
     }
