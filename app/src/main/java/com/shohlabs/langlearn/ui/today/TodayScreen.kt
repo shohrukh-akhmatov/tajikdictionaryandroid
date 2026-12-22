@@ -73,9 +73,16 @@ import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
 import com.shohlabs.langlearn.domain.model.ErrorEventSnapshot
+import com.shohlabs.langlearn.domain.model.FluencyCheckpointStore
+import com.shohlabs.langlearn.domain.model.FluencyCtaMode
+import com.shohlabs.langlearn.domain.model.FluencyResumePolicy
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.LookupToUseAction
+import com.shohlabs.langlearn.domain.model.LookupToUsePhase
+import com.shohlabs.langlearn.domain.model.LookupToUseSessionState
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
+import com.shohlabs.langlearn.domain.model.TodaySummaryPolicy
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -105,8 +112,16 @@ internal fun TodayDashboardSection(
     onOpenWritingStudio: () -> Unit = {},
     onOpenPronunciationLab: () -> Unit = {},
     onOpenFluencySprint: () -> Unit = {},
+    lookupToUseSession: LookupToUseSessionState? = null,
+    lookupToUsePrompt: String = "",
+    lookupToUseModelAnswer: String = "",
+    onLookupToUseAction: (LookupToUseAction, String) -> Unit = { _, _ -> },
+    onOpenLookupToUseDay7: () -> Unit = {},
+    fluencyCheckpointStore: FluencyCheckpointStore? = null,
+    fluencyStoreIncarnation: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val anchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
     val anchor = remember(anchorCode) { RoutineAnchor.fromCode(anchorCode) }
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
@@ -168,6 +183,41 @@ internal fun TodayDashboardSection(
     val knownCount = remember(flashcards) {
         flashcards.count { it.isKnownSkipped || it.vocabState == VocabState.KNOWN.code || it.masteryStage >= 4 }
     }
+    val todayKey = remember(nowMs) { java.time.LocalDate.now().toString() }
+    val completedTodayCount = remember(dailyStats, todayKey) {
+        dailyStats.firstOrNull { it.dateKey == todayKey }?.wordsReviewed ?: 0
+    }
+    val totalDueEligible = remember(cardSnapshots, nowMs) {
+        cardSnapshots.count { !it.isKnownSkipped && it.lastReviewedAtMs != null && it.nextReviewAtMs <= nowMs }
+    }
+    val dueQueueState = remember(totalDueEligible, completedTodayCount, comebackPlan, dueGoalSelection) {
+        TodaySummaryPolicy.evaluateDueQueue(
+            totalDueCount = totalDueEligible,
+            completedTodayCount = completedTodayCount,
+            isComebackMode = comebackPlan != null,
+            requestedDailyGoal = dueGoalSelection?.second ?: ZeroWillpowerEngine.DEFAULT_DAILY_DUE_CAP,
+        )
+    }
+    val honestCounts = remember(cardSnapshots, habit) {
+        TodaySummaryPolicy.computeHonestCounts(
+            cards = cardSnapshots,
+            weeklyCompletedDays = habit.completedDaysThisWeek,
+            weeklyGoalDays = habit.goalDays,
+        )
+    }
+    val confirmedFluencyCheckpoint = remember(fluencyCheckpointStore, activeProfile.id, fluencyStoreIncarnation) {
+        val store = fluencyCheckpointStore
+        val inc = fluencyStoreIncarnation
+        if (store != null && !inc.isNullOrBlank()) store.loadConfirmed(activeProfile.id, inc) else null
+    }
+    val fluencyCtaMode = remember(confirmedFluencyCheckpoint, activeProfile.id, fluencyStoreIncarnation, fluencyCheckpointStore) {
+        FluencyResumePolicy.ctaMode(
+            checkpoint = confirmedFluencyCheckpoint,
+            currentOwnerId = activeProfile.id,
+            currentStoreIncarnation = fluencyStoreIncarnation,
+            confirmedDurable = fluencyCheckpointStore != null,
+        )
+    }
     val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
 
@@ -177,6 +227,33 @@ internal fun TodayDashboardSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (lookupToUseSession != null && lookupToUseSession.phase != LookupToUsePhase.UNAVAILABLE) {
+            LookupToUseCard(
+                state = lookupToUseSession,
+                promptText = lookupToUsePrompt,
+                modelAnswer = lookupToUseModelAnswer,
+                onAction = onLookupToUseAction,
+                onOpenDay7 = onOpenLookupToUseDay7,
+            )
+        }
+
+        if (dueQueueState.showPost50RestCue) {
+            AppCard(containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.65f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.lu_post_50_rest_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = stringResource(R.string.lu_post_50_rest_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         if (comebackPlan != null) {
             AppCard(
                 containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
@@ -286,7 +363,7 @@ internal fun TodayDashboardSection(
                     )
                 }
                 Text(
-                    stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                    stringResource(R.string.weekly_goal_days, honestCounts.weeklyCompletedDays, honestCounts.weeklyDenominator),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -294,6 +371,26 @@ internal fun TodayDashboardSection(
                     progress = { habit.fraction },
                     modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        stringResource(R.string.lu_counts_known, honestCounts.knownCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(R.string.lu_counts_mastered, honestCounts.masteredCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(R.string.lu_counts_app_learned, honestCounts.appLearnedCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (habit.isPausedThisWeek) {
                     Text(
                         stringResource(R.string.weekly_streak_paused),
@@ -439,14 +536,31 @@ internal fun TodayDashboardSection(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+            if (dueQueueState.overflowCount > 0) {
+                Text(
+                    text = stringResource(
+                        R.string.lu_due_overflow_note,
+                        dueQueueState.visibleDueCount,
+                        dueQueueState.totalDueCount,
+                        dueQueueState.dailyCap,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
                 onClick = onOpenFluencySprint,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.fluency_title))
+                Text(
+                    stringResource(
+                        if (fluencyCtaMode == FluencyCtaMode.CONTINUE) R.string.lu_fluency_continue
+                        else R.string.fluency_home_start,
+                    ),
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
@@ -531,6 +645,13 @@ internal fun TodayScreen(
     onOpenWritingStudio: () -> Unit = {},
     onOpenPronunciationLab: () -> Unit = {},
     onOpenFluencySprint: () -> Unit = {},
+    lookupToUseSession: LookupToUseSessionState? = null,
+    lookupToUsePrompt: String = "",
+    lookupToUseModelAnswer: String = "",
+    onLookupToUseAction: (LookupToUseAction, String) -> Unit = { _, _ -> },
+    onOpenLookupToUseDay7: () -> Unit = {},
+    fluencyCheckpointStore: FluencyCheckpointStore? = null,
+    fluencyStoreIncarnation: String? = null,
     modifier: Modifier = Modifier,
     dictionary: DictionaryRepository? = null,
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
@@ -599,6 +720,41 @@ internal fun TodayScreen(
     }
     val knownCount = remember(flashcards) {
         flashcards.count { it.isKnownSkipped || it.vocabState == VocabState.KNOWN.code || it.masteryStage >= 4 }
+    }
+    val todayKey = remember(nowMs) { java.time.LocalDate.now().toString() }
+    val completedTodayCount = remember(dailyStats, todayKey) {
+        dailyStats.firstOrNull { it.dateKey == todayKey }?.wordsReviewed ?: 0
+    }
+    val totalDueEligible = remember(cardSnapshots, nowMs) {
+        cardSnapshots.count { !it.isKnownSkipped && it.lastReviewedAtMs != null && it.nextReviewAtMs <= nowMs }
+    }
+    val dueQueueState = remember(totalDueEligible, completedTodayCount, comebackPlan, dueGoalSelection) {
+        TodaySummaryPolicy.evaluateDueQueue(
+            totalDueCount = totalDueEligible,
+            completedTodayCount = completedTodayCount,
+            isComebackMode = comebackPlan != null,
+            requestedDailyGoal = dueGoalSelection?.second ?: ZeroWillpowerEngine.DEFAULT_DAILY_DUE_CAP,
+        )
+    }
+    val honestCounts = remember(cardSnapshots, habit) {
+        TodaySummaryPolicy.computeHonestCounts(
+            cards = cardSnapshots,
+            weeklyCompletedDays = habit.completedDaysThisWeek,
+            weeklyGoalDays = habit.goalDays,
+        )
+    }
+    val confirmedFluencyCheckpoint = remember(fluencyCheckpointStore, activeProfile.id, fluencyStoreIncarnation) {
+        val store = fluencyCheckpointStore
+        val inc = fluencyStoreIncarnation
+        if (store != null && !inc.isNullOrBlank()) store.loadConfirmed(activeProfile.id, inc) else null
+    }
+    val fluencyCtaMode = remember(confirmedFluencyCheckpoint, activeProfile.id, fluencyStoreIncarnation, fluencyCheckpointStore) {
+        FluencyResumePolicy.ctaMode(
+            checkpoint = confirmedFluencyCheckpoint,
+            currentOwnerId = activeProfile.id,
+            currentStoreIncarnation = fluencyStoreIncarnation,
+            confirmedDurable = fluencyCheckpointStore != null,
+        )
     }
     val milestones = remember(knownCount) { ZeroWillpowerEngine.realWorldMilestones(knownCount) }
     val nextMilestone = remember(milestones) { milestones.firstOrNull { !it.unlocked } ?: milestones.last() }
@@ -764,6 +920,37 @@ internal fun TodayScreen(
                 }
             }
 
+            if (lookupToUseSession != null && lookupToUseSession.phase != LookupToUsePhase.UNAVAILABLE) {
+                item(key = "lookup_to_use") {
+                    LookupToUseCard(
+                        state = lookupToUseSession,
+                        promptText = lookupToUsePrompt,
+                        modelAnswer = lookupToUseModelAnswer,
+                        onAction = onLookupToUseAction,
+                        onOpenDay7 = onOpenLookupToUseDay7,
+                    )
+                }
+            }
+
+            if (dueQueueState.showPost50RestCue) {
+                item(key = "post_50_rest_cue") {
+                    AppCard(containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.65f)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(R.string.lu_post_50_rest_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = stringResource(R.string.lu_post_50_rest_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (comebackPlan != null) {
                 item(key = "comeback_card") {
                     AppCard(
@@ -878,7 +1065,7 @@ internal fun TodayScreen(
                             )
                         }
                         Text(
-                            stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                            stringResource(R.string.weekly_goal_days, honestCounts.weeklyCompletedDays, honestCounts.weeklyDenominator),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -886,6 +1073,26 @@ internal fun TodayScreen(
                             progress = { habit.fraction },
                             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                stringResource(R.string.lu_counts_known, honestCounts.knownCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                stringResource(R.string.lu_counts_mastered, honestCounts.masteredCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                stringResource(R.string.lu_counts_app_learned, honestCounts.appLearnedCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (habit.isPausedThisWeek) {
                             Text(
                                 stringResource(R.string.weekly_streak_paused),
@@ -1076,8 +1283,25 @@ internal fun TodayScreen(
                         ) {
                             Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.fluency_home_start))
+                            Text(
+                                stringResource(
+                                    if (fluencyCtaMode == FluencyCtaMode.CONTINUE) R.string.lu_fluency_continue
+                                    else R.string.fluency_home_start,
+                                ),
+                            )
                         }
+                    }
+                    if (dueQueueState.overflowCount > 0) {
+                        Text(
+                            text = stringResource(
+                                R.string.lu_due_overflow_note,
+                                dueQueueState.visibleDueCount,
+                                dueQueueState.totalDueCount,
+                                dueQueueState.dailyCap,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     OutlinedButton(
                         onClick = onOpenPronunciationLab,

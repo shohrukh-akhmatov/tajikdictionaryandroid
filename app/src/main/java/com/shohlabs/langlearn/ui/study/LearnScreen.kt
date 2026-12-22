@@ -88,6 +88,9 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.FluencyCheckpointStore
+import com.shohlabs.langlearn.domain.model.FluencyCtaMode
+import com.shohlabs.langlearn.domain.model.FluencyResumePolicy
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.TopicCount
@@ -145,6 +148,8 @@ internal fun LearnScreen(
     minimalLanding: Boolean = false,
     onOpenLearningOptions: () -> Unit = {},
     onBack: (() -> Unit)? = null,
+    fluencyCheckpointStore: FluencyCheckpointStore? = null,
+    fluencyStoreIncarnation: String? = null,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -701,10 +706,29 @@ internal fun LearnScreen(
                 onClick = onOpenPronunciationLab,
             )
 
+            val confirmedFluencyCheckpoint = remember(fluencyCheckpointStore, activeProfile.id, fluencyStoreIncarnation) {
+                val store = fluencyCheckpointStore
+                val inc = fluencyStoreIncarnation
+                if (store != null && !inc.isNullOrBlank()) store.loadConfirmed(activeProfile.id, inc) else null
+            }
+            val fluencyCtaMode = FluencyResumePolicy.ctaMode(
+                checkpoint = confirmedFluencyCheckpoint,
+                currentOwnerId = activeProfile.id,
+                currentStoreIncarnation = fluencyStoreIncarnation,
+                confirmedDurable = fluencyCheckpointStore != null,
+            )
             LearnLinkRow(
                 icon = Icons.Filled.Bolt,
-                title = "Fluency Speed Sprint",
-                subtitle = "45s zero-penalty automaticity drill from your stabilized words",
+                title = if (fluencyCtaMode == FluencyCtaMode.CONTINUE) {
+                    stringResource(R.string.lu_fluency_continue)
+                } else {
+                    stringResource(R.string.fluency_title)
+                },
+                subtitle = if (fluencyCtaMode == FluencyCtaMode.CONTINUE && confirmedFluencyCheckpoint != null) {
+                    stringResource(R.string.lu_fluency_resume_sub, confirmedFluencyCheckpoint.stageIndex)
+                } else {
+                    stringResource(R.string.fluency_home_start)
+                },
                 onClick = onOpenFluencySprint,
             )
 

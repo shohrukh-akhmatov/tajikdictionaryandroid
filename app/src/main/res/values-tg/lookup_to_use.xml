@@ -1,0 +1,30 @@
+<resources>
+    <string name="lu_card_title">Машқи кӯтоҳи ибораҳо</string>
+    <string name="lu_preview_badge">ПЕШНАМОИШ · Барои нашр тасдиқ нашудааст</string>
+    <string name="lu_action_start">Оғоз</string>
+    <string name="lu_action_later">Баъдтар</string>
+    <string name="lu_action_skip">Гузаштан</string>
+    <string name="lu_action_submit">Санҷиши ҷавоб</string>
+    <string name="lu_action_submit_day7">Фиристодани санҷиши рӯзи 7</string>
+    <string name="lu_action_open_day7">Оғози санҷиши рӯзи 7</string>
+    <string name="lu_input_label">Ибораи худро нависед</string>
+    <string name="lu_input_placeholder">Ҷавобро ин ҷо ворид кунед</string>
+    <string name="lu_model_hidden_note">Намунаи ҷавоб то фиристодани кӯшиши аввал пинҳон мемонад.</string>
+    <string name="lu_model_answer_label">Намунаи ҷавоб</string>
+    <string name="lu_first_attempt_saved">Кӯшиши аввал захира шуд. Шиносоии аввалӣ сабт гардид.</string>
+    <string name="lu_day7_scheduled">Санҷиши мустақилонаи рӯзи 7 ба нақша гирифта шуд (бе ишора).</string>
+    <string name="lu_day7_no_hint_label">Санҷиши рӯзи 7 · Бе ишора</string>
+    <string name="lu_day7_completed">Санҷиши мустақилонаи рӯзи 7 алоҳида аз шиносоии аввалӣ сабт шуд.</string>
+    <string name="lu_deferred_note">Барои дертари имрӯз захира шуд.</string>
+    <string name="lu_skipped_note">Ҳоло гузаронида шуд.</string>
+    <string name="lu_persist_error_prefix">Захираро тасдиқ кардан нашуд:</string>
+    <string name="lu_counts_title">Ҳисобҳои омӯзиш</string>
+    <string name="lu_counts_known">Маълум: %1$d</string>
+    <string name="lu_counts_mastered">Азхудшуда: %1$d</string>
+    <string name="lu_counts_app_learned">Дар барнома омӯхта: %1$d</string>
+    <string name="lu_due_overflow_note">Аз %2$d калимаи имрӯза %1$d-то нишон дода шуд (ҳадди рӯзона: %3$d).</string>
+    <string name="lu_post_50_rest_title">Ҳадди рӯзонаи 50 ба анҷом расид</string>
+    <string name="lu_post_50_rest_body">Истироҳат кунед — боқимонда калимаҳо барои фардо боқӣ мемонанд.</string>
+    <string name="lu_fluency_continue">Идомаи спринти равонӣ</string>
+    <string name="lu_fluency_resume_sub">Идома аз нуқтаи захирашуда (марҳилаи %1$d).</string>
+</resources>

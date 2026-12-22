@@ -1,0 +1,30 @@
+<resources>
+    <string name="lu_card_title">Короткая практика фраз</string>
+    <string name="lu_preview_badge">ПРЕДПРОСМОТР · Не утверждено для релиза</string>
+    <string name="lu_action_start">Начать</string>
+    <string name="lu_action_later">Позже</string>
+    <string name="lu_action_skip">Пропустить</string>
+    <string name="lu_action_submit">Проверить ответ</string>
+    <string name="lu_action_submit_day7">Отправить проверку 7-го дня</string>
+    <string name="lu_action_open_day7">Начать проверку 7-го дня</string>
+    <string name="lu_input_label">Напишите вашу фразу</string>
+    <string name="lu_input_placeholder">Введите ответ здесь</string>
+    <string name="lu_model_hidden_note">Образец ответа скрыт до отправки первой попытки.</string>
+    <string name="lu_model_answer_label">Образец ответа</string>
+    <string name="lu_first_attempt_saved">Первая попытка сохранена. Первичное знакомство записано.</string>
+    <string name="lu_day7_scheduled">Самостоятельная проверка на 7-й день запланирована (без подсказок).</string>
+    <string name="lu_day7_no_hint_label">Проверка 7-го дня · Без подсказок</string>
+    <string name="lu_day7_completed">Самостоятельный перенос 7-го дня записан отдельно от знакомства.</string>
+    <string name="lu_deferred_note">Отложено на позже сегодня.</string>
+    <string name="lu_skipped_note">Пока пропущено.</string>
+    <string name="lu_persist_error_prefix">Не удалось подтвердить сохранение:</string>
+    <string name="lu_counts_title">Счётчики обучения</string>
+    <string name="lu_counts_known">Знаю: %1$d</string>
+    <string name="lu_counts_mastered">Освоено: %1$d</string>
+    <string name="lu_counts_app_learned">Изучено в приложении: %1$d</string>
+    <string name="lu_due_overflow_note">Показано %1$d из %2$d слов на сегодня (дневной лимит: %3$d).</string>
+    <string name="lu_post_50_rest_title">Достигнут дневной лимит 50</string>
+    <string name="lu_post_50_rest_body">Отдохните — остальные слова останутся запланированными на завтра.</string>
+    <string name="lu_fluency_continue">Продолжить спринт беглости</string>
+    <string name="lu_fluency_resume_sub">Продолжить с сохранённой точки (этап %1$d).</string>
+</resources>

@@ -1,0 +1,30 @@
+<resources>
+    <string name="lu_card_title">Quick phrase practice</string>
+    <string name="lu_preview_badge">PREVIEW · Not approved for release</string>
+    <string name="lu_action_start">Start</string>
+    <string name="lu_action_later">Later</string>
+    <string name="lu_action_skip">Skip</string>
+    <string name="lu_action_submit">Check answer</string>
+    <string name="lu_action_submit_day7">Submit Day 7 check</string>
+    <string name="lu_action_open_day7">Start Day 7 check</string>
+    <string name="lu_input_label">Write your phrase</string>
+    <string name="lu_input_placeholder">Type your response here</string>
+    <string name="lu_model_hidden_note">Model answer stays hidden until you submit your first attempt.</string>
+    <string name="lu_model_answer_label">Model answer</string>
+    <string name="lu_first_attempt_saved">First attempt saved. Guided exposure recorded.</string>
+    <string name="lu_day7_scheduled">Unaided Day 7 check scheduled for later (no hints before attempt).</string>
+    <string name="lu_day7_no_hint_label">Day 7 check · Unaided (no hints)</string>
+    <string name="lu_day7_completed">Day 7 unaided transfer recorded separately from initial exposure.</string>
+    <string name="lu_deferred_note">Saved for later today.</string>
+    <string name="lu_skipped_note">Skipped for now.</string>
+    <string name="lu_persist_error_prefix">Could not confirm save:</string>
+    <string name="lu_counts_title">Learning counts</string>
+    <string name="lu_counts_known">Known: %1$d</string>
+    <string name="lu_counts_mastered">Mastered: %1$d</string>
+    <string name="lu_counts_app_learned">Practiced in app: %1$d</string>
+    <string name="lu_due_overflow_note">Showing %1$d of %2$d due items today (daily cap: %3$d).</string>
+    <string name="lu_post_50_rest_title">Daily cap of 50 reached</string>
+    <string name="lu_post_50_rest_body">Take a rest — remaining items stay safely scheduled for tomorrow.</string>
+    <string name="lu_fluency_continue">Continue fluency sprint</string>
+    <string name="lu_fluency_resume_sub">Resume your saved checkpoint (stage %1$d).</string>
+</resources>

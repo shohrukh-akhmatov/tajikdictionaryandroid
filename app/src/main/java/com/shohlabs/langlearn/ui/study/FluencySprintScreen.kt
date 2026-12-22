@@ -48,6 +48,10 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.domain.model.FluencyCheckpointStore
+import com.shohlabs.langlearn.domain.model.FluencyCtaMode
+import com.shohlabs.langlearn.domain.model.FluencyResumePolicy
+import com.shohlabs.langlearn.domain.model.FluencySprintCheckpoint
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -70,9 +74,27 @@ fun FluencySprintScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     normalPracticeAvailable: Boolean = false,
+    ownerId: String? = null,
+    storeIncarnation: String? = null,
+    checkpointStore: FluencyCheckpointStore? = null,
 ) {
     val scope = rememberCoroutineScope()
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val confirmedCheckpoint = remember(checkpointStore, ownerId, storeIncarnation) {
+        if (checkpointStore != null && !ownerId.isNullOrBlank() && !storeIncarnation.isNullOrBlank()) {
+            checkpointStore.loadConfirmed(ownerId, storeIncarnation)
+        } else {
+            null
+        }
+    }
+    val ctaMode = remember(confirmedCheckpoint, ownerId, storeIncarnation, checkpointStore) {
+        FluencyResumePolicy.ctaMode(
+            checkpoint = confirmedCheckpoint,
+            currentOwnerId = ownerId,
+            currentStoreIncarnation = storeIncarnation,
+            confirmedDurable = checkpointStore != null,
+        )
+    }
 
     // Strictly draw only fluent/well-stabilized words — never NEW or RELEARNING.
     val fluentPool: List<FlashcardEntity> = remember(flashcards) {
@@ -117,6 +139,9 @@ fun FluencySprintScreen(
             isFinished = true
             if (!xpAwarded) {
                 xpAwarded = true
+                if (checkpointStore != null && !ownerId.isNullOrBlank() && !storeIncarnation.isNullOrBlank()) {
+                    checkpointStore.clear(ownerId, storeIncarnation)
+                }
                 scope.launch { userData.recordRoundCompleted(bonusXp = 15) }
             }
             return@LaunchedEffect
@@ -199,11 +224,21 @@ fun FluencySprintScreen(
                     }
                 }
                 Button(
-                    onClick = { isRunning = true },
+                    onClick = {
+                        if (ctaMode == FluencyCtaMode.CONTINUE && confirmedCheckpoint != null) {
+                            itemIdx = confirmedCheckpoint.stageIndex.coerceIn(0, (sprintDeck.size - 1).coerceAtLeast(0))
+                        }
+                        isRunning = true
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text(stringResource(R.string.fluency_start))
+                    Text(
+                        stringResource(
+                            if (ctaMode == FluencyCtaMode.CONTINUE) R.string.lu_fluency_continue
+                            else R.string.fluency_start,
+                        ),
+                    )
                 }
             } else if (isFinished) {
                 val elapsedSecs = (45 - secondsLeft).coerceAtLeast(1)
@@ -298,7 +333,19 @@ fun FluencySprintScreen(
                             onClick = {
                                 answeredCount += 1
                                 if (isRightBtn == current.correctOnRight) correctCount += 1
-                                itemIdx += 1
+                                val nextStage = itemIdx + 1
+                                itemIdx = nextStage
+                                if (checkpointStore != null && !ownerId.isNullOrBlank() && !storeIncarnation.isNullOrBlank()) {
+                                    checkpointStore.saveConfirmed(
+                                        FluencySprintCheckpoint(
+                                            ownerId = ownerId,
+                                            storeIncarnation = storeIncarnation,
+                                            stageIndex = nextStage,
+                                            completedIds = emptyList(),
+                                            updatedAtMs = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                }
                             },
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,

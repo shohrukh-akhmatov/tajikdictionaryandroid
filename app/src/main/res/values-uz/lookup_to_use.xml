@@ -1,0 +1,30 @@
+<resources>
+    <string name="lu_card_title">Qisqa ibora mashqi</string>
+    <string name="lu_preview_badge">OLDINDAN KOʻRISH · Chiqarish uchun tasdiqlanmagan</string>
+    <string name="lu_action_start">Boshlash</string>
+    <string name="lu_action_later">Keyinroq</string>
+    <string name="lu_action_skip">Oʻtkazib yuborish</string>
+    <string name="lu_action_submit">Javobni tekshirish</string>
+    <string name="lu_action_submit_day7">7-kun tekshiruvini yuborish</string>
+    <string name="lu_action_open_day7">7-kun tekshiruvini boshlash</string>
+    <string name="lu_input_label">Iborangizni yozing</string>
+    <string name="lu_input_placeholder">Javobingizni shu yerga kiriting</string>
+    <string name="lu_model_hidden_note">Birinchi urinish yuborilmaguncha namuna javob yashirin qoladi.</string>
+    <string name="lu_model_answer_label">Namuna javob</string>
+    <string name="lu_first_attempt_saved">Birinchi urinish saqlandi. Boshlangʻich tanishuv qayd etildi.</string>
+    <string name="lu_day7_scheduled">7-kunlik mustaqil tekshiruv rejalashtirildi (ishoralarsiz).</string>
+    <string name="lu_day7_no_hint_label">7-kun tekshiruvi · Ishoralarsiz</string>
+    <string name="lu_day7_completed">7-kunlik mustaqil tekshiruv boshlangʻich tanishuvdan alohida qayd etildi.</string>
+    <string name="lu_deferred_note">Bugun keyinroqqa saqlandi.</string>
+    <string name="lu_skipped_note">Hozircha oʻtkazib yuborildi.</string>
+    <string name="lu_persist_error_prefix">Saqlashni tasdiqlab boʻlmadi:</string>
+    <string name="lu_counts_title">Oʻqish hisoblagichlari</string>
+    <string name="lu_counts_known">Bilaman: %1$d</string>
+    <string name="lu_counts_mastered">Oʻzlashtirilgan: %1$d</string>
+    <string name="lu_counts_app_learned">Ilovada oʻrganilgan: %1$d</string>
+    <string name="lu_due_overflow_note">Bugungi %2$d ta soʻzdan %1$d tasi koʻrsatilmoqda (kunlik chegara: %3$d).</string>
+    <string name="lu_post_50_rest_title">Kunlik 50 ta chegaraga yetildi</string>
+    <string name="lu_post_50_rest_body">Dam oling — qolgan soʻzlar ertaga uchun xavfsiz rejalashtirilgan.</string>
+    <string name="lu_fluency_continue">Ravonlik sprintini davom ettirish</string>
+    <string name="lu_fluency_resume_sub">Saqlangan nuqtadan davom etish (%1$d-bosqich).</string>
+</resources>
