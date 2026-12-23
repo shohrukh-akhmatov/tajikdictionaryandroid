@@ -177,6 +177,37 @@ class PrivateMatchControllerTest {
                 lexicon,
             ),
         )
+        // Allowed 45s and 60s turn durations pass when deadline matches turnDurationMs,
+        // and unsupported durations (e.g. 20s) are rejected.
+        assertNotNull(
+            PrivateMatchWire.decode(
+                PrivateMatchOperation.CURRENT_MATCH,
+                activeTurn0CreatorJson.replace("\"turnDurationMs\":30000", "\"turnDurationMs\":45000")
+                    .replace("\"deadlineMs\":42000", "\"deadlineMs\":57000").toByteArray(),
+                curReq,
+                "creator",
+                lexicon,
+            ),
+        )
+        assertNotNull(
+            PrivateMatchWire.decode(
+                PrivateMatchOperation.CURRENT_MATCH,
+                activeTurn0CreatorJson.replace("\"turnDurationMs\":30000", "\"turnDurationMs\":60000")
+                    .replace("\"deadlineMs\":42000", "\"deadlineMs\":72000").toByteArray(),
+                curReq,
+                "creator",
+                lexicon,
+            ),
+        )
+        assertNull(
+            PrivateMatchWire.decode(
+                PrivateMatchOperation.CURRENT_MATCH,
+                activeTurn0CreatorJson.replace("\"turnDurationMs\":30000", "\"turnDurationMs\":20000").toByteArray(),
+                curReq,
+                "creator",
+                lexicon,
+            ),
+        )
         // Settled timeout before deadline + 750ms grace.
         assertNull(
             PrivateMatchWire.decode(

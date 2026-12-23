@@ -372,15 +372,17 @@ fun DuelMatchScreen(
         val initial = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
         if (initial.first != null) applyRemoteState(initial.first!!, initial.second)
 
-        val isAsync = timerPolicy.startsWith("async_")
+        var waitingElapsedMs = 0L
         while (activeMatch?.status in listOf("waiting", "active")) {
+            // Cap waiting lobby sync at 15 minutes (INVITE_TTL_MS) to prevent idle forever-polling
+            if (activeMatch?.status == "waiting" && waitingElapsedMs >= 15 * 60_000L) break
             val pollMs = when {
                 activeMatch?.status == "waiting" -> 2000L
-                isAsync -> if (isMyTurn) 30_000L else 10_000L
                 isMyTurn -> 4500L
                 else -> 1500L
             }
             delay(pollMs)
+            if (activeMatch?.status == "waiting") waitingElapsedMs += pollMs
             val (m, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
             if (m != null) applyRemoteState(m, mvs)
         }
@@ -419,8 +421,18 @@ fun DuelMatchScreen(
                     val m = activeMatch!!
                     val claimed = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "claim_timeout")
                     if (claimed != null) {
-                        val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
-                        applyRemoteState(claimed, mvs)
+                        applyRemoteState(claimed, chainMoves.map {
+                            SupabaseSyncClient.RemoteDuelMove(
+                                id = "${m.id}:${it.turnSeq}",
+                                turnSeq = it.turnSeq,
+                                playerId = if (it.isMine) myInstallId else (claimed.player2Id ?: ""),
+                                submittedText = it.normWord,
+                                canonicalWord = it.displayWord,
+                                lemmaEntryId = it.lemmaEntryId,
+                                nextLetter = it.nextLetter,
+                                accepted = true,
+                            )
+                        })
                     }
                 }
             }
@@ -590,8 +602,20 @@ fun DuelMatchScreen(
                         )
                         isSubmitting = false
                         if (res.outcome == "ACCEPTED" && res.match != null) {
-                            val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(match.id)
-                            applyRemoteState(res.match, mvs)
+                            // Use returned move directly instead of a redundant 2nd network fetch per turn!
+                            val nextMoves = chainMoves.map {
+                                SupabaseSyncClient.RemoteDuelMove(
+                                    id = "${match.id}:${it.turnSeq}",
+                                    turnSeq = it.turnSeq,
+                                    playerId = if (it.isMine) myInstallId else (res.match.player2Id ?: ""),
+                                    submittedText = it.normWord,
+                                    canonicalWord = it.displayWord,
+                                    lemmaEntryId = it.lemmaEntryId,
+                                    nextLetter = it.nextLetter,
+                                    accepted = true,
+                                )
+                            } + listOfNotNull(res.move)
+                            applyRemoteState(res.match, nextMoves)
                         } else {
                             localError = "Move rejected (${res.outcome})."
                         }
@@ -680,8 +704,7 @@ fun DuelMatchScreen(
                             scope.launch {
                                 val res = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "resign")
                                 if (res != null) {
-                                    val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
-                                    applyRemoteState(res, mvs)
+                                    applyRemoteState(res, emptyList())
                                 }
                             }
                         }) {
@@ -736,8 +759,13 @@ fun DuelMatchScreen(
                         if (config.friendInviteCode.isNotBlank()) {
                             Button(
                                 onClick = {
+                                    val inviteUrl = com.shohlabs.langlearn.core.AppLinks.canonicalDuelInviteUrl(
+                                        code = config.friendInviteCode,
+                                        format = matchFormat,
+                                        isAdult = true,
+                                    ) ?: "https://jahon.web.app/duel/${config.friendInviteCode}?lang=en&fmt=classic"
                                     val msg = "Challenge me to a Jahon Word-Chain Duel (${turnSec}s/turn)!\n" +
-                                        "Join: zabonomuz://duel/${config.friendInviteCode}?lang=en&fmt=classic\n" +
+                                        "Join: $inviteUrl\n" +
                                         "Download Jahon: ${AppLinks.downloadUrl()}"
                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"

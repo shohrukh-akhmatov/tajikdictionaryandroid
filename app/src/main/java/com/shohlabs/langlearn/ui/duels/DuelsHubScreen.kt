@@ -522,13 +522,13 @@ internal fun DuelsHubScreen(
         }
     }
 
-    // Live 1v1 queue poll loop
+    // Live 1v1 queue poll loop (capped at 60s matching server QUEUE_STALE_MS so idle screens never poll forever)
     LaunchedEffect(isQueueing, queueTimerPolicy) {
         if (!isQueueing) return@LaunchedEffect
         queueWaitSeconds = 0
         val inst = settings.getOrCreateInstallId()
         val sec = settings.getOrCreateDuelSessionSecret()
-        while (isQueueing) {
+        while (isQueueing && queueWaitSeconds < 60) {
             delay(2000L)
             queueWaitSeconds += 2
             val active = SupabaseSyncClient.duelGetActiveMatches(inst, sec)
@@ -546,8 +546,13 @@ internal fun DuelsHubScreen(
                     topicFilter = matched.topicFilter,
                     initialMatch = matched,
                 ))
-                break
+                return@LaunchedEffect
             }
+        }
+        if (isQueueing) {
+            setQueueing(false)
+            SupabaseSyncClient.duelMatchmake(inst, sec, "cancel", selectedLang)
+            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1062,7 +1067,14 @@ internal fun DuelsHubScreen(
                                                 Text(stringResource(R.string.duels_play_championship))
                                             }
                                             OutlinedButton(
-                                                onClick = { scope.launch { settings.setChampionshipEnrolledWeek("") } },
+                                                onClick = {
+                                                    scope.launch {
+                                                        settings.setChampionshipEnrolledWeek("")
+                                                        val inst = settings.getOrCreateInstallId()
+                                                        val sec = settings.getOrCreateDuelSessionSecret()
+                                                        SupabaseSyncClient.duelChampionshipWithdraw(inst, sec, currentWeekKey, selectedLang)
+                                                    }
+                                                },
                                             ) {
                                                 Text(stringResource(R.string.duels_withdraw))
                                             }
@@ -1073,6 +1085,9 @@ internal fun DuelsHubScreen(
                                                 scope.launch {
                                                     settings.setChampionshipEnrolledWeek(currentWeekKey)
                                                     Toast.makeText(context, R.string.duels_enrolled_toast, Toast.LENGTH_SHORT).show()
+                                                    val inst = settings.getOrCreateInstallId()
+                                                    val sec = settings.getOrCreateDuelSessionSecret()
+                                                    SupabaseSyncClient.duelChampionshipEnroll(inst, sec, currentWeekKey, leagueProfile?.name ?: "Learner", selectedLang)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),

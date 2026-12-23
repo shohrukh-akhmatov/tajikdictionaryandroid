@@ -114,6 +114,7 @@ internal sealed interface PrivateMatchReply {
 
 /** Exact bounded ASCII flat-JSON codec matching private-challenge-gameplay-wire-fixture.json. */
 internal object PrivateMatchWire {
+    val ALLOWED_TURN_DURATIONS_MS = setOf(30_000L, 45_000L, 60_000L)
     const val TURN_DURATION_MS = 30_000L
     const val TIMEOUT_GRACE_MS = 750L
     const val MAX_EVENTS_PER_PAGE = 32
@@ -318,11 +319,12 @@ internal object PrivateMatchWire {
         if (matchId != req.matchId || generation != req.generation) return null
         if (participantSlot != expectedSlot || !validSlot(currentSlot)) return null
         if (lexiconVersion != expectedLexiconVersion) return null
+        val turnDurationMs = f.uint("turnDurationMs") ?: return null
         if (f.str("language") != "en" || f.str("format") != "classic" ||
-            f.str("timing") != "fixed-live" || f.uint("turnDurationMs") != TURN_DURATION_MS
+            f.str("timing") != "fixed-live" || turnDurationMs !in ALLOWED_TURN_DURATIONS_MS
         ) return null
-        // Reject impossible future deadlines (> observedAtMs + TURN_DURATION_MS) without Long overflow.
-        if (deadlineMs > observedAtMs && deadlineMs - observedAtMs > TURN_DURATION_MS) return null
+        // Reject impossible future deadlines (> observedAtMs + turnDurationMs) without Long overflow.
+        if (deadlineMs > observedAtMs && deadlineMs - observedAtMs > turnDurationMs) return null
         // Validate strict history contiguity and page bounds.
         if (fromTurn != req.afterTurn || rawEvents.size > MAX_EVENTS_PER_PAGE) return null
         if (fromTurn > MAX_SAFE - rawEvents.size || nextCursor != fromTurn + rawEvents.size || nextCursor > turn) return null

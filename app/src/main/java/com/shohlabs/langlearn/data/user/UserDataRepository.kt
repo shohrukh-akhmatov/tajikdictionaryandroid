@@ -1946,6 +1946,13 @@ class UserDataRepository(
         }
 
     suspend fun syncPendingCoinTransactions(installId: String): Int {
+        // Zero-Currency policy: coins are retired and never synced to the backend.
+        // Local Room CoinLedgerEntity remains untouched for schema stability.
+        return 0
+    }
+
+    @Suppress("unused")
+    private suspend fun retiredSyncPendingCoinTransactions(installId: String): Int {
         val (targetDb, pending) = writeMutex.withLock {
             db to db.coinLedger().getUnsynced()
         }

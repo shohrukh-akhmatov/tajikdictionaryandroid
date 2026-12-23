@@ -208,8 +208,10 @@ internal object PrivateCallWire {
         val letter = str("firstLetter")?.singleOrNull() ?: return null
         val started = num("startedAtMs") ?: return null
         val deadline = num("deadlineMs") ?: return null
+        val turnDurationMs = num("turnDurationMs") ?: return null
         if (f.size != 13 || status != "started" || first !in setOf("creator", "acceptor") || letter !in 'A'..'Z' ||
-            deadline - started != 30_000L || num("turnDurationMs") != 30_000L || str("language") != "en" ||
+            turnDurationMs !in PrivateMatchWire.ALLOWED_TURN_DURATIONS_MS ||
+            deadline - started != turnDurationMs || str("language") != "en" ||
             str("format") != "classic" || str("timing") != "fixed-live" || str("lexiconVersion") != lexicon) return null
         return ParticipantReply.Started(first, letter, started, deadline)
     }

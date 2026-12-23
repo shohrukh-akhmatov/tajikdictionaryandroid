@@ -46,5 +46,79 @@ class SupabaseSyncClientConfigTest {
         assertEquals("OFFLINE", mm.error)
         assertFalse(SupabaseSyncClient.duelSetLeagueOptOut("test-install", "test-secret", "en", true))
         assertTrue(SupabaseSyncClient.duelGetActiveMatches("test-install", "test-secret").isEmpty())
+        assertFalse(SupabaseSyncClient.duelChampionshipEnroll("test-install", "test-secret", "2026-W52", "Arman"))
+        assertFalse(SupabaseSyncClient.duelChampionshipWithdraw("test-install", "test-secret", "2026-W52"))
+        assertNull(SupabaseSyncClient.duelChampionshipStatus("test-install", "2026-W52"))
+        assertFalse(SupabaseSyncClient.duelCallForChallenge("test-install", "test-secret", "target-uid"))
+    }
+
+    @Test
+    fun parsesExtendedFirebaseFeatureFlagsAndUrls() {
+        val raw = """
+            {
+              "brand": "Jahon",
+              "duelsBackend": "firebase",
+              "duelLeaguesEnabled": false,
+              "championshipEnabled": true,
+              "referralsEnabled": true,
+              "cloudSyncEnabled": true,
+              "studyBuddyEnabled": false,
+              "interstitialsEnabled": true,
+              "maxInterstitialsPerDay": 2,
+              "functionsBaseUrl": "https://europe-west1-zabonomuz.cloudfunctions.net",
+              "rtdbUrl": "https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app"
+            }
+        """.trimIndent()
+        val parsed = SupabaseSyncClient.parseRemoteConfig(raw, RemoteEconomyConfig())
+        assertNotNull(parsed)
+        assertTrue(parsed!!.championshipEnabled)
+        assertTrue(parsed.referralsEnabled)
+        assertTrue(parsed.cloudSyncEnabled)
+        assertFalse(parsed.studyBuddyEnabled)
+        assertTrue(parsed.interstitialsEnabled)
+        assertEquals(2, parsed.interstitialMaxPerDay)
+        assertEquals("https://europe-west1-zabonomuz.cloudfunctions.net", parsed.functionsBaseUrl)
+        assertEquals("https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app", parsed.rtdbUrl)
+    }
+
+    @Test
+    fun parsesCompactFirebaseHeaderAndIdOnlyLastMoveWithoutRawWordText() {
+        val header = org.json.JSONObject(
+            """
+            {
+              "l": "en",
+              "f": "classic",
+              "tp": "per_turn_45s",
+              "p1": "uid-1",
+              "p2": "uid-2",
+              "st": "active",
+              "turn": "uid-2",
+              "seq": 3,
+              "req": "t",
+              "minL": 2,
+              "dl": 1766172050000,
+              "l1": 3,
+              "l2": 3,
+              "rx1": "nice_word"
+            }
+            """.trimIndent(),
+        )
+        val match = SupabaseSyncClient.parseMatchJson(header, fallbackId = "match-abc")
+        assertNotNull(match)
+        assertEquals("match-abc", match!!.id)
+        assertEquals("per_turn_45s", match.timerPolicy)
+        assertEquals("uid-1", match.player1Id)
+        assertEquals("uid-2", match.currentTurnPlayer)
+        assertEquals("t", match.requiredLetter)
+        assertEquals(3, match.turnSeq)
+        assertEquals(1766172050000L, match.turnDeadlineEpochMs)
+
+        val last = org.json.JSONObject("""{"f":"en:w:51397","i":51397,"n":"t","p":1,"s":3,"op":"op-3","ts":1766172005000}""")
+        val move = SupabaseSyncClient.parseCompactLastMove(match, last)
+        assertNotNull(move)
+        assertEquals(3, move!!.turnSeq)
+        assertEquals("uid-1", move.playerId)
+        assertEquals(51397L, move.lemmaEntryId)
+        assertEquals("t", move.nextLetter)
     }
 }
