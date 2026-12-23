@@ -180,6 +180,9 @@ dependencies {
     implementation(libs.google.mobile.ads)
     implementation(libs.google.ump)
     implementation(libs.play.billing.ktx)
+    // Firebase Cloud Messaging for duel challenges and server push notifications.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")

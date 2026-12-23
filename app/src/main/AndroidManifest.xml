@@ -160,6 +160,22 @@
                 android:name="autoStoreLocales"
                 android:value="true" />
         </service>
+
+        <!-- Firebase Cloud Messaging defaults for background/system-tray push notifications. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="jahon_push" />
+
+        <service
+            android:name=".ambient.JahonMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 
     <queries>

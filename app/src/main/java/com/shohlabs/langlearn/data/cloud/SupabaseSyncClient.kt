@@ -1402,6 +1402,28 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
+    suspend fun upsertFcmToken(
+        token: String,
+        platform: String = "android",
+        quietStartHour: Int = 22,
+        quietEndHour: Int = 8,
+        notificationsOptIn: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        val trimmed = token.trim()
+        if (trimmed.length < 10 || trimmed.length > 4096) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("token", trimmed)
+                .put("platform", platform)
+                .put("quietStartHour", quietStartHour.coerceIn(0, 23))
+                .put("quietEndHour", quietEndHour.coerceIn(0, 23))
+                .put("notificationsOptIn", notificationsOptIn)
+            val raw = postFirebaseFunction("upsertFcmToken", body) ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
         val base = cachedConfig.functionsBaseUrl.trimEnd('/')

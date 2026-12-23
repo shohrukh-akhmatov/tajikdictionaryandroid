@@ -6,6 +6,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.shohlabs.langlearn.ambient.FcmRegistration
 import com.shohlabs.langlearn.billing.BillingManager
 import com.shohlabs.langlearn.BuildConfig
 import androidx.compose.animation.core.tween
@@ -522,6 +523,10 @@ internal fun TajikDictionaryRoot(
                 enabled = notificationsEnabled,
                 anchor = RoutineAnchor.fromCode(routineAnchorCode),
                 cadence = NotificationCadence.fromCode(notificationCadenceCode),
+            )
+            FcmRegistration.syncPreferences(
+                context = appCtx,
+                notificationsOptIn = notificationsEnabled,
             )
         }
     }
