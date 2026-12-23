@@ -1,0 +1,3 @@
+{
+  "install": "git submodule update --init --recursive && if command -v sdkmanager >/dev/null 2>&1; then sdk_root=\"${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}\"; if [ ! -d \"$sdk_root/platforms/android-37.0\" ] || [ ! -d \"$sdk_root/build-tools/37.0.0\" ]; then yes | sdkmanager --licenses >/dev/null 2>&1 || true; sdkmanager \"platforms;android-37.0\" \"build-tools;37.0.0\"; fi; fi"
+}
