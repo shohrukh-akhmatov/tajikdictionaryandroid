@@ -121,4 +121,21 @@ class SupabaseSyncClientConfigTest {
         assertEquals(51397L, move.lemmaEntryId)
         assertEquals("t", move.nextLetter)
     }
+
+    @Test
+    fun bundledGoogleServicesJsonMatchesZabonomuzProjectAndEuropeWest1Rtdb() {
+        val candidate = listOf(
+            java.io.File("google-services.json"),
+            java.io.File("app/google-services.json"),
+        ).firstOrNull { it.exists() }
+        assertNotNull("google-services.json must exist in app module", candidate)
+        val parsed = FirebaseProjectConfig.parseGoogleServicesJson(candidate!!.readText())
+        assertNotNull(parsed)
+        assertEquals("zabonomuz", parsed!!.projectId)
+        assertEquals("com.shohlabs.langlearn", parsed.packageName)
+        assertEquals("422201806143", parsed.gcmSenderId)
+        assertEquals("https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app", parsed.databaseUrl)
+        assertTrue(parsed.apiKey.startsWith("AIza"))
+        assertEquals("1:422201806143:android:637e40dcda4bec30c3978a", parsed.appId)
+    }
 }

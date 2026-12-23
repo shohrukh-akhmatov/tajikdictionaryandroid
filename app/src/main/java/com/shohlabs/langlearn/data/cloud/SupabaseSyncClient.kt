@@ -1405,12 +1405,16 @@ object SupabaseSyncClient {
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
         val base = cachedConfig.functionsBaseUrl.trimEnd('/')
+        val idToken = FirebaseAuthSession.validIdToken()
         val conn = (URL("$base/$functionName").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 6000
             readTimeout = 10000
             setRequestProperty("Content-Type", "application/json")
+            if (!idToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
         }
         return try {
             val envelope = JSONObject().put("data", data).toString()
