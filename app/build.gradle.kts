@@ -181,6 +181,7 @@ dependencies {
     implementation(libs.play.billing.ktx)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
     // Runs the real search SQL against the bundled dictionary in plain JVM tests.
     testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.androidx.junit)

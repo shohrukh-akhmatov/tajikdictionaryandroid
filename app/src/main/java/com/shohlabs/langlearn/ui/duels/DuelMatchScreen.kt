@@ -310,24 +310,37 @@ fun DuelMatchScreen(
         val rebuilt = mutableListOf<BoardChainMove>()
         for (m in moves) {
             val isMine = m.playerId == myInstallId
+            // §30.18.2: Resolve opaque ID-only wire payloads (`en:w:<id>` / `en:i:<id>:<idx>`) locally through approved lexicon.
+            val isOpaqueWire = ':' in m.submittedText || m.submittedText.isBlank()
+            val localResolved = engine.resolveApprovedForm(match.language, m.submittedText, m.lemmaEntryId)
+            val resolvedNorm = localResolved?.first ?: m.submittedText
+            val resolvedDisplay = if (isOpaqueWire || ':' in m.canonicalWord || m.canonicalWord.isBlank()) {
+                localResolved?.second ?: m.canonicalWord
+            } else {
+                m.canonicalWord
+            }
             // Receiver peer-verification on opponent moves
             var verified = true
             if (!isMine && m.turnSeq !in verifiedPeerTurns && match.status == "active") {
-                val peerCheck = engine.verifyPeerMove(
-                    lang = match.language,
-                    submittedText = m.submittedText,
-                    expectedStartLetter = expectedStart,
-                    claimedLemmaEntryId = m.lemmaEntryId,
-                    claimedNextLetter = m.nextLetter,
-                    usedLemmaIds = runningUsed,
-                    minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
-                    else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
-                    topicFilter = match.topicFilter,
-                )
+                val peerCheck = if (isOpaqueWire && localResolved == null) {
+                    PeerVerifyResult.Invalid(com.shohlabs.langlearn.domain.model.DuelRejectReason.NOT_IN_LEXICON.name)
+                } else {
+                    engine.verifyPeerMove(
+                        lang = match.language,
+                        submittedText = resolvedNorm,
+                        expectedStartLetter = expectedStart,
+                        claimedLemmaEntryId = m.lemmaEntryId,
+                        claimedNextLetter = m.nextLetter,
+                        usedLemmaIds = runningUsed,
+                        minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
+                        else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
+                        topicFilter = match.topicFilter,
+                    )
+                }
                 verifiedPeerTurns.add(m.turnSeq)
                 if (peerCheck is PeerVerifyResult.Invalid) {
                     verified = false
-                    disputeBanner = "Opponent word '${m.submittedText}' failed local engine check (${peerCheck.reason}) — match voided."
+                    disputeBanner = "Opponent move failed local lexicon check (${peerCheck.reason}) — reported."
                     scope.launch {
                         SupabaseSyncClient.duelPeerDispute(
                             matchId = match.id,
@@ -346,9 +359,9 @@ fun DuelMatchScreen(
                     turnSeq = m.turnSeq,
                     isMine = isMine,
                     playerLabel = if (isMine) "You" else "Opponent",
-                    displayWord = m.canonicalWord,
-                    normWord = m.submittedText.lowercase(),
-                    startLetter = m.canonicalWord.take(1).lowercase(),
+                    displayWord = resolvedDisplay,
+                    normWord = resolvedNorm.lowercase(),
+                    startLetter = resolvedDisplay.take(1).lowercase(),
                     nextLetter = m.nextLetter,
                     lemmaEntryId = m.lemmaEntryId,
                     peerVerified = verified,
@@ -586,6 +599,12 @@ fun DuelMatchScreen(
                     }
                 } else {
                     val match = activeMatch ?: return
+                    val wireFormId = engine.opaqueFormId(
+                        lang = match.language,
+                        normWord = check.normWord,
+                        lemmaEntryId = check.lemmaEntryId,
+                        isInflectedForm = check.isInflectedForm,
+                    )
                     isSubmitting = true
                     scope.launch {
                         val res = SupabaseSyncClient.duelSubmitMove(
@@ -599,6 +618,8 @@ fun DuelMatchScreen(
                             lemmaEntryId = check.lemmaEntryId,
                             nextLetter = check.nextLetter,
                             idempotencyKey = UUID.randomUUID().toString(),
+                            language = match.language,
+                            formId = wireFormId,
                         )
                         isSubmitting = false
                         if (res.outcome == "ACCEPTED" && res.match != null) {

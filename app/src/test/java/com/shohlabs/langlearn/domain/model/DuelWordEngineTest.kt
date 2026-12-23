@@ -161,6 +161,30 @@ class DuelWordEngineTest {
     }
 
     @Test
+    fun opaqueFormIdRoundTripResolvesBaseAndInflectedWordsWithoutRawTextWire() {
+        val base = engine.validateLocalMove("en", "apple", "a", emptySet()) as DuelValidationResult.Accepted
+        assertFalse(base.isInflectedForm)
+        val baseFormId = engine.opaqueFormId("en", base.normWord, base.lemmaEntryId, base.isInflectedForm)
+        assertEquals("en:w:${base.lemmaEntryId}", baseFormId)
+        val resolvedBase = requireNotNull(engine.resolveApprovedForm("en", baseFormId, base.lemmaEntryId))
+        assertEquals(base.normWord, resolvedBase.first)
+        assertEquals(base.displayWord, resolvedBase.second)
+        assertEquals(
+            PeerVerifyResult.Valid,
+            engine.verifyPeerMove("en", resolvedBase.first, "a", base.lemmaEntryId, base.nextLetter, emptySet()),
+        )
+
+        val inf = engine.validateLocalMove("en", "books", "b", emptySet()) as DuelValidationResult.Accepted
+        assertTrue(inf.isInflectedForm)
+        val infFormId = engine.opaqueFormId("en", inf.normWord, inf.lemmaEntryId, inf.isInflectedForm)
+        assertTrue(infFormId.startsWith("en:i:${inf.lemmaEntryId}:"))
+        val resolvedInf = requireNotNull(engine.resolveApprovedForm("en", infFormId, inf.lemmaEntryId))
+        assertEquals("books", resolvedInf.first)
+        assertEquals("s", inf.nextLetter)
+        assertNull(engine.resolveApprovedForm("en", "en:w:999999999", 999999999L))
+    }
+
+    @Test
     fun staleBotReplyCannotCrossRoundTurnOrEndedState() {
         assertTrue(canApplyLocalBotReply(1, 1, 2, 2, false, true, false))
         assertFalse(canApplyLocalBotReply(1, 2, 2, 2, false, true, false))

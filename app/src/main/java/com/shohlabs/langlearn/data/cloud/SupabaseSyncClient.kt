@@ -951,16 +951,17 @@ object SupabaseSyncClient {
         nextLetter: String,
         idempotencyKey: String,
         language: String = "en",
+        formId: String? = null,
     ): DuelSubmitResult = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
                 // §30.18.2 ID-only wire: send opaque formId + lemmaEntryId + opId; never send raw word text!
-                val formId = "$language:w:$lemmaEntryId"
+                val wireFormId = formId?.takeIf { it.isNotBlank() } ?: "$language:w:$lemmaEntryId"
                 val fbBody = JSONObject()
                     .put("matchId", matchId)
                     .put("expectedTurnSeq", expectedTurnSeq)
                     .put("opId", idempotencyKey)
-                    .put("formId", formId)
+                    .put("formId", wireFormId)
                     .put("lemmaEntryId", lemmaEntryId)
                 val raw = postFirebaseFunction("duelSubmitMove", fbBody)
                     ?: return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
@@ -1017,6 +1018,16 @@ object SupabaseSyncClient {
         turnSeq: Int,
         reason: String,
     ): RemoteDuelMatch? = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("matchId", matchId)
+                    .put("turnSeq", turnSeq)
+                    .put("reason", "invalid_lexicon_entry")
+                postFirebaseFunction("duelReportContent", fbBody)
+                null
+            }.getOrNull()
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_match_id", matchId)
