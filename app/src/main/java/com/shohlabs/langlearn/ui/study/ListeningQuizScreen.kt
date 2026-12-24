@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -497,27 +498,29 @@ internal fun ListeningQuizCard(
                                         modifier = Modifier.align(Alignment.CenterVertically),
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = typedInput,
-                                    onValueChange = { value -> edit { typedInput = value } },
-                                    enabled = canEdit(),
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center,
-                                    ),
-                                    placeholder = { Text("____") },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                    ),
-                                    modifier = Modifier
-                                        .width(150.dp)
-                                        .padding(horizontal = 4.dp),
-                                )
+                                AssessmentKeyboard {
+                                    OutlinedTextField(
+                                        value = typedInput,
+                                        onValueChange = { value -> edit { typedInput = value } },
+                                        enabled = canEdit(),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 19.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                        ),
+                                        placeholder = { Text("____") },
+                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                        ),
+                                        modifier = Modifier
+                                            .width(150.dp)
+                                            .padding(horizontal = 4.dp),
+                                    )
+                                }
                                 if (prompt.suffix.isNotEmpty()) {
                                     Text(
                                         text = prompt.suffix,
@@ -541,16 +544,18 @@ internal fun ListeningQuizCard(
                                 style = MaterialTheme.typography.titleMedium,
                                 textAlign = TextAlign.Center,
                             )
-                            OutlinedTextField(
-                                value = typedInput,
-                                onValueChange = { value -> edit { typedInput = value } },
-                                enabled = canEdit(),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
-                                label = { Text(stringResource(R.string.loc_learning_type_hear)) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            AssessmentKeyboard {
+                                OutlinedTextField(
+                                    value = typedInput,
+                                    onValueChange = { value -> edit { typedInput = value } },
+                                    enabled = canEdit(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
+                                    label = { Text(stringResource(R.string.loc_learning_type_hear)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
 
                         SpecialCharKeyboardBar(

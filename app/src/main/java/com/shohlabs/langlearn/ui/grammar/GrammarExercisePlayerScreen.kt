@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.grammar
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
@@ -858,22 +859,24 @@ fun GrammarExercisePlayerScreen(
 
                             GrammarItemType.GAP_FILL -> {
                                 blankAnswers.forEachIndexed { bIdx, value ->
-                                    OutlinedTextField(
-                                        value = value,
-                                        onValueChange = { if (lastGrade == null) blankAnswers[bIdx] = it },
-                                        label = {
-                                            Text(
-                                                text = stringResource(R.string.grammar_blank_fmt, bIdx + 1),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onFocusChanged { if (it.isFocused) activeBlankIndex = bIdx },
-                                    )
+                                    AssessmentKeyboard {
+                                        OutlinedTextField(
+                                            value = value,
+                                            onValueChange = { if (lastGrade == null) blankAnswers[bIdx] = it },
+                                            label = {
+                                                Text(
+                                                    text = stringResource(R.string.grammar_blank_fmt, bIdx + 1),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { if (it.isFocused) activeBlankIndex = bIdx },
+                                        )
+                                    }
                                 }
                                 ApostropheHelperBar(
                                     enabled = lastGrade == null,
@@ -892,20 +895,22 @@ fun GrammarExercisePlayerScreen(
                                     Text(stringResource(R.string.grammar_error_full_sentence_instruction),
                                         style = MaterialTheme.typography.bodyMedium)
                                 }
-                                OutlinedTextField(
-                                    value = textAnswer,
-                                    onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.grammar_your_corrected_sentence),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                                    minLines = if (item.type == GrammarItemType.ERROR_CORRECTION) 2 else 1,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                AssessmentKeyboard {
+                                    OutlinedTextField(
+                                        value = textAnswer,
+                                        onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.grammar_your_corrected_sentence),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                        minLines = if (item.type == GrammarItemType.ERROR_CORRECTION) 2 else 1,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                                 if (item.type == GrammarItemType.TRANSFORM) {
                                     ApostropheHelperBar(
                                         enabled = lastGrade == null,
@@ -947,18 +952,20 @@ fun GrammarExercisePlayerScreen(
                             }
 
                             GrammarItemType.FREE_WRITE -> {
-                                OutlinedTextField(
-                                    value = textAnswer,
-                                    onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
-                                    placeholder = {
-                                        Text(
-                                            text = stringResource(R.string.grammar_write_response_fmt, item.minWords),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    },
-                                    minLines = 4,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                AssessmentKeyboard {
+                                    OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                        value = textAnswer,
+                                        onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
+                                        placeholder = {
+                                            Text(
+                                                text = stringResource(R.string.grammar_write_response_fmt, item.minWords),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        minLines = 4,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                                 val currentWords = textAnswer.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                                 Text(
                                     stringResource(R.string.grammar_free_write_status_fmt, currentWords, item.minWords),

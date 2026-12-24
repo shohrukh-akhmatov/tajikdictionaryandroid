@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -788,32 +789,34 @@ fun DiagnosticInteractiveItem(
                 item.blanks.forEachIndexed { index, blank ->
                     val cue = diagnosticBlankCue(blank, appLanguage)
                     val isLastBlank = index >= dualBlankCount - 1
-                    OutlinedTextField(
-                        value = blankInputs.getOrElse(index) { "" },
-                        onValueChange = { value ->
-                            if (index < blankInputs.size) blankInputs[index] = value
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(blankRequesters[index])
-                            .onFocusChanged { if (it.isFocused) activeBlankIndex = index },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = if (isLastBlank) ImeAction.Done else ImeAction.Next,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = {
-                                if (index + 1 < blankRequesters.size) {
-                                    blankRequesters[index + 1].requestFocus()
-                                }
+                    AssessmentKeyboard {
+                        OutlinedTextField(
+                            value = blankInputs.getOrElse(index) { "" },
+                            onValueChange = { value ->
+                                if (index < blankInputs.size) blankInputs[index] = value
                             },
-                            onDone = { submitCurrent() },
-                        ),
-                        label = { Text(stringResource(R.string.diagnostic_blank_number, index + 1)) },
-                        supportingText = if (cue == null) null else {
-                            { MaterialText(cue) }
-                        },
-                    )
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(blankRequesters[index])
+                                .onFocusChanged { if (it.isFocused) activeBlankIndex = index },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false,
+                                imeAction = if (isLastBlank) ImeAction.Done else ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = {
+                                    if (index + 1 < blankRequesters.size) {
+                                        blankRequesters[index + 1].requestFocus()
+                                    }
+                                },
+                                onDone = { submitCurrent() },
+                            ),
+                            label = { Text(stringResource(R.string.diagnostic_blank_number, index + 1)) },
+                            supportingText = if (cue == null) null else {
+                                { MaterialText(cue) }
+                            },
+                        )
+                    }
                 }
             }
 
@@ -826,15 +829,17 @@ fun DiagnosticInteractiveItem(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                OutlinedTextField(
-                    value = singleInput,
-                    onValueChange = { singleInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text(stringResource(R.string.loc_learning_answer)) },
-                )
+                AssessmentKeyboard {
+                    OutlinedTextField(
+                        value = singleInput,
+                        onValueChange = { singleInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
+                        label = { Text(stringResource(R.string.loc_learning_answer)) },
+                    )
+                }
             }
 
             is DiagnosticVocabProbe -> {
@@ -847,15 +852,17 @@ fun DiagnosticInteractiveItem(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                OutlinedTextField(
-                    value = singleInput,
-                    onValueChange = { singleInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text(stringResource(R.string.learn_segment_vocab)) },
-                )
+                AssessmentKeyboard {
+                    OutlinedTextField(
+                        value = singleInput,
+                        onValueChange = { singleInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
+                        label = { Text(stringResource(R.string.learn_segment_vocab)) },
+                    )
+                }
             }
 
             is DiagnosticListeningItem -> {
@@ -869,15 +876,17 @@ fun DiagnosticInteractiveItem(
                     )
                 }
                 BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = false)
-                OutlinedTextField(
-                    value = singleInput,
-                    onValueChange = { singleInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text(stringResource(R.string.game_type_missing_word)) },
-                )
+                AssessmentKeyboard {
+                    OutlinedTextField(
+                        value = singleInput,
+                        onValueChange = { singleInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
+                        label = { Text(stringResource(R.string.game_type_missing_word)) },
+                    )
+                }
                 TextButton(
                     onClick = {
                         onSkipListening()

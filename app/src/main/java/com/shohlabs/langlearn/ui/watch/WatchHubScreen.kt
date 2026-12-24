@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.watch
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
+import androidx.compose.foundation.text.KeyboardOptions
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
@@ -1080,14 +1082,16 @@ private fun MediaLessonPlayerSheet(
                             }
                             if (q.isGapFill) {
                                 val input = selectedAnswers[q.id].orEmpty()
-                                OutlinedTextField(
-                                    value = input,
-                                    onValueChange = { if (admitted() && !quizSubmitted) selectedAnswers[q.id] = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    enabled = admitted() && !quizSubmitted,
-                                    singleLine = true,
-                                    label = { Text(stringResource(R.string.diagnostic_blank_number, 1)) },
-                                )
+                                AssessmentKeyboard {
+                                    OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                        value = input,
+                                        onValueChange = { if (admitted() && !quizSubmitted) selectedAnswers[q.id] = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = admitted() && !quizSubmitted,
+                                        singleLine = true,
+                                        label = { Text(stringResource(R.string.diagnostic_blank_number, 1)) },
+                                    )
+                                }
                                 if (quizSubmitted) {
                                     Text(if (q.matches(input)) "✓" else "✗")
                                 }

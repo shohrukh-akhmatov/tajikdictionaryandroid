@@ -1,5 +1,7 @@
 package com.shohlabs.langlearn.ui.today
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -150,14 +152,16 @@ internal fun LookupToUseCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        label = { Text(stringResource(R.string.lu_input_label)) },
-                        placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    AssessmentKeyboard {
+                        OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            value = draft,
+                            onValueChange = { draft = it },
+                            label = { Text(stringResource(R.string.lu_input_label)) },
+                            placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -250,14 +254,16 @@ internal fun LookupToUseCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        label = { Text(stringResource(R.string.lu_input_label)) },
-                        placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    AssessmentKeyboard {
+                        OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            value = draft,
+                            onValueChange = { draft = it },
+                            label = { Text(stringResource(R.string.lu_input_label)) },
+                            placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Button(
                         onClick = { onAction(LookupToUseAction.SUBMIT_DAY7_TRANSFER, draft) },
                         shape = RoundedCornerShape(12.dp),

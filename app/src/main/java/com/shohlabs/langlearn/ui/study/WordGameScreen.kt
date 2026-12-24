@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
 import android.util.Log
 
 import androidx.compose.foundation.background
@@ -182,9 +183,11 @@ private fun LocalWordPracticePanel(
                     Text(stringResource(R.string.game_continue))
                 }
             } else {
-                OutlinedTextField(value = input, onValueChange = { input = it }, enabled = !busy,
-                    label = { Text(stringResource(R.string.wordgame_local_answer)) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth())
+                AssessmentKeyboard {
+                    OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), value = input, onValueChange = { input = it }, enabled = !busy,
+                        label = { Text(stringResource(R.string.wordgame_local_answer)) }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth())
+                }
                 Button(enabled = !busy && input.isNotBlank(), onClick = {
                     val answer = input
                     applyChange { it.check(answer) }
@@ -1923,39 +1926,41 @@ private fun AdmittedWordGameScreen(
                             },
                                 )
                             }
-                            OutlinedTextField(
-                                value = typedField,
-                                onValueChange = { typedField = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(answerFocusRequester)
-                                    .keyboardDismissExempt(),
-                                placeholder = {
-                                    Text(
-                                        text = placeholderText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.None,
-                                    autoCorrectEnabled = false,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        if (hasInput) {
-                                            if (cardPhase == CardPhase.Revealed) {
-                                                submitRevealedSpelling(typedField.text, item, renderedGrade)
-                                            } else {
-                                                submitText(typedField.text, item, renderedGrade)
-                                            }
-                                        }
+                            AssessmentKeyboard {
+                                OutlinedTextField(
+                                    value = typedField,
+                                    onValueChange = { typedField = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(answerFocusRequester)
+                                        .keyboardDismissExempt(),
+                                    placeholder = {
+                                        Text(
+                                            text = placeholderText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     },
-                                ),
-                            )
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.None,
+                                        autoCorrectEnabled = false,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (hasInput) {
+                                                if (cardPhase == CardPhase.Revealed) {
+                                                    submitRevealedSpelling(typedField.text, item, renderedGrade)
+                                                } else {
+                                                    submitText(typedField.text, item, renderedGrade)
+                                                }
+                                            }
+                                        },
+                                    ),
+                                )
+                            }
 
                             SpecialCharKeyboardBar(
                                 targetLanguage = mode.partner,
