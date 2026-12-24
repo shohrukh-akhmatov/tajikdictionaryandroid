@@ -6,19 +6,48 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
+import androidx.annotation.MainThread
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.domain.model.Language
+import java.util.concurrent.Executors
+
+// Share one bounded release worker even for ephemeral Quick Lookup players.
+private val audioReleaseExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "BundledAudioRelease").apply { isDaemon = true }
+}
+
+/** Revocation and audible silence happen on the player looper before native
+ * release work transfers to the serial worker. No caller may use it again. */
+@MainThread
+internal fun retireBundledAudio(player: MediaPlayer, lifetime: DeferredAudioLifetime) {
+    lifetime.retire {
+        runCatching { player.setOnPreparedListener(null) }
+        runCatching { player.setOnCompletionListener(null) }
+        runCatching { player.setOnErrorListener(null) }
+        // Silence even if stop is unavailable for a transitional player state.
+        runCatching { player.setVolume(0f, 0f) }
+        runCatching { if (player.isPlaying) player.stop() }
+        audioReleaseExecutor.execute { runCatching { player.release() } }
+    }
+}
 
 /**
  * Manages audio playback for pre-bundled practice sentence assets using `MediaPlayer`.
+ * Uses asynchronous preparation and background release to avoid blocking the UI thread.
  */
+@MainThread
 class SentenceAudioPlayer(
     private val context: Context,
     private val catalog: PrebundledAudioCatalog,
 ) {
+    private companion object {
+        const val TAG = "SentenceAudioPlayer"
+    }
+
     var isPlaying by mutableStateOf(false)
         private set
 
@@ -26,6 +55,9 @@ class SentenceAudioPlayer(
         private set
 
     private var mediaPlayer: MediaPlayer? = null
+    private var activeLifetime: DeferredAudioLifetime? = null
+    private var playbackToken = 0L
+    private var activeOnFailure: (() -> Unit)? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var focusRequest: AudioFocusRequest? = null
 
@@ -35,14 +67,25 @@ class SentenceAudioPlayer(
     fun hasAudioForEntry(entryId: Long): Boolean =
         catalog.audioAssetForEntry(entryId) != null
 
-    fun playSentence(language: Language, text: String, speed: Float = 1.0f): Boolean {
+    fun playSentence(
+        language: Language,
+        text: String,
+        speed: Float = 1.0f,
+        onFailure: (() -> Unit)? = null,
+        admitPlayback: () -> Boolean = { true },
+    ): Boolean {
         val assetPath = catalog.audioAssetFor(language, text) ?: return false
-        return playAsset(assetPath, speed)
+        return playAsset(assetPath, speed, onFailure, admitPlayback)
     }
 
-    fun playEntry(entryId: Long, speed: Float = 1.0f): Boolean {
+    fun playEntry(
+        entryId: Long,
+        speed: Float = 1.0f,
+        onFailure: (() -> Unit)? = null,
+        admitPlayback: () -> Boolean = { true },
+    ): Boolean {
         val assetPath = catalog.audioAssetForEntry(entryId) ?: return false
-        return playAsset(assetPath, speed)
+        return playAsset(assetPath, speed, onFailure, admitPlayback)
     }
 
     private fun requestTransientFocus() {
@@ -78,8 +121,19 @@ class SentenceAudioPlayer(
         }
     }
 
-    fun playAsset(assetPath: String, speed: Float = 1.0f): Boolean {
+    fun playAsset(
+        assetPath: String,
+        speed: Float = 1.0f,
+        onFailure: (() -> Unit)? = null,
+        admitPlayback: () -> Boolean = { true },
+    ): Boolean {
+        val lifetime = DeferredAudioLifetime(admitPlayback)
+        if (!lifetime.isCurrent()) return false
         stop()
+        playbackToken += 1
+        val token = playbackToken
+        activeOnFailure = onFailure
+        activeLifetime = lifetime
         var created: MediaPlayer? = null
         return runCatching {
             val player = MediaPlayer().also { created = it }
@@ -92,57 +146,98 @@ class SentenceAudioPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            player.prepare()
             player.setOnCompletionListener { mp ->
-                runCatching { mp.release() }
-                if (mediaPlayer === mp) {
+                retireBundledAudio(mp, lifetime)
+                if (playbackToken == token && mediaPlayer === mp) {
                     mediaPlayer = null
+                    activeLifetime = null
                     isPlaying = false
                     currentAsset = null
+                    activeOnFailure = null
                     abandonTransientFocus()
                 }
             }
-            player.setOnErrorListener { mp, _, _ ->
-                runCatching { mp.release() }
-                if (mediaPlayer === mp) {
+            player.setOnErrorListener { mp, what, extra ->
+                Log.w(TAG, "MediaPlayer error what=$what extra=$extra")
+                val failure = if (lifetime.isCurrent()) activeOnFailure else null
+                retireBundledAudio(mp, lifetime)
+                if (playbackToken == token && mediaPlayer === mp) {
                     mediaPlayer = null
+                    activeLifetime = null
                     isPlaying = false
                     currentAsset = null
+                    activeOnFailure = null
                     abandonTransientFocus()
+                    failure?.invoke()
                 }
                 true
             }
-            requestTransientFocus()
-            player.start()
-            runCatching {
-                player.playbackParams = player.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
+            player.setOnPreparedListener { mp ->
+                if (playbackToken != token || mediaPlayer !== mp) {
+                    retireBundledAudio(mp, lifetime)
+                    return@setOnPreparedListener
+                }
+                if (!lifetime.isCurrent()) {
+                    stop()
+                    return@setOnPreparedListener
+                }
+                runCatching {
+                    requestTransientFocus()
+                    if (!lifetime.startOnce { mp.start() }) {
+                        if (!lifetime.isCurrent()) stop()
+                        return@setOnPreparedListener
+                    }
+                    if (!lifetime.isCurrent()) {
+                        stop()
+                        return@setOnPreparedListener
+                    }
+                    runCatching {
+                        mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
+                    }
+                    isPlaying = true
+                    activeOnFailure = null
+                }.onFailure { err ->
+                    Log.w(TAG, "Native audio start failed: ${err.javaClass.simpleName}")
+                    val failure = if (lifetime.isCurrent()) activeOnFailure else null
+                    retireBundledAudio(mp, lifetime)
+                    mediaPlayer = null
+                    activeLifetime = null
+                    isPlaying = false
+                    currentAsset = null
+                    activeOnFailure = null
+                    abandonTransientFocus()
+                    failure?.invoke()
+                }
             }
             mediaPlayer = player
             currentAsset = assetPath
-            isPlaying = true
+            player.prepareAsync()
             true
-        }.getOrElse {
-            runCatching { created?.release() }
+        }.getOrElse { err ->
+            Log.w(TAG, "Native audio preparation failed: ${err.javaClass.simpleName}")
+            created?.let { retireBundledAudio(it, lifetime) }
             abandonTransientFocus()
             mediaPlayer = null
+            activeLifetime = null
             isPlaying = false
             currentAsset = null
+            activeOnFailure = null
             false
         }
     }
 
     fun stop() {
-        mediaPlayer?.let { player ->
-            runCatching {
-                if (player.isPlaying) {
-                    player.stop()
-                }
-            }
-            runCatching { player.release() }
-        }
+        playbackToken += 1
+        activeOnFailure = null
+        val old = mediaPlayer
+        val lifetime = activeLifetime
         mediaPlayer = null
+        activeLifetime = null
         isPlaying = false
         currentAsset = null
+        if (old != null && lifetime != null) {
+            retireBundledAudio(old, lifetime)
+        }
         abandonTransientFocus()
     }
 

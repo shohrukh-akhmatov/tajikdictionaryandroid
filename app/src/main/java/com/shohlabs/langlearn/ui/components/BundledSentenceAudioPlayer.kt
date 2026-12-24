@@ -1,8 +1,13 @@
 package com.shohlabs.langlearn.ui.components
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
+import android.util.Log
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.shohlabs.langlearn.R
 import androidx.compose.ui.unit.dp
+import com.shohlabs.langlearn.core.audio.DeferredAudioLifetime
+import com.shohlabs.langlearn.core.audio.retireBundledAudio
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -40,19 +47,60 @@ fun BundledSentenceAudioPlayer(
     audioFileName: String,
     modifier: Modifier = Modifier,
     autoPlay: Boolean = true,
+    playbackVisit: Any? = null,
+    admitPlayback: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     val assetPath = remember(audioFileName) {
         val trimmed = audioFileName.trim().removePrefix("/")
         if (trimmed.startsWith("audio/")) trimmed else "audio/$trimmed"
     }
-    var mediaPlayer by remember(assetPath) { mutableStateOf<MediaPlayer?>(null) }
-    var isPrepared by remember(assetPath) { mutableStateOf(false) }
-    var loadError by remember(assetPath) { mutableStateOf(false) }
-    var isPlaying by remember(assetPath) { mutableStateOf(false) }
-    var replayCount by remember(assetPath) { mutableIntStateOf(0) }
-    var currentSpeed by remember(assetPath) { mutableFloatStateOf(1f) }
-    var progress by remember(assetPath) { mutableFloatStateOf(0f) }
+    val generation = remember(context, assetPath, playbackVisit, autoPlay) { Any() }
+    // Keep authorization tied to this exact generation, not a newly rendered
+    // generation's closure while an older player callback is still queued.
+    val latestAdmission = remember(generation) { mutableStateOf(admitPlayback) }
+    androidx.compose.runtime.SideEffect { latestAdmission.value = admitPlayback }
+    val lifetime = remember(generation) { DeferredAudioLifetime { latestAdmission.value() } }
+    var mediaPlayer by remember(generation) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(generation) { mutableStateOf(false) }
+    var loadError by remember(generation) { mutableStateOf(false) }
+    var isPlaying by remember(generation) { mutableStateOf(false) }
+    var replayCount by remember(generation) { mutableIntStateOf(0) }
+    var currentSpeed by remember(generation) { mutableFloatStateOf(1f) }
+    var progress by remember(generation) { mutableFloatStateOf(0f) }
+    val focusRequestHolder = remember(generation) { arrayOfNulls<AudioFocusRequest>(1) }
+
+    fun requestFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = focusRequestHolder[0] ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .build()
+                .also { focusRequestHolder[0] = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        }
+    }
+
+    fun abandonFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequestHolder[0]?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(null)
+        }
+    }
 
     fun applySpeed(player: MediaPlayer, speed: Float) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -62,7 +110,8 @@ fun BundledSentenceAudioPlayer(
         }
     }
 
-    DisposableEffect(assetPath) {
+    DisposableEffect(generation) {
+        var disposed = false
         val player = MediaPlayer()
         mediaPlayer = player
         isPrepared = false
@@ -70,48 +119,111 @@ fun BundledSentenceAudioPlayer(
         isPlaying = false
         progress = 0f
 
-        val ready = runCatching {
+        val startedPrepare = runCatching {
             context.assets.openFd(assetPath).use { afd ->
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             }
-            player.prepare()
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
             player.setOnCompletionListener { completed ->
+                if (disposed || mediaPlayer !== completed) return@setOnCompletionListener
                 isPlaying = false
                 progress = 1f
                 replayCount += 1
+                abandonFocus()
                 runCatching { completed.seekTo(0) }
             }
-            true
-        }.getOrDefault(false)
-
-        if (ready) {
-            isPrepared = true
-            if (autoPlay) {
-                runCatching {
-                    player.start()
-                    applySpeed(player, currentSpeed)
-                    isPlaying = true
-                }.onFailure { loadError = true }
+            player.setOnErrorListener { mp, what, extra ->
+                Log.w("BundledSentenceAudio", "MediaPlayer error what=$what extra=$extra")
+                if (!disposed && mediaPlayer === mp) {
+                    mediaPlayer = null
+                    isPrepared = false
+                    isPlaying = false
+                    loadError = true
+                    abandonFocus()
+                }
+                retireBundledAudio(mp, lifetime)
+                true
             }
-        } else {
+            player.setOnPreparedListener { mp ->
+                if (disposed || mediaPlayer !== mp || !lifetime.isCurrent()) {
+                    if (!disposed && mediaPlayer === mp) {
+                        mediaPlayer = null
+                        isPrepared = false
+                        isPlaying = false
+                    }
+                    retireBundledAudio(mp, lifetime)
+                    return@setOnPreparedListener
+                }
+                isPrepared = true
+                if (autoPlay) {
+                    runCatching {
+                        requestFocus()
+                        if (!lifetime.startOnce { mp.start() }) {
+                            mediaPlayer = null
+                            isPrepared = false
+                            retireBundledAudio(mp, lifetime)
+                            abandonFocus()
+                            return@setOnPreparedListener
+                        }
+                        if (!lifetime.isCurrent()) {
+                            mediaPlayer = null
+                            isPrepared = false
+                            retireBundledAudio(mp, lifetime)
+                            abandonFocus()
+                            return@setOnPreparedListener
+                        }
+                        applySpeed(mp, currentSpeed)
+                        isPlaying = true
+                    }.onFailure { err ->
+                        Log.w("BundledSentenceAudio", "Native audio start failed: ${err.javaClass.simpleName}")
+                        mediaPlayer = null
+                        isPrepared = false
+                        isPlaying = false
+                        loadError = true
+                        retireBundledAudio(mp, lifetime)
+                        abandonFocus()
+                    }
+                }
+            }
+            player.prepareAsync()
+            true
+        }.getOrElse { err ->
+            Log.w("BundledSentenceAudio", "Native audio preparation failed: ${err.javaClass.simpleName}")
+            false
+        }
+
+        if (!startedPrepare) {
+            mediaPlayer = null
             loadError = true
+            retireBundledAudio(player, lifetime)
         }
 
         onDispose {
-            runCatching {
-                if (isPrepared && player.isPlaying) {
-                    player.stop()
-                }
-            }
-            runCatching { player.release() }
+            disposed = true
             mediaPlayer = null
             isPrepared = false
             isPlaying = false
+            retireBundledAudio(player, lifetime)
+            abandonFocus()
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared) {
+    LaunchedEffect(generation, isPlaying, isPrepared) {
         while (isActive && isPlaying && isPrepared) {
+            if (!lifetime.isCurrent()) {
+                val player = mediaPlayer
+                mediaPlayer = null
+                isPlaying = false
+                isPrepared = false
+                if (player != null) retireBundledAudio(player, lifetime)
+                abandonFocus()
+                break
+            }
             mediaPlayer?.let { player ->
                 runCatching {
                     val dur = player.duration
@@ -153,20 +265,42 @@ fun BundledSentenceAudioPlayer(
                 enabled = isPrepared,
                 onClick = {
                     val player = mediaPlayer ?: return@IconButton
-                    if (!isPrepared) return@IconButton
+                    if (!isPrepared || !lifetime.isCurrent()) return@IconButton
                     runCatching {
                         if (player.isPlaying) {
                             player.pause()
                             isPlaying = false
+                            abandonFocus()
                         } else {
                             if (progress >= 0.99f) {
                                 player.seekTo(0)
                                 progress = 0f
                             }
+                            requestFocus()
+                            if (!lifetime.isCurrent()) {
+                                abandonFocus()
+                                return@IconButton
+                            }
                             player.start()
+                            if (!lifetime.isCurrent()) {
+                                mediaPlayer = null
+                                isPrepared = false
+                                isPlaying = false
+                                retireBundledAudio(player, lifetime)
+                                abandonFocus()
+                                return@IconButton
+                            }
                             applySpeed(player, currentSpeed)
                             isPlaying = true
                         }
+                    }.onFailure { err ->
+                        Log.w("BundledSentenceAudio", "Native audio toggle failed: ${err.javaClass.simpleName}")
+                        mediaPlayer = null
+                        isPrepared = false
+                        isPlaying = false
+                        loadError = true
+                        retireBundledAudio(player, lifetime)
+                        abandonFocus()
                     }
                 },
             ) {
@@ -202,7 +336,7 @@ fun BundledSentenceAudioPlayer(
                     }
                     currentSpeed = newSpeed
                     val player = mediaPlayer
-                    if (player != null && isPrepared && runCatching { player.isPlaying }.getOrDefault(false)) {
+                    if (player != null && isPrepared && lifetime.isCurrent() && runCatching { player.isPlaying }.getOrDefault(false)) {
                         applySpeed(player, newSpeed)
                     }
                 },

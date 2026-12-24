@@ -1,7 +1,16 @@
 package com.shohlabs.langlearn.ui.components
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import java.util.UUID
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import com.shohlabs.langlearn.TajikDictionaryApp
 import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
 import androidx.compose.animation.animateColorAsState
@@ -541,24 +550,93 @@ class TtsSpeaker(
     var hasUzbekVoice by mutableStateOf(false)
         private set
 
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val speakerId = UUID.randomUUID().toString()
+    private var focusRequest: AudioFocusRequest? = null
+    private var speakToken = 0L
+    private var activeUtteranceId: String? = null
+    private var isShutDown = false
+
     private val tts = TextToSpeech(context) { status ->
-        isReady = status == TextToSpeech.SUCCESS
-        if (isReady) {
-            hasTajikVoice = runCatching {
-                ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("tg"))
-                    ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
-            }.getOrDefault(false)
-            hasUzbekVoice = runCatching {
-                ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("uz"))
-                    ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
-            }.getOrDefault(false)
+        // The engine can finish initializing after disposal. Serialize setup
+        // with the UI-owned speaking state, after the TTS field is initialized.
+        mainHandler.post {
+            if (isShutDown) return@post
+            isReady = status == TextToSpeech.SUCCESS
+            if (isReady) {
+                ttsInstance?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { finishTts(utteranceId) }
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) { finishTts(utteranceId) }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { finishTts(utteranceId, failed = true) }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        finishTts(utteranceId, failed = true, errorCode = errorCode)
+                    }
+                })
+                hasTajikVoice = runCatching {
+                    ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("tg"))
+                        ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
+                }.getOrDefault(false)
+                hasUzbekVoice = runCatching {
+                    ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("uz"))
+                        ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    // Engine callbacks may arrive on arbitrary threads, including after a
+    // queue flush. Only the exact current utterance can release its focus.
+    private fun finishTts(utteranceId: String?, failed: Boolean = false, errorCode: Int? = null) {
+        mainHandler.post {
+            if (isShutDown || utteranceId == null || activeUtteranceId != utteranceId) return@post
+            if (failed) {
+                if (errorCode == null) Log.w("TtsSpeaker", "TTS utterance error")
+                else Log.w("TtsSpeaker", "TTS utterance error code=$errorCode")
+            }
+            retireTtsFocus()
+        }
+    }
+
+    private fun requestTtsFocus(): Boolean {
+        val am = audioManager ?: return true
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .build()
+                .also { focusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        }
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun retireTtsFocus() {
+        val hadUtterance = activeUtteranceId != null
+        activeUtteranceId = null
+        if (!hadUtterance) return
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(null)
         }
     }
 
     private val ttsInstance: TextToSpeech? get() = tts
 
     private fun canSpeakWithTts(language: Language): Boolean {
-        if (!isReady) return false
+        if (!isReady || isShutDown) return false
         return when (language) {
             Language.RUSSIAN, Language.ENGLISH -> true
             Language.TAJIK -> hasTajikVoice
@@ -567,18 +645,13 @@ class TtsSpeaker(
     }
 
     fun canSpeak(language: Language, text: String = ""): Boolean {
+        if (isShutDown) return false
         if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) return true
         return canSpeakWithTts(language)
     }
 
-    fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
-        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) {
-            tts.stop()
-            if (audioPlayer.playSentence(language, text, speechRate)) {
-                return
-            }
-        }
-        if (!canSpeakWithTts(language)) return
+    private fun speakWithTts(text: String, language: Language, speechRate: Float, token: Long) {
+        if (isShutDown || speakToken != token || !canSpeakWithTts(language)) return
         audioPlayer?.stop()
         val locale = when (language) {
             Language.RUSSIAN -> Locale.forLanguageTag("ru")
@@ -586,21 +659,72 @@ class TtsSpeaker(
             Language.TAJIK -> Locale.forLanguageTag("tg")
             Language.UZBEK -> Locale.forLanguageTag("uz")
         }
+        if (!requestTtsFocus()) return
+        // Do not use caller-provided IDs (some contain the spoken word).
+        val nativeId = "$speakerId:$token"
+        activeUtteranceId = nativeId
         tts.language = locale
         tts.setSpeechRate(speechRate)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, nativeId)
+        if (result != TextToSpeech.SUCCESS) {
+            Log.w("TtsSpeaker", "TTS speak rejected result=$result")
+            if (activeUtteranceId == nativeId) retireTtsFocus()
+        }
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { speak(text, language, speechRate, utteranceId) }
+            return
+        }
+        if (isShutDown) return
+        speakToken += 1
+        val token = speakToken
+        retireTtsFocus()
+        tts.stop()
+        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) {
+            if (audioPlayer.playSentence(
+                    language,
+                    text,
+                    speechRate,
+                    onFailure = { speakWithTts(text, language, speechRate, token) },
+                    admitPlayback = { !isShutDown && speakToken == token },
+                )
+            ) {
+                return
+            }
+        }
+        speakWithTts(text, language, speechRate, token)
     }
 
     fun stop() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stop() }
+            return
+        }
+        if (isShutDown) return
+        speakToken += 1
+        retireTtsFocus()
         tts.stop()
         audioPlayer?.stop()
     }
 
     fun shutdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { shutdown() }
+            return
+        }
+        if (isShutDown) return
+        isShutDown = true
+        speakToken += 1
+        retireTtsFocus()
+        isReady = false
         tts.stop()
         tts.shutdown()
         audioPlayer?.stop()
     }
+
 }
 
 @Composable

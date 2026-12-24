@@ -329,45 +329,65 @@ class QuickLookupActivity : AppCompatActivity() {
             if (!stillCurrent() || !admit(rendered.source) || !stillCurrent()) return@launch
             val word = rendered.detail.entry.headword
             val language = rendered.detail.entry.language
+            // The queued prepare receipt is not a native-start receipt. A
+            // pre-start failure can retry the same local-only route exactly once.
+            var fallbackAttempted = false
+            fun startOfflineSpeech() {
+                if (fallbackAttempted || !stillCurrent()) return
+                fallbackAttempted = true
+                // Do not initialize the engine on mount. The user explicitly tapped
+                // Listen in this exact admitted presentation.
+                val engine = try {
+                    TextToSpeech(applicationContext) { status ->
+                        mainHandler.post {
+                            val initialized = tts ?: return@post
+                            if (!stillCurrent()) return@post
+                            lifecycleScope.launch voice@{
+                                if (tts !== initialized || !stillCurrent() || !admit(rendered.source) || !stillCurrent()) return@voice
+                                val spoken = runCatching {
+                                    if (status != TextToSpeech.SUCCESS) return@runCatching false
+                                    val voice = initialized.voices.orEmpty()
+                                        .filter { quickLookupOfflineVoice(language.code, it.locale.language, it.isNetworkConnectionRequired) }
+                                        .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
+                                        .firstOrNull() ?: return@runCatching false
+                                    if (!stillCurrent() || initialized.setVoice(voice) != TextToSpeech.SUCCESS) return@runCatching false
+                                    val selected = initialized.voice ?: return@runCatching false
+                                    if (selected.name != voice.name ||
+                                        !quickLookupOfflineVoice(language.code, selected.locale.language, selected.isNetworkConnectionRequired) ||
+                                        !stillCurrent()) return@runCatching false
+                                    initialized.speak(word, TextToSpeech.QUEUE_FLUSH, null, "quick_lookup") == TextToSpeech.SUCCESS
+                                }.getOrDefault(false)
+                                if (stillCurrent() && !spoken) audioUnavailable = true
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (stillCurrent()) audioUnavailable = true
+                    return
+                }
+                if (stillCurrent()) tts = engine else runCatching { engine.shutdown() }
+            }
             val local = runCatching { SentenceAudioPlayer(applicationContext, container.sentenceAudio) }.getOrNull()
             if (local != null && runCatching { local.hasAudioFor(language, word) }.getOrDefault(false)) {
                 bundledAudio = local
-                if (stillCurrent() && runCatching { local.playSentence(language, word) }.getOrDefault(false)) return@launch
+                val queued = stillCurrent() && runCatching {
+                    local.playSentence(language, word,
+                        onFailure = {
+                            if (stillCurrent() && bundledAudio === local) {
+                                bundledAudio = null
+                                lifecycleScope.launch {
+                                    if (stillCurrent() && admit(rendered.source) && stillCurrent()) startOfflineSpeech()
+                                }
+                            }
+                        },
+                        admitPlayback = { bundledAudio === local && stillCurrent() },
+                    )
+                }.getOrDefault(false)
+                if (queued) return@launch
                 runCatching { local.stop() }
-                bundledAudio = null
+                if (bundledAudio === local) bundledAudio = null
             }
-            if (!stillCurrent()) return@launch
-            // Do not initialize the engine on mount. The user explicitly tapped
-            // Listen in this exact admitted presentation.
-            val engine = try {
-                TextToSpeech(applicationContext) { status ->
-                    mainHandler.post {
-                        val initialized = tts ?: return@post
-                        if (!stillCurrent()) return@post
-                        lifecycleScope.launch voice@{
-                            if (tts !== initialized || !stillCurrent() || !admit(rendered.source) || !stillCurrent()) return@voice
-                            val spoken = runCatching {
-                                if (status != TextToSpeech.SUCCESS) return@runCatching false
-                                val voice = initialized.voices.orEmpty()
-                                    .filter { quickLookupOfflineVoice(language.code, it.locale.language, it.isNetworkConnectionRequired) }
-                                    .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
-                                    .firstOrNull() ?: return@runCatching false
-                                if (!stillCurrent() || initialized.setVoice(voice) != TextToSpeech.SUCCESS) return@runCatching false
-                                val selected = initialized.voice ?: return@runCatching false
-                                if (selected.name != voice.name ||
-                                    !quickLookupOfflineVoice(language.code, selected.locale.language, selected.isNetworkConnectionRequired) ||
-                                    !stillCurrent()) return@runCatching false
-                                initialized.speak(word, TextToSpeech.QUEUE_FLUSH, null, "quick_lookup") == TextToSpeech.SUCCESS
-                            }.getOrDefault(false)
-                            if (stillCurrent() && !spoken) audioUnavailable = true
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                if (stillCurrent()) audioUnavailable = true
-                return@launch
-            }
-            if (stillCurrent()) tts = engine else runCatching { engine.shutdown() }
+            startOfflineSpeech()
         }
     }
 
