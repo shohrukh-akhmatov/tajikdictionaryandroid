@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wordgame_local_save_unconfirmed">Не удалось подтвердить сохранение.</string>
+    <string name="wordgame_local_continue">Продолжить без сохранения</string>
+    <string name="wordgame_local_no_credit">Только практика. Следующие ответы не сохраняются и не влияют на прогресс, XP или серию. Ранее подтверждённые результаты не изменятся.</string>
+    <string name="wordgame_local_title">Практика без сохранения</string>
+    <string name="wordgame_local_incorrect">Не совсем верно. Попробуйте ещё раз или посмотрите ответ.</string>
+    <string name="wordgame_local_answer">Ваш ответ</string>
+    <string name="wordgame_local_finished">Локальная практика завершена.</string>
+</resources>

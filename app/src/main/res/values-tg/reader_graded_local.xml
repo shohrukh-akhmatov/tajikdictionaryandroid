@@ -8,4 +8,9 @@
     <string name="reader_graded_local_score">Натиҷаи худсанҷӣ: %1$d%%</string>
     <string name="reader_graded_local_unsaved">Танҳо худсанҷӣ. Пешрафт сабт нашуд.</string>
     <string name="reader_graded_quiz_unavailable">Санҷиши фаҳмиш дастнорас аст</string>
+    <string name="reader_preset_cafe">A1 Қаҳвахона</string>
+    <string name="reader_preset_travel">A2 Сафар</string>
+    <string name="reader_preset_news">B1 Хабарҳои рӯз</string>
+    <string name="reader_graded_english_only">Ҳикояҳои сатҳбандшуда ҳоло ба забони англисӣ дастрасанд. Барои ин ҷуфти забонҳо ҳуҷҷатҳо ё матни воридкардаи худро хонед.</string>
+    <string name="reader_full_entry_pair_hint">Барои кушодани мақолаи пурраи луғат дар луғат ҳамин ҷуфти забонҳоро интихоб кунед.</string>
 </resources>

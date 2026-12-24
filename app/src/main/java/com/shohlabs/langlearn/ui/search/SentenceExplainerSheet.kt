@@ -70,6 +70,7 @@ internal fun SentenceExplainerSheet(
     settings: SettingsRepository? = null,
     enforceReaderAllowance: Boolean = false,
     ownedVisit: ReaderSentenceVisit? = null,
+    readerSourceLanguage: com.shohlabs.langlearn.domain.model.Language? = null,
 ) {
     val scope = rememberCoroutineScope()
     val patterns = remember(sentence) {
@@ -276,7 +277,7 @@ internal fun SentenceExplainerSheet(
                                         loadingToken = true
                                         scope.launch {
                                             val res = try {
-                                                ReadingAssistance.translate(dictionary, token, visit.mode)
+                                                ReadingAssistance.translateInPair(dictionary, token, visit.mode, readerSourceLanguage)
                                             } catch (cancelled: CancellationException) { throw cancelled }
                                             catch (_: Exception) { null }
                                             if (res == null) {
@@ -362,13 +363,18 @@ internal fun SentenceExplainerSheet(
                                         text = res.summary,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
-                                    TextButton(
-                                        onClick = {
-                                            if (attempt != null) navigate(attempt) { onOpenEntry(res.detail.entry.id) }
-                                        },
-                                    ) {
-                                        Text(stringResource(R.string.quick_lookup_open_full))
-                                    }
+                                    if (visit.mode == visit.origin.dictionaryMode) {
+                                        TextButton(
+                                            onClick = {
+                                                if (attempt != null) navigate(attempt) { onOpenEntry(res.detail.entry.id) }
+                                            },
+                                        ) {
+                                            Text(stringResource(R.string.quick_lookup_open_full))
+                                        }
+                                    } else Text(
+                                        stringResource(R.string.reader_full_entry_pair_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
                                 }
                             }
                         }

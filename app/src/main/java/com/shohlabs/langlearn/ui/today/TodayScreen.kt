@@ -4,6 +4,7 @@ import com.shohlabs.langlearn.ads.AdPlacement
 import com.shohlabs.langlearn.ads.InlineBanner
 
 import android.widget.Toast
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +80,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
+import com.shohlabs.langlearn.data.settings.EnglishPracticeRead
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
@@ -100,10 +105,12 @@ import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.domain.model.TodaySummaryPolicy
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
+import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.ModeSwitcher
 import com.shohlabs.langlearn.ui.components.WordIllustration
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
+import com.shohlabs.langlearn.ui.study.FluencyLocalDeck
 import com.shohlabs.langlearn.ui.you.admitsYouProgress
 import com.shohlabs.langlearn.ui.you.computeYouPracticeEvidence
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
@@ -114,10 +121,43 @@ private data class TodayWordOfTheDay(
     val imageKey: String?,
 )
 
-internal fun todayPrimaryStarter(hasCards: Boolean, completedRounds: List<Int>): Boolean =
-    !hasCards || completedRounds.none { it > 0 }
+internal enum class TodayHomeActivity { REVIEW, LEVEL_CHECK, READ }
+internal enum class TodayHomeCompletion { IGNORE, CLEAR, RETRY }
+internal fun todayHomeCompletion(
+    expectedVisit: Any?, currentVisit: Any?, expectedToken: Any, currentToken: Any?,
+    ownerCurrent: Boolean, resumed: Boolean, launched: Boolean,
+): TodayHomeCompletion = when {
+    expectedToken !== currentToken -> TodayHomeCompletion.IGNORE
+    expectedVisit == null || expectedVisit !== currentVisit || !ownerCurrent || !resumed || launched ->
+        TodayHomeCompletion.CLEAR
+    else -> TodayHomeCompletion.RETRY
+}
+private data class TodayHomeFailure(
+    val snapshot: WordGameLaunchSnapshot, val frame: PracticePresentation, val visit: Any,
+)
 
-internal fun todayRoundTarget(value: Int): Int = if (value == 1 || value == 5 || value == 10) value else 5
+/** Home review never invents a new flashcard or reinterprets a reused dictionary ID. */
+internal fun todayReviewRows(rows: List<FlashcardEntity>, mode: DictionaryMode, nowMs: Long): List<FlashcardEntity> {
+    val unique = rows.groupingBy { it.entryId }.eachCount()
+    return rows.filter { row ->
+        row.entryId > 0 && unique[row.entryId] == 1 && row.lang == mode.base.code &&
+            row.headword.isNotBlank() && row.preview.isNotBlank() && row.isSuspended == 0 &&
+            !row.isKnownSkipped && row.vocabState != "SUSPENDED" &&
+            row.lastReviewedAt?.let { it in 1L..nowMs } == true && row.nextReviewAt in 1L..nowMs
+    }.sortedWith(compareBy<FlashcardEntity> { it.nextReviewAt }.thenBy { it.entryId }).take(5)
+}
+internal fun todayExactReviewIds(rows: List<FlashcardEntity>, candidates: List<WordCardCandidate>, mode: DictionaryMode): List<Long> =
+    rows.mapNotNull { row ->
+        val fresh = candidates.singleOrNull { it.entryId == row.entryId } ?: return@mapNotNull null
+        row.entryId.takeIf { fresh.language == mode.base && fresh.language.code == row.lang &&
+            fresh.headword == row.headword && fresh.preview == row.preview }
+    }
+internal fun todayHomeActivity(hasExactReview: Boolean, needsPlacement: Boolean): TodayHomeActivity = when {
+    hasExactReview -> TodayHomeActivity.REVIEW
+    needsPlacement -> TodayHomeActivity.LEVEL_CHECK
+    else -> TodayHomeActivity.READ
+}
+private data class TodayReviewOffer(val snapshot: WordGameLaunchSnapshot, val ids: List<Long>)
 
 /** A reused logical learner ID or equal row signal is not a physical store receipt. */
 internal fun admitsTodayPhysicalMount(
@@ -144,7 +184,9 @@ internal fun TodayDashboardSection(
     showWordFallbackBanner: Boolean = false,
     userData: UserDataRepository,
     settings: SettingsRepository,
-    onContinuePractice: (WordGameLaunchSnapshot, Int, Boolean) -> Unit,
+    dictionary: DictionaryRepository,
+    onStartHomeReview: (WordGameLaunchSnapshot, List<Long>, Long, (Boolean) -> Unit) -> Unit,
+    onOpenPlacement: () -> Unit,
     onStartComeback: (WordGameLaunchSnapshot, List<Long>, Long) -> Unit,
     onOpenListening: () -> Unit,
     onOpenReader: () -> Unit,
@@ -169,8 +211,6 @@ internal fun TodayDashboardSection(
     val renderedFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     // The legacy routine anchor preference is not bound to the mounted
     // learner snapshot. Do not render a personal hint from it here.
-    var selectedCardsCount by rememberSaveable { mutableIntStateOf(5) }
-    val selectedTarget = todayRoundTarget(selectedCardsCount)
     val nowMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
             delay(30_000L)
@@ -202,6 +242,35 @@ internal fun TodayDashboardSection(
             it.settings.owner.kind == ProfileKind.ADULT &&
             admitsYouProgress(it.settings.owner, observedOwner, activeProfile, renderedFrame,
                 settings.practicePresentation.value)
+    }
+    val englishRead by settings.englishPracticeRead.collectAsStateWithLifecycle(initialValue = null)
+    val englishSnapshot = (englishRead as? EnglishPracticeRead.Ready)?.snapshot
+    val dueRows = remember(sourceSnapshot, nowMs) {
+        sourceSnapshot?.let { todayReviewRows(it.rows.flashcards, it.settings.owner.mode, nowMs) }.orEmpty()
+    }
+    val reviewedOffer by produceState<TodayReviewOffer?>(null, sourceSnapshot, dueRows, dictionary) {
+        value = null
+        val current = sourceSnapshot ?: return@produceState
+        if (dueRows.isEmpty()) return@produceState
+        val candidates = try {
+            dictionary.learningCandidates(forEntryIds = dueRows.map { it.entryId }, mode = current.settings.owner.mode)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptyList() }
+        val ids = todayExactReviewIds(dueRows, candidates, current.settings.owner.mode)
+        if (ids.isNotEmpty()) value = TodayReviewOffer(current, ids)
+    }
+    val verifiedReview = reviewedOffer?.takeIf {
+        it.snapshot == sourceSnapshot && it.snapshot.receipt === sourceSnapshot?.receipt &&
+            it.ids.all { id -> dueRows.any { it.entryId == id } }
+    }
+    val needsPlacement = sourceSnapshot?.let { current ->
+        current.settings.owner.mode.partner == Language.ENGLISH && current.settings.placementLevel == null &&
+            englishSnapshot?.let { it.identity == current.settings.owner && !it.hasLegacyData && it.report == null } == true
+    } == true
+    val homeActivity = todayHomeActivity(verifiedReview != null, needsPlacement)
+    val fluencyAvailable = remember(sourceSnapshot) {
+        sourceSnapshot?.let { FluencyLocalDeck.build(it.rows.flashcards, it.settings.owner.mode,
+            kotlin.random.Random(0)).isNotEmpty() } == true
     }
     val today = java.time.LocalDate.now()
     val habit = remember(sourceSnapshot, today) {
@@ -239,9 +308,15 @@ internal fun TodayDashboardSection(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var launchVisit by remember(lifecycle, settings, userData) { mutableStateOf<Any?>(null) }
     var pendingLaunch by remember { mutableStateOf<Any?>(null) }
+    var homeFailure by remember(lifecycle, settings, userData) { mutableStateOf<TodayHomeFailure?>(null) }
+    val latestHomeOwner by rememberUpdatedState(observedOwner)
     val latestSource by rememberUpdatedState(sourceSnapshot)
-    val latestTarget by rememberUpdatedState(selectedTarget)
-    val latestPrimary by rememberUpdatedState(onContinuePractice)
+    val latestHomeActivity by rememberUpdatedState(homeActivity)
+    val latestReview by rememberUpdatedState(verifiedReview)
+    val latestEnglish by rememberUpdatedState(englishSnapshot)
+    val latestHomeReview by rememberUpdatedState(onStartHomeReview)
+    val latestPlacement by rememberUpdatedState(onOpenPlacement)
+    val latestReader by rememberUpdatedState(onOpenReader)
     val latestComeback by rememberUpdatedState(onStartComeback)
 
     DisposableEffect(lifecycle, settings, userData) {
@@ -249,7 +324,7 @@ internal fun TodayDashboardSection(
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && launchVisit == null)
                 launchVisit = Any()
         }
-        fun retire() { launchVisit = null; pendingLaunch = null }
+        fun retire() { launchVisit = null; pendingLaunch = null; homeFailure = null }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mount()
@@ -263,9 +338,20 @@ internal fun TodayDashboardSection(
     }
     val renderedVisit = launchVisit
 
+    fun homeOwnerCurrent(snapshot: WordGameLaunchSnapshot, frame: PracticePresentation): Boolean =
+        latestHomeOwner == snapshot.settings.owner &&
+            snapshot.settings.owner.kind == ProfileKind.ADULT &&
+            settings.practicePresentation.value === frame && frame.allows(snapshot.settings.owner) &&
+            physicalCurrent(snapshot, frame)
+
+    val showHomeFailure = homeFailure?.let {
+        it.visit === renderedVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            homeOwnerCurrent(it.snapshot, it.frame)
+    } == true
+
     fun launchPractice(
         rendered: WordGameLaunchSnapshot, frame: PracticePresentation, visit: Any?,
-        size: Int, comebackIds: List<Long>? = null, comebackTime: Long? = null,
+        size: Int, comebackIds: List<Long>, comebackTime: Long,
     ) {
         if (pendingLaunch != null || visit == null || !physicalCurrent(rendered, frame)) return
         val token = Any()
@@ -274,9 +360,8 @@ internal fun TodayDashboardSection(
             settings.practicePresentation.value === frame && frame.allows(rendered.settings.owner) &&
             rendered.settings.owner.kind == ProfileKind.ADULT && latestSource == rendered &&
             latestSource?.receipt === rendered.receipt && physicalCurrent(rendered, frame) &&
-            (if (comebackIds == null) latestTarget == size && size == todayRoundTarget(size)
-             else comebackTime != null && size == comebackIds.size &&
-                admitsTodayComebackCards(rendered.rows.flashcards, comebackIds, System.currentTimeMillis()))
+            size == comebackIds.size &&
+                admitsTodayComebackCards(rendered.rows.flashcards, comebackIds, System.currentTimeMillis())
         pendingLaunch = token
         scope.launch {
             try {
@@ -284,15 +369,7 @@ internal fun TodayDashboardSection(
                 if (eligible()) {
                     userData.withUnchangedWordGameLaunchSnapshot(rendered, null) {
                         if (eligible()) {
-                            if (comebackIds == null) {
-                                // Real Android route is a new local Smart Mix round.
-                                // A requested target size is not a completion or due-only promise.
-                                latestPrimary(rendered, size,
-                                    todayPrimaryStarter(rendered.rows.flashcards.isNotEmpty(),
-                                        rendered.rows.dailyStats.map { it.roundsCompleted }))
-                            } else if (comebackTime != null) {
-                                latestComeback(rendered, comebackIds, comebackTime)
-                            }
+                            latestComeback(rendered, comebackIds, comebackTime)
                             dispatched = true
                         }
                     }
@@ -308,6 +385,82 @@ internal fun TodayDashboardSection(
                     Toast.makeText(context, R.string.wordgame_session_unavailable, Toast.LENGTH_SHORT).show()
             } finally {
                 if (pendingLaunch === token) pendingLaunch = null
+            }
+        }
+    }
+
+    fun launchHome(rendered: WordGameLaunchSnapshot, frame: PracticePresentation, visit: Any?,
+                   activity: TodayHomeActivity, review: TodayReviewOffer?) {
+        if (pendingLaunch != null || visit == null || !physicalCurrent(rendered, frame)) {
+            Log.d("JahonHomeActivity", "action=${activity.name} reason=mount_unavailable")
+            return
+        }
+        val token = Any()
+        fun eligible(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            launchVisit === visit && pendingLaunch === token && latestSource == rendered &&
+            latestSource?.receipt === rendered.receipt && homeOwnerCurrent(rendered, frame) &&
+            latestHomeActivity == activity &&
+            (activity != TodayHomeActivity.REVIEW || (review != null && latestReview == review &&
+                review.snapshot.receipt === rendered.receipt && review.ids.all { id ->
+                    todayReviewRows(rendered.rows.flashcards, rendered.settings.owner.mode, System.currentTimeMillis())
+                        .any { it.entryId == id }
+                })) &&
+            (activity != TodayHomeActivity.LEVEL_CHECK || latestEnglish?.let {
+                it.identity == rendered.settings.owner && !it.hasLegacyData && it.report == null
+            } == true)
+
+        // The completion of openWordGame is asynchronous. Returning from its
+        // Unit callback is NOT navigation evidence. Hold the same pending token
+        // until the coordinator confirms the actual navigation or rejects it.
+        fun complete(launched: Boolean) {
+            if (pendingLaunch !== token) return
+            val result = todayHomeCompletion(visit, launchVisit, token, pendingLaunch,
+                homeOwnerCurrent(rendered, frame), lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), launched)
+            when (result) {
+                TodayHomeCompletion.IGNORE -> Unit
+                TodayHomeCompletion.CLEAR -> pendingLaunch = null
+                TodayHomeCompletion.RETRY -> {
+                    pendingLaunch = null
+                    homeFailure = TodayHomeFailure(rendered, frame, visit)
+                    Log.d("JahonHomeActivity", "action=${activity.name} reason=current_launch_rejected")
+                }
+            }
+        }
+        homeFailure = null
+        pendingLaunch = token
+        scope.launch {
+            var waitingForReviewResult = false
+            try {
+                if (!eligible()) return@launch
+                userData.withUnchangedWordGameLaunchSnapshot(rendered, null) {
+                    if (eligible()) {
+                        val reason = when (activity) {
+                            TodayHomeActivity.REVIEW -> "exact_due_review"
+                            TodayHomeActivity.LEVEL_CHECK -> "unplaced_english"
+                            TodayHomeActivity.READ -> "no_verified_review_or_placement"
+                        }
+                        // Local diagnostic ONLY: action and reason; no learner or content.
+                        Log.d("JahonHomeActivity", "action=${activity.name} reason=$reason")
+                        when (activity) {
+                            TodayHomeActivity.REVIEW -> review?.let {
+                                waitingForReviewResult = true
+                                latestHomeReview(rendered, it.ids, System.currentTimeMillis(), ::complete)
+                            } ?: Unit
+                            TodayHomeActivity.LEVEL_CHECK -> { latestPlacement(); complete(true) }
+                            TodayHomeActivity.READ -> { latestReader(); complete(true) }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                // A retired visit is not a launch failure; do not show a
+                // notification in the successor route or learner.
+                if (pendingLaunch === token && !waitingForReviewResult) pendingLaunch = null
+                throw cancelled
+            } catch (_: Exception) {
+                complete(false)
+                Log.d("JahonHomeActivity", "action=${activity.name} reason=route_unavailable")
+            } finally {
+                if (!waitingForReviewResult && pendingLaunch === token) complete(false)
             }
         }
     }
@@ -371,48 +524,38 @@ internal fun TodayDashboardSection(
             }
         }
 
-        AppCard(
-            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(stringResource(R.string.game_smart_mix),
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.today_local_round_target),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                AdaptiveChipRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    listOf(1, 5, 10).forEach { size ->
-                        FilterChip(
-                            selected = selectedTarget == size,
-                            onClick = { selectedCardsCount = size },
-                            enabled = pendingLaunch == null,
-                            label = { Text(stringResource(R.string.today_local_target_count, size), maxLines = 1) },
-                        )
-                    }
-                }
+        AppCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.today_activity_title),
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Button(
-                    onClick = { sourceSnapshot?.let { launchPractice(it, renderedFrame, renderedVisit, selectedTarget) } },
+                    onClick = { sourceSnapshot?.let { launchHome(it, renderedFrame, renderedVisit, homeActivity, verifiedReview) } },
                     enabled = sourceSnapshot != null && renderedVisit != null && pendingLaunch == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        stringResource(R.string.today_local_start),
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text(stringResource(when (homeActivity) {
+                        TodayHomeActivity.REVIEW -> R.string.today_activity_review
+                        TodayHomeActivity.LEVEL_CHECK -> R.string.today_activity_level_check
+                        TodayHomeActivity.READ -> R.string.today_activity_read
+                    }), fontWeight = FontWeight.Bold)
                 }
-                if (pendingLaunch != null || sourceSnapshot == null || renderedVisit == null) {
-                    Text(
-                        stringResource(if (pendingLaunch != null) R.string.today_local_preparing else R.string.wordgame_session_unavailable),
+                when {
+                    showHomeFailure -> Text(
+                        stringResource(R.string.today_activity_failed),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    pendingLaunch != null -> Text(
+                        stringResource(R.string.today_local_preparing),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    sourceSnapshot == null || renderedVisit == null -> Text(
+                        stringResource(R.string.wordgame_session_unavailable),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -482,7 +625,7 @@ internal fun TodayDashboardSection(
         // carry the same current mounted learner receipt. Their existing feature
         // destinations and saved data are unchanged.
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
+            if (fluencyAvailable) OutlinedButton(
                 onClick = {
                     val current = sourceSnapshot
                     if (current != null && renderedVisit != null &&
@@ -492,7 +635,7 @@ internal fun TodayDashboardSection(
                         physicalCurrent(current, renderedFrame) &&
                         settings.practicePresentation.value === renderedFrame &&
                         renderedFrame.allows(current.settings.owner) &&
-                        current.settings.owner.kind == ProfileKind.ADULT
+                        current.settings.owner.kind == ProfileKind.ADULT && fluencyAvailable
                     ) {
                         // The destination owns recovery. No checkpoint is read
                         // here and no resume or successful opening is promised.

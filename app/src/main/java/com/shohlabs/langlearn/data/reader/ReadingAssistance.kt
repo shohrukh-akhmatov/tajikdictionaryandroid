@@ -50,4 +50,43 @@ object ReadingAssistance {
         }
         return null
     }
+
+    /** Exactly the selected pair. Do not chase suggestedMode or supply an
+     * unrelated translation merely because the other dictionary has a hit. */
+    suspend fun translateInPair(
+        dictionary: DictionaryRepository,
+        query: String,
+        mode: DictionaryMode,
+        sourceLanguage: Language? = null,
+    ): ReadingTranslationResult? = translateInPair(
+        query, mode, sourceLanguage,
+        search = { text, selected -> dictionary.search(text, selected, limit = 5) },
+        detail = { id, selected -> dictionary.detail(id, selected) },
+    )
+
+    internal suspend fun translateInPair(
+        query: String,
+        mode: DictionaryMode,
+        sourceLanguage: Language? = null,
+        search: suspend (String, DictionaryMode) -> SearchOutcome,
+        detail: suspend (Long, DictionaryMode) -> EntryDetail?,
+    ): ReadingTranslationResult? {
+        if (sourceLanguage != null && sourceLanguage !in mode.languages) return null
+        val outcome = search(query, mode)
+        val inPair = outcome.results.filter {
+            it.language in mode.languages && (sourceLanguage == null || it.language == sourceLanguage)
+        }
+        val hit = readingHit(outcome.copy(results = inPair)) ?: return null
+        val entry = detail(hit.id, mode) ?: return null
+        if (entry.entry.id != hit.id || entry.entry.language != hit.language || entry.entry.headword != hit.headword) return null
+        val target = mode.translationTarget(hit.language)
+        val summary = entry.translations[target].orEmpty()
+            .filter { it.language == target }
+            .map { it.headword }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(4)
+            .joinToString(", ")
+        return summary.takeIf { it.isNotBlank() }?.let { ReadingTranslationResult(entry, it) }
+    }
 }

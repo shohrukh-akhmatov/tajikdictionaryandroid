@@ -8,4 +8,9 @@
     <string name="reader_graded_local_score">O‘zini tekshirish natijasi: %1$d%%</string>
     <string name="reader_graded_local_unsaved">Faqat o‘zini tekshirish. Taraqqiyot saqlanmadi.</string>
     <string name="reader_graded_quiz_unavailable">Tushunishni tekshirish mavjud emas</string>
+    <string name="reader_preset_cafe">A1 Kafe</string>
+    <string name="reader_preset_travel">A2 Sayohat</string>
+    <string name="reader_preset_news">B1 Kun yangiliklari</string>
+    <string name="reader_graded_english_only">Darajalar bo‘yicha hikoyalar hozircha ingliz tilida mavjud. Bu til juftligi uchun o‘z hujjatlaringizni yoki kiritilgan matnni o‘qing.</string>
+    <string name="reader_full_entry_pair_hint">To‘liq lug‘at maqolasini ochish uchun lug‘atda shu til juftligini tanlang.</string>
 </resources>

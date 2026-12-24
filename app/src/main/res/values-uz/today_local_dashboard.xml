@@ -9,4 +9,9 @@
     <string name="today_local_comeback_start">Tanaffusdan so‘ng mashqni boshlash</string>
     <string name="today_local_evidence_note">Ko‘nikma mashqi qayd etilgan, til bilish bahosi emas. Ko‘nikma maʼlumoti bo‘lmagan eski takrorlashlar kiritilmaydi.</string>
     <string name="today_local_pronunciation">Talaffuz va ovozli takrorlash</string>
+    <string name="today_activity_title">Bugungi mashg‘ulot</string>
+    <string name="today_activity_review">So‘zlarni takrorlashni boshlash</string>
+    <string name="today_activity_level_check">Daraja testini boshlash</string>
+    <string name="today_activity_read">O‘qishni boshlash</string>
+    <string name="today_activity_failed">Mashg‘ulotni ochib bo‘lmadi. Qayta urinib ko‘ring.</string>
 </resources>

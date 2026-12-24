@@ -8,4 +8,9 @@
     <string name="reader_graded_local_score">Результат самопроверки: %1$d%%</string>
     <string name="reader_graded_local_unsaved">Только самопроверка. Прогресс не сохранён.</string>
     <string name="reader_graded_quiz_unavailable">Проверка понимания недоступна</string>
+    <string name="reader_preset_cafe">A1 Кафе</string>
+    <string name="reader_preset_travel">A2 Путешествия</string>
+    <string name="reader_preset_news">B1 Ежедневные новости</string>
+    <string name="reader_graded_english_only">Адаптированные рассказы пока доступны на английском языке. Для этой языковой пары можно читать свои документы или вставленный текст.</string>
+    <string name="reader_full_entry_pair_hint">Выберите ту же языковую пару в словаре, чтобы открыть полную статью.</string>
 </resources>

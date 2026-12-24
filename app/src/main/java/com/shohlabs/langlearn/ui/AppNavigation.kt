@@ -30,8 +30,10 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Person
 import com.shohlabs.langlearn.ui.mywords.MyWordsScreen
 import com.shohlabs.langlearn.ui.reader.ReaderScreen
+import com.shohlabs.langlearn.ui.reader.ReaderLaunchSource
 import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
 import com.shohlabs.langlearn.ui.today.TodayDashboardSection
+import com.shohlabs.langlearn.ui.today.todayReviewRows
 import com.shohlabs.langlearn.ui.you.YouScreen
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
@@ -234,26 +236,39 @@ internal fun TajikDictionaryRoot(
         starter: Boolean = false,
         priorityIds: List<Long> = emptyList(),
         comebackAtMs: Long? = null,
+        homeReviewAtMs: Long? = null,
         dictionaryOrigin: DictionaryStudyOrigin? = null,
+        onLaunchResult: ((Boolean) -> Unit)? = null,
     ) {
+        fun stillHere(): Boolean = navController.currentBackStackEntry === entry &&
+            entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        var reported = false
+        fun report(success: Boolean) {
+            if (reported) return
+            reported = true
+            if (success || stillHere()) onLaunchResult?.invoke(success)
+        }
         val frozenIds = priorityIds.toList()
         if (frozenIds.isNotEmpty()) {
-            val whenRendered = comebackAtMs ?: return
-            if (source != GameDeckSource.SmartMix || starter || roundSize != frozenIds.size ||
-                frozenIds.size > 7 || sourceComebackPlan(original, whenRendered)?.cardIds != frozenIds
-            ) return
-        } else if (comebackAtMs != null) return
-        fun stillHere(): Boolean =
-            navController.currentBackStackEntry === entry &&
-                entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        if (!stillHere()) return
+            if ((comebackAtMs == null) == (homeReviewAtMs == null) || starter || roundSize != frozenIds.size) return report(false)
+            if (homeReviewAtMs != null) {
+                if (source != GameDeckSource.DueReviews || frozenIds.size > 5 || frozenIds.distinct().size != frozenIds.size ||
+                    !todayReviewRows(original.rows.flashcards, original.settings.owner.mode, homeReviewAtMs)
+                        .map { it.entryId }.containsAll(frozenIds)) return report(false)
+            } else {
+                val whenRendered = comebackAtMs ?: return report(false)
+                if (source != GameDeckSource.SmartMix || frozenIds.size > 7 ||
+                    sourceComebackPlan(original, whenRendered)?.cardIds != frozenIds) return report(false)
+            }
+        } else if (comebackAtMs != null || homeReviewAtMs != null) return report(false)
+        if (!stillHere()) return report(false)
         if (dictionaryOrigin != null) {
-            if (dictionaryOrigin.owner != original.settings.owner) return
+            if (dictionaryOrigin.owner != original.settings.owner) return report(false)
             if (!dictionaryLaunchRequiresNoMutation(dictionaryOrigin, original.settings.owner)) {
                 // A transient launch cannot guarantee revocation before a DataStore commit.
                 // The learner must explicitly choose their study direction before retrying.
                 Toast.makeText(context, R.string.wordgame_session_unavailable, Toast.LENGTH_SHORT).show()
-                return
+                return report(false)
             }
         }
 
@@ -284,7 +299,7 @@ internal fun TajikDictionaryRoot(
         if (!stillHere() || !operation.isActive()) {
             stopObserving()
             revoke()
-            return
+            return report(false)
         }
 
         pendingJob = scope.launch {
@@ -315,6 +330,15 @@ internal fun TajikDictionaryRoot(
                     (original.rows.savedFavorites == null || original.rows.savedFavorites != fresh.rows.savedFavorites)
                 ) return@launch
                 if (source == GameDeckSource.WeakWords && original.rows.flashcards != fresh.rows.flashcards) return@launch
+                if (homeReviewAtMs != null) {
+                    val observedAt = System.currentTimeMillis()
+                    val exactDue = todayReviewRows(fresh.rows.flashcards, fresh.settings.owner.mode, observedAt)
+                    if (observedAt < homeReviewAtMs || fresh != original ||
+                        !exactDue.map { it.entryId }.containsAll(frozenIds) || frozenIds.any { id ->
+                            fresh.rows.flashcards.singleOrNull { it.entryId == id } !=
+                                original.rows.flashcards.singleOrNull { it.entryId == id }
+                        }) return@launch
+                }
                 val ticket = WordGameLaunchTicket(original, source, roundSize, starter, frozenIds, dictionaryOrigin)
                 if (!ticket.acceptsPriorityIn(fresh)) return@launch
                 if (!ownerCurrent() || !directionCurrent() || !operation.isActive() || !stillHere()) return@launch
@@ -325,11 +349,17 @@ internal fun TajikDictionaryRoot(
                 val key = wordGameTickets.issue(ticket)
                 try {
                     navController.navigate("game/$key") { launchSingleTop = true }
+                    report(true)
                 } catch (failure: Exception) {
                     wordGameTickets.discard(key)
                     throw failure
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (onLaunchResult != null) report(false) else throw failure
             } finally {
+                if (!reported) report(false)
                 operation.revoke()
                 stopObserving()
             }
@@ -748,9 +778,12 @@ internal fun TajikDictionaryRoot(
                                 showWordFallbackBanner = showWordFallbackBanner,
                                 userData = container.userData,
                                 settings = container.settings,
-                                onContinuePractice = { snapshot, size, isStarter ->
-                                    openWordGame(entry, snapshot, GameDeckSource.SmartMix, size, isStarter)
+                                dictionary = container.dictionary,
+                                onStartHomeReview = { snapshot, ids, reviewedAt, result ->
+                                    openWordGame(entry, snapshot, GameDeckSource.DueReviews, ids.size,
+                                        priorityIds = ids, homeReviewAtMs = reviewedAt, onLaunchResult = result)
                                 },
+                                onOpenPlacement = { navController.navigate("placement") },
                                 onStartComeback = { snapshot, cardIds, comebackAtMs ->
                                     if (cardIds.isNotEmpty() && cardIds.size <= 7) {
                                         openWordGame(entry, snapshot, GameDeckSource.SmartMix,
@@ -758,7 +791,7 @@ internal fun TajikDictionaryRoot(
                                     }
                                 },
                                 onOpenListening = { navController.navigate("listening") },
-                                onOpenReader = { navController.navigate("reader") },
+                                onOpenReader = { navController.navigate("reader_dictionary") },
                                 onOpenGrammarFsrsReview = { navController.navigate("grammar_test/fsrs_review/interleaved") },
                                 onOpenGrammarUnit = { unitId ->
                                     pendingGrammarUnitId = unitId
@@ -908,15 +941,18 @@ internal fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable("reader") {
+            listOf("reader", "reader_dictionary").forEach { readerRoute ->
+            composable(readerRoute) {
                 ReaderScreen(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
+                    launchSource = if (readerRoute == "reader_dictionary") ReaderLaunchSource.DICTIONARY else ReaderLaunchSource.STUDY,
                     onOpenEntry = openEntry,
                     onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
                     onBack = { navController.popBackStack() },
                 )
+            }
             }
             composable("writing_studio") {
                 WritingStudioScreen(
@@ -1032,6 +1068,8 @@ internal fun TajikDictionaryRoot(
                     val visit = remember(entry, offered) {
                         com.shohlabs.langlearn.data.user.UserDataRepository.WordGameGradeVisit(
                             offered.snapshot.receipt, offered.dictionaryOrigin,
+                            allowsFreshCards = offered.source == GameDeckSource.SmartMix &&
+                                offered.priorityCardIds.isEmpty() && offered.dictionaryOrigin == null,
                         )
                     }
                     DisposableEffect(entry, offered, visit) {

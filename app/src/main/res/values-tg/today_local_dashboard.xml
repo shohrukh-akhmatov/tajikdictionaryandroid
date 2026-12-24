@@ -9,4 +9,9 @@
     <string name="today_local_comeback_start">Оғози машқ пас аз танаффус</string>
     <string name="today_local_evidence_note">Машқи сабтшуда аст, на баҳои забондонӣ. Такрорҳои пешинаи бе маълумоти малака ҳисоб намешаванд.</string>
     <string name="today_local_pronunciation">Талаффуз ва такрори овозӣ</string>
+    <string name="today_activity_title">Машғулияти имрӯз</string>
+    <string name="today_activity_review">Оғози такрори калимаҳо</string>
+    <string name="today_activity_level_check">Оғози санҷиши сатҳ</string>
+    <string name="today_activity_read">Оғози хониш</string>
+    <string name="today_activity_failed">Машғулият кушода нашуд. Боз кӯшиш кунед.</string>
 </resources>

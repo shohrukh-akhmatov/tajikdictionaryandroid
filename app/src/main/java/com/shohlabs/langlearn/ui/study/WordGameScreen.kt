@@ -144,6 +144,58 @@ internal data class WordGameProgressiveHintProgress(val revealedTier: Int = 0) {
     fun assistanceForGrade(existingAssistance: Boolean): Boolean = existingAssistance || revealedTier > 0
 }
 
+/** Deliberately has no writer, settings, rewards or progress dependencies. */
+@Composable
+private fun LocalWordPracticePanel(
+    practice: LocalWordPractice,
+    busy: Boolean,
+    applyChange: ((LocalWordPractice) -> LocalWordPractice) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(R.string.wordgame_local_title), style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.wordgame_local_no_credit), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val item = practice.current
+        if (item == null) {
+            Text(stringResource(R.string.wordgame_local_finished))
+            Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.game_done)) }
+        } else {
+            var input by remember(item, practice.index) { mutableStateOf("") }
+            val prompt = item.clozePrompt
+            Text(if (prompt == null) item.card.headword else prompt.prefix + "_____" + prompt.suffix,
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            // Use the existing validated direction, sentence and accepted answers.
+            when (practice.feedback) {
+                LocalWordPractice.Feedback.CORRECT -> Text(stringResource(R.string.game_correct))
+                LocalWordPractice.Feedback.INCORRECT -> Text(stringResource(R.string.wordgame_local_incorrect))
+                LocalWordPractice.Feedback.REVEALED -> Text(item.buildTarget, fontWeight = FontWeight.Bold)
+                null -> Unit
+            }
+            if (practice.canAdvance) {
+                Button(enabled = !busy, onClick = { applyChange { it.advance() } }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.game_continue))
+                }
+            } else {
+                OutlinedTextField(value = input, onValueChange = { input = it }, enabled = !busy,
+                    label = { Text(stringResource(R.string.wordgame_local_answer)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                Button(enabled = !busy && input.isNotBlank(), onClick = {
+                    val answer = input
+                    applyChange { it.check(answer) }
+                }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.game_check)) }
+                TextButton(enabled = !busy, onClick = { applyChange { it.reveal() } }) {
+                    Text(stringResource(R.string.game_show_answer))
+                }
+            }
+        }
+    }
+}
+
 private sealed interface CardPhase {
     data object Answering : CardPhase
     data object Revealed : CardPhase
@@ -174,7 +226,9 @@ internal fun WordGameScreen(
     val dictionaryOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = ticket.dictionaryOrigin)
     @Suppress("StateFlowValueCalledInComposition")
     val liveWordGameFrame = settings.practicePresentation.value
-    if (visitState != UserDataRepository.WordGameGradeVisit.State.ACTIVE ||
+    if (visitState !in setOf(UserDataRepository.WordGameGradeVisit.State.ACTIVE,
+            UserDataRepository.WordGameGradeVisit.State.SAVE_UNAVAILABLE,
+            UserDataRepository.WordGameGradeVisit.State.LOCAL_ONLY) ||
         gradeVisit.receipt !== ticket.snapshot.receipt || gradeVisit.dictionaryOrigin != ticket.dictionaryOrigin ||
         observedOwner != expected || liveWordGameFrame !== frame || !frame.allows(expected) ||
         (ticket.dictionaryOrigin != null && dictionaryOrigin != ticket.dictionaryOrigin)
@@ -262,8 +316,32 @@ private fun AdmittedWordGameScreen(
     var roundGeneration by remember { mutableIntStateOf(0) }
     var gradeRound by remember { mutableStateOf(Any()) }
     var ownedRows by remember { mutableStateOf<Map<Long, FlashcardEntity>>(emptyMap()) }
+    var freshRows by remember { mutableStateOf<Map<Long, UserDataRepository.FreshWordGamePreimage>>(emptyMap()) }
     var shownGrade by remember { mutableStateOf<UserDataRepository.WordGameGradeExercise?>(null) }
     var gradePending by remember { mutableStateOf(false) }
+    val currentGradeState by gradeVisit.state.collectAsStateWithLifecycle()
+    var localPractice by remember(ticket) { mutableStateOf<LocalWordPractice?>(null) }
+    var localPending by remember(ticket) { mutableStateOf(false) }
+
+    fun handleLocalAction(action: () -> Unit) {
+        if (localPending) return
+        localPending = true
+        scope.launch {
+            try {
+                val admitted = userData.withCurrentMountedLocalPractice(gradeVisit, action)
+                if (!admitted) gradeVisit.revoke()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                gradeVisit.revoke()
+                throw cancelled
+            } catch (_: Exception) {
+                // Cannot prove the same owner. Do not reopen or replay the grade.
+                gradeVisit.revoke()
+            } finally {
+                localPending = false
+            }
+        }
+    }
+
 
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var typedField by remember { mutableStateOf(TextFieldValue("")) }
@@ -341,7 +419,8 @@ private fun AdmittedWordGameScreen(
     fun showNextGradeExercise() {
         val next = queue.firstOrNull() ?: return
         val row = ownedRows[next.card.entryId]
-        val exercise = row?.let { gradeVisit.show(gradeRound, next, it) }
+        val exercise = if (row != null) gradeVisit.show(gradeRound, next, row)
+            else freshRows[next.card.entryId]?.let { gradeVisit.showFresh(gradeRound, next, it) }
         if (exercise == null) holdGradeSession() else shownGrade = exercise
     }
 
@@ -372,10 +451,13 @@ private fun AdmittedWordGameScreen(
         }
         val fresh = userData.readWordGameLaunchSnapshot(
             ticket.snapshot.receipt,
-            includeSaved = ticket.snapshot.rows.savedEntryIds != null,
+            includeSaved = gradeVisit.allowsFreshCards || ticket.snapshot.rows.savedEntryIds != null,
         )
+        val comparableRows = fresh?.rows?.let {
+            if (ticket.snapshot.rows.savedFavorites == null) it.copy(savedFavorites = null) else it
+        }
         if (fresh == null || (roundVersion == 0 &&
-                (fresh.rows != ticket.snapshot.rows || fresh.settings != ticket.snapshot.settings ||
+                (comparableRows != ticket.snapshot.rows || fresh.settings != ticket.snapshot.settings ||
                     !ticket.acceptsPriorityIn(fresh)))
         ) {
             denyLaunch()
@@ -572,23 +654,31 @@ private fun AdmittedWordGameScreen(
         } else {
             rawItems
         }
-        // This private candidate admits only a complete selected set of exact
-        // persisted identities. No silently skipped/new/reused card fallback.
-        if (items.any { item ->
-                val row = storedById[item.card.entryId]
-                row == null || item.card.language != mode.base || row.lang != item.card.language.code ||
+        val newPreimages = mutableMapOf<Long, UserDataRepository.FreshWordGamePreimage>()
+        for (item in items) {
+            val row = storedById[item.card.entryId]
+            if (row != null) {
+                if (item.card.language != mode.base || row.lang != item.card.language.code ||
                     row.headword != item.card.headword || row.preview != item.card.preview ||
-                    row.isSuspended != 0 || row.isKnownSkipped || row.vocabState == "SUSPENDED"
+                    row.isSuspended != 0 || row.isKnownSkipped || row.vocabState == "SUSPENDED") {
+                    denyLaunch(); return@LaunchedEffect
+                }
+            } else {
+                if (!gradeVisit.allowsFreshCards || source != GameDeckSource.SmartMix || priorityCardIds.isNotEmpty()) {
+                    denyLaunch(); return@LaunchedEffect
+                }
+                val proof = dictionary.qualifyCurrentEntry(item.card.entryId, mode.partner)
+                val preimage = proof?.let { UserDataRepository.FreshWordGamePreimage.capture(fresh, item.card, it) }
+                if (preimage == null) { denyLaunch(); return@LaunchedEffect }
+                newPreimages[item.card.entryId] = preimage
             }
-        ) {
-            denyLaunch()
-            return@LaunchedEffect
         }
         // One final admission after dictionary I/O; do not publish a successor's round.
         val published = userData.withUnchangedWordGameLaunchSnapshot(fresh, ticket.dictionaryOrigin) {
             if (gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE) {
                 roundSnapshot = fresh
                 ownedRows = storedById
+                freshRows = newPreimages.toMap()
                 queue = items
                 initialCount = items.size
                 cardPresentedAtMs = System.currentTimeMillis()
@@ -655,6 +745,7 @@ private fun AdmittedWordGameScreen(
             explicitRatingOverride = ratingOverride,
             error = error,
             lastInQueue = queue.size == 1,
+            freshPreimage = exercise.freshPreimage,
         )
         val operation = gradeVisit.begin(exercise, request) ?: return
         gradePending = true
@@ -662,17 +753,21 @@ private fun AdmittedWordGameScreen(
             try {
                 val result = userData.recordMountedOwnedWordGameGrade(operation)
                 if (result !is UserDataRepository.OwnedWordGameGradeOutcome.Committed) {
-                    holdGradeSession()
+                    gradePending = false
+                    if (gradeVisit.state.value != UserDataRepository.WordGameGradeVisit.State.SAVE_UNAVAILABLE) {
+                        holdGradeSession()
+                    }
                     return@launch
                 }
                 var accepted = false
                 val published = userData.withCurrentMountedGradeAcknowledgement(operation, result) {
                     if (isCurrentGradeExercise(exercise, item) && gradePending) {
                         ownedRows = ownedRows + (result.savedCard.entryId to result.savedCard)
+                        freshRows = freshRows - result.savedCard.entryId
                         result.completedDay?.let { day ->
                             val rows = roundSnapshot.rows
                             roundSnapshot = roundSnapshot.copy(rows = rows.copy(
-                                flashcards = rows.flashcards.map { ownedRows[it.entryId] ?: it },
+                                flashcards = ownedRows.values.sortedBy { it.nextReviewAt },
                                 dailyStats = rows.dailyStats.filterNot { it.dateKey == day.dateKey } + day,
                             ))
                             terminalGrade = true
@@ -687,8 +782,10 @@ private fun AdmittedWordGameScreen(
                         accepted = true
                     }
                 }
-                if (!published || !accepted) holdGradeSession()
-                else if (isCurrentGradeExercise(exercise, item)) {
+                if (!published || !accepted) {
+                    gradePending = false
+                    if (!gradeVisit.suspendWrites(operation)) holdGradeSession()
+                } else if (isCurrentGradeExercise(exercise, item)) {
                     speakSentence(item)
                     afterPublished()
                 }
@@ -697,6 +794,9 @@ private fun AdmittedWordGameScreen(
                 // retry or reuse this visit/request; suppress all offscreen ACK.
                 holdGradeSession()
                 throw cancelled
+            } catch (_: Exception) {
+                gradePending = false
+                if (!gradeVisit.suspendWrites(operation)) holdGradeSession()
             }
         }
     }
@@ -917,7 +1017,8 @@ private fun AdmittedWordGameScreen(
                     }
                 },
                 actions = {
-                    if (!roundFinished && initialCount > 0) {
+                    if (currentGradeState == UserDataRepository.WordGameGradeVisit.State.ACTIVE &&
+                        !roundFinished && initialCount > 0) {
                         Row(
                             modifier = Modifier.padding(end = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -958,6 +1059,52 @@ private fun AdmittedWordGameScreen(
         },
     ) { padding ->
         when {
+            currentGradeState == UserDataRepository.WordGameGradeVisit.State.SAVE_UNAVAILABLE -> {
+                Column(
+                    Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(stringResource(R.string.wordgame_local_save_unconfirmed), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.wordgame_local_no_credit))
+                    Button(
+                        enabled = !gradePending && !localPending && queue.isNotEmpty(),
+                        onClick = {
+                            handleLocalAction {
+                                if (queue.isNotEmpty() && gradeVisit.startLocalPractice()) {
+                                    localPractice = LocalWordPractice(queue.toList())
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.wordgame_local_continue)) }
+                    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.game_done))
+                    }
+                }
+            }
+
+            currentGradeState == UserDataRepository.WordGameGradeVisit.State.LOCAL_ONLY -> {
+                val practice = localPractice
+                if (practice == null) {
+                    EmptyState(icon = Icons.Filled.AutoAwesome, title = stringResource(R.string.wordgame_session_unavailable),
+                        message = "", modifier = Modifier.padding(padding))
+                } else {
+                    LocalWordPracticePanel(
+                        practice = practice, busy = localPending,
+                        applyChange = { change ->
+                            handleLocalAction {
+                                if (localPractice === practice &&
+                                    gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.LOCAL_ONLY) {
+                                    localPractice = change(practice)
+                                }
+                            }
+                        },
+                        onBack = onBack, modifier = Modifier.padding(padding),
+                    )
+                }
+            }
+
             launchUnavailable -> {
                 EmptyState(
                     icon = Icons.Filled.AutoAwesome,

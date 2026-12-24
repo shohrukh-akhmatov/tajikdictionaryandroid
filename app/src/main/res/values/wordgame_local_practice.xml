@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wordgame_local_save_unconfirmed">Saving could not be confirmed.</string>
+    <string name="wordgame_local_continue">Continue without saving</string>
+    <string name="wordgame_local_no_credit">Practice only. Further answers will not be saved or earn progress, XP or streak credit. Earlier confirmed results are unchanged.</string>
+    <string name="wordgame_local_title">Practice without saving</string>
+    <string name="wordgame_local_incorrect">Not quite. Try again or show the answer.</string>
+    <string name="wordgame_local_answer">Your answer</string>
+    <string name="wordgame_local_finished">You reached the end of the local practice.</string>
+</resources>

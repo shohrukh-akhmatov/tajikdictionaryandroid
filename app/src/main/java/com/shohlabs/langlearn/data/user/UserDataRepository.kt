@@ -484,6 +484,7 @@ class UserDataRepository(
         legacyFavoriteRemoval: Boolean = false,
         legacyDictionaryFavorite: Boolean = false,
         legacyStudyEntryId: Long? = null,
+        requireSettledPracticeOwner: Boolean = false,
         transaction: suspend (UserDatabase) -> T,
     ): T? = writeMutex.withLock {
         val attachment = settingsAttachments.current()
@@ -499,7 +500,8 @@ class UserDataRepository(
         settings.withCurrentWordGameWriterOwnership(receipt.settingsOwner, dictionaryOrigin,
             qualifiedFavoriteEntryId = qualifiedFavoriteEntryId, legacyEntryId = legacyEntryId,
             legacyFavoriteRemoval = legacyFavoriteRemoval,
-            legacyDictionaryFavorite = legacyDictionaryFavorite, legacyStudyEntryId = legacyStudyEntryId) {
+            legacyDictionaryFavorite = legacyDictionaryFavorite, legacyStudyEntryId = legacyStudyEntryId,
+            requireSettledPracticeOwner = requireSettledPracticeOwner) {
             currentCoroutineContext().ensureActive()
             check(settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted)
             val database = mounted.database
@@ -1706,16 +1708,40 @@ class UserDataRepository(
         val actualText: String,
     )
 
+    /** Fresh local curriculum evidence from this exact mounted snapshot, not
+     * a stored legacy ID or synthetic preinsert. The transaction still checks
+     * current package, row absence, tombstone and qualified lineage. */
+    internal class FreshWordGamePreimage private constructor(
+        val snapshot: WordGameLaunchSnapshot,
+        val proof: QualifiedDictionaryEntryProof,
+    ) {
+        fun matches(candidate: WordCardCandidate): Boolean =
+            candidate.entryId > 0 && candidate.language == snapshot.settings.owner.mode.base &&
+                proof.entry.id == candidate.entryId && proof.entry.lang == candidate.language.code &&
+                proof.entry.headword == candidate.headword && proof.preview == candidate.preview &&
+                proof.previewTarget == snapshot.settings.owner.mode.partner && proof.partnerRelationCount > 0 &&
+                candidate.headword.isNotBlank() && candidate.preview.isNotBlank() &&
+                snapshot.rows.flashcards.none { it.entryId == candidate.entryId } &&
+                snapshot.rows.savedFavorites?.none { it.entryId == candidate.entryId } == true
+
+        companion object {
+            fun capture(snapshot: WordGameLaunchSnapshot, candidate: WordCardCandidate,
+                        proof: QualifiedDictionaryEntryProof): FreshWordGamePreimage? =
+                FreshWordGamePreimage(snapshot, proof).takeIf { it.matches(candidate) }
+        }
+    }
+
     /**
-     * One attempted grade of an already-admitted persisted card. The row preimage
+     * One attempted grade of an already-admitted persisted card or a new
+     * curriculum candidate with an explicit mounted absence preimage. The row preimage
      * must come from the rendered exercise or the preceding exact committed ACK,
      * and must never be reminted after denial. Candidate scalars are frozen here.
-     * No persisted row means no authority to insert a new card in this phase.
+     * A null row is never authority without the exact mounted fresh preimage.
      */
     internal class OwnedWordGameGradeRequest(
         val receipt: LearnOwnerReceipt,
         val dictionaryOrigin: DictionaryStudyOrigin?,
-        val expectedCard: FlashcardEntity,
+        val expectedCard: FlashcardEntity?,
         candidate: WordCardCandidate,
         val isCorrect: Boolean,
         val usedHintOrNearMiss: Boolean,
@@ -1726,6 +1752,7 @@ class UserDataRepository(
         val explicitRatingOverride: FsrsRating? = null,
         val error: OwnedWordGameError? = null,
         val lastInQueue: Boolean = false,
+        val freshPreimage: FreshWordGamePreimage? = null,
     ) {
         val entryId = candidate.entryId
         val language = candidate.language
@@ -1750,6 +1777,7 @@ class UserDataRepository(
             val independentCorrect: Boolean,
             val completedItemDay: DailyStatsEntity? = null,
             val completedDay: DailyStatsEntity? = null,
+            val freshDay: DailyStatsEntity? = null,
         ) : OwnedWordGameGradeOutcome
     }
 
@@ -1761,8 +1789,9 @@ class UserDataRepository(
     internal class WordGameGradeVisit(
         val receipt: LearnOwnerReceipt,
         val dictionaryOrigin: DictionaryStudyOrigin?,
+        val allowsFreshCards: Boolean = false,
     ) {
-        enum class State { AWAITING, ACTIVE, REVOKED }
+        enum class State { AWAITING, ACTIVE, SAVE_UNAVAILABLE, LOCAL_ONLY, REVOKED }
         private val mutableState = MutableStateFlow(State.AWAITING)
         val state: kotlinx.coroutines.flow.StateFlow<State> get() = mutableState
         private var shown: WordGameGradeExercise? = null
@@ -1811,6 +1840,18 @@ class UserDataRepository(
         }
 
         @Synchronized
+        fun showFresh(round: Any, item: com.shohlabs.langlearn.domain.model.GameRoundItem,
+                      preimage: FreshWordGamePreimage): WordGameGradeExercise? {
+            if (!allowsFreshCards || dictionaryOrigin != null || preimage.snapshot.receipt !== receipt ||
+                preimage.snapshot.settings.owner != receipt.settingsOwner || !item.isNewWord || !preimage.matches(item.card) ||
+                mutableState.value != State.ACTIVE || shown != null || queued != null || completedRound != null ||
+                (admittedRound != null && admittedRound !== round) || alreadyShownItems.contains(item)) return null
+            admittedRound = round
+            alreadyShownItems.add(item)
+            return WordGameGradeExercise(this, round, item, null, preimage).also { shown = it }
+        }
+
+        @Synchronized
         fun isShown(exercise: WordGameGradeExercise): Boolean =
             mutableState.value == State.ACTIVE && shown === exercise
 
@@ -1825,7 +1866,8 @@ class UserDataRepository(
         fun begin(exercise: WordGameGradeExercise, request: OwnedWordGameGradeRequest): WordGameGradeOperation? {
             if (mutableState.value != State.ACTIVE || shown !== exercise || queued != null ||
                 exercise.attempted || request.receipt !== receipt || request.dictionaryOrigin != dictionaryOrigin ||
-                request.expectedCard != exercise.card || request.entryId != exercise.item.card.entryId ||
+                request.expectedCard != exercise.card || request.freshPreimage !== exercise.freshPreimage ||
+                request.entryId != exercise.item.card.entryId ||
                 request.language != exercise.item.card.language || request.headword != exercise.item.card.headword ||
                 request.preview != exercise.item.card.preview
             ) return null
@@ -1857,6 +1899,33 @@ class UserDataRepository(
             if (queued === operation) revoke()
         }
 
+        /** A returned save failure retires all write authority, but not the still-mounted
+         * presentation visit. Unlike lifecycle revoke, this permits explicit local-only practice.
+         * A stale/foreign/already-published operation cannot open this path. */
+        @Synchronized
+        fun suspendWrites(operation: WordGameGradeOperation): Boolean {
+            if (mutableState.value != State.ACTIVE || queued !== operation || shown !== operation.exercise) return false
+            shown = null
+            queued = null
+            alreadyShownItems.clear()
+            mutableState.value = State.SAVE_UNAVAILABLE
+            return true
+        }
+
+        @Synchronized
+        fun startLocalPractice(): Boolean {
+            if (mutableState.value != State.SAVE_UNAVAILABLE) return false
+            mutableState.value = State.LOCAL_ONLY
+            return true
+        }
+
+        @Synchronized
+        fun withLocalPractice(action: () -> Unit): Boolean {
+            if (mutableState.value != State.SAVE_UNAVAILABLE && mutableState.value != State.LOCAL_ONLY) return false
+            action()
+            return true
+        }
+
         @Synchronized
         fun canPublish(operation: WordGameGradeOperation, ack: OwnedWordGameGradeOutcome.Committed): Boolean =
             mutableState.value == State.ACTIVE && queued === operation && shown === operation.exercise &&
@@ -1885,7 +1954,8 @@ class UserDataRepository(
         val visit: WordGameGradeVisit,
         val round: Any,
         val item: com.shohlabs.langlearn.domain.model.GameRoundItem,
-        val card: FlashcardEntity,
+        val card: FlashcardEntity?,
+        val freshPreimage: FreshWordGamePreimage? = null,
     ) {
         internal var attempted = false // guarded only by the visit monitor
     }
@@ -1923,9 +1993,19 @@ class UserDataRepository(
             throw cancelled
         }
         if (result is OwnedWordGameGradeOutcome.Committed) visit.recordCommitted(operation, result)
-        else visit.fail(operation)
+        else visit.suspendWrites(operation)
         return result
     }
+
+    /** Read-only admission for local exercises; never remints or publishes a grade operation. */
+    internal suspend fun withCurrentMountedLocalPractice(visit: WordGameGradeVisit, action: () -> Unit): Boolean =
+        writeMutex.withLock {
+            var published = false
+            withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {
+                published = visit.withLocalPractice(action)
+            }
+            published
+        }
 
     /**
      * Publish only the actual acknowledgement of this same still-mounted operation
@@ -1937,11 +2017,17 @@ class UserDataRepository(
         action: () -> Unit,
     ): Boolean = writeMutex.withLock {
         val visit = operation.exercise.visit
+        val fresh = operation.request.freshPreimage
+        val dictionary = if (fresh != null) dictionaryRef ?: return@withLock false else null
+        if (fresh != null && (dictionary == null || !dictionary.isCurrentQualifiedEntry(fresh.proof) ||
+                dictionaryRef !== dictionary)) return@withLock false
         if (!visit.canPublish(operation, ack) ||
             !withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {}
         ) return@withLock false
         val observed = try {
             val database = visit.receipt.mountedStore.database
+            if (ack.freshDay != null && database.dailyStats().get(ack.freshDay.dateKey) != ack.freshDay) return@withLock false
+            if (fresh != null && database.favorites().get(ack.savedCard.entryId) != null) return@withLock false
             if (ack.completedItemDay != null && database.dailyStats().get(ack.completedItemDay.dateKey) != ack.completedItemDay) {
                 return@withLock false
             }
@@ -1966,7 +2052,7 @@ class UserDataRepository(
         }
         var published = false
         withCurrentLearnOwnerReceiptLocked(visit.receipt, visit.dictionaryOrigin) {
-            published = visit.publish(operation, ack, action)
+            if (fresh == null || dictionaryRef === dictionary) published = visit.publish(operation, ack, action)
         }
         published
     }
@@ -1984,19 +2070,35 @@ class UserDataRepository(
         request: OwnedWordGameGradeRequest,
     ): OwnedWordGameGradeOutcome = performOwnedWordGameGrade(request, null)
 
+    private suspend fun hasNoFreshWordGameLineage(database: UserDatabase, receipt: LearnOwnerReceipt, entryId: Long): Boolean {
+        val qualified = database.qualifiedFavorites()
+        if (qualified.inboxCount() != 0) return false
+        val registrations = qualified.registrations()
+        if (registrations.size > 1) return false
+        val registration = registrations.singleOrNull()
+        if (registration != null && (!receipt.settingsOwner.registered || registration.profileId != receipt.profileId ||
+                registration.profileCreatedAtMs != receipt.settingsOwner.createdAtMs)) return false
+        val operations = qualified.allOperations()
+        val states = qualified.allStates()
+        return operations.size <= 4096 && states.size <= 4096 &&
+            operations.none { it.entryId == entryId || registration == null || it.learnerIncarnationUuid != registration.incarnationUuid } &&
+            states.none { it.entryId == entryId || registration == null || it.learnerIncarnationUuid != registration.incarnationUuid }
+    }
+
     private suspend fun performOwnedWordGameGrade(
         request: OwnedWordGameGradeRequest,
         operation: WordGameGradeOperation?,
     ): OwnedWordGameGradeOutcome {
         if (!request.consume()) return OwnedWordGameGradeOutcome.Denied
         val proposed = request.expectedCard
-        if (request.entryId <= 0L || request.language != request.receipt.studyMode.base ||
-            request.headword.isBlank() || request.preview.isBlank() ||
-            proposed.entryId != request.entryId || proposed.lang != request.language.code ||
-            proposed.headword != request.headword || proposed.preview != request.preview ||
-            proposed.isSuspended != 0 || proposed.isKnownSkipped ||
-            proposed.vocabState == VocabState.SUSPENDED.code ||
-            VocabState.entries.none { it.code == proposed.vocabState } || request.responseMs < 0L ||
+        val fresh = request.freshPreimage
+        if ((proposed == null) != (fresh != null) ||
+            request.entryId <= 0L || request.language != request.receipt.studyMode.base ||
+            request.headword.isBlank() || request.preview.isBlank() || request.responseMs < 0L ||
+            (proposed != null && (proposed.entryId != request.entryId || proposed.lang != request.language.code ||
+                proposed.headword != request.headword || proposed.preview != request.preview || proposed.isSuspended != 0 ||
+                proposed.isKnownSkipped || proposed.vocabState == VocabState.SUSPENDED.code ||
+                VocabState.entries.none { it.code == proposed.vocabState })) ||
             (request.isCorrect && request.error != null) ||
             (!request.isCorrect && (request.error == null || request.error.sessionId.isBlank() ||
                 request.error.expectedText.isBlank())) ||
@@ -2006,18 +2108,29 @@ class UserDataRepository(
         ) return OwnedWordGameGradeOutcome.Denied
 
         return try {
-            withOwnedWordGameTransaction<OwnedWordGameGradeOutcome>(
-                request.receipt, request.dictionaryOrigin,
+            val dictionary = if (fresh != null) dictionaryRef ?: return OwnedWordGameGradeOutcome.Denied else null
+            if (fresh != null && (operation == null || !operation.exercise.visit.allowsFreshCards ||
+                    request.dictionaryOrigin != null || fresh.snapshot.receipt !== request.receipt ||
+                    operation.exercise.freshPreimage !== fresh || !fresh.matches(operation.exercise.item.card) ||
+                    dictionary == null || !dictionary.isCurrentQualifiedEntry(fresh.proof) || dictionaryRef !== dictionary))
+                return OwnedWordGameGradeOutcome.Denied
+            val result = withOwnedLearningTransaction<OwnedWordGameGradeOutcome>(
+                request.receipt, request.dictionaryOrigin, null,
+                legacyStudyEntryId = request.entryId.takeIf { fresh != null },
+                requireSettledPracticeOwner = fresh != null,
             ) { database ->
-                if (operation != null && !operation.exercise.visit.admitTransaction(operation)) {
-                    return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
-                }
+                if (operation != null && !operation.exercise.visit.admitTransaction(operation))
+                    return@withOwnedLearningTransaction OwnedWordGameGradeOutcome.Denied
                 val cards = database.flashcards()
-                val existing = cards.get(proposed.entryId)
-                    ?: return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
-                if (existing != proposed) return@withOwnedWordGameTransaction OwnedWordGameGradeOutcome.Denied
-
+                val actual = cards.get(request.entryId)
+                if (actual != proposed) return@withOwnedLearningTransaction OwnedWordGameGradeOutcome.Denied
+                if (fresh != null && (database.favorites().get(request.entryId) != null || dictionaryRef !== dictionary ||
+                        !hasNoFreshWordGameLineage(database, request.receipt, request.entryId)))
+                    return@withOwnedLearningTransaction OwnedWordGameGradeOutcome.Denied
                 val now = System.currentTimeMillis()
+                // Pure baseline only. Never insert a seed before the actual grade and receipt.
+                val existing = actual ?: FlashcardEntity(request.entryId, request.language.code, request.headword,
+                    request.preview, 0, 0, 2.5, now, vocabState = VocabState.NEW.code)
                 val assistedCorrect = request.isCorrect && (
                     request.usedHintOrNearMiss || request.wasRetriedInRound ||
                         request.assessment == Confidence.GUESSED ||
@@ -2025,7 +2138,7 @@ class UserDataRepository(
                 )
                 val independentCorrect = request.isCorrect && !assistedCorrect
                 val eval = WordGameEngine.evaluateAnswer(
-                    existing = existing.toSnapshot(),
+                    existing = actual?.toSnapshot(),
                     entryId = existing.entryId,
                     isCorrect = request.isCorrect,
                     usedHintOrNearMiss = request.usedHintOrNearMiss || assistedCorrect,
@@ -2033,7 +2146,7 @@ class UserDataRepository(
                     wasRetriedInRound = request.wasRetriedInRound,
                     nowMs = now,
                 )
-                val prior = existing.toFsrsState()
+                val prior = actual?.toFsrsState() ?: FsrsState()
                 // Legacy conversion may infer recognition from SM-2 repetitions;
                 // never turn an assisted/failed event into independent skill credit.
                 // Preserve every explicitly stored skill or confidence counter.
@@ -2110,6 +2223,9 @@ class UserDataRepository(
                     calibratedGuesses = state.calibratedGuesses,
                     overconfidentErrors = state.overconfidentErrors,
                 )
+                if (fresh != null && (dictionary == null || dictionaryRef !== dictionary ||
+                        !dictionary.isCurrentQualifiedEntry(fresh.proof)))
+                    return@withOwnedLearningTransaction OwnedWordGameGradeOutcome.Denied
                 cards.upsert(updated)
                 check(cards.get(existing.entryId) == updated)
 
@@ -2150,10 +2266,16 @@ class UserDataRepository(
                     dao.trimToRollingCap()
                     check(dao.getAll().any { it == event })
                 }
+                // A package invalidated during the grade rolls back the entire Room transaction.
+                if (fresh != null) check(dictionary != null && dictionaryRef === dictionary &&
+                    dictionary.isCurrentQualifiedEntry(fresh.proof))
                 OwnedWordGameGradeOutcome.Committed(updated, eval.xpAwarded, newlyLearned,
                     independentCorrect, daily.takeIf { completesItem },
-                    daily.takeIf { completesItem && request.lastInQueue })
+                    daily.takeIf { completesItem && request.lastInQueue }, daily.takeIf { fresh != null })
             } ?: OwnedWordGameGradeOutcome.Denied
+            if (result is OwnedWordGameGradeOutcome.Committed && fresh != null &&
+                (dictionary == null || !dictionary.isCurrentQualifiedEntry(fresh.proof) || dictionaryRef !== dictionary))
+                OwnedWordGameGradeOutcome.Unknown else result
         } catch (cancelled: CancellationException) {
             // The consumed request cannot be used again; commit may be unknown.
             throw cancelled

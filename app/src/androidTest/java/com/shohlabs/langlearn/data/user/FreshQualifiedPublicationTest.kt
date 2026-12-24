@@ -132,7 +132,7 @@ class FreshQualifiedPublicationTest {
                 assertTrue(f.store.data.first().asMap().isEmpty())
                 val result = publish(f) as FreshQualifiedPublicationOutcome.CandidateStored
                 val raw = requireNotNull(f.store.data.first()[candidateKey])
-                assertEquals(mapOf(candidateKey to raw), f.store.data.first().asMap())
+                assertEquals(mapOf(kotlin.Pair(candidateKey, raw)), f.store.data.first().asMap())
                 assertEquals(result.record, FreshQualifiedPublicationCodec.decode(raw))
                 assertEquals(f.binding.registration.incarnationUuid, result.record.incarnationUuid)
                 assertEquals(f.frame.intent.requestUuid, result.record.requestUuid)
@@ -336,7 +336,7 @@ class FreshQualifiedPublicationTest {
                     f.store.beforeTransform = { preferencesOf(key to "existing-raw-value") }
                     val result = publish(f)
                     assertEquals(FreshQualifiedPublicationOutcome.Denied, result)
-                    assertEquals(mapOf(key to "existing-raw-value"), f.store.data.first().asMap())
+                    assertEquals(mapOf(kotlin.Pair(key, "existing-raw-value")), f.store.data.first().asMap())
                     assertEquals(1, f.store.editCalls)
                     assertEquals(FreshQualifiedPublicationOutcome.Denied, publish(f))
                     assertEquals(1, f.store.editCalls)
@@ -359,7 +359,7 @@ class FreshQualifiedPublicationTest {
                         assertEquals(FreshQualifiedPublicationOutcome.Unconfirmed, publish(f))
                     }
                     val raw = requireNotNull(f.store.data.first()[candidateKey])
-                    assertEquals(mapOf(candidateKey to raw), f.store.data.first().asMap())
+                    assertEquals(mapOf(kotlin.Pair(candidateKey, raw)), f.store.data.first().asMap())
                     assertTrue(FreshQualifiedPublicationCodec.decode(raw) != null)
                     f.store.failAfterCommit = null
                     assertEquals(FreshQualifiedPublicationOutcome.Denied, publish(f))
@@ -375,7 +375,7 @@ class FreshQualifiedPublicationTest {
             prepare().use { f ->
                 f.store.replaceAfterCommit = { preferencesOf(candidateKey to "unexpected-existing-bytes") }
                 assertEquals(FreshQualifiedPublicationOutcome.Unconfirmed, publish(f))
-                assertEquals(mapOf(candidateKey to "unexpected-existing-bytes"), f.store.data.first().asMap())
+                assertEquals(mapOf(kotlin.Pair(candidateKey, "unexpected-existing-bytes")), f.store.data.first().asMap())
                 f.store.replaceAfterCommit = null
                 assertEquals(FreshQualifiedPublicationOutcome.Denied, publish(f))
                 assertEquals(1, f.store.editCalls)
@@ -504,7 +504,7 @@ class FreshQualifiedPublicationTest {
                 f.store.afterCommit = { f.visit.revoke() }
                 assertEquals(FreshQualifiedPublicationOutcome.Unconfirmed, publish(f))
                 val raw = requireNotNull(f.store.data.first()[candidateKey])
-                assertEquals(mapOf(candidateKey to raw), f.store.data.first().asMap())
+                assertEquals(mapOf(kotlin.Pair(candidateKey, raw)), f.store.data.first().asMap())
                 assertFalse(f.visit.isActive())
                 assertEquals(FreshQualifiedPublicationOutcome.Denied, publish(f))
                 assertEquals(1, f.store.editCalls)

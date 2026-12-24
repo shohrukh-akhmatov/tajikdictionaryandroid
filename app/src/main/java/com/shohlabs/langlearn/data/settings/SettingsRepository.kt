@@ -794,6 +794,7 @@ class SettingsRepository internal constructor(
         legacyDictionaryFavorite: Boolean = false,
         legacyExpectedMarker: String? = null,
         legacyStudyEntryId: Long? = null,
+        requireSettledPracticeOwner: Boolean = false,
         transaction: suspend () -> T,
     ): T? = savedRowsTransitionFence.withLock {
         if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
@@ -814,7 +815,8 @@ class SettingsRepository internal constructor(
         val current = try {
             val prefs = store.data.first()
             val owner = admittedGeneralLearningOwner(prefs)
-            if (dictionaryOrigin != null && admittedDictionaryStudyOrigin(prefs) != dictionaryOrigin) null
+            if (requireSettledPracticeOwner && admittedPracticeOwner(prefs) != expected) null
+            else if (dictionaryOrigin != null && admittedDictionaryStudyOrigin(prefs) != dictionaryOrigin) null
             else if (qualifiedFavoriteEntryId != null && (
                 !expected.registered || dictionaryOrigin == null ||
                     !admitsQualifiedFavoriteAgainstLegacyTombstones(

@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,8 +56,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -549,14 +554,7 @@ fun YouScreen(
                 if (evidence != null) {
                     Spacer(Modifier.height(6.dp))
                     AppCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SkillMetricColumn(stringResource(R.string.you_evidence_marked_known), evidence.markedKnown, Modifier.weight(1f))
-                            SkillMetricColumn(stringResource(R.string.you_evidence_reviewed), evidence.reviewed, Modifier.weight(1f))
-                            SkillMetricColumn(stringResource(R.string.you_evidence_high_review_stage), evidence.higherReviewStage, Modifier.weight(1f))
-                        }
+                        RecordedPracticeMetrics(evidence)
                     }
                 }
             }
@@ -590,12 +588,13 @@ fun YouScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(stringResource(label), modifier = Modifier.weight(1f),
+                                    Text(stringResource(label), modifier = Modifier.weight(1f).alignByBaseline(),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(stringResource(R.string.you_evidence_word_count, count),
-                                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        modifier = Modifier.alignByBaseline(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -868,10 +867,81 @@ fun YouScreen(
     }
 }
 
+internal enum class RecordedPracticeLayout { COLUMNS, STACKED }
+
+internal fun recordedPracticeLayout(
+    availableWidthDp: Float,
+    fontScale: Float,
+    widestCountDp: Float,
+): RecordedPracticeLayout {
+    // Reserve room for naturally wrapped localized captions without shrinking
+    // text, and for the actual largest count measured in the current typeface.
+    val columnWidth = maxOf(84f * fontScale.coerceAtLeast(1f), widestCountDp)
+    return if (availableWidthDp >= 3f * columnWidth + 16f) {
+        RecordedPracticeLayout.COLUMNS
+    } else {
+        RecordedPracticeLayout.STACKED
+    }
+}
+
+@Composable
+private fun RecordedPracticeMetrics(evidence: YouPracticeEvidence) {
+    val metrics = listOf(
+        stringResource(R.string.you_evidence_marked_known) to evidence.markedKnown,
+        stringResource(R.string.you_evidence_reviewed) to evidence.reviewed,
+        stringResource(R.string.you_evidence_high_review_stage) to evidence.higherReviewStage,
+    )
+    val density = LocalDensity.current
+    val countStyle = MaterialTheme.typography.titleLarge.copy(
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum",
+    )
+    val textMeasurer = rememberTextMeasurer()
+    val widestCountDp = metrics.maxOf { (_, count) ->
+        with(density) { textMeasurer.measure(count.toString(), style = countStyle).size.width.toDp().value }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        when (recordedPracticeLayout(maxWidth.value, density.fontScale, widestCountDp)) {
+            RecordedPracticeLayout.COLUMNS -> Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Never vertically center columns of different caption heights.
+                verticalAlignment = Alignment.Top,
+            ) {
+                metrics.forEach { (title, count) ->
+                    SkillMetricColumn(title, count, Modifier.weight(1f))
+                }
+            }
+            RecordedPracticeLayout.STACKED -> Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                metrics.forEach { (title, count) ->
+                    SkillMetricColumn(title, count, Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SkillMetricColumn(title: String, count: Int, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("$count", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }

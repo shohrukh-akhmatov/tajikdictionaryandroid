@@ -36,7 +36,7 @@ enum class AdPlacement(val key: String, private val yandexId: String, private va
         WORD_DETAIL_CARD, WORD_DETAIL_EXAMPLES -> route == "entry/{entryId}"
         GRAMMAR_LIBRARY -> route == "grammar_tab" || route == "grammar?unitId={unitId}"
         GRAMMAR_LESSON_END -> route == "grammar_topic/{topicId}?step={step}"
-        READ_LIBRARY -> route == "watch" || route == "reader" // legacy Watch route now mounts Read only
+        READ_LIBRARY -> route == "watch" || route == "reader" || route == "reader_dictionary" // legacy Watch route now mounts Read only
         LEARN_PROGRESS -> route == "learn"
         DUELS_LOBBY -> route == "duels"
     }

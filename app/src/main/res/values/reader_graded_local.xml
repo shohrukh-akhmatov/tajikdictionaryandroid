@@ -8,4 +8,9 @@
     <string name="reader_graded_local_score">Local comprehension score: %1$d%%</string>
     <string name="reader_graded_local_unsaved">Practice feedback only. No progress saved.</string>
     <string name="reader_graded_quiz_unavailable">Comprehension check unavailable</string>
+    <string name="reader_preset_cafe">A1 Café</string>
+    <string name="reader_preset_travel">A2 Travel</string>
+    <string name="reader_preset_news">B1 Daily news</string>
+    <string name="reader_graded_english_only">Graded stories are currently in English. For this language pair, read your own documents or pasted text.</string>
+    <string name="reader_full_entry_pair_hint">Choose the same language pair in Dictionary to open the full entry.</string>
 </resources>

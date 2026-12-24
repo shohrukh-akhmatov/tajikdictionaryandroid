@@ -1,6 +1,9 @@
 package com.shohlabs.langlearn.ui.today
 
 import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,17 +17,49 @@ class TodayDashboardLocalRequestTest {
     )
 
     @Test
-    fun primaryStartsNewSmartMixWithAllowedTargetAndStarterEvidence() {
-        assertEquals(1, todayRoundTarget(1))
-        assertEquals(5, todayRoundTarget(5))
-        assertEquals(10, todayRoundTarget(10))
-        assertEquals(5, todayRoundTarget(3))
-        assertEquals(5, todayRoundTarget(Int.MAX_VALUE))
-        assertEquals(5, todayRoundTarget(Int.MIN_VALUE))
-        assertTrue(todayPrimaryStarter(hasCards = false, completedRounds = listOf(5)))
-        assertTrue(todayPrimaryStarter(hasCards = true, completedRounds = emptyList()))
-        assertTrue(todayPrimaryStarter(hasCards = true, completedRounds = listOf(0, -1)))
-        assertFalse(todayPrimaryStarter(hasCards = true, completedRounds = listOf(0, 1)))
+    fun firstHomeStartIsPlacementOrReaderNotAnEmptyWordGame() {
+        assertEquals(TodayHomeActivity.LEVEL_CHECK, todayHomeActivity(false, true))
+        assertEquals(TodayHomeActivity.READ, todayHomeActivity(false, false))
+        assertEquals(TodayHomeActivity.REVIEW, todayHomeActivity(true, false))
+    }
+
+    @Test
+    fun reviewNeedsExactOwnedDueCardAndCurrentDictionaryIdentity() {
+        val mode = DictionaryMode.TJ_EN
+        val confirmed = card(1).copy(lang = mode.base.code)
+        val duplicate = card(2).copy(lang = mode.base.code)
+        val rows = todayReviewRows(listOf(confirmed, duplicate, duplicate,
+            card(3).copy(lang = mode.base.code, isSuspended = 1),
+            card(4).copy(lang = mode.base.code, nextReviewAt = 1001L),
+            card(5), card(6).copy(lang = mode.base.code, lastReviewedAt = null)), mode, 1000L)
+        assertEquals(listOf(confirmed), rows)
+        val candidate = WordCardCandidate(confirmed.entryId, Language.TAJIK, confirmed.headword,
+            confirmed.preview, null, 1, null, null, null)
+        assertEquals(listOf(1L), todayExactReviewIds(rows, listOf(candidate), mode))
+        assertTrue(todayExactReviewIds(rows, listOf(candidate.copy(preview = "different")), mode).isEmpty())
+        assertTrue(todayExactReviewIds(rows, listOf(candidate, candidate), mode).isEmpty())
+        assertTrue(todayExactReviewIds(rows, listOf(candidate.copy(language = Language.ENGLISH)), mode).isEmpty())
+    }
+
+    @Test
+    fun launchFailureCanOnlyRetryOnExactCurrentMountedRequest() {
+        val visit = Any()
+        val token = Any()
+        val newVisit = Any()
+        val newToken = Any()
+        fun completion(currentVisit: Any?, currentToken: Any?, owner: Boolean = true,
+                       resumed: Boolean = true, launched: Boolean = false) =
+            todayHomeCompletion(visit, currentVisit, token, currentToken, owner, resumed, launched)
+        assertEquals(TodayHomeCompletion.RETRY, completion(visit, token))
+        assertEquals(TodayHomeCompletion.CLEAR, completion(visit, token, launched = true))
+        assertEquals(TodayHomeCompletion.CLEAR, completion(visit, token, owner = false))
+        assertEquals(TodayHomeCompletion.CLEAR, completion(visit, token, resumed = false))
+        assertEquals(TodayHomeCompletion.CLEAR, completion(newVisit, token))
+        assertEquals(TodayHomeCompletion.CLEAR, completion(null, token))
+        assertEquals(TodayHomeCompletion.IGNORE, completion(newVisit, newToken))
+        assertEquals(TodayHomeCompletion.IGNORE, completion(visit, newToken))
+        assertEquals(TodayHomeCompletion.IGNORE, completion(visit, null))
+        assertEquals(TodayHomeCompletion.IGNORE, completion(visit, null, launched = true))
     }
 
     @Test

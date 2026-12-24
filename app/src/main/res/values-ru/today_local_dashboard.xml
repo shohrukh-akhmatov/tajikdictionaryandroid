@@ -9,4 +9,9 @@
     <string name="today_local_comeback_start">Начать повторение после перерыва</string>
     <string name="today_local_evidence_note">Записанная практика навыков, а не оценка владения языком. Старые повторы без сведений о навыке не включены.</string>
     <string name="today_local_pronunciation">Произношение и повторение вслух</string>
+    <string name="today_activity_title">Задание на сегодня</string>
+    <string name="today_activity_review">Начать повторение слов</string>
+    <string name="today_activity_level_check">Начать проверку уровня</string>
+    <string name="today_activity_read">Начать чтение</string>
+    <string name="today_activity_failed">Не удалось открыть задание. Попробуйте ещё раз.</string>
 </resources>

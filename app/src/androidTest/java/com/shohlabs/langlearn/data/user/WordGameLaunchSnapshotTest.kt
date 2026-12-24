@@ -926,7 +926,7 @@ class WordGameLaunchSnapshotTest {
     }
 
     @Test
-    fun mountedGradeUnknownRetiresVisitAndCannotIssueReplacementExercise() = runBlocking {
+    fun mountedGradeUnknownAllowsReadOnlyContinuationButNeverReplacementGrade() = runBlocking {
         val db = database()
         try {
             val settings = SettingsRepository(MemoryStore())
@@ -946,10 +946,28 @@ class WordGameLaunchSnapshotTest {
                     "BEGIN SELECT RAISE(ABORT, 'fixture mounted error failure'); END",
             )
             assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Unknown, userData.recordMountedOwnedWordGameGrade(operation))
-            assertEquals(UserDataRepository.WordGameGradeVisit.State.REVOKED, visit.state.value)
+            assertEquals(UserDataRepository.WordGameGradeVisit.State.SAVE_UNAVAILABLE, visit.state.value)
+            assertFalse(visit.isShown(exercise))
             visit.activate()
             assertNull(visit.show(round, gradeItem(original), original))
             assertNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            var localAccepted = false
+            assertTrue(userData.withCurrentMountedLocalPractice(visit) { localAccepted = visit.startLocalPractice() })
+            assertTrue(localAccepted)
+            assertEquals(UserDataRepository.WordGameGradeVisit.State.LOCAL_ONLY, visit.state.value)
+            assertFalse(visit.startLocalPractice())
+            assertNull(visit.show(round, gradeItem(original), original))
+            assertNull(visit.begin(exercise, gradeRequest(receipt, original)))
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(operation))
+            assertEquals(UserDataRepository.WordGameGradeVisit.State.LOCAL_ONLY, visit.state.value)
+            assertTrue(userData.withCurrentMountedLocalPractice(visit) {})
+            settings.setStudyMode(if (owner.mode == DictionaryMode.TJ_EN) DictionaryMode.TJ_RU else DictionaryMode.TJ_EN)
+            settings.setStudyMode(owner.mode)
+            assertFalse(userData.withCurrentMountedLocalPractice(visit) { error("Stale owner must not continue") })
+            visit.revoke()
+            visit.activate()
+            assertFalse(userData.withCurrentMountedLocalPractice(visit) { error("Retired visit must not continue") })
+            assertEquals(UserDataRepository.WordGameGradeVisit.State.REVOKED, visit.state.value)
             assertEquals(original, db.flashcards().get(7))
             assertTrue(db.dailyStats().getAll().isEmpty())
             assertTrue(db.errorEvents().getAll().isEmpty())
@@ -1041,5 +1059,97 @@ class WordGameLaunchSnapshotTest {
                 state.value = next
                 next
             }
+    }
+
+    @Test
+    fun actualFreshMountedSmartMixGradeCreatesOnlyOneCardAndRejectsConcurrentInsertion() = runBlocking {
+        val db = database()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dictionary = com.shohlabs.langlearn.data.dictionary.DictionaryRepository(
+                com.shohlabs.langlearn.data.dictionary.DictionaryDatabase(context))
+            val store = MemoryStore()
+            val settings = SettingsRepository(store)
+            settings.setMode(DictionaryMode.TJ_EN)
+            settings.setStudyMode(DictionaryMode.TJ_EN)
+            val userData = UserDataRepository(db, initialSettings = settings)
+            userData.attachDictionary(dictionary)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val snapshot = requireNotNull(userData.readWordGameLaunchSnapshot(receipt, includeSaved = true))
+            assertTrue(snapshot.rows.flashcards.isEmpty())
+            assertTrue(requireNotNull(snapshot.rows.savedFavorites).isEmpty())
+            val pool = dictionary.learningCandidates(topic = null, mode = DictionaryMode.TJ_EN, limit = 10)
+            val proven = mutableListOf<Pair<com.shohlabs.langlearn.domain.model.WordCardCandidate, UserDataRepository.FreshWordGamePreimage>>()
+            for (candidate in pool) {
+                val proof = dictionary.qualifyCurrentEntry(candidate.entryId, DictionaryMode.TJ_EN.partner) ?: continue
+                val preimage = UserDataRepository.FreshWordGamePreimage.capture(snapshot, candidate, proof) ?: continue
+                proven += candidate to preimage
+            }
+            assertTrue("real bundled dictionary must supply fresh training candidates", proven.size >= 2)
+            fun item(candidate: com.shohlabs.langlearn.domain.model.WordCardCandidate) =
+                com.shohlabs.langlearn.domain.model.GameRoundItem(card = candidate,
+                    challengeKind = com.shohlabs.langlearn.domain.model.ChallengeKind.MULTIPLE_CHOICE,
+                    choices = listOf(candidate.preview, "fixture distractor"), tiles = emptyList(),
+                    clozeSentence = null, isNewWord = true)
+            fun request(candidate: com.shohlabs.langlearn.domain.model.WordCardCandidate,
+                        preimage: UserDataRepository.FreshWordGamePreimage) = UserDataRepository.OwnedWordGameGradeRequest(
+                receipt = receipt, dictionaryOrigin = null, expectedCard = null, candidate = candidate,
+                isCorrect = true, usedHintOrNearMiss = false, responseMs = 1000,
+                wasRetriedInRound = false, skill = com.shohlabs.langlearn.domain.model.LearningSkill.RECOGNITION,
+                assessment = null, freshPreimage = preimage)
+            val (candidate, preimage) = proven[0]
+            fun operationFor(c: com.shohlabs.langlearn.domain.model.WordCardCandidate,
+                             pre: UserDataRepository.FreshWordGamePreimage): UserDataRepository.WordGameGradeOperation {
+                val visit = UserDataRepository.WordGameGradeVisit(receipt, null, allowsFreshCards = true)
+                visit.activate()
+                return requireNotNull(visit.begin(requireNotNull(visit.showFresh(Any(), item(c), pre)), request(c, pre)))
+            }
+            // Same package bytes in a replacement repository do not authorize the old pin.
+            val replaced = operationFor(candidate, preimage)
+            userData.attachDictionary(com.shohlabs.langlearn.data.dictionary.DictionaryRepository(
+                com.shohlabs.langlearn.data.dictionary.DictionaryDatabase(context)))
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(replaced))
+            userData.attachDictionary(dictionary)
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(replaced))
+            val tombstoneKey = stringPreferencesKey("deleted_fav_ids_${owner.learner.profileId}")
+            store.edit { it[tombstoneKey] = "${candidate.entryId}:100" }
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied,
+                userData.recordMountedOwnedWordGameGrade(operationFor(candidate, preimage)))
+            assertNull(db.flashcards().get(candidate.entryId))
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            store.edit { it.remove(tombstoneKey) }
+            val wrongSource = UserDataRepository.WordGameGradeVisit(receipt, null)
+            wrongSource.activate()
+            assertNull(wrongSource.showFresh(Any(), item(candidate), preimage))
+            val visit = UserDataRepository.WordGameGradeVisit(receipt, null, allowsFreshCards = true)
+            visit.activate()
+            val exercise = requireNotNull(visit.showFresh(Any(), item(candidate), preimage))
+            assertNull(db.flashcards().get(candidate.entryId))
+            val operation = requireNotNull(visit.begin(exercise, request(candidate, preimage)))
+            val outcome = userData.recordMountedOwnedWordGameGrade(operation)
+                as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertTrue(outcome.independentCorrect)
+            assertTrue(outcome.newlyLearned)
+            assertEquals(candidate.headword, outcome.savedCard.headword)
+            assertEquals(candidate.preview, outcome.savedCard.preview)
+            assertEquals(outcome.savedCard, db.flashcards().get(candidate.entryId))
+            assertEquals(1, db.flashcards().getAll().size)
+            assertEquals(requireNotNull(outcome.freshDay), db.dailyStats().get(requireNotNull(outcome.freshDay).dateKey))
+            assertTrue(userData.withCurrentMountedGradeAcknowledgement(operation, outcome) {})
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(operation))
+            val (second, secondPreimage) = proven[1]
+            val secondVisit = UserDataRepository.WordGameGradeVisit(receipt, null, allowsFreshCards = true)
+            secondVisit.activate()
+            val secondExercise = requireNotNull(secondVisit.showFresh(Any(), item(second), secondPreimage))
+            val secondOp = requireNotNull(secondVisit.begin(secondExercise, request(second, secondPreimage)))
+            val conflicting = card(second.entryId).copy(headword = "already belonged to another stored sense")
+            db.flashcards().upsert(conflicting)
+            val beforeStats = db.dailyStats().getAll()
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordMountedOwnedWordGameGrade(secondOp))
+            assertEquals(conflicting, db.flashcards().get(second.entryId))
+            assertEquals(beforeStats, db.dailyStats().getAll())
+        } finally { db.close() }
     }
 }

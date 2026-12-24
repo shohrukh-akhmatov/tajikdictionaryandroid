@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wordgame_local_save_unconfirmed">Захира шудани натиҷа тасдиқ нашуд.</string>
+    <string name="wordgame_local_continue">Бе захира кардан идома диҳед</string>
+    <string name="wordgame_local_no_credit">Танҳо машқ. Ҷавобҳои минбаъда захира намешаванд ва ба пешрафт, XP ё силсилаи рӯзҳо таъсир намерасонанд. Натиҷаҳои қаблан тасдиқшуда бетағйир мемонанд.</string>
+    <string name="wordgame_local_title">Машқ бе захира кардан</string>
+    <string name="wordgame_local_incorrect">Дақиқ нест. Боз кӯшиш кунед ё ҷавобро бинед.</string>
+    <string name="wordgame_local_answer">Ҷавоби шумо</string>
+    <string name="wordgame_local_finished">Машқи маҳаллӣ ба охир расид.</string>
+</resources>

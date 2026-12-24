@@ -286,7 +286,7 @@ class QualifiedFavoriteOpaqueCustodyTransactionTest {
                     """INSERT INTO qualified_backup_inbox
                        (learnerIncarnationUuid,payloadSha256,sourceKind,byteLength,rawPayload,receivedAtMs)
                        VALUES (?,?,?,?,zeroblob(?),?)""",
-                    arrayOf(registration.incarnationUuid, i.toString().repeat(64), "legacy_single_unversioned",
+                    arrayOf<Any>(registration.incarnationUuid, i.toString().repeat(64), "legacy_single_unversioned",
                         5_000_000, 5_000_000, 100L),
                 )
             }

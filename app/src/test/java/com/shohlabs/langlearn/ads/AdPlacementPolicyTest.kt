@@ -15,7 +15,7 @@ class AdPlacementPolicyTest {
             "word_detail_examples" to setOf("entry/{entryId}"),
             "grammar_library" to setOf("grammar_tab", "grammar?unitId={unitId}"),
             "grammar_lesson_end" to setOf("grammar_topic/{topicId}?step={step}"),
-            "read_library" to setOf("watch", "reader"),
+            "read_library" to setOf("watch", "reader", "reader_dictionary"),
             "learn_progress" to setOf("learn"),
             "search_results" to setOf("search"),
             "duels_lobby" to setOf("duels"),

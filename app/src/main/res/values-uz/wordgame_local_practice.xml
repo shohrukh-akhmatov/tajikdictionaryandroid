@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wordgame_local_save_unconfirmed">Saqlash tasdiqlanmadi.</string>
+    <string name="wordgame_local_continue">Saqlamasdan davom etish</string>
+    <string name="wordgame_local_no_credit">Faqat mashq. Keyingi javoblar saqlanmaydi va taraqqiyot, XP yoki ketma-ket kunlar hisobiga kirmaydi. Avval tasdiqlangan natijalar o‘zgarmaydi.</string>
+    <string name="wordgame_local_title">Saqlamasdan mashq qilish</string>
+    <string name="wordgame_local_incorrect">To‘liq to‘g‘ri emas. Qayta urinib ko‘ring yoki javobni ko‘ring.</string>
+    <string name="wordgame_local_answer">Javobingiz</string>
+    <string name="wordgame_local_finished">Mahalliy mashq yakunlandi.</string>
+</resources>
