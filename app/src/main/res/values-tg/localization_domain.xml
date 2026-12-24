@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_lu_empty">Пеш аз санҷиш ибораи кӯтоҳ нависед.</string>
+    <string name="domain_lu_exact">Ибораи равшан ва табиӣ.</string>
+    <string name="domain_lu_alternative">Варианти хубу боадабона.</string>
+    <string name="domain_lu_variant">Ибораи қобили қабул.</string>
+    <string name="domain_lu_polite">Дархости хубу боадабона — бо намуна муқоиса кунед.</string>
+    <string name="domain_lu_compare">Ибораи худро бо ҷавоби намунавӣ муқоиса кунед.</string>
+    <string name="domain_lu_save_unconfirmed">Захира шудани пешрафт тасдиқ нашуд.</string>
+</resources>

@@ -141,11 +141,12 @@ fun SectionHeader(
 @Composable
 fun LanguageTag(language: Language, modifier: Modifier = Modifier) {
     val color = LocalLanguageColors.current.of(language)
+    val languageDescription = localizedLangName(language)
     Box(
         modifier = modifier
             .background(color.copy(alpha = 0.13f), RoundedCornerShape(8.dp))
             .padding(horizontal = 7.dp, vertical = 3.dp)
-            .semantics { contentDescription = language.name.lowercase() },
+            .semantics { contentDescription = languageDescription },
     ) {
         Text(
             text = language.tag,

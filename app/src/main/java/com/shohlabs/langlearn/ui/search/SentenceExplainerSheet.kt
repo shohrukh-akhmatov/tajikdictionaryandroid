@@ -191,7 +191,18 @@ internal fun SentenceExplainerSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = pattern.title,
+                                    text = when (pattern.topicId) {
+                                    "C1-U01-T01" -> stringResource(R.string.nav_pattern_inversion_title)
+                                    "B1-U04-T01" -> stringResource(R.string.nav_pattern_hypothetical_title)
+                                    "A2-U08-T02" -> stringResource(R.string.nav_pattern_conditional_title)
+                                    "A2-U10-T01" -> stringResource(R.string.nav_pattern_passive_title)
+                                    "A2-U02-T01" -> stringResource(R.string.nav_pattern_perfect_title)
+                                    "A1-U05-T01" -> stringResource(R.string.nav_pattern_continuous_title)
+                                    "A2-U04-T01" -> stringResource(R.string.nav_pattern_modal_title)
+                                    "B1-U10-T01" -> stringResource(R.string.nav_pattern_contrast_title)
+                                    "B1-U07-T01" -> stringResource(R.string.nav_pattern_relative_title)
+                                    else -> pattern.title
+                                },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -208,7 +219,18 @@ internal fun SentenceExplainerSheet(
                                 }
                             }
                             Text(
-                                text = pattern.explanation,
+                                text = when (pattern.topicId) {
+                                    "C1-U01-T01" -> stringResource(R.string.nav_pattern_inversion_body)
+                                    "B1-U04-T01" -> stringResource(R.string.nav_pattern_hypothetical_body)
+                                    "A2-U08-T02" -> stringResource(R.string.nav_pattern_conditional_body)
+                                    "A2-U10-T01" -> stringResource(R.string.nav_pattern_passive_body)
+                                    "A2-U02-T01" -> stringResource(R.string.nav_pattern_perfect_body)
+                                    "A1-U05-T01" -> stringResource(R.string.nav_pattern_continuous_body)
+                                    "A2-U04-T01" -> stringResource(R.string.nav_pattern_modal_body)
+                                    "B1-U10-T01" -> stringResource(R.string.nav_pattern_contrast_body)
+                                    "B1-U07-T01" -> stringResource(R.string.nav_pattern_relative_body)
+                                    else -> pattern.explanation
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

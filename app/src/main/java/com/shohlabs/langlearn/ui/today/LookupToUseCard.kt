@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.domain.model.LookupToUseAction
+import com.shohlabs.langlearn.domain.model.LookupToUseFeedbackMessage
 import com.shohlabs.langlearn.domain.model.LookupToUsePhase
 import com.shohlabs.langlearn.domain.model.LookupToUseSessionState
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -186,7 +187,14 @@ internal fun LookupToUseCard(
                     )
                     state.lastFeedback?.let { fb ->
                         Text(
-                            text = fb.message,
+                            text = stringResource(when (fb.displayMessage) {
+                                LookupToUseFeedbackMessage.EMPTY_RESPONSE -> R.string.domain_lu_empty
+                                LookupToUseFeedbackMessage.EXACT_MATCH -> R.string.domain_lu_exact
+                                LookupToUseFeedbackMessage.POLITE_ALTERNATIVE -> R.string.domain_lu_alternative
+                                LookupToUseFeedbackMessage.ACCEPTED_VARIANT -> R.string.domain_lu_variant
+                                LookupToUseFeedbackMessage.POLITE_REQUEST -> R.string.domain_lu_polite
+                                LookupToUseFeedbackMessage.COMPARE_MODEL -> R.string.domain_lu_compare
+                            }),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -268,7 +276,14 @@ internal fun LookupToUseCard(
                     )
                     state.lastFeedback?.let { fb ->
                         Text(
-                            text = fb.message,
+                            text = stringResource(when (fb.displayMessage) {
+                                LookupToUseFeedbackMessage.EMPTY_RESPONSE -> R.string.domain_lu_empty
+                                LookupToUseFeedbackMessage.EXACT_MATCH -> R.string.domain_lu_exact
+                                LookupToUseFeedbackMessage.POLITE_ALTERNATIVE -> R.string.domain_lu_alternative
+                                LookupToUseFeedbackMessage.ACCEPTED_VARIANT -> R.string.domain_lu_variant
+                                LookupToUseFeedbackMessage.POLITE_REQUEST -> R.string.domain_lu_polite
+                                LookupToUseFeedbackMessage.COMPARE_MODEL -> R.string.domain_lu_compare
+                            }),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -277,9 +292,9 @@ internal fun LookupToUseCard(
                 LookupToUsePhase.UNAVAILABLE -> Unit
             }
 
-            state.lastPersistError?.let { err ->
+            state.lastPersistError?.let {
                 Text(
-                    text = "${stringResource(R.string.lu_persist_error_prefix)} $err",
+                    text = stringResource(R.string.domain_lu_save_unconfirmed),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )

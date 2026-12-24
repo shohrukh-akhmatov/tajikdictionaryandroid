@@ -241,7 +241,7 @@ fun AiExplainSheet(
                             runQuery("roleplay")
                         }
                     },
-                    label = { Text("Written Role-Play") },
+                    label = { Text(stringResource(R.string.gate_roleplay_title)) },
                 )
             }
 
@@ -253,7 +253,7 @@ fun AiExplainSheet(
                     singleLine = true,
                     label = {
                         Text(
-                            text = "Compare \"${detail.entry.headword}\" with...",
+                            text = stringResource(R.string.loc_learning_compare_fmt, detail.entry.headword),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -262,7 +262,7 @@ fun AiExplainSheet(
                         Button(
                             onClick = { if (compareWith.isNotBlank()) runQuery("compare") },
                             shape = RoundedCornerShape(10.dp),
-                        ) { Text("Go") }
+                        ) { Text(stringResource(R.string.loc_learning_go)) }
                     },
                 )
             } else if (selectedAction == "correct") {
@@ -276,17 +276,17 @@ fun AiExplainSheet(
                     )
                 } else {
                 Text(
-                    "Written contextual production practice",
+                    stringResource(R.string.loc_learning_written_context),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
-                        "cafe" to "Café",
-                        "airport" to "Airport",
-                        "job_interview" to "Job",
-                        "doctor" to "Doctor",
-                        "housing" to "Housing",
+                        "cafe" to stringResource(R.string.loc_learning_cafe),
+                        "airport" to stringResource(R.string.loc_learning_airport),
+                        "job_interview" to stringResource(R.string.loc_learning_job),
+                        "doctor" to stringResource(R.string.loc_learning_doctor),
+                        "housing" to stringResource(R.string.loc_learning_housing),
                     ).forEach { (key, title) ->
                         FilterChip(
                             selected = scenario == key,
@@ -306,7 +306,7 @@ fun AiExplainSheet(
                     modifier = Modifier.fillMaxWidth(),
                     label = {
                         Text(
-                            text = "Reply using \"${detail.entry.headword}\"...",
+                            text = stringResource(R.string.loc_learning_reply_fmt, detail.entry.headword),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -319,7 +319,7 @@ fun AiExplainSheet(
                                 runQuery("roleplay")
                             },
                             shape = RoundedCornerShape(10.dp),
-                        ) { Text("Send") }
+                        ) { Text(stringResource(R.string.loc_learning_send)) }
                     },
                 )
                 }
@@ -337,7 +337,7 @@ fun AiExplainSheet(
                     if (isLoading) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text("Checking offline…", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.loc_learning_check_offline), style = MaterialTheme.typography.bodyMedium)
                         }
                     } else if (response != null) {
                         Text(

@@ -338,7 +338,7 @@ internal fun DuelMatchScreen(
                     BoardChainMove(
                         turnSeq = 1,
                         isMine = false,
-                        playerLabel = "Practice Bot (${config.botDifficulty.label})",
+                        playerLabel = context.getString(R.string.duel_bot_difficulty_name, context.getString(config.botDifficulty.labelRes())),
                         displayWord = opener.display,
                         normWord = opener.norm,
                         startLetter = opener.start,
@@ -427,7 +427,7 @@ internal fun DuelMatchScreen(
                 BoardChainMove(
                     turnSeq = m.turnSeq,
                     isMine = isMine,
-                    playerLabel = if (isMine) "You" else "Opponent",
+                    playerLabel = if (isMine) context.getString(R.string.duel_you) else context.getString(R.string.duel_opponent),
                     displayWord = resolvedDisplay,
                     normWord = resolvedNorm.lowercase(),
                     startLetter = resolvedDisplay.take(1).lowercase(),
@@ -464,7 +464,7 @@ internal fun DuelMatchScreen(
                         showPostMatchSheet = true
                         break
                     } else {
-                        localError = "Time's up! Lost 1 life ($myLives left)."
+                        localError = context.getString(R.string.duel_life_lost, myLives)
                         val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
                         botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
                     }
@@ -492,10 +492,17 @@ internal fun DuelMatchScreen(
             is DuelValidationResult.Rejected -> {
                 localError = when (check.reason) {
                     com.shohlabs.langlearn.domain.model.DuelRejectReason.WRONG_START_LETTER ->
-                        "Must start with '${requiredLetter.uppercase()}'."
+                        context.getString(R.string.duel_wrong_start, requiredLetter.uppercase())
                     com.shohlabs.langlearn.domain.model.DuelRejectReason.BELOW_MIN_LENGTH ->
-                        "Escalation active: word needs at least $minWordLength letters."
-                    else -> check.reason.message
+                        context.getString(R.string.duel_min_word, minWordLength)
+                    else -> context.getString(when (check.reason.name) {
+                        "INVALID_SCRIPT" -> R.string.duel_invalid_script
+                        "TOO_SHORT" -> R.string.duel_too_short
+                        "NOT_IN_LEXICON" -> R.string.duel_not_in_lexicon
+                        "ALREADY_USED_LEMMA" -> R.string.duel_already_used
+                        "OUT_OF_TOPIC" -> R.string.duel_out_of_topic
+                        else -> R.string.duel_unsupported_language
+                    })
                 }
                 return
             }
@@ -509,7 +516,7 @@ internal fun DuelMatchScreen(
                         BoardChainMove(
                             turnSeq = newSeq,
                             isMine = true,
-                            playerLabel = "You",
+                            playerLabel = context.getString(R.string.duel_you),
                             displayWord = check.displayWord,
                             normWord = check.normWord,
                             startLetter = check.normWord.take(1),
@@ -604,7 +611,7 @@ internal fun DuelMatchScreen(
                                 BoardChainMove(
                                     turnSeq = botSeq,
                                     isMine = false,
-                                    playerLabel = "Practice Bot (${config.botDifficulty.label})",
+                                    playerLabel = context.getString(R.string.duel_bot_difficulty_name, context.getString(config.botDifficulty.labelRes())),
                                     displayWord = validated.displayWord,
                                     normWord = validated.normWord,
                                     startLetter = reply.start,
@@ -664,7 +671,7 @@ internal fun DuelMatchScreen(
                             } + listOfNotNull(res.move)
                             applyRemoteState(res.match, nextMoves)
                         } else {
-                            localError = "Move rejected (${res.outcome})."
+                            localError = context.getString(R.string.duel_move_rejected)
                         }
                     }
                 }
@@ -695,7 +702,7 @@ internal fun DuelMatchScreen(
             }
             Toast.makeText(
                 context,
-                if (shouldSave) "Saved '${move.displayWord}' to Words from Duels" else "Removed from saved words",
+                if (shouldSave) context.getString(R.string.duel_word_saved, move.displayWord) else context.getString(R.string.duel_word_removed),
                 Toast.LENGTH_SHORT,
             ).show()
         }
@@ -717,23 +724,24 @@ internal fun DuelMatchScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
                 title = {
                     Column {
                         Text(
-                            text = if (config.isOnline) "1v1 Word-Chain (${duelLanguage.uppercase()})"
-                            else "Practice Bot (${duelLanguage.uppercase()})",
+                            text = if (config.isOnline) stringResource(R.string.duel_online_title, duelLanguage.uppercase())
+                            else stringResource(R.string.duel_practice_title, duelLanguage.uppercase()),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = buildString {
-                                append(matchFormat.replace('_', ' ').replaceFirstChar { it.uppercase() })
-                                if (minWordLength > 2) append(" · min $minWordLength letters")
-                                if (topicFilter.isNotBlank()) append(" · $topicFilter")
-                            },
+                            text = stringResource(when (matchFormat) {
+                                "escalating" -> R.string.duel_format_escalating
+                                "three_lives" -> R.string.duel_format_three_lives
+                                else -> R.string.duel_format_classic
+                            }) + (if (minWordLength > 2) " · " + stringResource(R.string.duel_min_word, minWordLength) else "") +
+                                (if (topicFilter.isNotBlank()) " · $topicFilter" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -743,7 +751,7 @@ internal fun DuelMatchScreen(
                     if (localOpeningReady) TextButton(onClick = { showUsedWordsSheet = true }) {
                         Icon(Icons.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Used (${chainMoves.size})")
+                        Text(stringResource(R.string.duel_used_count, chainMoves.size))
                     }
                     if (config.isOnline && activeMatch?.status == "active") {
                         IconButton(onClick = {
@@ -755,7 +763,7 @@ internal fun DuelMatchScreen(
                                 }
                             }
                         }) {
-                            Icon(Icons.Filled.Flag, contentDescription = "Resign")
+                            Icon(Icons.Filled.Flag, contentDescription = stringResource(R.string.duel_resign))
                         }
                     }
                 },
@@ -799,7 +807,7 @@ internal fun DuelMatchScreen(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.duels_waiting_friend), fontWeight = FontWeight.Bold)
                             Text(
-                                "${turnSec}s / turn · ${stringResource(R.string.duels_share_link_hint)}",
+                                stringResource(R.string.duel_seconds_per_turn, turnSec) + " · " + stringResource(R.string.duels_share_link_hint),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -812,9 +820,7 @@ internal fun DuelMatchScreen(
                                             format = matchFormat,
                                             isAdult = true,
                                         ) ?: "https://jahon.web.app/duel/${config.friendInviteCode}?lang=en&fmt=classic"
-                                        val msg = "Challenge me to a Jahon Word-Chain Duel (${turnSec}s/turn)!\n" +
-                                            "Join: $inviteUrl\n" +
-                                            "Download Jahon: ${AppLinks.downloadUrl()}"
+                                        val msg = context.getString(R.string.duel_invite_message, turnSec, inviteUrl, AppLinks.downloadUrl())
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, msg)
@@ -850,10 +856,10 @@ internal fun DuelMatchScreen(
                             ) {
                                 Text(
                                     text = when {
-                                        matchEndedReason != null -> "Match Ended"
-                                        isBotThinking -> "Bot thinking…"
-                                        isMyTurn -> "Your Turn · '${requiredLetter.uppercase()}'"
-                                        else -> "Opponent's Turn · '${requiredLetter.uppercase()}'"
+                                        matchEndedReason != null -> stringResource(R.string.duel_ended)
+                                        isBotThinking -> stringResource(R.string.duel_bot_thinking)
+                                        isMyTurn -> stringResource(R.string.duel_your_turn, requiredLetter.uppercase())
+                                        else -> stringResource(R.string.duel_opponent_turn, requiredLetter.uppercase())
                                     },
                                     color = if (isMyTurn) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
                                     style = MaterialTheme.typography.labelLarge,
@@ -879,7 +885,7 @@ internal fun DuelMatchScreen(
                                 DuelCountdownText(deadlineMs = deadlineMs)
                             }
                             TextButton(onClick = { showGlosses = !showGlosses }) {
-                                Text(if (showGlosses) "Gloss: On" else "Gloss: Off", style = MaterialTheme.typography.labelSmall)
+                                Text(if (showGlosses) stringResource(R.string.duel_gloss_on) else stringResource(R.string.duel_gloss_off), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -904,11 +910,11 @@ internal fun DuelMatchScreen(
 
             if (peerReaction != null) {
                 val reactionLabel = when (peerReaction) {
-                    "nice_word" -> "Opponent: Nice word!"
-                    "good_game" -> "Opponent: Good game!"
-                    "thinking" -> "Opponent: Thinking…"
-                    "rematch" -> "Opponent wants a rematch!"
-                    else -> peerReaction!!
+                    "nice_word" -> stringResource(R.string.duel_peer_reaction, stringResource(R.string.duel_nice_word))
+                    "good_game" -> stringResource(R.string.duel_peer_reaction, stringResource(R.string.duel_good_game))
+                    "thinking" -> stringResource(R.string.duel_peer_reaction, stringResource(R.string.duel_thinking))
+                    "rematch" -> stringResource(R.string.duel_rematch_received)
+                    else -> stringResource(R.string.duel_peer_reaction_unknown)
                 }
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -961,7 +967,7 @@ internal fun DuelMatchScreen(
                                         if (!move.isMine && move.peerVerified) {
                                             Icon(
                                                 Icons.Filled.VerifiedUser,
-                                                contentDescription = "Verified locally",
+                                                contentDescription = stringResource(R.string.duel_verified_local),
                                                 tint = LocalExtendedColors.current.success,
                                                 modifier = Modifier.size(14.dp),
                                             )
@@ -973,7 +979,7 @@ internal fun DuelMatchScreen(
                                             ) {
                                                 Icon(
                                                     if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                                    contentDescription = "Save word",
+                                                    contentDescription = stringResource(if (saved) R.string.entry_remove_saved_word_action else R.string.entry_save_word_action),
                                                     tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.size(18.dp),
                                                 )
@@ -1044,9 +1050,9 @@ internal fun DuelMatchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf(
-                        "nice_word" to "Nice word!",
-                        "good_game" to "Good game!",
-                        "thinking" to "Thinking…",
+                        "nice_word" to stringResource(R.string.duel_nice_word),
+                        "good_game" to stringResource(R.string.duel_good_game),
+                        "thinking" to stringResource(R.string.duel_thinking),
                     ).forEach { (key, label) ->
                         FilterChip(
                             selected = false,
@@ -1087,9 +1093,8 @@ internal fun DuelMatchScreen(
                             enabled = isMyTurn && !isBotThinking && !isSubmitting && matchEndedReason == null,
                             singleLine = true,
                             placeholder = {
-                                val minHint = if (minWordLength > 2) " ($minWordLength+ letters)" else ""
                                 Text(
-                                    text = "Word starting with '${requiredLetter.uppercase()}'$minHint",
+                                    text = if (minWordLength > 2) stringResource(R.string.duel_word_start_min, requiredLetter.uppercase(), minWordLength) else stringResource(R.string.duel_word_start, requiredLetter.uppercase()),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1107,7 +1112,7 @@ internal fun DuelMatchScreen(
                             onClick = { submitMove() },
                             enabled = isMyTurn && typedWord.isNotBlank() && !isBotThinking && !isSubmitting && matchEndedReason == null,
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Move", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.duel_send_move), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -1166,7 +1171,7 @@ internal fun DuelMatchScreen(
                     val opponentLabel = if (config.isOnline) {
                         context.getString(R.string.share_duel_opponent_live)
                     } else {
-                        "Bot · ${config.botDifficulty.label}"
+                        context.getString(R.string.duel_bot_difficulty_name, context.getString(config.botDifficulty.labelRes()))
                     }
                     val turnSec = duelTurnSeconds(timerPolicy)
                     ShareCardsContent.duelResult(
@@ -1222,7 +1227,7 @@ private fun UsedWordsBottomSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Used Words Board (${moves.size})",
+                text = stringResource(R.string.duel_used_board, moves.size),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
@@ -1232,7 +1237,7 @@ private fun UsedWordsBottomSheet(
                 singleLine = true,
                 placeholder = {
                     Text(
-                        text = "Search used words…",
+                        text = stringResource(R.string.duel_search_used),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1246,7 +1251,7 @@ private fun UsedWordsBottomSheet(
                 FilterChip(
                     selected = selectedLetter == "ALL",
                     onClick = { selectedLetter = "ALL" },
-                    label = { Text("All (${moves.size})") },
+                    label = { Text(stringResource(R.string.duel_all_count, moves.size)) },
                 )
                 letterCounts.forEach { (letter, cnt) ->
                     FilterChip(
@@ -1277,7 +1282,7 @@ private fun UsedWordsBottomSheet(
                                         color = if (mv.isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                     ) {
                                         Text(
-                                            text = "#${mv.turnSeq} ${if (mv.isMine) "You" else "Opp"}",
+                                            text = "#${mv.turnSeq} ${if (mv.isMine) stringResource(R.string.duel_you) else stringResource(R.string.duel_opponent)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
@@ -1291,7 +1296,7 @@ private fun UsedWordsBottomSheet(
                                 IconButton(onClick = { onToggleSave(mv) }) {
                                     Icon(
                                         if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                        contentDescription = "Save to Words from Duels",
+                                        contentDescription = stringResource(R.string.duel_save_words),
                                         tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -1331,9 +1336,9 @@ private fun DuelPostMatchSheet(
             val title = if (!isOnline && endReason == "bot_reply_unavailable") {
                 stringResource(R.string.duel_bot_unavailable_title)
             } else when (won) {
-                true -> "Victory!"
-                false -> "Defeat"
-                null -> if (endReason == "peer_dispute") "Match Voided (Dispute)" else "Match Draw"
+                true -> stringResource(R.string.duel_share_victory)
+                false -> stringResource(R.string.duel_defeat)
+                null -> if (endReason == "peer_dispute") stringResource(R.string.duel_share_voided) else stringResource(R.string.duel_share_draw)
             }
             Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             val botReason = if (!isOnline) when (endReason) {
@@ -1348,7 +1353,7 @@ private fun DuelPostMatchSheet(
             }
             val longest = moves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
             Text(
-                text = "Chain length: ${moves.size} words" + if (longest.isNotBlank()) " · Longest: $longest" else "",
+                text = stringResource(R.string.duel_chain_length, moves.size) + if (longest.isNotBlank()) " · " + stringResource(R.string.duel_longest, longest) else "",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1357,16 +1362,16 @@ private fun DuelPostMatchSheet(
                 Button(onClick = onRematch, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Rematch")
+                    Text(stringResource(R.string.duel_rematch))
                 }
                 OutlinedButton(onClick = onShareSummary, enabled = canShareSummary, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Share")
+                    Text(stringResource(R.string.share))
                 }
             }
 
-            Text("Save Words from This Duel (FSRS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.duel_save_words), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             val oppWords = moves.filter { !it.isMine }
             val myWords = moves.filter { it.isMine }
             val ordered = oppWords + myWords
@@ -1384,7 +1389,7 @@ private fun DuelPostMatchSheet(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "${mv.displayWord} (${if (mv.isMine) "You" else "Opponent"})",
+                                "${mv.displayWord} (${if (mv.isMine) stringResource(R.string.duel_you) else stringResource(R.string.duel_opponent)})",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1394,7 +1399,7 @@ private fun DuelPostMatchSheet(
                         }
                         if ((mv.lemmaEntryId ?: -1L) > 0L) {
                             TextButton(onClick = { onToggleSave(mv) }) {
-                                Text(if (saved) "Saved ★" else "Save +")
+                                Text(if (saved) stringResource(R.string.entry_word_saved_status) else stringResource(R.string.save))
                             }
                         }
                     }
@@ -1437,7 +1442,7 @@ private fun DuelCountdownText(deadlineMs: Long) {
         }
     }
     val remainingSec = ((deadlineMs - nowMs).coerceAtLeast(0L) / 1000L).toInt()
-    val label = if (remainingSec >= 3600) "${remainingSec / 3600}h" else "${remainingSec}s"
+    val label = if (remainingSec >= 3600) stringResource(R.string.duel_hours, remainingSec / 3600) else stringResource(R.string.duel_seconds, remainingSec)
     Text(
         text = label,
         style = MaterialTheme.typography.labelLarge,
@@ -1463,4 +1468,11 @@ private fun DuelCountdownProgress(deadlineMs: Long, totalWindowSec: Int) {
         color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
     )
+}
+
+internal fun BotDifficulty.labelRes(): Int = when (this) {
+    BotDifficulty.EASY -> R.string.duel_difficulty_easy
+    BotDifficulty.MEDIUM -> R.string.duel_difficulty_medium
+    BotDifficulty.HARD -> R.string.duel_difficulty_hard
+    BotDifficulty.EXPERT -> R.string.duel_difficulty_expert
 }

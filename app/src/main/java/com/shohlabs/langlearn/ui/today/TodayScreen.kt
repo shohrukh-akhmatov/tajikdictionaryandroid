@@ -954,7 +954,7 @@ internal fun TodayScreen(
                                 shape = RoundedCornerShape(8.dp),
                             ) {
                                 Text(
-                                    text = "Plan: $ifThenPlan",
+                                    text = stringResource(R.string.loc_learning_plan_fmt, ifThenPlan),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1056,7 +1056,7 @@ internal fun TodayScreen(
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
                             ) {
                                 Text(
-                                    "Sprinter (${sprinterExamTag.uppercase()}): ~$dailyPace cards/day · $daysLeft days left",
+                                    stringResource(R.string.loc_learning_sprinter_fmt, sprinterExamTag.uppercase(), dailyPace, daysLeft),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1078,13 +1078,13 @@ internal fun TodayScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "Fix Recurring Pattern",
+                                    text = stringResource(R.string.loc_learning_fix_pattern),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
                                 Text(
-                                    text = "${topPattern.errorCount} mistakes across ${topPattern.distinctSessions} sessions in ${topPattern.category}.",
+                                    text = stringResource(R.string.loc_learning_pattern_fmt, topPattern.errorCount, topPattern.distinctSessions, topPattern.category),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
@@ -1098,7 +1098,7 @@ internal fun TodayScreen(
                                     }
                                 },
                             ) {
-                                Text("Fix")
+                                Text(stringResource(R.string.loc_learning_fix))
                             }
                         }
                     }
@@ -1222,7 +1222,7 @@ internal fun TodayScreen(
                         ) {
                             Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Writing Studio", maxLines = 1)
+                            Text(stringResource(R.string.writing_studio_title), maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onOpenFluencySprint,
@@ -1258,7 +1258,7 @@ internal fun TodayScreen(
                     ) {
                         Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pronunciation Lab & Shadowing")
+                        Text(stringResource(R.string.pron_lab_title))
                     }
                 }
             }

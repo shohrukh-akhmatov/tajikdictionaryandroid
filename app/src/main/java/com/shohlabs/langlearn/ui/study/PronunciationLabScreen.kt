@@ -380,14 +380,14 @@ fun PronunciationLabScreen(
         stopWordPlayer()
         completedTake = null
         if (shadowTempFile.exists() && !shadowTempFile.delete()) {
-            micStatus = "Could not clear previous recording"
+            micStatus = context.getString(R.string.loc_learning_mic_clear)
             return
         }
         @Suppress("DEPRECATION")
         val rec = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
         }.getOrElse { err ->
-            micStatus = err.message ?: "Could not start recording"
+            micStatus = context.getString(R.string.loc_learning_mic_start)
             return
         }
         val started = runCatching {
@@ -401,7 +401,7 @@ fun PronunciationLabScreen(
             rec.start()
             true
         }.getOrElse { err ->
-            micStatus = err.message ?: "Could not start recording"
+            micStatus = context.getString(R.string.loc_learning_mic_start)
             false
         }
         if (started && micOwnership.admitRecording(take)) {
@@ -435,7 +435,7 @@ fun PronunciationLabScreen(
                     settings.withCurrentSavedRows(take.owner) {
                         if (isRequestCurrent(take)) {
                             if (granted) startShadowRecording(take)
-                            else micStatus = "Microphone permission needed only if you want to record & compare (optional)."
+                            else micStatus = context.getString(R.string.loc_learning_mic_optional)
                         }
                     }
                 } finally {
@@ -460,7 +460,7 @@ fun PronunciationLabScreen(
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } catch (_: IllegalStateException) {
                             micOwnership.failPermissionLaunch(take)
-                            micStatus = "Could not request microphone permission"
+                            micStatus = context.getString(R.string.loc_learning_mic_request)
                         }
                     }
                 }
@@ -599,14 +599,29 @@ fun PronunciationLabScreen(
                                 quizFeedback = null
                                 targetIsRight = nextTargetIsRight
                             },
-                            label = { Text(mod.title) },
+                            label = { Text(when (mod.id) {
+                                "th_s_z" -> stringResource(R.string.loc_learning_pron_th)
+                                "w_v" -> stringResource(R.string.loc_learning_pron_pair, "/w/", "/v/")
+                                "short_long_i" -> stringResource(R.string.loc_learning_pron_pair, "/ɪ/", "/iː/")
+                                "ae_e" -> stringResource(R.string.loc_learning_pron_pair, "/æ/", "/e/")
+                                "u_short_long" -> stringResource(R.string.loc_learning_pron_pair, "/ʊ/", "/uː/")
+                                "velar_ng" -> stringResource(R.string.loc_learning_pron_velar)
+                                "aspiration_voicing" -> stringResource(R.string.loc_learning_pron_aspiration)
+                                else -> stringResource(R.string.loc_learning_pron_stress)
+                            }) },
                         )
                     }
                 }
 
                 AppCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(activeModule.contrastLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(if (activeModule.id == "word_stress") stringResource(R.string.loc_learning_pron_stress_contrast)
+                            else {
+                                // Preserve curated examples (including selected final pair).
+                                val parts = activeModule.contrastLabel.split(" vs. ", " · ")
+                                if (parts.size == 4) stringResource(R.string.loc_learning_pron_contrast, parts[0], parts[1], parts[2], parts[3])
+                                else activeModule.contrastLabel
+                            }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(stringResource(activeModule.tipRes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -794,7 +809,7 @@ fun PronunciationLabScreen(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text(if (isRecording) "Stop (4s)" else "Record & Compare")
+                                        Text(stringResource(if (isRecording) R.string.loc_learning_stop_recording else R.string.loc_learning_record_compare))
                                     }
                                     if (hasRecordedShadow && !isRecording) {
                                         OutlinedButton(
@@ -813,7 +828,7 @@ fun PronunciationLabScreen(
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Play Mine")
+                                            Text(stringResource(R.string.loc_learning_play_mine))
                                         }
                                     }
                                 }

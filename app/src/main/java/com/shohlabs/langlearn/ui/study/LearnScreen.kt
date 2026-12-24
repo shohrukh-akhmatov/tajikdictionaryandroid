@@ -839,15 +839,15 @@ internal fun LearnScreen(
 
             LearnLinkRow(
                 icon = Icons.Filled.Edit,
-                title = "Writing Studio & Due-Word Synthesis",
-                subtitle = "Guided notes, work emails, IELTS writing & offline grammar checks",
+                title = stringResource(R.string.loc_learning_writing_due),
+                subtitle = stringResource(R.string.loc_learning_writing_due_sub),
                 onClick = onOpenWritingStudio,
             )
 
             LearnLinkRow(
                 icon = Icons.Filled.GraphicEq,
-                title = "Pronunciation Lab & Shadowing",
-                subtitle = "8 contrastive L1 modules + 4-sec offline clip shadowing",
+                title = stringResource(R.string.pron_lab_title),
+                subtitle = stringResource(R.string.loc_learning_shadow_sub),
                 onClick = onOpenPronunciationLab,
             )
 
@@ -887,16 +887,16 @@ internal fun LearnScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Exam Packs & Sprinter", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.loc_learning_exam_sprinter), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "Curated high-frequency decks for IELTS, TOEFL & Russian TORFL / Work-Patent.",
+                                stringResource(R.string.loc_learning_exam_sub),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
                             TextButton(onClick = { scope.launch { settings.clearSprinterPlan() } }) {
-                                Text("Clear")
+                                Text(stringResource(R.string.clear))
                             }
                         }
                     }
@@ -926,7 +926,7 @@ internal fun LearnScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                "Sprinter active ($sprinterExamTag): ~$dailyPace cards/day · $daysLeft days to exam",
+                                stringResource(R.string.loc_learning_sprinter_fmt, sprinterExamTag, dailyPace, daysLeft),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

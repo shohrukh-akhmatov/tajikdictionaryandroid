@@ -548,7 +548,7 @@ fun ReaderScreen(
             val result = ReadingAssistance.translate(dictionary, clean, lookupMode)
             if (!current()) return@launch
             if (result == null) {
-                Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.loc_learning_reader_no_entry, clean), Toast.LENGTH_SHORT).show()
                 return@launch
             }
             val allowed = StudyAccessPolicy.isStudyUnlimited || settings.consumeAllowance(StudyAllowance.TRANSLATIONS)
@@ -702,7 +702,7 @@ fun ReaderScreen(
                         Tab(
                             selected = readerTab == 1,
                             onClick = { if (readerTab != 1) { retireSentenceRoute(); readerTab = 1 } },
-                            text = { Text("My Docs & Paste") },
+                            text = { Text(stringResource(R.string.loc_learning_reader_docs)) },
                         )
                     }
                 }
@@ -750,7 +750,7 @@ fun ReaderScreen(
                             FilterChip(
                                 selected = levelFilter == lvl,
                                 onClick = { levelFilter = lvl },
-                                label = { Text(if (lvl == "ALL") "All (${publicStories.size})" else lvl) },
+                                label = { Text(if (lvl == "ALL") stringResource(R.string.loc_learning_all_count, publicStories.size) else lvl) },
                             )
                         }
                     }
@@ -813,7 +813,7 @@ fun ReaderScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "${story.wordCount} words · ${story.questions.size} Qs",
+                                    text = stringResource(R.string.loc_learning_reader_story_meta, story.wordCount, story.questions.size),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -886,7 +886,7 @@ fun ReaderScreen(
                                     enabled = libraryMutation == null,
                                     modifier = Modifier.size(18.dp),
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Delete", modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.loc_learning_delete), modifier = Modifier.size(14.dp))
                                 }
                             },
                         )
@@ -898,7 +898,7 @@ fun ReaderScreen(
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Import TXT / EPUB")
+                        Text(stringResource(R.string.loc_learning_reader_import))
                     }
                     OutlinedButton(
                         onClick = {
@@ -956,7 +956,7 @@ fun ReaderScreen(
                                     speaker.speak(text.take(300), mode.partner, 0.9f, "reader_full")
                                 }
                             }) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Read Aloud")
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.loc_learning_read_aloud))
                             }
                         }
                         if (activeLeadSentence.isNotBlank()) {
@@ -966,7 +966,7 @@ fun ReaderScreen(
                             ) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Explain opening sentence grammar & words")
+                                Text(stringResource(R.string.loc_learning_reader_explain))
                             }
                         }
                     }
@@ -1033,7 +1033,7 @@ fun ReaderScreen(
                                 speaker.speak(detail.entry.headword, detail.entry.language)
                             }
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Pronounce")
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.loc_learning_pronounce))
                         }
                     }
                     Text(
@@ -1181,7 +1181,7 @@ private fun GradedStoryDetailView(
                                 }
                             },
                             enabled = admitted,
-                            label = { Text("Tap Word Lookup") },
+                            label = { Text(stringResource(R.string.loc_learning_reader_lookup)) },
                         )
                         FilterChip(
                             selected = phraseMode,
@@ -1199,9 +1199,9 @@ private fun GradedStoryDetailView(
                     }
                     if (phraseMode) {
                         Text(
-                            text = if (spanStart == null) "Tap the first word of a phrase, then tap the last word."
-                            else if (selectedPhrase.isNotBlank()) "Selected: \"$selectedPhrase\""
-                            else "Now tap the end word (2–5 words).",
+                            text = if (spanStart == null) stringResource(R.string.loc_learning_phrase_first)
+                            else if (selectedPhrase.isNotBlank()) stringResource(R.string.loc_learning_phrase_selected, selectedPhrase)
+                            else stringResource(R.string.loc_learning_phrase_last),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -1262,7 +1262,7 @@ private fun GradedStoryDetailView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Why did it sound like that?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.loc_learning_why_sound), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             IconButton(onClick = { if (inputCurrent()) showSpeechNotes = !showSpeechNotes },
                                 enabled = admitted, modifier = Modifier.size(28.dp)) {
                                 Icon(if (showSpeechNotes) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
@@ -1282,7 +1282,7 @@ private fun GradedStoryDetailView(
 
         if (admitted && gradedQuestionsValid(story)) {
             item(key = "quiz_header") {
-                Text("Comprehension Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.loc_learning_comprehension), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             items(story.questions.size, key = { idx -> story.questions[idx].id }) { idx ->
                 val q = story.questions[idx]
@@ -1355,7 +1355,7 @@ private fun GradedStoryDetailView(
                         enabled = admitted && gradedLocalScore(story, renderedAnswers) != null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Check Answers")
+                        Text(stringResource(R.string.loc_learning_check_answers))
                     }
                 }
             }

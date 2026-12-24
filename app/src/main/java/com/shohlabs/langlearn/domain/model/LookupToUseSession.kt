@@ -191,11 +191,27 @@ enum class LookupToUseFeedbackKind {
     RETRY_SUGGESTED,
 }
 
+enum class LookupToUseFeedbackMessage {
+    EMPTY_RESPONSE,
+    EXACT_MATCH,
+    POLITE_ALTERNATIVE,
+    ACCEPTED_VARIANT,
+    POLITE_REQUEST,
+    COMPARE_MODEL,
+}
+
 data class LookupToUseFeedback(
     val kind: LookupToUseFeedbackKind,
     val matchedVariant: String?,
     val message: String,
     val isAccepted: Boolean,
+    val displayMessage: LookupToUseFeedbackMessage = when (kind) {
+        LookupToUseFeedbackKind.EXACT_MATCH -> LookupToUseFeedbackMessage.EXACT_MATCH
+        LookupToUseFeedbackKind.VALID_ALTERNATIVE_EN -> if (matchedVariant == "valid_alternative_en")
+            LookupToUseFeedbackMessage.POLITE_REQUEST else LookupToUseFeedbackMessage.POLITE_ALTERNATIVE
+        LookupToUseFeedbackKind.ACCEPTED_VARIANT -> LookupToUseFeedbackMessage.ACCEPTED_VARIANT
+        LookupToUseFeedbackKind.RETRY_SUGGESTED -> LookupToUseFeedbackMessage.COMPARE_MODEL
+    },
 )
 
 enum class LookupToUsePhase {
@@ -503,6 +519,7 @@ class LookupToUseSessionController(
                     matchedVariant = null,
                     message = "Write a short phrase before checking.",
                     isAccepted = false,
+                    displayMessage = LookupToUseFeedbackMessage.EMPTY_RESPONSE,
                 ),
             )
             return state
@@ -579,6 +596,7 @@ class LookupToUseSessionController(
                     matchedVariant = null,
                     message = "Write a short phrase before checking.",
                     isAccepted = false,
+                    displayMessage = LookupToUseFeedbackMessage.EMPTY_RESPONSE,
                 ),
             )
             return state

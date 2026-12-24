@@ -608,7 +608,7 @@ private fun DetailContent(
         val learner = detail.learnerDetail
         if (learner != null && learner.warnings.isNotEmpty()) {
             item(key = "v5_warnings_header") {
-                SectionHeader(title = "Usage & L1 Warnings")
+                SectionHeader(title = stringResource(R.string.nav_usage_warnings))
             }
             items(learner.warnings, key = { "warn_${it.id}" }) { w ->
                 AppCard(
@@ -637,7 +637,7 @@ private fun DetailContent(
 
         if (learner != null && learner.senses.isNotEmpty()) {
             item(key = "v5_senses_header") {
-                SectionHeader(title = "Learner Senses")
+                SectionHeader(title = stringResource(R.string.nav_learner_senses))
             }
             item(key = "v5_senses_card") {
                 AppCard {
@@ -741,12 +741,12 @@ private fun DetailContent(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Immersion mode (${immersionMode.code.lowercase()}) hides L1 glosses first.",
+                                text = stringResource(R.string.nav_immersion_hide),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             OutlinedButton(onClick = { translationsRevealed = true }) {
-                                Text("Show L1 Translations")
+                                Text(stringResource(R.string.nav_show_l1))
                             }
                         }
                     } else {
@@ -976,7 +976,7 @@ private fun DetailContent(
         if (learner != null && learner.collocations.isNotEmpty()) {
             item(key = "v5_collocations") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = "Common Collocations")
+                    SectionHeader(title = stringResource(R.string.nav_collocations))
                     AppCard {
                         learner.collocations.forEachIndexed { idx, col ->
                             Column(
@@ -1019,7 +1019,7 @@ private fun DetailContent(
         if (learner != null && learner.phrasalExpressions.isNotEmpty()) {
             item(key = "v5_phrasals") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = "Phrasal Verbs & Idioms")
+                    SectionHeader(title = stringResource(R.string.nav_phrasal_idioms))
                     AppCard {
                         learner.phrasalExpressions.forEachIndexed { idx, phr ->
                             Column(
@@ -1064,7 +1064,7 @@ private fun DetailContent(
         if (learner != null && learner.wordFamily.isNotEmpty()) {
             item(key = "v5_word_family") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = "Word Family")
+                    SectionHeader(title = stringResource(R.string.nav_word_family))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),

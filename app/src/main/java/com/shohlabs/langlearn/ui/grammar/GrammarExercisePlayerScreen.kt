@@ -310,7 +310,21 @@ fun GrammarExercisePlayerScreen(
     val barTitle = when {
         session?.fsrsMode == "interleaved" -> stringResource(R.string.grammar_fsrs_interleaved_title)
         session?.fsrsMode == "single" -> stringResource(R.string.grammar_fsrs_single_title_fmt, session?.title.orEmpty())
-        else -> session?.title ?: stringResource(R.string.grammar_practice_default_title)
+        session == null -> stringResource(R.string.grammar_practice_default_title)
+        session.testScope == "practice" -> {
+            val stageRes = when (session.practiceStageIndex) {
+                0 -> R.string.grammar_stage_rec_title
+                1 -> R.string.grammar_stage_ctrl_title
+                2 -> R.string.grammar_stage_build_title
+                else -> R.string.grammar_stage_write_title
+            }
+            session.title.substringBeforeLast(" · ") + " · " + stringResource(stageRes)
+        }
+        session.testScope == "topic" -> stringResource(R.string.loc_learning_topic_test, session.title.substringBeforeLast(" · "))
+        session.testScope == "unit_review" -> stringResource(R.string.loc_learning_unit_review, session.unitId)
+        session.testScope == "unit" -> stringResource(R.string.loc_learning_unit_test, session.unitId)
+        session.testScope == "level" -> stringResource(R.string.grammar_level_exit_title_fmt, session.levelId)
+        else -> session.title
     }
 
     Scaffold(
@@ -560,7 +574,16 @@ fun GrammarExercisePlayerScreen(
                                 text = if (loaded.fsrsMode == "interleaved") {
                                     stringResource(R.string.grammar_fsrs_topic_badge_fmt, activeTopicId)
                                 } else {
-                                    friendlyGrammarItemType(item.type)
+                                    stringResource(when (item.type) {
+                                        GrammarItemType.MCQ -> R.string.loc_learning_type_mcq
+                                        GrammarItemType.TRUE_FALSE -> R.string.loc_learning_type_tf
+                                        GrammarItemType.MATCH -> R.string.loc_learning_type_match
+                                        GrammarItemType.GAP_FILL -> R.string.loc_learning_fill_blank
+                                        GrammarItemType.TRANSFORM -> R.string.loc_learning_type_rewrite
+                                        GrammarItemType.ORDER_WORDS -> R.string.loc_learning_type_order
+                                        GrammarItemType.ERROR_CORRECTION -> R.string.loc_learning_type_correction
+                                        GrammarItemType.FREE_WRITE -> R.string.grammar_stage_write_title
+                                    })
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,

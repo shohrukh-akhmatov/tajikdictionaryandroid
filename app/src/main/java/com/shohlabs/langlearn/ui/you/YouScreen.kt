@@ -683,7 +683,7 @@ fun YouScreen(
             }
 
             item(key = "if_then_plan") {
-                SectionHeader(title = "If–Then Learning Plan")
+                SectionHeader(title = stringResource(R.string.nav_if_then_title))
                 Spacer(Modifier.height(6.dp))
                 AppCard {
                     Column(
@@ -691,7 +691,7 @@ fun YouScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            "Optional implementation intention (e.g. \"After dinner, review 5 English words\").",
+                            stringResource(R.string.nav_if_then_help),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -700,10 +700,10 @@ fun YouScreen(
                             onValueChange = { ifThenDraft = it },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            label = { Text("My If–Then plan") },
+                            label = { Text(stringResource(R.string.nav_if_then_label)) },
                             placeholder = {
                                 Text(
-                                    text = "After dinner, I will review 5 words",
+                                    text = stringResource(R.string.nav_if_then_example),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -716,17 +716,17 @@ fun YouScreen(
                             Button(
                                 onClick = {
                                     scope.launch { settings.setIfThenPlan(ifThenDraft) }
-                                    Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, R.string.entry_word_saved_status, Toast.LENGTH_SHORT).show()
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                            ) { Text("Save") }
+                            ) { Text(stringResource(R.string.save)) }
                             if (ifThenPlanSaved.isNotBlank() || ifThenDraft.isNotBlank()) {
                                 TextButton(
                                     onClick = {
                                         ifThenDraft = ""
                                         scope.launch { settings.setIfThenPlan("") }
                                     },
-                                ) { Text("Clear") }
+                                ) { Text(stringResource(R.string.clear)) }
                             }
                         }
                     }
@@ -734,7 +734,7 @@ fun YouScreen(
             }
 
             item(key = "immersion_dial") {
-                SectionHeader(title = "Immersion Dial")
+                SectionHeader(title = stringResource(R.string.nav_immersion_title))
                 Spacer(Modifier.height(6.dp))
                 AppCard {
                     Column(
@@ -742,12 +742,20 @@ fun YouScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = activeImmersion.title,
+                            text = stringResource(when (activeImmersion) {
+                                ImmersionMode.SUPPORT -> R.string.nav_support_title
+                                ImmersionMode.BRIDGE -> R.string.nav_bridge_title
+                                ImmersionMode.IMMERSION -> R.string.nav_full_immersion_title
+                            }),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = activeImmersion.subtitle,
+                            text = stringResource(when (activeImmersion) {
+                                ImmersionMode.SUPPORT -> R.string.nav_support_subtitle
+                                ImmersionMode.BRIDGE -> R.string.nav_bridge_subtitle
+                                ImmersionMode.IMMERSION -> R.string.nav_full_immersion_subtitle
+                            }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -756,7 +764,11 @@ fun YouScreen(
                                 FilterChip(
                                     selected = activeImmersion == modeOption,
                                     onClick = { scope.launch { settings.setImmersionLevel(modeOption.code) } },
-                                    label = { Text(modeOption.code.lowercase().replaceFirstChar { it.uppercase() }) },
+                                    label = { Text(stringResource(when (modeOption) {
+                                        ImmersionMode.SUPPORT -> R.string.nav_support_short
+                                        ImmersionMode.BRIDGE -> R.string.nav_bridge_short
+                                        ImmersionMode.IMMERSION -> R.string.nav_full_immersion_short
+                                    })) },
                                 )
                             }
                         }

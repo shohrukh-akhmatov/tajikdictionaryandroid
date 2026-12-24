@@ -327,20 +327,20 @@ fun WatchHubScreen(
                                             modifier = Modifier.size(26.dp),
                                         )
                                         Text(
-                                            text = "Audio & Dialogue Passages",
+                                            text = stringResource(R.string.loc_learning_audio_dialogues),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                     Text(
-                                        text = "Offline situational dialogues with captions and local comprehension checks.",
+                                        text = stringResource(R.string.loc_learning_audio_dialogues_sub),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     FilterChip(
                                         selected = blindListenFirst,
                                         onClick = { blindListenFirst = !blindListenFirst },
-                                        label = { Text("Blind Listen First (hide captions initially)") },
+                                        label = { Text(stringResource(R.string.loc_learning_blind_listen)) },
                                     )
                                 }
                             }
@@ -455,7 +455,7 @@ fun WatchHubScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
                                                     }
-                                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Open Lesson",
+                                                    Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.loc_learning_open_lesson),
                                                         tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                                                 }
                                             }
@@ -978,7 +978,7 @@ private fun MediaLessonPlayerSheet(
                         }
                         IconButton(enabled = canRequestPlayback(),
                             onClick = { playFromCue(selectedCueIndex) }) {
-                            Icon(Icons.Filled.Replay, contentDescription = "Replay line")
+                            Icon(Icons.Filled.Replay, contentDescription = stringResource(R.string.loc_learning_replay_line))
                         }
                     }
                     AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1021,7 +1021,7 @@ private fun MediaLessonPlayerSheet(
             }
 
             if (showCaptions) {
-                Text("Transcript", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.loc_learning_transcript), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 lesson.cues.forEachIndexed { idx, cue ->
                     val isCurrent = isPlaying && playingRequest != null && pendingSeek == null &&
                         idx == observedCueIndex
@@ -1050,7 +1050,7 @@ private fun MediaLessonPlayerSheet(
 
             if (lesson.questions.isNotEmpty()) {
                 HorizontalDivider(thickness = 0.5.dp)
-                Text("Comprehension Check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.loc_learning_comprehension), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(stringResource(R.string.watch_local_self_check_only),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1074,7 +1074,7 @@ private fun MediaLessonPlayerSheet(
                                 if (matchingCue >= 0) {
                                     TextButton(enabled = canRequestPlayback(),
                                         onClick = { playFromCue(matchingCue) }) {
-                                        Text("Replay cue")
+                                        Text(stringResource(R.string.loc_learning_replay_cue))
                                     }
                                 }
                             }

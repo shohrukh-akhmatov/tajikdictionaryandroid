@@ -142,7 +142,9 @@ internal fun SavedWordsPane(
     val context = LocalContext.current
     val shareGate = rememberShareCardGate()
 
-    val items = remember(filter, searchQuery, batch, history) {
+    val pausedLabel = stringResource(R.string.nav_pause_status)
+    val knownLabel = stringResource(R.string.filter_known)
+    val items = remember(filter, searchQuery, batch, history, pausedLabel, knownLabel) {
         val raw: List<MyWordRowItem> = when (filter) {
             MyWordsFilter.SAVED -> favorites.map {
                 MyWordRowItem(
@@ -160,7 +162,7 @@ internal fun SavedWordsPane(
                         langCode = it.lang,
                         headword = it.headword,
                         preview = it.preview,
-                        badge = if (it.isSuspended == 1) "Paused" else "${it.masteryStage}/4",
+                        badge = if (it.isSuspended == 1) pausedLabel else "${it.masteryStage}/4",
                         isSuspended = it.isSuspended == 1,
                         savedWord = batch?.origin?.let { origin -> ScopedSavedWord(origin, it.toSavedWordSnapshot()) },
                         flashcard = it,
@@ -174,7 +176,7 @@ internal fun SavedWordsPane(
                         langCode = it.lang,
                         headword = it.headword,
                         preview = it.preview,
-                        badge = "Known",
+                        badge = knownLabel,
                         isSuspended = it.isSuspended == 1,
                         savedWord = batch?.origin?.let { origin -> ScopedSavedWord(origin, it.toSavedWordSnapshot()) },
                         flashcard = it,
@@ -242,7 +244,7 @@ internal fun SavedWordsPane(
                                 }
                                 val share = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
+                                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.nav_export_subject))
                                     putExtra(Intent.EXTRA_TEXT, csv)
                                 }
                                 if (shareGate.isCurrentAction(expected)) {
@@ -349,7 +351,7 @@ internal fun SavedWordsPane(
                                         }) {
                                             Icon(
                                                 if (row.isSuspended) Icons.Filled.PlayCircleOutline else Icons.Filled.PauseCircleOutline,
-                                                contentDescription = if (row.isSuspended) "Resume" else "Pause",
+                                                contentDescription = stringResource(if (row.isSuspended) R.string.nav_resume else R.string.nav_pause),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }

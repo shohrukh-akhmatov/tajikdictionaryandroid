@@ -1339,13 +1339,13 @@ internal fun DuelsHubScreen(
                                 }
                                 Box(Modifier.weight(1f)) {
                                     TextButton(onClick = { difficultyMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(botDifficulty.label)
+                                        Text(stringResource(botDifficulty.labelRes()))
                                         Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                                     }
                                     DropdownMenu(expanded = difficultyMenuOpen, onDismissRequest = { difficultyMenuOpen = false }) {
                                         BotDifficulty.entries.forEach { difficulty ->
                                             DropdownMenuItem(
-                                                text = { Text(difficulty.label) },
+                                                text = { Text(stringResource(difficulty.labelRes())) },
                                                 onClick = { botDifficulty = difficulty; difficultyMenuOpen = false },
                                                 modifier = Modifier.semantics { selected = difficulty == botDifficulty },
                                             )

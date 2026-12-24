@@ -155,8 +155,8 @@ fun GrammarTopicLessonScreen(
     }
     if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
         Column(modifier.fillMaxSize().padding(24.dp)) {
-            if (assessmentMode != null) Text("Russian grammar lessons are not available yet.")
-            androidx.compose.material3.TextButton(onClick = { closeCurrentRoute(renderedBackTicket) }) { Text("Back") }
+            if (assessmentMode != null) Text(stringResource(R.string.loc_learning_ru_grammar_unavailable))
+            androidx.compose.material3.TextButton(onClick = { closeCurrentRoute(renderedBackTicket) }) { Text(stringResource(R.string.back)) }
         }
         BackHandler(enabled = renderedBackTicket != null) { closeCurrentRoute(renderedBackTicket) }
         return
@@ -327,7 +327,7 @@ fun GrammarTopicLessonScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = { closeCurrentRoute(renderedBackTicket) { reads.close() } }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )

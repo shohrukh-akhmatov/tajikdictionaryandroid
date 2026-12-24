@@ -543,14 +543,14 @@ fun InlineWordLookupSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Quick Lookup: \"$word\"",
+                text = stringResource(R.string.loc_learning_quick_lookup_fmt, word),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
             if (loading) {
-                Text("Searching dictionary…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.loc_learning_searching_dict), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (results.isEmpty()) {
-                Text("No exact dictionary match found for \"$word\".", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.loc_learning_lookup_not_found, word), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 results.take(4).forEach { hit ->
                     val isSaved = hit.id in savedIds
@@ -572,7 +572,7 @@ fun InlineWordLookupSheet(
                             }
                             Spacer(Modifier.width(8.dp))
                             if (isSaved) {
-                                OutlinedButton(onClick = {}, enabled = false) { Text("Saved") }
+                                OutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.entry_word_saved_status)) }
                             } else {
                                 Button(onClick = {
                                     scope.launch {
@@ -580,7 +580,7 @@ fun InlineWordLookupSheet(
                                         savedIds = savedIds + hit.id
                                     }
                                 }) {
-                                    Text("Save")
+                                    Text(stringResource(R.string.save))
                                 }
                             }
                         }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_lu_empty">Напишите короткую фразу перед проверкой.</string>
+    <string name="domain_lu_exact">Понятная и естественная формулировка.</string>
+    <string name="domain_lu_alternative">Хороший вежливый вариант.</string>
+    <string name="domain_lu_variant">Подходящая формулировка.</string>
+    <string name="domain_lu_polite">Хорошая вежливая просьба — сравните с образцом.</string>
+    <string name="domain_lu_compare">Сравните свою фразу с образцом ответа.</string>
+    <string name="domain_lu_save_unconfirmed">Не удалось подтвердить сохранение прогресса.</string>
+</resources>

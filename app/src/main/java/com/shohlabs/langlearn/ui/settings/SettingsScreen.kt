@@ -1012,7 +1012,7 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        "Weekly goal (days/week)",
+                        stringResource(R.string.nav_weekly_days),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
@@ -1036,8 +1036,8 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    headlineContent = { Text("Auto-learn every lookup") },
-                    supportingContent = { Text("Off: captures words looked up 2+ times") },
+                    headlineContent = { Text(stringResource(R.string.nav_auto_lookup)) },
+                    supportingContent = { Text(stringResource(R.string.nav_auto_lookup_off)) },
                     trailingContent = {
                         Switch(
                             checked = autoLearnAllLookups,
@@ -1053,7 +1053,7 @@ fun SettingsScreen(
                 ListItem(
                     colors = transparentRow,
                     headlineContent = { Text(stringResource(R.string.ambient_channel_desc)) },
-                    supportingContent = { Text("Quiet hours 22:00–08:00") },
+                    supportingContent = { Text(stringResource(R.string.nav_quiet_hours)) },
                     trailingContent = {
                         Switch(
                             checked = notificationsEnabled,
@@ -1099,10 +1099,10 @@ fun SettingsScreen(
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             anchors.forEachIndexed { index, anchor ->
                                 val shortLabel = when (anchor) {
-                                    RoutineAnchor.MORNING_TEA -> "Tea"
-                                    RoutineAnchor.COMMUTE -> "Way"
-                                    RoutineAnchor.LUNCH -> "Lunch"
-                                    RoutineAnchor.EVENING -> "Night"
+                                    RoutineAnchor.MORNING_TEA -> stringResource(R.string.nav_anchor_tea)
+                                    RoutineAnchor.COMMUTE -> stringResource(R.string.nav_anchor_way)
+                                    RoutineAnchor.LUNCH -> stringResource(R.string.nav_anchor_lunch)
+                                    RoutineAnchor.EVENING -> stringResource(R.string.nav_anchor_night)
                                 }
                                 SegmentedButton(
                                     selected = anchor.code == routineAnchorCode,
@@ -1117,7 +1117,7 @@ fun SettingsScreen(
                     }
                     ListItem(
                         colors = transparentRow,
-                        headlineContent = { Text("Private on lock screen") },
+                        headlineContent = { Text(stringResource(R.string.nav_lock_private)) },
                         trailingContent = {
                             Switch(
                                 checked = lockScreenPrivate,

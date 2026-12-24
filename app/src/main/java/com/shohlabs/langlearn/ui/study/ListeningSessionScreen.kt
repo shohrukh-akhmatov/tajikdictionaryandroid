@@ -578,7 +578,7 @@ fun ListeningSessionScreen(
                                 selectedTab = ListeningModeTab.HANDS_FREE
                             }
                         },
-                        text = { Text("Hands-Free") },
+                        text = { Text(stringResource(R.string.loc_learning_hands_free)) },
                         icon = { Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
@@ -588,7 +588,7 @@ fun ListeningSessionScreen(
                             isPlaying = false
                             selectedTab = ListeningModeTab.FILL_IN_BLANK_QUIZ
                         },
-                        text = { Text("Fill in Blank") },
+                        text = { Text(stringResource(R.string.loc_learning_fill_blank)) },
                         icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
@@ -689,7 +689,7 @@ fun ListeningSessionScreen(
                             )
                         } else {
                             Text(
-                                text = "Think for 3 seconds…",
+                                text = stringResource(R.string.loc_learning_think_3),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

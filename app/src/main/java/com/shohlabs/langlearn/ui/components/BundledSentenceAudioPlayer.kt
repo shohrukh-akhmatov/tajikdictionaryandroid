@@ -29,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.shohlabs.langlearn.R
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -129,7 +131,7 @@ fun BundledSentenceAudioPlayer(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         ) {
             Text(
-                text = "Audio clip unavailable offline ($assetPath)",
+                text = stringResource(R.string.nav_audio_unavailable),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -170,7 +172,7 @@ fun BundledSentenceAudioPlayer(
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    contentDescription = stringResource(if (isPlaying) R.string.listening_pause_audio else R.string.listening_play_audio),
                 )
             }
 
@@ -184,7 +186,7 @@ fun BundledSentenceAudioPlayer(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "Replays: $replayCount",
+                    text = stringResource(R.string.nav_audio_replays, replayCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -216,7 +216,7 @@ fun PlacementTestScreen(
             if (result == EnglishPracticeSave.UNCONFIRMED) {
                 settings.withOwnedEnglishPractice(expected) {
                     if (ownsAttempt(attempt) && visit.admits(mutation)) {
-                        Toast.makeText(context, "Could not confirm this practice attempt was saved.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.getString(R.string.loc_learning_check_save_unconfirmed), Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -315,7 +315,7 @@ fun PlacementTestScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("English practice check") },
+                title = { Text(stringResource(R.string.learn_progress_english_practice_check)) },
                 navigationIcon = {
                     IconButton(onClick = ::closePractice) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
@@ -325,15 +325,15 @@ fun PlacementTestScreen(
         },
     ) { padding ->
         if (mode != null && mode.partner != Language.ENGLISH) {
-            Text("Russian practice checks are not available yet.", Modifier.padding(padding).padding(24.dp))
+            Text(stringResource(R.string.loc_learning_ru_check_unavailable), Modifier.padding(padding).padding(24.dp))
             return@Scaffold
         }
         if (loadFailed) {
-            Text("Practice questions unavailable. Close this screen and try again.", Modifier.padding(padding).padding(24.dp))
+            Text(stringResource(R.string.loc_learning_questions_unavailable), Modifier.padding(padding).padding(24.dp))
             return@Scaffold
         }
         if (read == EnglishPracticeRead.Failed || (read != null && snapshot == null)) {
-            Text("Practice is unavailable for this learner right now.", Modifier.padding(padding).padding(24.dp))
+            Text(stringResource(R.string.loc_learning_learner_practice_unavailable), Modifier.padding(padding).padding(24.dp))
             return@Scaffold
         }
         val loadedPayload = payload
@@ -402,20 +402,20 @@ fun PlacementTestScreen(
                         Modifier.padding(padding).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        if (saving) Text("Checking these results...") else when (pendingReportState) {
+                        if (saving) Text(stringResource(R.string.loc_learning_checking_results)) else when (pendingReportState) {
                             EnglishPracticeReportState.RETRYABLE -> {
-                                Text("These results were not saved.")
+                                Text(stringResource(R.string.loc_learning_results_not_saved))
                                 Button(onClick = { resolveReport(renderedAttempt, awaitingResult, PracticeReportAction.RETRY) }) {
-                                    Text("Retry save")
+                                    Text(stringResource(R.string.loc_learning_retry_save))
                                 }
                             }
                             EnglishPracticeReportState.BLOCKED ->
-                                Text("This save could not be confirmed. Close this screen to start another check.")
+                                Text(stringResource(R.string.loc_learning_save_close_restart))
                             else -> {
-                                Text("Could not confirm these results were saved.")
+                                Text(stringResource(R.string.loc_learning_results_unconfirmed))
                                 if (pendingReportPlan != null) {
                                     Button(onClick = { resolveReport(renderedAttempt, awaitingResult, PracticeReportAction.CHECK) }) {
-                                        Text("Check save")
+                                        Text(stringResource(R.string.loc_learning_check_save))
                                     }
                                 }
                             }
@@ -462,11 +462,11 @@ fun PlacementTestScreen(
                         Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text("Practice results, not a proficiency level", style = MaterialTheme.typography.titleLarge)
-                        Text("Grammar: ${report.grammar.guidance()}")
-                        Text("Vocabulary: ${report.vocabulary.guidance()}")
-                        Text("Listening: ${report.listeningGuidance()}")
-                        Button(onClick = ::closePractice) { Text("Done") }
+                        Text(stringResource(R.string.loc_learning_practice_results_title), style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.loc_learning_grammar_guidance, report.grammar.guidance()))
+                        Text(stringResource(R.string.loc_learning_vocab_guidance, report.vocabulary.guidance()))
+                        Text(stringResource(R.string.loc_learning_listen_guidance, report.listeningGuidance()))
+                        Button(onClick = ::closePractice) { Text(stringResource(R.string.game_done)) }
                         TextButton(onClick = restart@{
                             if (advanceAttempt(renderedAttempt) == null) return@restart
                             diagnosticReport = null
@@ -477,7 +477,7 @@ fun PlacementTestScreen(
                             itemsCompleted = 0
                             listeningSkipped = false
                             phase = DiagnosticTestPhase.LAUNCHER
-                        }) { Text("Start a new check") }
+                        }) { Text(stringResource(R.string.loc_learning_practice_new)) }
                     }
                 }
             }
@@ -534,8 +534,9 @@ private data class ObservedEvidence(var answered: Int = 0, var correct: Int = 0,
         if (DiagnosticAnswerGrader.gradeBlank(input, accepted, false)) correct++
     }
 
-    fun guidance(): String = if (answered < 3) "Not measured ($answered answered)"
-    else "$correct/$answered correct. " + if (correct == answered) "Try harder practice." else "Review missed items."
+    @Composable
+    fun guidance(): String = if (answered < 3) stringResource(R.string.loc_learning_measure_unanswered, answered)
+    else stringResource(if (correct == answered) R.string.loc_learning_measure_harder else R.string.loc_learning_measure_review, correct, answered)
 }
 
 private data class ObservedPractice(
@@ -561,9 +562,10 @@ private data class ObservedPractice(
         }
     }
 
+    @Composable
     fun listeningGuidance(): String = when {
-        skippedListening -> "Not measured (listening skipped)"
-        listening.offered == 0 -> "Not measured (listening not offered)"
+        skippedListening -> stringResource(R.string.loc_learning_measure_listening_skipped)
+        listening.offered == 0 -> stringResource(R.string.loc_learning_measure_listening_not_offered)
         else -> listening.guidance()
     }
 }
@@ -607,13 +609,13 @@ fun DiagnosticLauncher(
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = "English practice check",
+            text = stringResource(R.string.learn_progress_english_practice_check),
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Choose a starting difficulty. This check suggests what to practice, not a proficiency level.",
+            text = stringResource(R.string.loc_learning_practice_choose),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -631,7 +633,12 @@ fun DiagnosticLauncher(
                     selected = (anchor == selectedAnchor),
                     onClick = { selectedAnchor = anchor },
                 )
-                Text(text = anchor.label, modifier = Modifier.padding(start = 8.dp))
+                Text(text = stringResource(when (anchor) {
+                    DiagnosticAnchor.STARTER -> R.string.loc_learning_anchor_starter
+                    DiagnosticAnchor.BASICS -> R.string.loc_learning_anchor_basics
+                    DiagnosticAnchor.INTERMEDIATE -> R.string.loc_learning_anchor_intermediate
+                    DiagnosticAnchor.ADVANCED -> R.string.loc_learning_anchor_advanced
+                }), modifier = Modifier.padding(start = 8.dp))
             }
         }
 
@@ -640,23 +647,23 @@ fun DiagnosticLauncher(
             onClick = { onStart(DiagnosticMode.QUICK, selectedAnchor) },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Quick Check (~90 sec)")
+            Text(stringResource(R.string.loc_learning_practice_quick))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = { onStart(DiagnosticMode.FULL, selectedAnchor) },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Full Diagnostic (6–8 min)")
+            Text(stringResource(R.string.loc_learning_practice_full))
         }
         Spacer(Modifier.height(12.dp))
-        if (onResume != null) Button(onClick = onResume) { Text("Resume practice check") }
-        if (onViewLast != null) TextButton(onClick = onViewLast) { Text("View last practice results") }
+        if (onResume != null) Button(onClick = onResume) { Text(stringResource(R.string.loc_learning_practice_resume)) }
+        if (onViewLast != null) TextButton(onClick = onViewLast) { Text(stringResource(R.string.loc_learning_practice_previous)) }
         if (legacyDataWithheld) {
-            Text("Earlier practice data could not be verified for this learner. Start a new check when ready.")
+            Text(stringResource(R.string.loc_learning_practice_previous_unverified))
         }
         TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
-            Text("Skip")
+            Text(stringResource(R.string.lu_action_skip))
         }
     }
 }
@@ -736,14 +743,14 @@ fun DiagnosticInteractiveItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Question $stepNumber of $totalSteps",
+                text = stringResource(R.string.loc_learning_question_fmt, stepNumber, totalSteps),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val domainLabel = when (item) {
-                is DiagnosticDualClozeItem, is DiagnosticMorphologyItem -> "Grammar"
-                is DiagnosticVocabProbe -> "Vocabulary"
-                is DiagnosticListeningItem -> "Listening"
+                is DiagnosticDualClozeItem, is DiagnosticMorphologyItem -> stringResource(R.string.learn_segment_grammar)
+                is DiagnosticVocabProbe -> stringResource(R.string.learn_segment_vocab)
+                is DiagnosticListeningItem -> stringResource(R.string.you_evidence_listening)
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -826,7 +833,7 @@ fun DiagnosticInteractiveItem(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text("Answer") },
+                    label = { Text(stringResource(R.string.loc_learning_answer)) },
                 )
             }
 
@@ -835,7 +842,7 @@ fun DiagnosticInteractiveItem(
                 val cue = item.localizedCue(appLanguage)
                 if (cue.isNotBlank()) {
                     Text(
-                        text = "Meaning: $cue",
+                        text = stringResource(R.string.loc_learning_meaning_fmt, cue),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -847,7 +854,7 @@ fun DiagnosticInteractiveItem(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text("Vocabulary") },
+                    label = { Text(stringResource(R.string.learn_segment_vocab)) },
                 )
             }
 
@@ -856,7 +863,7 @@ fun DiagnosticInteractiveItem(
                 val cue = item.localizedCue(appLanguage)
                 if (cue.isNotBlank()) {
                     Text(
-                        text = "Meaning: $cue",
+                        text = stringResource(R.string.loc_learning_meaning_fmt, cue),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -869,14 +876,14 @@ fun DiagnosticInteractiveItem(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    label = { Text("Type missing word") },
+                    label = { Text(stringResource(R.string.game_type_missing_word)) },
                 )
                 TextButton(
                     onClick = {
                         onSkipListening()
                     },
                 ) {
-                    Text("Can't listen right now — skip listening")
+                    Text(stringResource(R.string.loc_learning_skip_listening))
                 }
             }
         }
@@ -905,7 +912,7 @@ fun DiagnosticInteractiveItem(
                     onClick = { hintRevealed = true },
                 ) {
                     Text(
-                        text = if (hintRevealed) "Hint: $hintText" else "Tap for Hint",
+                        text = if (hintRevealed) stringResource(R.string.loc_learning_hint_fmt, hintText) else stringResource(R.string.loc_learning_tap_hint),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -930,7 +937,7 @@ fun DiagnosticInteractiveItem(
             onClick = { submitCurrent() },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (stepNumber >= totalSteps) "Finish practice check" else "Next")
+            Text(stringResource(if (stepNumber >= totalSteps) R.string.loc_learning_finish_practice else R.string.grammar_next_btn))
         }
     }
 }

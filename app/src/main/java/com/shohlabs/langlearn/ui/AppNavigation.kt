@@ -965,7 +965,7 @@ internal fun TajikDictionaryRoot(
                         } else null,
                         onStartGame = { snapshot, source, roundSize, isStarter ->
                             val deck = if (source is GameDeckSource.ExamPack && source.examTag == "torfl_patent") {
-                                GameDeckSource.ExamPack(source.examTag, "TORFL / Work-Patent RU")
+                                GameDeckSource.ExamPack(source.examTag, context.getString(R.string.nav_torfl_pack))
                             } else source
                             openWordGame(entry, snapshot, deck, roundSize, isStarter)
                         },

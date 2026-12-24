@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_lu_empty">Write a short phrase before checking.</string>
+    <string name="domain_lu_exact">Clear, natural phrasing.</string>
+    <string name="domain_lu_alternative">Good polite alternative.</string>
+    <string name="domain_lu_variant">Accepted phrasing.</string>
+    <string name="domain_lu_polite">Good polite request — compare with the model phrasing.</string>
+    <string name="domain_lu_compare">Compare your phrasing with the model answer.</string>
+    <string name="domain_lu_save_unconfirmed">Could not confirm that progress was saved.</string>
+</resources>

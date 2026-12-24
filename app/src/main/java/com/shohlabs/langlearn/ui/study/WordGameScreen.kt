@@ -1268,7 +1268,7 @@ private fun AdmittedWordGameScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "Tricky stretch — want a gentler step?",
+                                    stringResource(R.string.loc_learning_gentler),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1300,7 +1300,7 @@ private fun AdmittedWordGameScreen(
                                                     }
                                                 }
                                             },
-                                        ) { Text("Switch to Multiple Choice") }
+                                        ) { Text(stringResource(R.string.loc_learning_switch_choice)) }
                                     }
                                     TextButton(
                                         onClick = {
@@ -1628,7 +1628,7 @@ private fun AdmittedWordGameScreen(
                                         example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
                                     )
                                 },
-                            ) { Text("Why was this wrong?") }
+                            ) { Text(stringResource(R.string.loc_learning_why_wrong)) }
                             if (mistakeExplanation != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -1914,7 +1914,7 @@ private fun AdmittedWordGameScreen(
                                             example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
                                         )
                                     },
-                                ) { Text("Why was this wrong?") }
+                                ) { Text(stringResource(R.string.loc_learning_why_wrong)) }
                                 if (mistakeExplanation != null) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -2145,7 +2145,7 @@ private fun ConfidenceSelector(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = "How confident are you?",
+            text = stringResource(R.string.loc_learning_confidence),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

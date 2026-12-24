@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_lu_empty">Tekshirishdan oldin qisqa ibora yozing.</string>
+    <string name="domain_lu_exact">Tushunarli va tabiiy ibora.</string>
+    <string name="domain_lu_alternative">Yaxshi, muloyim variant.</string>
+    <string name="domain_lu_variant">Qabul qilinadigan ibora.</string>
+    <string name="domain_lu_polite">Yaxshi, muloyim iltimos — namuna bilan taqqoslang.</string>
+    <string name="domain_lu_compare">Iborangizni namunaviy javob bilan taqqoslang.</string>
+    <string name="domain_lu_save_unconfirmed">Natija saqlangani tasdiqlanmadi.</string>
+</resources>

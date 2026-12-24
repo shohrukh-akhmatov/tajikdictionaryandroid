@@ -259,27 +259,28 @@ internal data class ListeningAnswerDraft(
         mode == current.mode && text == current.text && tiles == current.tiles
 }
 
-private enum class QuizInputMode(val label: String) {
-    CLOZE("Cloze Blank"),
-    TILES("Word Tiles"),
+private enum class QuizInputMode(val labelRes: Int) {
+    CLOZE(R.string.loc_learning_cloze_blank),
+    TILES(R.string.loc_learning_word_tiles),
 }
 
+@Composable
 private fun analyzeConnectedSpeechNotes(sentence: String): List<String> {
     val notes = ArrayList<String>()
     val lower = sentence.lowercase()
     if (Regex("\\b\\w+'(t|s|re|ve|ll|d|m)\\b").containsMatchIn(lower)) {
-        notes += "Contractions merge two words smoothly without a pause (e.g. don't, I'm, it's)."
+        notes += stringResource(R.string.loc_learning_connected_contractions)
     }
     val weakForms = listOf("to", "for", "of", "the", "and", "a", "an", "at")
         .filter { Regex("\\b$it\\b").containsMatchIn(lower) }
     if (weakForms.isNotEmpty()) {
-        notes += "Weak forms (${weakForms.take(4).joinToString(", ")}) often compress to a quick schwa /ə/ in connected speech."
+        notes += stringResource(R.string.loc_learning_connected_weak, weakForms.take(4).joinToString(", "))
     }
     if (Regex("[bcdfghjklmnpqrstvwxyz]\\s+[aeiou]").containsMatchIn(lower)) {
-        notes += "Consonant-to-vowel linking connects a final consonant directly onto the next vowel."
+        notes += stringResource(R.string.loc_learning_connected_linking)
     }
     if (notes.isEmpty()) {
-        notes += "Listen for content-word stress (nouns, main verbs, adjectives) while function words stay light."
+        notes += stringResource(R.string.loc_learning_connected_stress)
     }
     return notes
 }
@@ -338,7 +339,7 @@ internal fun ListeningQuizCard(
     var isSubmitted by remember(evidence) { mutableStateOf(false) }
     var isCorrect by remember(evidence) { mutableStateOf(false) }
     var showConnectedSpeech by remember(evidence) { mutableStateOf(false) }
-    val connectedNotes = remember(targetSentence) { analyzeConnectedSpeechNotes(targetSentence) }
+    val connectedNotes = analyzeConnectedSpeechNotes(targetSentence)
 
     val localPlayer = remember(context, evidence) { ListeningLocalPlayer(context) }
     var clipCompleted by remember(evidence) { mutableStateOf(false) }
@@ -440,7 +441,7 @@ internal fun ListeningQuizCard(
                             selected = inputMode == modeOption,
                             enabled = canEdit(),
                             onClick = { edit { inputMode = modeOption } },
-                            label = { Text(modeOption.label) },
+                            label = { Text(stringResource(modeOption.labelRes)) },
                         )
                     }
                 }
@@ -547,7 +548,7 @@ internal fun ListeningQuizCard(
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
-                                label = { Text("Type what you hear") },
+                                label = { Text(stringResource(R.string.loc_learning_type_hear)) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -558,7 +559,7 @@ internal fun ListeningQuizCard(
                         )
                     } else {
                         Text(
-                            text = "Tap the words in order:",
+                            text = stringResource(R.string.loc_learning_tap_order),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -574,7 +575,7 @@ internal fun ListeningQuizCard(
                             ) {
                                 if (pickedTileIndices.isEmpty()) {
                                     Text(
-                                        text = "Tap tiles below…",
+                                        text = stringResource(R.string.loc_learning_tap_tiles),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -629,7 +630,7 @@ internal fun ListeningQuizCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Why did it sound like that?",
+                            text = stringResource(R.string.loc_learning_why_sound),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -680,7 +681,7 @@ internal fun ListeningQuizCard(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = if (isCorrect) "Correct!" else "Check transcript",
+                                    text = stringResource(if (isCorrect) R.string.game_correct else R.string.loc_learning_check_transcript),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = bannerContent,
                                     fontWeight = FontWeight.Bold,
@@ -710,7 +711,7 @@ internal fun ListeningQuizCard(
                         .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text(text = "Check Answer", fontSize = 16.sp)
+                    Text(text = stringResource(R.string.lu_action_submit), fontSize = 16.sp)
                 }
                 TextButton(
                     onClick = { if (current()) onNext() },
