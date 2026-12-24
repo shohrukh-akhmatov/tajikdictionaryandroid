@@ -664,14 +664,19 @@ fun YouScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(stringResource(R.string.cloud_backup_temporarily_unavailable))
-                            // Manual JSON remains an existing separate Settings path.
+                            // Settings offers local export and inspection only; do not promise import or restore.
                             Text(
-                                stringResource(R.string.tab_settings) + " · " +
-                                    stringResource(R.string.backup_export_profiles_title) + "\n" +
-                                    stringResource(R.string.backup_import_profiles_title),
+                                stringResource(R.string.backup_export_json) + "\n" +
+                                    stringResource(R.string.backup_check),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    requestLocalAction(YouLocalAction.SETTINGS, progressSource, onlineNoticeFrame, renderedActionVisit)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.tab_settings)) }
                         }
                     }
                 }

@@ -72,7 +72,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -97,7 +96,6 @@ import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.reader.GradedReadersRepository
 import com.shohlabs.langlearn.data.reader.GradedStory
-import com.shohlabs.langlearn.data.reader.KnownCoverageCalculator
 import com.shohlabs.langlearn.data.reader.ReadingAssistance
 import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
@@ -241,7 +239,6 @@ fun ReaderScreen(
     tabRoot: Boolean = false,
     headerActions: @Composable () -> Unit = {},
 ) {
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
@@ -562,9 +559,6 @@ fun ReaderScreen(
         }
     }
 
-    val knownKeys = remember(flashcards) {
-        KnownCoverageCalculator.knownKeySet(flashcards)
-    }
     // Public offline catalogue only. Unqualified progress/chunk/placement
     // streams may belong to an earlier learner; no badges or ranking from them.
     val publicStories = remember(allStories) {
@@ -616,16 +610,13 @@ fun ReaderScreen(
                                 val content = requireNotNull(resolver.openInputStream(uri)).use {
                                     if (epub) EpubTextExtractor.extract(it) else EpubTextExtractor.extractPlainText(it)
                                 }
-                                val words = Regex("\\S+").findAll(content)
-                                var total = 0
-                                val known = words.count {
-                                    total++
-                                    TextNormalizer.searchKey(it.value) in knownKeys
-                                }
+                                val total = Regex("\\S+").findAll(content).count()
+                                // No exact learner/direction/sense coverage evidence. Retain the
+                                // schema's neutral default; it is not a measured known-word count.
                                 ReaderDocumentEntity(UUID.randomUUID().toString(),
                                     name.substringBeforeLast('.').take(40).ifBlank { if (epub) "EPUB" else "TXT" },
                                     if (epub) "epub" else "txt", content, totalTokens = total,
-                                    knownTokens = known, updatedAtMs = System.currentTimeMillis())
+                                    updatedAtMs = System.currentTimeMillis())
                             }
                             if (current() && userData.insertReaderDocument(receipt, doc, ::current)) {
                                 userData.withCurrentLearnOwnerReceipt(receipt) {
@@ -659,18 +650,6 @@ fun ReaderScreen(
         }
     }
 
-    val tokens = remember(text) {
-        text.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }.take(2500)
-    }
-    val knownPercent = remember(tokens, knownKeys) {
-        if (tokens.isEmpty()) 0 else {
-            val hits = tokens.count { tok ->
-                val clean = TextNormalizer.searchKey(tok)
-                clean in knownKeys
-            }
-            ((hits * 100f) / tokens.size).toInt().coerceIn(0, 100)
-        }
-    }
     val activeLeadSentence = remember(text) {
         text.split(Regex("(?<=[.!?])\\s+"))
             .firstOrNull { it.isNotBlank() }
@@ -970,17 +949,6 @@ fun ReaderScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Vocabulary Coverage",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "$knownPercent% known vocabulary (${tokens.size} words)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (knownPercent >= 80) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
-                                )
                                 ReaderAllowanceLabel(settings = settings)
                             }
                             IconButton(onClick = {

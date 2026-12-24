@@ -1389,6 +1389,11 @@ internal fun DuelsHubScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(stringResource(R.string.duels_challenge_friend))
                                 }
+                                Text(
+                                    stringResource(R.string.private_call_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
