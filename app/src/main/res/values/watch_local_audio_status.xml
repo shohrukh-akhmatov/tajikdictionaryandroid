@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_audio_unavailable_read">Audio unavailable. You can still read the transcript.</string>
+    <string name="watch_local_self_check_only">Local self-check only. Progress is not saved.</string>
+    <string name="watch_stop_audio">Stop audio</string>
+</resources>

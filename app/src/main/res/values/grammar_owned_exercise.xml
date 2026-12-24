@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_local_result_title">Exercise result</string>
+    <string name="grammar_completion_not_saved">Progress was not saved. Your answers and score are shown only here.</string>
+    <string name="grammar_completion_unknown">Could not confirm that progress was saved. Check your progress before trying again.</string>
+    <string name="grammar_owned_review_unavailable">This review or exercise session is unavailable. Return and try again.</string>
+    <string name="grammar_self_check_no_auto_score">Self-check: no automatically assessed score.</string>
+</resources>

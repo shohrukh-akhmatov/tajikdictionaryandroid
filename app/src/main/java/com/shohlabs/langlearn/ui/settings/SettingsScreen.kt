@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,7 +14,11 @@ import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import java.text.NumberFormat
 import java.util.Locale
+import java.util.UUID
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -86,6 +92,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.R
@@ -95,19 +102,22 @@ import com.shohlabs.langlearn.ads.AdsManager
 import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.AppLanguage
+import com.shohlabs.langlearn.data.settings.AmbientReminderChoice
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryInfo
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.components.PlansButton
-import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SectionHeader
@@ -115,6 +125,15 @@ import com.shohlabs.langlearn.ui.study.ProfileAvatarCircle
 import com.shohlabs.langlearn.ui.study.ProfileEditorDialog
 import com.shohlabs.langlearn.ui.study.ProfileSwitcherSheet
 import com.shohlabs.langlearn.ui.study.localizedDisplayName
+
+/** Retained only by this mounted Settings screen; never transfer an OS
+ * permission result to a different owner, visit, or newer choice. */
+private data class ReminderPermissionRequest(
+    val choice: AmbientReminderChoice,
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val intent: Any,
+)
 
 /** Only these previously displayed, fixed public destinations may be opened. */
 internal enum class SettingsExternalTarget {
@@ -240,6 +259,64 @@ internal class SettingsExternalGate {
     }
 }
 
+internal enum class SettingsBackupPickerKind { EXPORT, INSPECT }
+
+/** A picker has no app-controlled result ID. Reserve one operation until its
+ * matching result and all associated work drain, even if its owner revokes. */
+internal class SettingsBackupPickerLease(
+    val kind: SettingsBackupPickerKind,
+    // A fresh registration key per operation, deliberately never restored
+    // or reused by a successor route/Activity/process.
+    val resultKey: String = "zabonomuz-backup-" + UUID.randomUUID().toString(),
+) {
+    private enum class Phase { BINDING, PICKER, PROCESSING, FINISHED }
+    @Volatile private var phase = Phase.BINDING
+    @Volatile private var revoked = false
+
+    val current: Boolean get() = !revoked && phase != Phase.FINISHED
+    val canProcess: Boolean get() = current && phase == Phase.PROCESSING
+    fun launched(): Boolean {
+        if (!current || phase != Phase.BINDING) return false
+        phase = Phase.PICKER
+        return true
+    }
+    fun receive(active: SettingsBackupPickerLease?, kind: SettingsBackupPickerKind, key: String): Boolean {
+        if (active !== this || phase != Phase.PICKER || this.kind != kind || resultKey != key) return false
+        phase = Phase.PROCESSING
+        return true // Drain the correct callback even after revocation.
+    }
+    fun revoke() { revoked = true }
+    fun finish() { revoked = true; phase = Phase.FINISHED }
+}
+
+private data class SettingsBackupMountedBinding(
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val witness: Any,
+    val receipt: LearnOwnerReceipt,
+)
+
+private class SettingsBackupPickerRequest(
+    val lease: SettingsBackupPickerLease,
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val witness: Any,
+    val activity: Activity,
+    val registry: ActivityResultRegistry,
+    val mount: Any,
+    val receipt: LearnOwnerReceipt,
+) {
+    // Main-thread only. Unregister exactly this operation's callback; a
+    // delayed result for its never-reused registry key cannot become a
+    // successor's result even after recreation.
+    var registration: ActivityResultLauncher<*>? = null
+    fun unregister() {
+        val old = registration
+        registration = null
+        old?.let { runCatching { it.unregister() } }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -264,10 +341,10 @@ fun SettingsScreen(
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
     val askWhoIsLearning by settings.askWhoIsLearning.collectAsStateWithLifecycle(initialValue = true)
-    val notificationsEnabled by settings.notificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val routineAnchorCode by settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
-    val lockScreenPrivate by settings.lockScreenPrivate.collectAsStateWithLifecycle(initialValue = true)
-    val notificationCadenceCode by settings.notificationCadence.collectAsStateWithLifecycle(initialValue = "daily")
+    val reminderChoice by settings.ambientReminderChoices.collectAsStateWithLifecycle(initialValue = null)
+    val notificationsEnabled = reminderChoice?.enabled == true
+    val routineAnchorCode = reminderChoice?.anchor?.code ?: RoutineAnchor.EVENING.code
+    val lockScreenPrivate = reminderChoice?.lockScreenPrivate ?: true
     val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
     val autoLearnAllLookups by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val info by produceState<DictionaryInfo?>(initialValue = null, dictionary) {
@@ -277,6 +354,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
+    val profileLimit = StudyAccessPolicy.effectiveProfileLimit(plan)
     var showProfileSwitcher by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
@@ -373,71 +451,306 @@ fun SettingsScreen(
         processExternal(request, parentConfirmed = false)
     }
 
+    var reminderIntent by remember { mutableStateOf(Any()) }
+    var reminderPermissionRequest by remember { mutableStateOf<ReminderPermissionRequest?>(null) }
+    var reminderPermissionResult by remember { mutableStateOf<Pair<ReminderPermissionRequest, Boolean>?>(null) }
+    // A recreated screen cannot consume the previous request, but must drain
+    // the pending ActivityResult rather than associate it with a second prompt.
+    var reminderPermissionOutstanding by rememberSaveable { mutableStateOf(false) }
+    var reminderScreenResumed by remember(externalLifecycle) {
+        mutableStateOf(externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(externalLifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            reminderScreenResumed = externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        externalLifecycle.addObserver(observer)
+        onDispose {
+            externalLifecycle.removeObserver(observer)
+            reminderIntent = Any()
+        }
+    }
+
+    fun currentReminderRequest(): ReminderPermissionRequest? {
+        val choice = reminderChoice ?: return null
+        val owner = observedExternalOwner ?: return null
+        if (!externalResumed() || settings.practicePresentation.value !== externalFrame ||
+            !externalFrame.allows(owner)) return null
+        val intent = Any()
+        reminderIntent = intent
+        return ReminderPermissionRequest(choice, owner, externalFrame, intent)
+    }
+
+    fun reminderCurrent(request: ReminderPermissionRequest): Boolean =
+        reminderIntent === request.intent && externalResumed() &&
+            settings.practicePresentation.value === request.frame && request.frame.allows(request.owner)
+
+    fun commitReminder(
+        request: ReminderPermissionRequest,
+        enabled: Boolean? = null,
+        anchor: RoutineAnchor? = null,
+        privacy: Boolean? = null,
+    ) {
+        scope.launch {
+            settings.applyAmbientReminderChoice(
+                request.choice, request.owner, request.frame,
+                current = { reminderCurrent(request) },
+                enabled = enabled, anchor = anchor, lockScreenPrivate = privacy,
+                onCommittedDisabled = { previous ->
+                    AmbientLessonScheduler.cancelCurrentLesson(context.applicationContext, previous)
+                },
+            )
+            // Reads current durable choice even if this request was denied or
+            // its acknowledgment was lost. Never schedule the captured draft.
+            AmbientLessonScheduler.reconcile(context.applicationContext, settings)
+        }
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        scope.launch {
-            settings.setNotificationsEnabled(granted)
-            AmbientLessonScheduler.schedule(
-                context = context.applicationContext,
-                enabled = granted,
-                anchor = RoutineAnchor.fromCode(routineAnchorCode),
-                cadence = NotificationCadence.fromCode(notificationCadenceCode),
-            )
+        val request = reminderPermissionRequest
+        reminderPermissionRequest = null
+        reminderPermissionOutstanding = false
+        if (request != null && reminderIntent === request.intent)
+            reminderPermissionResult = request to granted
+    }
+    LaunchedEffect(reminderPermissionResult, reminderScreenResumed) {
+        val result = reminderPermissionResult
+        if (result != null && reminderScreenResumed) {
+            reminderPermissionResult = null
+            if (reminderCurrent(result.first)) commitReminder(result.first, enabled = result.second)
         }
     }
 
-    // Process-only picker receipt. Recreated or replaced screens cannot adopt an old result.
-    var backupOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        val owner = backupOwner
-        backupOwner = null
-        if (uri == null || owner == null || owner.kind != ProfileKind.ADULT) return@rememberLauncherForActivityResult
-        scope.launch {
-            val ok = try {
-                if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@launch
-                val payload = userData.exportAllProfiles(settings).toByteArray(Charsets.UTF_8)
-                withContext(Dispatchers.IO) {
-                    if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@withContext false
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                        out.write(payload)
-                        out.flush()
-                    } != null
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) { false }
-            if (settings.withCurrentGeneralLearningOwnership(owner) {}) {
-                snackbarHostState.showSnackbar(context.getString(
-                    if (ok) R.string.backup_json_saved else R.string.backup_failed,
-                ))
-            }
+    // Explicit manual adult backup stays free. The ordinary external-link
+    // visit retires on picker pause, so keep a distinct, process-only mounted
+    // visit and one outstanding picker/processing generation until it drains.
+    val backupRegistry = (externalActivity as? ActivityResultRegistryOwner)?.activityResultRegistry
+    val backupMount = remember(settings, userData, externalLifecycle, externalActivity, backupRegistry) { Any() }
+    var backupRequest by remember(backupMount) { mutableStateOf<SettingsBackupPickerRequest?>(null) }
+    var backupResult by remember(backupMount) { mutableStateOf<Pair<SettingsBackupPickerRequest, Uri>?>(null) }
+    var backupScreenResumed by remember(backupMount) {
+        mutableStateOf(externalLifecycle.currentState == Lifecycle.State.RESUMED)
+    }
+    val backupWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    // Enable only after the visible route already holds its actual mounted
+    // receipt. Never capture a new attachment on behalf of an old tap.
+    val backupBinding by produceState<SettingsBackupMountedBinding?>(null,
+        backupMount, renderedExternalOwner, externalFrame, backupWitness) {
+        value = null
+        val owner = renderedExternalOwner ?: return@produceState
+        val frame = externalFrame
+        val witness = backupWitness ?: return@produceState
+        if (owner.kind != ProfileKind.ADULT || settings.practicePresentation.value !== frame ||
+            !frame.allows(owner) || userData.currentLearnStoreWitness() !== witness) return@produceState
+        val receipt = userData.captureLearnOwnerReceipt(owner) ?: return@produceState
+        if (!receipt.settingsAttachment.isCurrent.value ||
+            !userData.isCurrentReaderLibraryMount(receipt, frame, witness)) return@produceState
+        value = SettingsBackupMountedBinding(owner, frame, witness, receipt)
+        // Material attachment revocation masks the old binding. Fresh view
+        // or changed mounted owner/frame may obtain a new visible binding.
+        receipt.settingsAttachment.isCurrent.first { !it }
+        value = null
+    }
+    val renderedBackupBinding = backupBinding
+
+    fun finishBackup(request: SettingsBackupPickerRequest) {
+        request.lease.finish()
+        request.unregister()
+        if (backupRequest === request) {
+            backupRequest = null
+            if (backupResult?.first === request) backupResult = null
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        val owner = backupOwner
-        backupOwner = null
-        if (uri == null || owner == null || owner.kind != ProfileKind.ADULT) return@rememberLauncherForActivityResult
+    // Direct source checks are authority; lifecycle/Flow observations merely
+    // retire earlier. No database opening or remint of the rendered owner.
+    fun backupPhysicalCurrent(request: SettingsBackupPickerRequest, receipt: LearnOwnerReceipt): Boolean =
+        request.lease.current && receipt.settingsAttachment.isCurrent.value &&
+            userData.isCurrentReaderLibraryMount(receipt, request.frame, request.witness)
+
+    fun backupUiCurrent(request: SettingsBackupPickerRequest, requireResumed: Boolean): Boolean =
+        backupRequest === request && request.lease.current && request.mount === backupMount &&
+            externalActivity === request.activity && backupRegistry === request.registry &&
+            !request.activity.isFinishing && !request.activity.isDestroyed &&
+            parentGateAction == null && settings.practicePresentation.value === request.frame &&
+            request.frame.allows(request.owner) &&
+            (!requireResumed || externalResumed())
+
+    suspend fun backupAdmitted(request: SettingsBackupPickerRequest, receipt: LearnOwnerReceipt): Boolean {
+        if (!backupUiCurrent(request, true) || !backupPhysicalCurrent(request, receipt)) return false
+        var admitted = false
+        // Synchronous no-I/O callback only; do not enter the repository again
+        // while its Settings/store locks are held.
+        val exact = userData.withCurrentLearnOwnerReceipt(receipt) { admitted = backupUiCurrent(request, true) }
+        return exact && admitted && backupUiCurrent(request, true) && backupPhysicalCurrent(request, receipt)
+    }
+
+    DisposableEffect(backupMount) {
+        val observer = LifecycleEventObserver { _, event ->
+            backupScreenResumed = externalLifecycle.currentState == Lifecycle.State.RESUMED
+            // A normal picker pause is expected before its selected URI exists.
+            // A real destroy, or pause during private processing, revokes.
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                backupRequest?.let { request -> request.lease.revoke(); request.unregister() }
+            } else if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) &&
+                backupRequest?.lease?.canProcess == true) backupRequest?.lease?.revoke()
+        }
+        externalLifecycle.addObserver(observer)
+        onDispose {
+            externalLifecycle.removeObserver(observer)
+            backupRequest?.let { request -> request.lease.revoke(); request.unregister() }
+        }
+    }
+    LaunchedEffect(backupRequest, backupWitness, externalFrame, observedExternalOwner, parentGateAction) {
+        val request = backupRequest ?: return@LaunchedEffect
+        if (!backupUiCurrent(request, false) || !backupPhysicalCurrent(request, request.receipt)) {
+            request.lease.revoke()
+        }
+    }
+    LaunchedEffect(backupRequest) {
+        val request = backupRequest ?: return@LaunchedEffect
+        request.receipt.settingsAttachment.isCurrent.collect { current ->
+            if (!current && backupRequest === request) request.lease.revoke()
+        }
+    }
+
+    fun receiveBackup(request: SettingsBackupPickerRequest, kind: SettingsBackupPickerKind, key: String, uri: Uri?) {
+        // The Registry callback captures the original request and immutable
+        // unique key; it never looks up current same-kind work as its owner.
+        if (backupRequest !== request) {
+            request.lease.revoke()
+            request.unregister()
+            return
+        }
+        if (!request.lease.receive(backupRequest?.lease, kind, key)) return
+        val receipt = request.receipt
+        if (uri == null || !backupUiCurrent(request, false) ||
+            !backupPhysicalCurrent(request, receipt)) {
+            finishBackup(request)
+        } else {
+            // ActivityResult can arrive at STARTED before RESUMED. Keep the
+            // original result until this same mounted route resumes.
+            backupResult = request to uri
+        }
+    }
+    LaunchedEffect(backupResult, backupScreenResumed) {
+        val result = backupResult ?: return@LaunchedEffect
+        val (request, uri) = result
+        val receipt = request.receipt
+        if (!backupUiCurrent(request, false) || !backupPhysicalCurrent(request, receipt)) {
+            finishBackup(request)
+            return@LaunchedEffect
+        }
+        if (!backupScreenResumed) return@LaunchedEffect
+        backupResult = null
         scope.launch {
-            if (!settings.withCurrentGeneralLearningOwnership(owner) {}) return@launch
-            val valid = withContext(Dispatchers.IO) {
-                try {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FavoritesBackup.inspectStream(input)
-                    } == true
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            try {
+                if (!request.lease.canProcess || !backupAdmitted(request, receipt)) return@launch
+                val ok = try {
+                    if (request.lease.kind == SettingsBackupPickerKind.EXPORT) {
+                        // Original explicit adult authorization covers the local
+                        // all-profile JSON snapshot only. Never restore here.
+                        val payload = userData.exportAllProfiles(settings).toByteArray(Charsets.UTF_8)
+                        if (!backupAdmitted(request, receipt)) return@launch
+                        withContext(Dispatchers.IO) {
+                            // Last direct check before dispatching the chosen URI.
+                            // After an admitted write starts, it cannot be recalled;
+                            // never delete a possibly partial user file or show
+                            // success after ownership/lifecycle loss.
+                            if (!request.lease.canProcess || !backupPhysicalCurrent(request, receipt)) {
+                                return@withContext false
+                            }
+                            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                                if (!request.lease.canProcess || !backupPhysicalCurrent(request, receipt)) {
+                                    return@use false
+                                }
+                                out.write(payload)
+                                out.flush()
+                                request.lease.canProcess && backupPhysicalCurrent(request, receipt)
+                            } == true
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            if (!request.lease.canProcess || !backupPhysicalCurrent(request, receipt)) {
+                                return@withContext false
+                            }
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                request.lease.canProcess && backupPhysicalCurrent(request, receipt) &&
+                                    FavoritesBackup.inspectStream(input)
+                            } == true
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) { false }
+                if (request.lease.canProcess && backupAdmitted(request, receipt)) {
+                    val status = if (!ok) R.string.backup_failed
+                        else if (request.lease.kind == SettingsBackupPickerKind.EXPORT) R.string.backup_json_saved
+                        else R.string.backup_held
+                    snackbarHostState.showSnackbar(context.getString(status))
+                }
+            } finally {
+                finishBackup(request)
             }
-            if (settings.withCurrentGeneralLearningOwnership(owner) {}) {
-                snackbarHostState.showSnackbar(context.getString(
-                    if (valid) R.string.backup_held else R.string.backup_failed,
-                ))
+        }
+    }
+
+    fun beginBackup(kind: SettingsBackupPickerKind) {
+        val owner = renderedExternalOwner ?: return
+        val activity = externalActivity ?: return
+        val registry = backupRegistry ?: return
+        val binding = renderedBackupBinding ?: return
+        if (backupBinding !== binding || owner.kind != ProfileKind.ADULT ||
+            binding.owner != owner || binding.frame !== externalFrame ||
+            backupRequest != null || !externalResumed() || externalGate.visit !== renderedExternalVisit ||
+            externalGate.busy || activity.isFinishing || activity.isDestroyed ||
+            settings.practicePresentation.value !== externalFrame || !externalFrame.allows(owner) ||
+            !binding.receipt.settingsAttachment.isCurrent.value ||
+            !userData.isCurrentReaderLibraryMount(binding.receipt, binding.frame, binding.witness)) return
+        val request = SettingsBackupPickerRequest(SettingsBackupPickerLease(kind), owner,
+            binding.frame, binding.witness, activity, registry, backupMount, binding.receipt)
+        backupRequest = request // Reserve before the first suspension.
+        scope.launch {
+            var dispatchAttempted = false
+            try {
+                if (!backupAdmitted(request, request.receipt) || externalGate.visit !== renderedExternalVisit ||
+                    externalGate.busy) return@launch
+                val key = request.lease.resultKey
+                // Non-lifecycle register is intentional for an explicit
+                // already-RESUMED action. Own unregister on finish/dispose.
+                // The registry's unique key, not order/kind, routes the result.
+                if (kind == SettingsBackupPickerKind.EXPORT) {
+                    val launcher = request.registry.register(key,
+                        ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                        receiveBackup(request, SettingsBackupPickerKind.EXPORT, key, uri)
+                    }
+                    request.registration = launcher
+                    if (!backupUiCurrent(request, true) || !backupPhysicalCurrent(request, request.receipt) ||
+                        !request.lease.launched()) return@launch
+                    dispatchAttempted = true
+                    launcher.launch("zabonomuz-profiles.json")
+                } else {
+                    val launcher = request.registry.register(key, ActivityResultContracts.OpenDocument()) { uri ->
+                        receiveBackup(request, SettingsBackupPickerKind.INSPECT, key, uri)
+                    }
+                    request.registration = launcher
+                    if (!backupUiCurrent(request, true) || !backupPhysicalCurrent(request, request.receipt) ||
+                        !request.lease.launched()) return@launch
+                    dispatchAttempted = true
+                    launcher.launch(arrayOf("application/json", "text/*"))
+                }
+            } catch (cancelled: CancellationException) {
+                request.lease.revoke()
+                throw cancelled
+            } catch (_: Exception) {
+                // An ambiguous platform launch must not permit another result
+                // to be adopted under a new same-kind generation. Reopen the
+                // Settings route if no callback is delivered.
+                request.lease.revoke()
+            } finally {
+                if (!dispatchAttempted) finishBackup(request)
             }
         }
     }
@@ -600,13 +913,13 @@ fun SettingsScreen(
                     },
                     headlineContent = { Text(activeProfile.localizedDisplayName(), fontWeight = FontWeight.SemiBold) },
                     supportingContent = {
-                        Text(stringResource(R.string.profile_limit_badge, minOf(profiles.size, plan.profileLimit), plan.profileLimit))
+                        Text(stringResource(R.string.profile_limit_badge, minOf(profiles.size, profileLimit), profileLimit))
                     },
                     trailingContent = {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                     },
                 )
-                if (plan == StudyPlan.PRO && profiles.size >= 2) {
+                if (profileLimit > 1 && profiles.size >= 2) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -698,26 +1011,37 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    headlineContent = { Text("Daily 1-card reminder") },
-                    supportingContent = { Text("Quiet hours 22:00–08:00 · pauses if ignored") },
+                    headlineContent = { Text(stringResource(R.string.ambient_channel_desc)) },
+                    supportingContent = { Text("Quiet hours 22:00–08:00") },
                     trailingContent = {
                         Switch(
                             checked = notificationsEnabled,
-                            onCheckedChange = { checked ->
-                                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            enabled = reminderChoice != null && observedExternalOwner != null,
+                            onCheckedChange = reminderToggle@{ checked ->
+                                val needsPermission = checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
+                                if (needsPermission && reminderPermissionOutstanding) return@reminderToggle
+                                val request = currentReminderRequest() ?: return@reminderToggle
+                                if (needsPermission) {
+                                    reminderPermissionRequest = request
                                     scope.launch {
-                                        settings.setNotificationsEnabled(checked)
-                                        AmbientLessonScheduler.schedule(
-                                            context = context.applicationContext,
-                                            enabled = checked,
-                                            anchor = RoutineAnchor.fromCode(routineAnchorCode),
-                                            cadence = NotificationCadence.fromCode(notificationCadenceCode),
-                                        )
+                                        val launched = settings.admitAmbientReminderChoice(
+                                            request.choice, request.owner, request.frame,
+                                            current = { reminderCurrent(request) && !reminderPermissionOutstanding },
+                                        ) {
+                                            reminderPermissionOutstanding = true
+                                            try {
+                                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } catch (_: Exception) {
+                                                reminderPermissionOutstanding = false
+                                                if (reminderPermissionRequest === request) reminderPermissionRequest = null
+                                            }
+                                        }
+                                        if (!launched && reminderPermissionRequest === request)
+                                            reminderPermissionRequest = null
                                     }
+                                } else {
+                                    commitReminder(request, enabled = checked)
                                 }
                             },
                         )
@@ -742,15 +1066,7 @@ fun SettingsScreen(
                                 SegmentedButton(
                                     selected = anchor.code == routineAnchorCode,
                                     onClick = {
-                                        scope.launch {
-                                            settings.setRoutineAnchor(anchor.code)
-                                            AmbientLessonScheduler.schedule(
-                                                context = context.applicationContext,
-                                                enabled = true,
-                                                anchor = anchor,
-                                                cadence = NotificationCadence.fromCode(notificationCadenceCode),
-                                            )
-                                        }
+                                        currentReminderRequest()?.let { commitReminder(it, anchor = anchor) }
                                     },
                                     shape = SegmentedButtonDefaults.itemShape(index, anchors.size),
                                     colors = segmentedColors,
@@ -760,11 +1076,13 @@ fun SettingsScreen(
                     }
                     ListItem(
                         colors = transparentRow,
-                        headlineContent = { Text("Hide meaning on lock screen") },
+                        headlineContent = { Text("Private on lock screen") },
                         trailingContent = {
                             Switch(
                                 checked = lockScreenPrivate,
-                                onCheckedChange = { checked -> scope.launch { settings.setLockScreenPrivate(checked) } },
+                                onCheckedChange = { checked ->
+                                    currentReminderRequest()?.let { commitReminder(it, privacy = checked) }
+                                },
                             )
                         },
                     )
@@ -840,13 +1158,9 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT) {
-                        val owner = renderedExternalOwner ?: return@clickable
-                        if (backupOwner == null && externalResumed() && externalGate.visit === renderedExternalVisit &&
-                            !externalGate.busy && settings.practicePresentation.value === externalFrame) {
-                            backupOwner = owner
-                            exportLauncher.launch("zabonomuz-profiles.json")
-                        }
+                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT &&
+                        backupRequest == null && renderedBackupBinding != null && backupRegistry != null) {
+                        beginBackup(SettingsBackupPickerKind.EXPORT)
                     },
                     leadingContent = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.backup_export_json)) },
@@ -859,7 +1173,8 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT) {
+                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT &&
+                        backupRequest == null && renderedBackupBinding != null && backupRegistry != null) {
                         val owner = renderedExternalOwner ?: return@clickable
                         // Cloud restore remains strictly gated behind CloudRestoreAdmission;
                         // local file check only, never merging or overwriting stored data.
@@ -870,12 +1185,7 @@ fun SettingsScreen(
                             sameOwnerVerified = false,
                             freshReadbackVerified = false,
                         )
-                        if (!cloudRestoreAllowed && backupOwner == null && externalResumed() &&
-                            externalGate.visit === renderedExternalVisit &&
-                            !externalGate.busy && settings.practicePresentation.value === externalFrame) {
-                            backupOwner = owner
-                            importLauncher.launch(arrayOf("application/json", "text/*"))
-                        }
+                        if (!cloudRestoreAllowed) beginBackup(SettingsBackupPickerKind.INSPECT)
                     },
                     leadingContent = { Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.backup_check)) },
@@ -1020,8 +1330,8 @@ fun SettingsScreen(
     if (showProfileSwitcher) {
         ProfileSwitcherSheet(
             settings = settings,
-            profileLimit = plan.profileLimit,
-            profiles = if (plan == StudyPlan.PRO) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
+            profileLimit = profileLimit,
+            profiles = if (profileLimit > 1) profiles else profiles.filter { it.id == activeProfile.id || (activeProfile.isChild && !it.isChild) },
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
@@ -1042,7 +1352,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showAddProfileDialog && plan == StudyPlan.PRO) {
+    if (showAddProfileDialog && profileLimit > 1) {
         ProfileEditorDialog(
             initialProfile = null,
             existingCount = profiles.size,

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_championship_online_held">Регистрация и игры чемпионата пока недоступны.</string>
+    <string name="duels_leagues_online_held">Турнирная таблица лиг и настройки рейтинга недоступны.</string>
+    <string name="duels_hall_web_only">Откройте Зал чемпионов, чтобы посмотреть опубликованные результаты.</string>
+    <string name="duels_hall_refresh">Обновить результаты</string>
+    <string name="duels_hall_archive_unavailable">Публичные результаты недоступны. Попробуйте снова.</string>
+    <string name="duels_child_local_only">Публичные дуэли, чемпионаты и лиги недоступны в детском режиме. Тренируйтесь с ботом офлайн.</string>
+</resources>

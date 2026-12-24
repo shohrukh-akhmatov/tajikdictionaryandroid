@@ -123,7 +123,10 @@ private class OnDeviceVoiceSession {
     ) {
         if (!slot.owns(attempt, attempt.frame)) return
         try {
-            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                onResult(null)
+                return
+            }
             check(SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
             val local = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             recognizer = local

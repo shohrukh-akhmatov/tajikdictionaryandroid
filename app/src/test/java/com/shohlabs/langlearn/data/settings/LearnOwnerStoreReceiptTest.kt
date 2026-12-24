@@ -106,6 +106,31 @@ class LearnOwnerStoreReceiptTest {
     }
 
     @Test
+    fun oldAttachmentObservableRevokesSynchronouslyAndNeverRevivesAcrossAba() {
+        val attachments = LearnSettingsAttachments<FakeSettings>()
+        val a = FakeSettings("equal")
+        val b = a.copy()
+        val absent = attachments.current()
+        assertTrue(absent.isCurrent.value)
+        attachments.attach(a)
+        val first = attachments.current()
+        assertFalse(absent.isCurrent.value)
+        assertTrue(first.isCurrent.value)
+        attachments.attach(a)
+        assertSame(first, attachments.current())
+        assertTrue(first.isCurrent.value)
+        attachments.attach(b)
+        val different = attachments.current()
+        assertFalse(first.isCurrent.value)
+        assertTrue(different.isCurrent.value)
+        attachments.attach(a)
+        val again = attachments.current()
+        assertFalse(first.isCurrent.value)
+        assertFalse(different.isCurrent.value)
+        assertTrue(again.isCurrent.value)
+    }
+
+    @Test
     fun frozenSettingsOwnerDoesNotAdoptDifferentStudyModeOrLearner() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
         val original = requireNotNull(settings.generalLearningOwnership.first())

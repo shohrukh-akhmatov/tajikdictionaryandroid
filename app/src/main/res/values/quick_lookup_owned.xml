@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_lookup_unavailable_owned">Quick lookup is unavailable right now.</string>
+    <string name="quick_lookup_qualified_actions_unavailable">Saving to learning and opening the full entry are unavailable here.</string>
+    <string name="quick_lookup_offline_audio_unavailable">Offline audio is unavailable for this word.</string>
+    <string name="quick_lookup_translation_unavailable">No translation available in the selected language.</string>
+    <string name="quick_lookup_matched_entry">Matched dictionary entry</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="learn_progress_estimate_badge">Taxmin</string>
+    <string name="learn_progress_vocab_practice_estimate">Mashq asosidagi lug‘at boyligi taxmini</string>
+</resources>

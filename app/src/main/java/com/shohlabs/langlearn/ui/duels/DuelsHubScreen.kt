@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,26 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -60,6 +52,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
+import com.shohlabs.langlearn.core.json.MiniJson
+import java.io.ByteArrayOutputStream
+import java.io.StringReader
+import java.net.CookieHandler
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+import java.time.DayOfWeek
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
@@ -78,29 +82,296 @@ import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.time.DayOfWeek
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import java.time.LocalDate
-import java.time.ZoneOffset
-import java.time.temporal.TemporalAdjusters
-import java.time.temporal.WeekFields
 
 enum class DuelsSegment { CHAIN, CHAMPIONSHIP, LEAGUES }
 
-internal const val PUBLIC_CHAMPIONS_HALL_URL = "https://jahon.web.app/champions"
-private const val PUBLIC_CHAMPIONS_JSON_URL = "https://jahon.web.app/champions.json"
-internal enum class ExplicitMatchesStatus { NOT_CHECKED, CHECKING, UNCONFIRMED, AVAILABLE }
+/** This is a non-secret exact queue intent. A future authenticated provider must
+ * echo it on every response, bind it to the same current principal, and compare
+ * the generation on cancel/recovery (never delete a uid-only queue bucket). */
+internal data class RankedQueueKey(
+    val generation: String,
+    val language: String,
+    val timerPolicy: String,
+    val matchFormat: String,
+    val topicFilter: String,
+    val championship: Boolean,
+) {
+    fun matches(match: SupabaseSyncClient.RemoteDuelMatch): Boolean =
+        match.id.isNotBlank() && match.status == "active" && match.language == language &&
+            match.timerPolicy == timerPolicy && match.matchFormat == matchFormat &&
+            match.topicFilter == topicFilter
+}
 
-private data class ChampionWeek(val week: String, val winners: List<String>)
+internal sealed interface RankedQueueReply {
+    data class Waiting(val key: RankedQueueKey) : RankedQueueReply
+    data class Matched(val key: RankedQueueKey, val match: SupabaseSyncClient.RemoteDuelMatch) : RankedQueueReply
+    data class Cleared(val key: RankedQueueKey) : RankedQueueReply
+    data object Unconfirmed : RankedQueueReply
+}
+
+/** No production implementation: the old callable has no generation CAS.
+ * Every provider must re-check admits at the actual dispatch boundary and return
+ * Cleared ONLY with authoritative exact absence/conditional cancellation proof,
+ * including a fence against a still-in-flight enqueue for that same generation. */
+internal interface RankedQueueService {
+    suspend fun enqueue(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply
+    suspend fun observe(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply
+    suspend fun cancel(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply
+    suspend fun recover(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply
+}
+
+internal class RankedQueueLeaseBook<Owner> {
+    enum class Phase { STARTING, WAITING, CANCELLING, UNKNOWN, RECOVERING }
+    data class Lease<Owner>(
+        val key: RankedQueueKey, val owner: Owner, val startMs: Long,
+        val phase: Phase, val attempt: Any,
+    )
+    private var retained: Lease<Owner>? = null
+
+    fun begin(key: RankedQueueKey, owner: Owner, nowMs: Long): Boolean {
+        if (retained != null || nowMs < 0 || nowMs > Long.MAX_VALUE - 60_000L) return false
+        retained = Lease(key, owner, nowMs, Phase.STARTING, Any())
+        return true
+    }
+    fun current(key: RankedQueueKey): Lease<Owner>? = retained?.takeIf { it.key == key }
+    fun owns(key: RankedQueueKey, attempt: Any, vararg phases: Phase): Boolean =
+        current(key)?.let { it.attempt === attempt && it.phase in phases } == true
+
+    fun canObserve(key: RankedQueueKey, nowMs: Long): Boolean {
+        val lease = current(key) ?: return false
+        return lease.phase == Phase.WAITING && nowMs >= lease.startMs && nowMs - lease.startMs < 60_000L
+    }
+    fun remaining(key: RankedQueueKey, nowMs: Long): Long {
+        val lease = current(key) ?: return 0
+        if (nowMs < lease.startMs) return 0
+        return (60_000L - (nowMs - lease.startMs)).coerceAtLeast(0L)
+    }
+    fun waiting(key: RankedQueueKey, attempt: Any, echoed: RankedQueueKey, nowMs: Long): Boolean {
+        val lease = current(key) ?: return false
+        if (!owns(key, attempt, Phase.STARTING, Phase.WAITING) || key != echoed ||
+            nowMs < lease.startMs || remaining(key, nowMs) == 0L) return false
+        retained = lease.copy(phase = Phase.WAITING)
+        return true
+    }
+    fun matched(key: RankedQueueKey, attempt: Any, echoed: RankedQueueKey, nowMs: Long): Boolean {
+        val lease = current(key) ?: return false
+        if (!owns(key, attempt, Phase.STARTING, Phase.WAITING) || key != echoed ||
+            nowMs < lease.startMs || remaining(key, nowMs) == 0L) return false
+        retained = null
+        return true
+    }
+    // A cancel is a distinct local attempt on the same remote generation.
+    // Late search observers can neither retire nor clear this attempt.
+    fun beginCancel(key: RankedQueueKey, attempt: Any): Any? {
+        val lease = current(key) ?: return null
+        if (!owns(key, attempt, Phase.STARTING, Phase.WAITING)) return null
+        val cancelAttempt = Any()
+        retained = lease.copy(phase = Phase.CANCELLING, attempt = cancelAttempt)
+        return cancelAttempt
+    }
+    fun cleared(key: RankedQueueKey, attempt: Any, echoed: RankedQueueKey): Boolean {
+        if (key != echoed || !owns(key, attempt, Phase.CANCELLING, Phase.RECOVERING, Phase.STARTING, Phase.WAITING))
+            return false
+        retained = null
+        return true
+    }
+    fun unknown(key: RankedQueueKey, attempt: Any, vararg phases: Phase): Boolean {
+        val lease = current(key) ?: return false
+        if (!owns(key, attempt, *phases)) return false
+        retained = lease.copy(phase = Phase.UNKNOWN)
+        return true
+    }
+    fun beginRecovery(owner: Owner): RankedQueueKey? {
+        val lease = retained ?: return null
+        if (lease.phase != Phase.UNKNOWN || lease.owner != owner) return null
+        // Each explicit recovery attempt has independently fenced ownership,
+        // including retries for the same remote generation and learner.
+        retained = lease.copy(phase = Phase.RECOVERING, attempt = Any())
+        return lease.key
+    }
+}
+
+/** Main-thread-only process-local lease retention; no secret or token is stored.
+ * Native persistence/reconnect proof will be required before production binding. */
+private val rankedQueueLeases = RankedQueueLeaseBook<PracticeOwnership>()
+
+internal const val PUBLIC_CHAMPIONS_HALL_URL = "https://jahon.web.app/champions"
+internal const val PUBLIC_CHAMPIONS_JSON_URL = "https://jahon.web.app/champions.json"
+internal enum class HallArchiveStatus { NOT_CHECKED, LOADING, UNAVAILABLE, CONFIRMED }
+internal data class PublicChampionWeek(val week: String, val winners: List<String>)
+internal data class PublicChampionsArchive(val revision: Long, val weeks: List<PublicChampionWeek>) {
+    val sortedWeeks: List<PublicChampionWeek> get() = weeks.sortedByDescending { it.week }
+    fun follows(previous: PublicChampionsArchive?): Boolean =
+        previous == null || revision > previous.revision ||
+            (revision == previous.revision && sortedWeeks == previous.sortedWeeks)
+}
+
+/** Same bounded public static schema as the accepted iOS Hall reader.
+ * Reuse the existing strict scanner, never parse an arbitrary recursive tree. */
+internal object PublicHallArchive {
+    const val MAX_BYTES = 16 * 1024
+    private const val MAX_REVISION = 9_007_199_254_740_991L
+    private val mondayPattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    private val aliasPattern = Regex("[A-Za-z][A-Za-z0-9]{1,11}( [A-Za-z0-9]{1,12})?")
+
+    fun isCanonicalMonday(value: String): Boolean =
+        mondayPattern.matches(value) && runCatching {
+            val date = LocalDate.parse(value)
+            date.year >= 1 && date.dayOfWeek == DayOfWeek.MONDAY
+        }.getOrDefault(false)
+
+    fun isPublicAlias(value: String): Boolean = aliasPattern.matches(value)
+
+    private fun fields(scanner: MiniJson.Scanner, consumer: (String) -> Unit): Set<String> {
+        scanner.expect('{')
+        val seen = mutableSetOf<String>()
+        if (scanner.tryConsume('}')) return seen
+        while (true) {
+            val key = scanner.parseString()
+            require(seen.add(key))
+            scanner.expect(':')
+            consumer(key)
+            if (scanner.tryConsume('}')) return seen
+            scanner.expect(',')
+        }
+    }
+
+    private fun <T> boundedArray(scanner: MiniJson.Scanner, max: Int, read: () -> T): List<T> {
+        scanner.expect('[')
+        val values = mutableListOf<T>()
+        if (scanner.tryConsume(']')) return values
+        while (true) {
+            require(values.size < max)
+            values.add(read())
+            if (scanner.tryConsume(']')) return values
+            scanner.expect(',')
+        }
+    }
+
+    private fun week(scanner: MiniJson.Scanner): PublicChampionWeek {
+        var day: String? = null
+        var winners: List<String>? = null
+        val keys = fields(scanner) { key ->
+            when (key) {
+                "week" -> day = scanner.parseString().also { require(isCanonicalMonday(it)) }
+                "winners" -> winners = boundedArray(scanner, 3) {
+                    scanner.parseString().also { require(isPublicAlias(it)) }
+                }.also { require(it.isNotEmpty()) }
+                else -> error("Unknown Hall week key")
+            }
+        }
+        require(keys == setOf("week", "winners"))
+        return PublicChampionWeek(requireNotNull(day), requireNotNull(winners))
+    }
+
+    fun admit(body: ByteArray, status: Int, finalUrl: String?): PublicChampionsArchive? {
+        if (status !in 200..299 || finalUrl != PUBLIC_CHAMPIONS_JSON_URL || body.size > MAX_BYTES) return null
+        return runCatching {
+            val raw = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(body)).toString()
+            val scanner = MiniJson.Scanner(StringReader(raw), strict = true)
+            var revision: Long? = null
+            var weeks: List<PublicChampionWeek>? = null
+            val keys = fields(scanner) { key ->
+                when (key) {
+                    "revision" -> {
+                        scanner.skipWhitespace()
+                        require(scanner.peek() in '1'.code..'9'.code)
+                        // Strict integer only: reject decimal/exponent, bool, overflow.
+                        revision = (scanner.parseValue() as? Long)?.also {
+                            require(it in 1L..MAX_REVISION)
+                        } ?: error("Invalid Hall revision")
+                    }
+                    "weeks" -> weeks = boundedArray(scanner, 104) { week(scanner) }
+                    else -> error("Unknown Hall root key")
+                }
+            }
+            require(keys == setOf("revision", "weeks"))
+            scanner.skipWhitespace()
+            require(scanner.peek() == -1)
+            val rows = requireNotNull(weeks)
+            require(rows.map { it.week }.distinct().size == rows.size)
+            PublicChampionsArchive(requireNotNull(revision), rows)
+        }.getOrNull()
+    }
+}
+
+/** Last reversible admission before an IO operation. The caller owns the
+ * Main-thread gate; no UI state is sampled on the IO dispatcher. */
+internal suspend fun <T> dispatchPublicHallRead(
+    admit: suspend () -> Boolean,
+    cookiesClear: () -> Boolean,
+    operation: () -> T,
+): T? {
+    currentCoroutineContext().ensureActive()
+    if (!admit()) return null
+    currentCoroutineContext().ensureActive()
+    if (!cookiesClear()) return null
+    currentCoroutineContext().ensureActive()
+    return operation()
+}
+
+/** One public static request, no ambient cookies, redirect or identity parameters. */
+private suspend fun fetchPublicChampionsArchive(currentOnMain: () -> Boolean): PublicChampionsArchive? =
+    withContext(Dispatchers.IO) {
+    try {
+        // Re-admit the captured parent visit on Main after switching dispatchers;
+        // HttpURLConnection is lazy, so repeat immediately before responseCode
+        // starts the actual request. Never change a global CookieHandler.
+        val admit: suspend () -> Boolean = { withContext(Dispatchers.Main.immediate) { currentOnMain() } }
+        val cookiesClear = { CookieHandler.getDefault() == null }
+        val conn = dispatchPublicHallRead(admit, cookiesClear) {
+            (URL(PUBLIC_CHAMPIONS_JSON_URL).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                allowUserInteraction = false
+                useCaches = false
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+        } ?: return@withContext null
+        try {
+            val started = SystemClock.elapsedRealtime()
+            val status = dispatchPublicHallRead(admit, cookiesClear) { conn.responseCode }
+                ?: return@withContext null
+            if (status !in 200..299 || conn.url.toExternalForm() != PUBLIC_CHAMPIONS_JSON_URL ||
+                conn.contentLengthLong > PublicHallArchive.MAX_BYTES.toLong()) return@withContext null
+            val body = ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(2048)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    if (SystemClock.elapsedRealtime() - started > 12_000L) return@withContext null
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (body.size() + count > PublicHallArchive.MAX_BYTES) return@withContext null
+                    body.write(buffer, 0, count)
+                }
+            }
+            PublicHallArchive.admit(body.toByteArray(), status, conn.url.toExternalForm())
+        } finally {
+            conn.disconnect()
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal enum class ExplicitMatchesStatus { NOT_CHECKED, CHECKING, UNCONFIRMED, AVAILABLE }
 
 /** An explicit Hub action cannot survive an away-and-back gate transition. */
 internal class ExplicitHubVisit {
@@ -132,13 +403,24 @@ internal fun permitsExplicitHubAction(
 internal fun explicitMatchesStatus(hasMatches: Boolean): ExplicitMatchesStatus =
     if (hasMatches) ExplicitMatchesStatus.AVAILABLE else ExplicitMatchesStatus.UNCONFIRMED
 
+/** Legacy league transport lacks a current authenticated participant. */
+@Suppress("UNUSED_PARAMETER")
 internal fun shouldReadLegacyLeague(
     segment: DuelsSegment,
     adult: Boolean,
     enabled: Boolean,
     inMatch: Boolean,
     updatingOptOut: Boolean,
-): Boolean = segment == DuelsSegment.LEAGUES && adult && enabled && !inMatch && !updatingOptOut
+): Boolean = false
+
+internal fun permitsRankedHubStart(queueProvider: Boolean, eventProvider: Boolean, originalMount: Boolean): Boolean =
+    queueProvider && eventProvider && originalMount
+
+internal fun permitsPublicHallAction(
+    segment: DuelsSegment, owner: PracticeOwnership?, childUi: Boolean,
+    inMatch: Boolean, queueing: Boolean, resumed: Boolean,
+): Boolean = segment == DuelsSegment.CHAMPIONSHIP && allowsAdultHubOwner(owner, childUi, registeredOnly = true) &&
+    !inMatch && !queueing && resumed
 
 internal data class LegacyLeagueCacheStamp(
     val owner: SavedRowsOrigin,
@@ -150,54 +432,6 @@ internal data class LegacyLeagueCacheStamp(
     fun isFresh(owner: SavedRowsOrigin?, language: String, optOut: Boolean, nowMs: Long, week: LocalDate): Boolean =
         this.owner == owner && this.language == language && this.optOut == optOut &&
             utcWeekStart == week && nowMs >= loadedAtMs && nowMs - loadedAtMs < 600_000L
-}
-
-private fun currentLeagueWeek(): LocalDate =
-    LocalDate.now(ZoneOffset.UTC).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-
-private fun currentIsoWeekKey(): String {
-    val today = LocalDate.now(ZoneOffset.UTC)
-    val wf = WeekFields.ISO
-    val week = today.get(wf.weekOfWeekBasedYear())
-    val year = today.get(wf.weekBasedYear())
-    return "%04d-W%02d".format(year, week)
-}
-
-private data class LegacyLeagueSnapshot(
-    val stamp: LegacyLeagueCacheStamp,
-    val cohort: SupabaseSyncClient.DuelLeagueCohort,
-)
-
-private suspend fun fetchPublicChampions(): List<ChampionWeek> = withContext(Dispatchers.IO) {
-    runCatching {
-        val conn = (URL(PUBLIC_CHAMPIONS_JSON_URL).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 8000
-            readTimeout = 8000
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching emptyList()
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val root = JSONObject(text)
-            val arr = root.optJSONArray("weeks") ?: return@runCatching emptyList()
-            buildList {
-                for (i in 0 until arr.length().coerceAtMost(104)) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val week = obj.optString("week").takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: continue
-                    val wArr = obj.optJSONArray("winners") ?: continue
-                    val winners = buildList {
-                        for (j in 0 until wArr.length().coerceAtMost(3)) {
-                            wArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }
-                    if (winners.isNotEmpty()) add(ChampionWeek(week, winners))
-                }
-            }.sortedByDescending { it.week }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrDefault(emptyList())
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -219,12 +453,15 @@ internal fun DuelsHubScreen(
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
     weeklySprintAvailable: Boolean = false,
+    rankedQueueService: RankedQueueService? = null,
+    publicDuelEvents: PublicDuelMatchEventAdapter? = null,
 ) {
     var segment by rememberSaveable { mutableStateOf(DuelsSegment.CHAIN) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val hallLifecycleState by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val hubVisit = remember(lifecycle) { ExplicitHubVisit() }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -246,10 +483,41 @@ internal fun DuelsHubScreen(
     val selectedTurnSec = duelTurnSeconds(selectedTimerPolicy)
 
     var activeDuelConfig by remember { mutableStateOf<DuelLaunchConfig?>(null) }
+    var activePublicLaunch by remember { mutableStateOf<PublicDuelOriginalLaunch?>(null) }
     var activePrivateMatch by remember(renderedVisit) { mutableStateOf<PrivateMatchLaunch?>(null) }
     var isQueueing by remember { mutableStateOf(false) }
-    var queueTimerPolicy by remember { mutableStateOf("per_turn_45s") }
     var queueWaitSeconds by remember { mutableIntStateOf(0) }
+    var mountedQueue by remember { mutableStateOf<RankedQueueKey?>(null) }
+    var mountedQueueVisit by remember { mutableStateOf<Any?>(null) }
+    var mountedQueueAttempt by remember { mutableStateOf<Any?>(null) }
+    var mountedQueueOrigin by remember { mutableStateOf<PublicDuelLaunchOrigin?>(null) }
+    var mountedRecovery by remember { mutableStateOf<RankedQueueKey?>(null) }
+    var mountedRecoveryVisit by remember { mutableStateOf<Any?>(null) }
+    var mountedRecoveryAttempt by remember { mutableStateOf<Any?>(null) }
+    var mountedRecoveryOrigin by remember { mutableStateOf<PublicDuelLaunchOrigin?>(null) }
+    DisposableEffect(mountedQueue, mountedQueueVisit, mountedQueueAttempt,
+        mountedRecovery, mountedRecoveryVisit, mountedRecoveryAttempt) {
+        val queue = mountedQueue
+        val queueVisit = mountedQueueVisit
+        val queueAttempt = mountedQueueAttempt
+        val recovery = mountedRecovery
+        val recoveryVisit = mountedRecoveryVisit
+        val recoveryAttempt = mountedRecoveryAttempt
+        onDispose {
+            // On key changes this dispose belongs to the previous attempt, not
+            // the now-mounted operation (even if the remote key is identical).
+            if (queue != null && queueVisit != null && queueAttempt != null &&
+                mountedQueue == queue && mountedQueueVisit === queueVisit && mountedQueueAttempt === queueAttempt) {
+                rankedQueueLeases.unknown(queue, queueAttempt, RankedQueueLeaseBook.Phase.STARTING,
+                    RankedQueueLeaseBook.Phase.WAITING, RankedQueueLeaseBook.Phase.CANCELLING)
+            }
+            if (recovery != null && recoveryVisit != null && recoveryAttempt != null &&
+                mountedRecovery == recovery && mountedRecoveryVisit === recoveryVisit &&
+                mountedRecoveryAttempt === recoveryAttempt) {
+                rankedQueueLeases.unknown(recovery, recoveryAttempt, RankedQueueLeaseBook.Phase.RECOVERING)
+            }
+        }
+    }
     val observedHubOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val hubPresentation by settings.practicePresentation.collectAsStateWithLifecycle()
     val adultOwner = observedHubOwner?.takeIf {
@@ -260,43 +528,76 @@ internal fun DuelsHubScreen(
         settings.refreshPracticePresentation()
     }
     val hallOwner = adultOwner?.takeIf { allowsAdultHubOwner(it, isChildProfile, registeredOnly = true) }
-    var activeMatches by remember(adultOwner, renderedVisit) { mutableStateOf<List<SupabaseSyncClient.RemoteDuelMatch>>(emptyList()) }
+    val renderedPublicFrame = hubPresentation
+    val observedMountedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    val renderedMountedWitness = observedMountedWitness
+    val queueAttachmentFlow = mountedQueueOrigin?.receipt?.settingsAttachment?.isCurrent
+    val recoveryAttachmentFlow = mountedRecoveryOrigin?.receipt?.settingsAttachment?.isCurrent
+    val queueAttachmentLive = if (queueAttachmentFlow != null) queueAttachmentFlow.collectAsStateWithLifecycle().value else null
+    val recoveryAttachmentLive = if (recoveryAttachmentFlow != null) recoveryAttachmentFlow.collectAsStateWithLifecycle().value else null
+    // Capture the actual rendered mount before an explicit match request. A
+    // delayed tap carries this value, never a newly sampled profile/receipt.
+    var capturedPublicOrigin by remember(userData, settings, hallOwner, renderedPublicFrame,
+        renderedVisit, renderedMountedWitness) { mutableStateOf<PublicDuelLaunchOrigin?>(null) }
     var matchesStatus by remember(adultOwner, renderedVisit) { mutableStateOf(ExplicitMatchesStatus.NOT_CHECKED) }
-    val leagueOptOutValue by settings.duelLeagueOptOut.collectAsStateWithLifecycle(initialValue = null)
-    val leagueOptOut = leagueOptOutValue ?: false
-    val leagueOrigin by settings.savedRowsOrigin.collectAsStateWithLifecycle(initialValue = null)
-    val leagueProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = null)
-    val leagueAdult = !isChildProfile && leagueProfile?.isChild == false &&
-        leagueProfile?.id == leagueOrigin?.profileId && leagueOptOutValue != null
-    val leaguesEnabled = SupabaseSyncClient.cachedConfig.duelLeaguesEnabled
-    var leagueSnapshot by remember(leagueOrigin, selectedLang, leagueOptOut, leagueAdult, leaguesEnabled) {
-        mutableStateOf<LegacyLeagueSnapshot?>(null)
+    var hallOpening by remember(renderedVisit) { mutableStateOf<Any?>(null) }
+    var lastHallArchive by remember(settings, userData) { mutableStateOf<PublicChampionsArchive?>(null) }
+    var archiveStatus by remember(renderedVisit, hallOwner, renderedPublicFrame, renderedMountedWitness) {
+        mutableStateOf(HallArchiveStatus.NOT_CHECKED)
     }
-    var updatingLeagueOptOut by remember(leagueOrigin, selectedLang) { mutableStateOf(false) }
-    val readLeague = shouldReadLegacyLeague(segment, leagueAdult, leaguesEnabled,
-        activeDuelConfig != null, updatingLeagueOptOut)
-    val leagueCohort = if (readLeague) {
-        leagueSnapshot?.takeIf {
-            it.stamp.isFresh(leagueOrigin, selectedLang, leagueOptOut,
-                SystemClock.elapsedRealtime(), currentLeagueWeek())
-        }?.cohort
-    } else null
-
-    val enrolledWeek by settings.championshipEnrolledWeek.collectAsStateWithLifecycle(initialValue = "")
-    val currentWeekKey = remember { currentIsoWeekKey() }
-    val isEnrolledThisWeek = enrolledWeek == currentWeekKey
-    var championWeeks by remember { mutableStateOf<List<ChampionWeek>>(emptyList()) }
-    var isLoadingChampions by remember { mutableStateOf(false) }
-    var didLoadChampions by remember { mutableStateOf(false) }
-
-    var myInstallId by remember { mutableStateOf("") }
-    var mySecret by remember { mutableStateOf("") }
+    var archiveRequest by remember(renderedVisit, hallOwner, renderedPublicFrame, renderedMountedWitness) {
+        mutableStateOf<Any?>(null)
+    }
 
     fun currentHubVisit(expectedVisit: Any): Boolean =
         hubVisit.token === expectedVisit && permitsExplicitHubAction(
             segment, activeDuelConfig != null || activePrivateMatch != null, isQueueing,
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
         )
+
+    fun originSignalsCurrent(origin: PublicDuelLaunchOrigin): Boolean {
+        val expected = origin.receipt.settingsOwner
+        return allowsAdultHubOwner(expected, isChildProfile, registeredOnly = true) &&
+            observedHubOwner == expected && origin.receipt.settingsAttachment.isCurrent.value &&
+            observedMountedWitness === origin.mountedWitness &&
+            settings.practicePresentation.value === origin.frame && hubPresentation === origin.frame &&
+            origin.frame.allows(expected) && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+
+    fun originPhysicalCurrent(origin: PublicDuelLaunchOrigin): Boolean =
+        originSignalsCurrent(origin) &&
+            userData.isCurrentAdMount(origin.receipt, origin.frame, origin.mountedWitness)
+
+    fun renderedOriginCurrent(origin: PublicDuelLaunchOrigin): Boolean =
+        currentHubVisit(origin.requestVisit) && originPhysicalCurrent(origin)
+
+    LaunchedEffect(userData, settings, rankedQueueService, publicDuelEvents, hallOwner, renderedPublicFrame, renderedVisit, renderedMountedWitness) {
+        // No current production queue provider, so do not perform even this
+        // read-only mount capture for an unavailable public route.
+        if (rankedQueueService == null || publicDuelEvents == null) return@LaunchedEffect
+        val owner = hallOwner ?: return@LaunchedEffect
+        val witness = renderedMountedWitness ?: return@LaunchedEffect
+        if (!currentHubVisit(renderedVisit) || settings.practicePresentation.value !== renderedPublicFrame ||
+            !renderedPublicFrame.allows(owner)) return@LaunchedEffect
+        try {
+            val receipt = userData.captureLearnOwnerReceipt(owner) ?: return@LaunchedEffect
+            if (receipt.mountedStore.witness !== witness) return@LaunchedEffect
+            val candidate = PublicDuelLaunchOrigin(receipt, renderedPublicFrame, renderedVisit, witness)
+            if (renderedOriginCurrent(candidate)) userData.withCurrentLearnOwnerReceipt(receipt) {
+                if (currentHubVisit(renderedVisit) && originSignalsCurrent(candidate)) capturedPublicOrigin = candidate
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Unavailable original receipt; no replacement capture for a tap.
+        }
+    }
+    // Plain rendered value, not a delegated state read inside an old callback.
+    val renderedPublicOrigin = capturedPublicOrigin?.takeIf {
+        it.requestVisit === renderedVisit && it.frame === renderedPublicFrame &&
+            it.receipt.settingsOwner == hallOwner && it.mountedWitness === renderedMountedWitness &&
+            renderedOriginCurrent(it)
+    }
 
     val privateCallService = LocalPrivateCallService.current
     val privateMatchService = LocalPrivateMatchService.current
@@ -333,160 +634,428 @@ internal fun DuelsHubScreen(
     }
 
     fun setActiveDuel(next: DuelLaunchConfig?) {
+        // Legacy callers cannot open an online screen without the exact
+        // original mounted receipt. Offline bot and dismiss remain unchanged.
+        if (next?.isOnline == true) {
+            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+            return
+        }
+        activePublicLaunch = null
         if (hubVisit.beforeChange(activeDuelConfig, next)) activeDuelConfig = next
     }
 
-    fun startLiveSearch(policy: String) {
-        queueTimerPolicy = policy
-        scope.launch {
-            val inst = settings.getOrCreateInstallId()
-            val sec = settings.getOrCreateDuelSessionSecret()
-            myInstallId = inst
-            mySecret = sec
-            val res = SupabaseSyncClient.duelMatchmake(
-                installId = inst,
-                secretToken = sec,
-                action = "enqueue",
-                language = selectedLang,
-                timerPolicy = policy,
-                matchFormat = selectedFormat,
-                topicFilter = "",
-            )
-            if (res.match != null) {
+    // Called only inside the original physical receipt admission. This is the
+    // intentional local navigation handoff, not a new owner authorization.
+    fun publishOwnedOnlineDuel(next: DuelLaunchConfig, original: PublicDuelLaunchOrigin,
+                               transitionVisit: Any): Boolean {
+        if (!next.isOnline || next.initialMatch?.id.isNullOrBlank() ||
+            !originSignalsCurrent(original) || hubVisit.token !== transitionVisit ||
+            segment != DuelsSegment.CHAIN || isQueueing || activeDuelConfig != null ||
+            activePrivateMatch != null
+        ) return false
+        if (!hubVisit.beforeChange(activeDuelConfig, next)) return false
+        activePublicLaunch = PublicDuelOriginalLaunch(next, original, hubVisit.token)
+        activeDuelConfig = next
+        return true
+    }
+
+    // One exact generation lives until confirmed matched/cleared. No legacy
+    // uid-only cancel is sent if the server cannot identify the lease.
+    fun queueAdmits(owner: PracticeOwnership, visit: Any): Boolean =
+        hubVisit.token === visit && segment == DuelsSegment.CHAIN &&
+            activeDuelConfig == null && activePrivateMatch == null &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            settings.practicePresentation.value === hubPresentation && hubPresentation.allows(owner) &&
+            allowsAdultHubOwner(owner, isChildProfile, registeredOnly = true)
+
+    fun ownsMountedQueue(key: RankedQueueKey, visit: Any, attempt: Any): Boolean =
+        mountedQueue == key && mountedQueueVisit === visit && mountedQueueAttempt === attempt
+
+    fun retireMountedQueue(key: RankedQueueKey, visit: Any, attempt: Any,
+                           vararg phases: RankedQueueLeaseBook.Phase) {
+        if (ownsMountedQueue(key, visit, attempt)) rankedQueueLeases.unknown(key, attempt, *phases)
+    }
+
+    fun finishLocalQueue(key: RankedQueueKey, visit: Any, attempt: Any) {
+        if (ownsMountedQueue(key, visit, attempt)) {
+            mountedQueue = null
+            mountedQueueVisit = null
+            mountedQueueAttempt = null
+            mountedQueueOrigin = null
+            setQueueing(false)
+        }
+    }
+
+    // Local retirement must not wait for a provider that ignores cancellation.
+    // Sibling RPC/timer jobs race one result; both are cancelled afterwards.
+    // The actual provider still must honor admission at dispatch and exact CAS.
+    suspend fun boundedQueueReply(onUnconfirmed: () -> Unit, request: suspend () -> RankedQueueReply): RankedQueueReply? {
+        val completion = CompletableDeferred<RankedQueueReply?>()
+        fun unknown() {
+            if (!completion.isCompleted) {
+                onUnconfirmed()
+                completion.complete(null)
+            }
+        }
+        val rpc = scope.launch {
+            try {
+                completion.complete(request())
+            } catch (cancelled: CancellationException) {
+                unknown()
+                throw cancelled
+            } catch (_: Exception) {
+                unknown()
+            }
+        }
+        val timer = scope.launch {
+            delay(2_000L)
+            unknown()
+        }
+        return try { completion.await() } finally { rpc.cancel(); timer.cancel() }
+    }
+
+    suspend fun sendReservedCancel(key: RankedQueueKey, visit: Any, attempt: Any,
+                                  admits: () -> Boolean): Boolean {
+        val cancelPhase = RankedQueueLeaseBook.Phase.CANCELLING
+        fun retire() = retireMountedQueue(key, visit, attempt, cancelPhase)
+        val service = rankedQueueService ?: run { retire(); return false }
+        val cancelAdmits = { ownsMountedQueue(key, visit, attempt) && admits() &&
+            rankedQueueLeases.owns(key, attempt, cancelPhase) }
+        if (!cancelAdmits()) {
+            retire()
+            return false
+        }
+        val response = try {
+            boundedQueueReply(onUnconfirmed = { retire() }) {
+                if (cancelAdmits()) service.cancel(key, cancelAdmits) else RankedQueueReply.Unconfirmed
+            }
+        } catch (cancelled: CancellationException) {
+            retire()
+            throw cancelled
+        } catch (_: Exception) {
+            retire()
+            return false
+        }
+        if (cancelAdmits() && response is RankedQueueReply.Cleared &&
+            rankedQueueLeases.cleared(key, attempt, response.key)) return true
+        retire()
+        return true
+    }
+
+    fun stopLiveSearch(practice: Boolean) {
+        val key = mountedQueue ?: return
+        val owner = rankedQueueLeases.current(key)?.owner ?: return
+        // Never mint a new visit on Stop; that would reauthorize an old queue.
+        val visit = mountedQueueVisit ?: return
+        val searchAttempt = mountedQueueAttempt ?: return
+        val original = mountedQueueOrigin ?: return
+        if (!ownsMountedQueue(key, visit, searchAttempt) || !queueAdmits(owner, visit) ||
+            !originPhysicalCurrent(original)) {
+            retireMountedQueue(key, visit, searchAttempt, RankedQueueLeaseBook.Phase.STARTING,
+                RankedQueueLeaseBook.Phase.WAITING, RankedQueueLeaseBook.Phase.CANCELLING)
+            finishLocalQueue(key, visit, searchAttempt)
+            return
+        }
+        // Reserve synchronously at the explicit tap, before any coroutine can
+        // yield to an already-returning match/observe callback.
+        val cancelAttempt = rankedQueueLeases.beginCancel(key, searchAttempt) ?: return
+        mountedQueueAttempt = cancelAttempt
+        val admits = { queueAdmits(owner, visit) && ownsMountedQueue(key, visit, cancelAttempt) &&
+            originPhysicalCurrent(original) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                currentCoroutineContext().ensureActive()
+                sendReservedCancel(key, visit, cancelAttempt, admits)
+            } catch (cancelled: CancellationException) {
+                retireMountedQueue(key, visit, cancelAttempt, RankedQueueLeaseBook.Phase.CANCELLING)
+                finishLocalQueue(key, visit, cancelAttempt)
+                throw cancelled
+            } catch (_: Exception) {
+                retireMountedQueue(key, visit, cancelAttempt, RankedQueueLeaseBook.Phase.CANCELLING)
+            }
+            val stillCurrent = admits()
+            retireMountedQueue(key, visit, cancelAttempt, RankedQueueLeaseBook.Phase.CANCELLING)
+            finishLocalQueue(key, visit, cancelAttempt)
+            if (practice && stillCurrent) {
                 setActiveDuel(DuelLaunchConfig(
-                    isOnline = true,
-                    language = res.match.language,
-                    matchFormat = res.match.matchFormat,
-                    timerPolicy = res.match.timerPolicy,
-                    topicFilter = res.match.topicFilter,
-                    initialMatch = res.match,
+                    isOnline = false, language = key.language, matchFormat = key.matchFormat,
+                    timerPolicy = key.timerPolicy, topicFilter = key.topicFilter, botDifficulty = botDifficulty,
                 ))
-            } else if (res.status == "queued") {
-                setQueueing(true)
-            } else {
-                Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    suspend fun loadChampions() {
-        if (isLoadingChampions) return
-        isLoadingChampions = true
-        try {
-            championWeeks = fetchPublicChampions()
-        } finally {
-            isLoadingChampions = false
-            didLoadChampions = true
+    fun startLiveSearch(policy: String, championship: Boolean = false) {
+        val service = rankedQueueService
+        val original = renderedPublicOrigin
+        val owner = original?.receipt?.settingsOwner
+        if (service == null || publicDuelEvents == null || original == null || owner == null || isQueueing ||
+            !renderedOriginCurrent(original) || !queueAdmits(owner, original.requestVisit)) {
+            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val visit = original.requestVisit
+        val recovery = rankedQueueLeases.beginRecovery(owner)
+        if (recovery != null) {
+            // Explicit user action only; do not start a replacement search
+            // until the provider confirms exact absence. Never auto-join here.
+            val attempt = rankedQueueLeases.current(recovery)?.attempt ?: return
+            mountedRecovery = recovery
+            mountedRecoveryVisit = visit
+            mountedRecoveryAttempt = attempt
+            mountedRecoveryOrigin = original
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val ownsAttempt = { mountedRecovery == recovery && mountedRecoveryVisit === visit &&
+                    mountedRecoveryAttempt === attempt }
+                val admits = { ownsAttempt() && queueAdmits(owner, visit) &&
+                    originPhysicalCurrent(original) &&
+                    rankedQueueLeases.owns(recovery, attempt, RankedQueueLeaseBook.Phase.RECOVERING) }
+                fun retire() {
+                    if (ownsAttempt()) rankedQueueLeases.unknown(recovery, attempt, RankedQueueLeaseBook.Phase.RECOVERING)
+                }
+                try {
+                    currentCoroutineContext().ensureActive()
+                    var physicalRecovery = false
+                    if (admits()) userData.withCurrentLearnOwnerReceipt(original.receipt) {
+                        physicalRecovery = ownsAttempt() && queueAdmits(owner, visit) && originSignalsCurrent(original) &&
+                            rankedQueueLeases.owns(recovery, attempt, RankedQueueLeaseBook.Phase.RECOVERING)
+                    }
+                    val result = if (physicalRecovery && admits()) boundedQueueReply(onUnconfirmed = { retire() }) {
+                        if (admits()) service.recover(recovery, admits) else RankedQueueReply.Unconfirmed
+                    } else RankedQueueReply.Unconfirmed
+                    if (ownsAttempt() && (!admits() || result !is RankedQueueReply.Cleared ||
+                        !rankedQueueLeases.cleared(recovery, attempt, result.key))) retire()
+                } catch (cancelled: CancellationException) {
+                    retire()
+                    throw cancelled
+                } catch (_: Exception) {
+                    retire()
+                } finally {
+                    if (ownsAttempt()) {
+                        val current = queueAdmits(owner, visit)
+                        mountedRecovery = null
+                        mountedRecoveryVisit = null
+                        mountedRecoveryAttempt = null
+                        mountedRecoveryOrigin = null
+                        if (current) Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            return
+        }
+        val key = RankedQueueKey(UUID.randomUUID().toString(), selectedLang, policy,
+            selectedFormat, "", championship)
+        val start = SystemClock.elapsedRealtime()
+        if (!rankedQueueLeases.begin(key, owner, start)) {
+            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val searchAttempt = rankedQueueLeases.current(key)?.attempt ?: return
+        queueWaitSeconds = 0
+        setQueueing(true)
+        mountedQueue = key
+        val queueVisit = hubVisit.token
+        mountedQueueVisit = queueVisit
+        mountedQueueAttempt = searchAttempt
+        mountedQueueOrigin = original
+        val ownsSearch = { ownsMountedQueue(key, queueVisit, searchAttempt) }
+        val admitsSearchUi = { queueAdmits(owner, queueVisit) && ownsSearch() &&
+            originSignalsCurrent(original) &&
+            rankedQueueLeases.owns(key, searchAttempt, RankedQueueLeaseBook.Phase.STARTING, RankedQueueLeaseBook.Phase.WAITING) }
+        val admits = { admitsSearchUi() && originPhysicalCurrent(original) }
+        val enqueueAdmits = { admits() && rankedQueueLeases.owns(key, searchAttempt, RankedQueueLeaseBook.Phase.STARTING) &&
+            rankedQueueLeases.remaining(key, SystemClock.elapsedRealtime()) > 0L }
+        val observeAdmits = { admits() && rankedQueueLeases.canObserve(key, SystemClock.elapsedRealtime()) }
+        fun retireSearch() = retireMountedQueue(key, queueVisit, searchAttempt,
+            RankedQueueLeaseBook.Phase.STARTING, RankedQueueLeaseBook.Phase.WAITING)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                currentCoroutineContext().ensureActive()
+                if (!enqueueAdmits()) return@launch
+                var physicalStart = false
+                userData.withCurrentLearnOwnerReceipt(original.receipt) {
+                    physicalStart = admitsSearchUi() && rankedQueueLeases.owns(key, searchAttempt, RankedQueueLeaseBook.Phase.STARTING)
+                }
+                if (!physicalStart || !enqueueAdmits()) return@launch
+                var response = withTimeoutOrNull(rankedQueueLeases.remaining(key, SystemClock.elapsedRealtime())) {
+                    if (enqueueAdmits()) service.enqueue(key, enqueueAdmits) else RankedQueueReply.Unconfirmed
+                } ?: RankedQueueReply.Unconfirmed
+                while (admits()) {
+                    val now = SystemClock.elapsedRealtime()
+                    when (response) {
+                        is RankedQueueReply.Matched -> {
+                            // Match projection is owned by the original rendered
+                            // physical request, never a replacement mount at arrival.
+                            val matched = response
+                            var opened = false
+                            userData.withCurrentLearnOwnerReceipt(original.receipt) {
+                                if (admitsSearchUi() && key.matches(matched.match) &&
+                                    rankedQueueLeases.matched(key, searchAttempt, matched.key, SystemClock.elapsedRealtime())) {
+                                    val match = matched.match
+                                    finishLocalQueue(key, queueVisit, searchAttempt)
+                                    opened = publishOwnedOnlineDuel(DuelLaunchConfig(
+                                        isOnline = true, language = match.language, matchFormat = match.matchFormat,
+                                        timerPolicy = match.timerPolicy, topicFilter = match.topicFilter, initialMatch = match,
+                                    ), original, hubVisit.token)
+                                }
+                            }
+                            if (opened) return@launch
+                            break
+                        }
+                        is RankedQueueReply.Cleared -> {
+                            rankedQueueLeases.cleared(key, searchAttempt, response.key)
+                            break
+                        }
+                        is RankedQueueReply.Waiting ->
+                            if (!rankedQueueLeases.waiting(key, searchAttempt, response.key, now)) break
+                        RankedQueueReply.Unconfirmed -> break
+                    }
+                    queueWaitSeconds = ((now - start) / 1_000L).toInt().coerceIn(0, 60)
+                    val remaining = rankedQueueLeases.remaining(key, now)
+                    if (remaining <= 0L) break
+                    delay(minOf(2_000L, remaining))
+                    if (!observeAdmits()) break
+                    response = withTimeoutOrNull(rankedQueueLeases.remaining(key, SystemClock.elapsedRealtime())) {
+                        if (observeAdmits()) service.observe(key, observeAdmits) else RankedQueueReply.Unconfirmed
+                    } ?: RankedQueueReply.Unconfirmed
+                }
+                if (admits()) {
+                    val cancelAttempt = rankedQueueLeases.beginCancel(key, searchAttempt)
+                    if (cancelAttempt != null) {
+                        mountedQueueAttempt = cancelAttempt
+                        val cancelCurrent = { queueAdmits(owner, queueVisit) && originPhysicalCurrent(original) &&
+                            ownsMountedQueue(key, queueVisit, cancelAttempt) }
+                        try {
+                            sendReservedCancel(key, queueVisit, cancelAttempt, cancelCurrent)
+                            if (cancelCurrent()) Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                        } finally {
+                            retireMountedQueue(key, queueVisit, cancelAttempt, RankedQueueLeaseBook.Phase.CANCELLING)
+                            finishLocalQueue(key, queueVisit, cancelAttempt)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                retireSearch()
+                throw cancelled
+            } catch (_: Exception) {
+                retireSearch()
+            } finally {
+                // This callback owns only its original search. A parallel Stop,
+                // timeout or later same-key recovery has a different attempt.
+                retireSearch()
+                finishLocalQueue(key, queueVisit, searchAttempt)
+            }
         }
     }
 
-    suspend fun refreshMatches(expected: PracticeOwnership?, expectedVisit: Any) {
-        if (expected == null || matchesStatus == ExplicitMatchesStatus.CHECKING) return
-        var allowed = false
-        settings.withCurrentGeneralLearningOwnership(expected) { current ->
-            if (settings.practicePresentation.value.allows(current) &&
-                allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
-                currentHubVisit(expectedVisit) && matchesStatus != ExplicitMatchesStatus.CHECKING
-            ) {
-                activeMatches = emptyList()
-                matchesStatus = ExplicitMatchesStatus.CHECKING
-                allowed = true
-            }
+    fun refreshMatches(expected: PracticeOwnership?, expectedVisit: Any) {
+        // The former installId/secret list could not prove the current
+        // Firebase participant or owner-bound history. Keep the explicit local
+        // action truthful, with no legacy remote request or stale rows.
+        if (expected != null && currentHubVisit(expectedVisit) &&
+            observedHubOwner == expected && settings.practicePresentation.value === hubPresentation &&
+            hubPresentation.allows(expected) && allowsAdultHubOwner(expected, isChildProfile, registeredOnly = false)
+        ) {
+            matchesStatus = ExplicitMatchesStatus.UNCONFIRMED
         }
-        if (!allowed) return
+    }
+
+    suspend fun loadStaticHall(expected: PracticeOwnership, frame: com.shohlabs.langlearn.data.settings.PracticePresentation,
+                               expectedVisit: Any, witness: Any?) {
+        val physical = witness ?: return
+        if (archiveRequest != null) return
+        val request = Any()
+        fun current(): Boolean = hubVisit.token === expectedVisit && archiveRequest === request &&
+            permitsPublicHallAction(segment, expected, isChildProfile,
+                activeDuelConfig != null || activePrivateMatch != null, isQueueing,
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) &&
+            observedHubOwner == expected && settings.practicePresentation.value === frame &&
+            hubPresentation === frame && frame.allows(expected) &&
+            observedMountedWitness === physical && userData.currentLearnStoreWitness() === physical
+        archiveRequest = request
+        archiveStatus = HallArchiveStatus.LOADING
         try {
-            val installId = settings.getOrCreateInstallId()
-            val secret = settings.getOrCreateDuelSessionSecret()
-            currentCoroutineContext().ensureActive()
-            var requestAllowed = false
-            settings.withCurrentGeneralLearningOwnership(expected) { current ->
-                if (settings.practicePresentation.value.allows(current) &&
-                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
-                    currentHubVisit(expectedVisit)
-                ) {
-                    myInstallId = installId
-                    mySecret = secret
-                    requestAllowed = true
-                }
+            if (!current()) return
+            val receipt = userData.captureLearnOwnerReceipt(expected)
+            if (receipt == null || !current() || receipt.mountedStore.witness !== physical ||
+                !receipt.settingsAttachment.isCurrent.value ||
+                !userData.isCurrentAdMount(receipt, frame, physical)) {
+                if (current()) archiveStatus = HallArchiveStatus.UNAVAILABLE
+                return
             }
-            if (!requestAllowed) return
-            val returned = SupabaseSyncClient.duelGetActiveMatches(installId, secret)
-            currentCoroutineContext().ensureActive()
-            settings.withCurrentGeneralLearningOwnership(expected) { current ->
-                if (settings.practicePresentation.value.allows(current) &&
-                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
-                    currentHubVisit(expectedVisit)
-                ) {
-                    activeMatches = returned
-                    matchesStatus = explicitMatchesStatus(returned.isNotEmpty())
-                }
+            fun physicalCurrent() = current() && receipt.settingsAttachment.isCurrent.value &&
+                userData.isCurrentAdMount(receipt, frame, physical)
+            var accepted = false
+            val admitted = userData.withCurrentLearnOwnerReceipt(receipt) { accepted = current() }
+            val archive = if (admitted && accepted && physicalCurrent()) {
+                fetchPublicChampionsArchive { physicalCurrent() }
+            } else null
+            if (current()) {
+                if (archive != null && physicalCurrent() && archive.follows(lastHallArchive)) {
+                    lastHallArchive = archive
+                    archiveStatus = HallArchiveStatus.CONFIRMED
+                } else archiveStatus = HallArchiveStatus.UNAVAILABLE
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            settings.withCurrentGeneralLearningOwnership(expected) { current ->
-                if (settings.practicePresentation.value.allows(current) &&
-                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
-                    currentHubVisit(expectedVisit)
-                ) {
-                    activeMatches = emptyList()
-                    matchesStatus = ExplicitMatchesStatus.UNCONFIRMED
-                }
-            }
+            if (current()) archiveStatus = HallArchiveStatus.UNAVAILABLE
         } finally {
-            if (matchesStatus == ExplicitMatchesStatus.CHECKING) {
-                matchesStatus = ExplicitMatchesStatus.NOT_CHECKED
+            if (archiveRequest === request) {
+                if (archiveStatus == HallArchiveStatus.LOADING) archiveStatus = HallArchiveStatus.UNAVAILABLE
+                archiveRequest = null
             }
         }
     }
 
-    fun openPublicHall(expected: PracticeOwnership, expectedVisit: Any) {
+    // One fetch per current mounted Championship visit, never on timers or match ticks.
+    LaunchedEffect(segment, renderedVisit, hallOwner, renderedPublicFrame, renderedMountedWitness, hallLifecycleState) {
+        val owner = hallOwner ?: return@LaunchedEffect
+        if (segment == DuelsSegment.CHAMPIONSHIP && renderedMountedWitness != null &&
+            hallLifecycleState.isAtLeast(Lifecycle.State.RESUMED) && archiveStatus == HallArchiveStatus.NOT_CHECKED) {
+            loadStaticHall(owner, renderedPublicFrame, renderedVisit, renderedMountedWitness)
+        }
+    }
+
+    fun openPublicHall(expected: PracticeOwnership, frame: com.shohlabs.langlearn.data.settings.PracticePresentation,
+                       expectedVisit: Any, witness: Any?) {
+        val physical = witness ?: return
+        if (hallOpening != null) return
+        val request = Any()
+        fun current(): Boolean = hubVisit.token === expectedVisit && hallOpening === request &&
+            permitsPublicHallAction(segment, expected, isChildProfile,
+                activeDuelConfig != null || activePrivateMatch != null, isQueueing,
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) &&
+            observedHubOwner == expected && settings.practicePresentation.value === frame &&
+            hubPresentation === frame && frame.allows(expected) &&
+            observedMountedWitness === physical && userData.currentLearnStoreWitness() === physical
+
+        hallOpening = request
         scope.launch {
-            settings.withCurrentGeneralLearningOwnership(expected) { current ->
-                if (settings.practicePresentation.value.allows(current) &&
-                    allowsAdultHubOwner(current, isChildProfile, registeredOnly = true) &&
-                    segment == DuelsSegment.CHAMPIONSHIP && activeDuelConfig == null && !isQueueing &&
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                    hubVisit.token === expectedVisit && matchesStatus != ExplicitMatchesStatus.CHECKING
-                ) {
-                    try {
-                        uriHandler.openUri(PUBLIC_CHAMPIONS_HALL_URL)
-                    } catch (_: Exception) {
-                        Toast.makeText(context, R.string.duels_public_hall_unavailable, Toast.LENGTH_SHORT).show()
-                    }
+            try {
+                if (!current()) return@launch
+                val receipt = userData.captureLearnOwnerReceipt(expected)
+                if (receipt == null || !current() || receipt.mountedStore.witness !== physical ||
+                    !receipt.settingsAttachment.isCurrent.value ||
+                    !userData.isCurrentAdMount(receipt, frame, physical)) {
+                    if (current()) Toast.makeText(context, R.string.duels_public_hall_unavailable, Toast.LENGTH_SHORT).show()
+                    return@launch
                 }
-            }
-        }
-    }
-
-    LaunchedEffect(segment) {
-        if (segment == DuelsSegment.CHAMPIONSHIP && !didLoadChampions) {
-            loadChampions()
-        }
-    }
-
-    LaunchedEffect(readLeague, leagueOrigin, selectedLang, leagueOptOut) {
-        if (!readLeague || leagueCohort != null) return@LaunchedEffect
-        val origin = leagueOrigin ?: return@LaunchedEffect
-        val language = selectedLang
-        val optOut = leagueOptOut
-        val week = currentLeagueWeek()
-        var allowed = false
-        settings.withCurrentSavedRows(origin) {
-            allowed = !settings.activeProfile.first().isChild && settings.duelLeagueOptOut.first() == optOut
-        }
-        if (!allowed) return@LaunchedEffect
-        val installId = settings.getOrCreateInstallId()
-        currentCoroutineContext().ensureActive()
-        val cohort = SupabaseSyncClient.duelGetLeagueCohort(installId, language) ?: return@LaunchedEffect
-        currentCoroutineContext().ensureActive()
-        if (cohort.seasonId.isBlank() || cohort.leagueOptOut != optOut) return@LaunchedEffect
-        settings.withCurrentSavedRows(origin) {
-            if (!settings.activeProfile.first().isChild && settings.duelLeagueOptOut.first() == optOut &&
-                currentLeagueWeek() == week) {
-                leagueSnapshot = LegacyLeagueSnapshot(
-                    LegacyLeagueCacheStamp(origin, language, optOut, SystemClock.elapsedRealtime(), week), cohort,
-                )
+                var accepted = false
+                val admitted = userData.withCurrentLearnOwnerReceipt(receipt) { accepted = current() }
+                if (admitted && accepted && current() && receipt.settingsAttachment.isCurrent.value &&
+                    userData.isCurrentAdMount(receipt, frame, physical)) {
+                    // Public Hall owns revision/row validation. No identity payload.
+                    uriHandler.openUri(PUBLIC_CHAMPIONS_HALL_URL)
+                } else if (current()) {
+                    Toast.makeText(context, R.string.duels_public_hall_unavailable, Toast.LENGTH_SHORT).show()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) Toast.makeText(context, R.string.duels_public_hall_unavailable, Toast.LENGTH_SHORT).show()
+            } finally {
+                if (hallOpening === request) hallOpening = null
             }
         }
     }
@@ -495,54 +1064,85 @@ internal fun DuelsHubScreen(
         if (isChildProfile && segment != DuelsSegment.CHAIN) selectSegment(DuelsSegment.CHAIN)
     }
 
-    // Handle zabonomuz://duel/<CODE> deep link (no manual invite code entry needed)
+    // Legacy links are not an authenticated explicit acceptance or an original
+    // mounted receipt. Consume locally only; the separate canonical private
+    // invitation flow owns its own admission and is unchanged.
     LaunchedEffect(initialInviteCode, isChildProfile) {
         if (initialInviteCode.isNotBlank() && !isChildProfile) {
             onConsumeInviteCode()
-            val inst = settings.getOrCreateInstallId()
-            val sec = settings.getOrCreateDuelSessionSecret()
-            val res = SupabaseSyncClient.duelMatchmake(inst, sec, "join_friend_invite", code = initialInviteCode)
-            if (res.match != null) {
-                setActiveDuel(DuelLaunchConfig(
-                    isOnline = true,
-                    language = res.match.language,
-                    matchFormat = res.match.matchFormat,
-                    timerPolicy = res.match.timerPolicy,
-                    topicFilter = res.match.topicFilter,
-                    initialMatch = res.match,
-                ))
-            } else {
-                Toast.makeText(context, res.error ?: "Invite expired or unavailable", Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Live 1v1 queue poll loop
-    LaunchedEffect(isQueueing, queueTimerPolicy) {
-        if (!isQueueing) return@LaunchedEffect
-        queueWaitSeconds = 0
-        val inst = settings.getOrCreateInstallId()
-        val sec = settings.getOrCreateDuelSessionSecret()
-        while (isQueueing) {
-            delay(2000L)
-            queueWaitSeconds += 2
-            val active = SupabaseSyncClient.duelGetActiveMatches(inst, sec)
-            val matched = active.firstOrNull {
-                it.status == "active" && it.mode == "ranked_classic" &&
-                    it.language == selectedLang && it.timerPolicy == queueTimerPolicy
+    // Route/background loss retires the local presentation. Do not issue
+    // a cleanup request with an old owner after unmount; keep exact unknown lease.
+    LaunchedEffect(renderedVisit, hallOwner, segment, renderedMountedWitness, queueAttachmentLive, recoveryAttachmentLive) {
+        val recovery = mountedRecovery
+        val recoveryVisit = mountedRecoveryVisit
+        val recoveryAttempt = mountedRecoveryAttempt
+        if (recovery != null && recoveryVisit != null && recoveryAttempt != null) {
+            val recoveryOwner = rankedQueueLeases.current(recovery)?.owner
+            val original = mountedRecoveryOrigin
+            if (recoveryOwner == null || original == null || !originPhysicalCurrent(original) ||
+                !queueAdmits(recoveryOwner, recoveryVisit)) {
+                if (mountedRecovery == recovery && mountedRecoveryVisit === recoveryVisit &&
+                    mountedRecoveryAttempt === recoveryAttempt) {
+                    rankedQueueLeases.unknown(recovery, recoveryAttempt, RankedQueueLeaseBook.Phase.RECOVERING)
+                    mountedRecovery = null
+                    mountedRecoveryVisit = null
+                    mountedRecoveryAttempt = null
+                    mountedRecoveryOrigin = null
+                }
             }
-            if (matched != null) {
-                setQueueing(false)
-                setActiveDuel(DuelLaunchConfig(
-                    isOnline = true,
-                    language = matched.language,
-                    matchFormat = matched.matchFormat,
-                    timerPolicy = matched.timerPolicy,
-                    topicFilter = matched.topicFilter,
-                    initialMatch = matched,
-                ))
-                break
+        }
+        val key = mountedQueue ?: return@LaunchedEffect
+        val owner = rankedQueueLeases.current(key)?.owner
+        val visit = mountedQueueVisit ?: return@LaunchedEffect
+        val attempt = mountedQueueAttempt ?: return@LaunchedEffect
+        val original = mountedQueueOrigin
+        if (owner == null || original == null || !originPhysicalCurrent(original) || !queueAdmits(owner, visit)) {
+            retireMountedQueue(key, visit, attempt, RankedQueueLeaseBook.Phase.STARTING,
+                RankedQueueLeaseBook.Phase.WAITING, RankedQueueLeaseBook.Phase.CANCELLING)
+            finishLocalQueue(key, visit, attempt)
+        }
+    }
+
+    LaunchedEffect(mountedQueue) {
+        val key = mountedQueue ?: return@LaunchedEffect
+        val visit = mountedQueueVisit ?: return@LaunchedEffect
+        val searchAttempt = mountedQueueAttempt ?: return@LaunchedEffect
+        val original = mountedQueueOrigin ?: return@LaunchedEffect
+        while (ownsMountedQueue(key, visit, searchAttempt) &&
+            rankedQueueLeases.owns(key, searchAttempt, RankedQueueLeaseBook.Phase.STARTING, RankedQueueLeaseBook.Phase.WAITING)) {
+            val lease = rankedQueueLeases.current(key) ?: return@LaunchedEffect
+            val now = SystemClock.elapsedRealtime()
+            queueWaitSeconds = ((now - lease.startMs) / 1_000L).toInt().coerceIn(0, 60)
+            if (rankedQueueLeases.remaining(key, now) == 0L) {
+                if (queueAdmits(lease.owner, visit) && ownsMountedQueue(key, visit, searchAttempt) &&
+                    originPhysicalCurrent(original)) {
+                    val cancelAttempt = rankedQueueLeases.beginCancel(key, searchAttempt)
+                    if (cancelAttempt != null) {
+                        mountedQueueAttempt = cancelAttempt
+                        val admits = { queueAdmits(lease.owner, visit) && ownsMountedQueue(key, visit, cancelAttempt) &&
+                            originPhysicalCurrent(original) }
+                        try {
+                            sendReservedCancel(key, visit, cancelAttempt, admits)
+                            if (admits()) Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                        } finally {
+                            retireMountedQueue(key, visit, cancelAttempt, RankedQueueLeaseBook.Phase.CANCELLING)
+                            finishLocalQueue(key, visit, cancelAttempt)
+                        }
+                    }
+                } else {
+                    retireMountedQueue(key, visit, searchAttempt, RankedQueueLeaseBook.Phase.STARTING,
+                        RankedQueueLeaseBook.Phase.WAITING)
+                    finishLocalQueue(key, visit, searchAttempt)
+                }
+                // Exact synchronous reservation is unique; an explicit Stop or
+                // prior fallback cancel owns its own token and bounded reply.
+                return@LaunchedEffect
             }
+            delay(500L)
         }
     }
 
@@ -598,9 +1198,11 @@ internal fun DuelsHubScreen(
         return
     }
 
-    if (activeDuelConfig != null) {
+    val openingDuel = activeDuelConfig
+    if (openingDuel != null) {
+        val originalLaunch = activePublicLaunch
         DuelMatchScreen(
-            config = activeDuelConfig!!,
+            config = openingDuel,
             engine = duelEngine,
             dictionary = dictionary,
             userData = userData,
@@ -608,6 +1210,13 @@ internal fun DuelsHubScreen(
             onOpenEntry = onOpenEntry,
             onBack = { setActiveDuel(null) },
             modifier = modifier,
+            onlineEvents = publicDuelEvents,
+            originalOnlineLaunch = originalLaunch,
+            originalOnlineLaunchCurrent = { launch ->
+                activePublicLaunch === launch && activeDuelConfig === launch.config &&
+                    hubVisit.token === launch.routeVisit && segment == DuelsSegment.CHAIN &&
+                    !isQueueing && activePrivateMatch == null && originSignalsCurrent(launch.origin)
+            },
         )
         return
     }
@@ -699,80 +1308,7 @@ internal fun DuelsHubScreen(
                             }
                         }
 
-                        // FIRST: Call for Challenge (live 1v1 matchmaking; no async)
-                        if (!isChildProfile) {
-                            item(key = "call_for_challenge") {
-                                AppCard {
-                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                            Text(stringResource(R.string.duels_call_for_challenge), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        }
-                                        Text(
-                                            text = stringResource(R.string.duels_call_for_challenge_desc, selectedTurnSec),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        if (isQueueing) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                                Text(
-                                                    text = stringResource(R.string.duels_searching_opponent, queueWaitSeconds),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        setQueueing(false)
-                                                        scope.launch {
-                                                            SupabaseSyncClient.duelMatchmake(myInstallId, mySecret, "cancel", selectedLang)
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                ) { Text(stringResource(R.string.cancel)) }
-                                                if (queueWaitSeconds >= 10) {
-                                                    Button(
-                                                        onClick = {
-                                                            val policy = queueTimerPolicy
-                                                            setQueueing(false)
-                                                            scope.launch {
-                                                                SupabaseSyncClient.duelMatchmake(myInstallId, mySecret, "cancel", selectedLang)
-                                                            }
-                                                            setActiveDuel(DuelLaunchConfig(
-                                                                isOnline = false,
-                                                                language = selectedLang,
-                                                                matchFormat = selectedFormat,
-                                                                timerPolicy = policy,
-                                                                topicFilter = "",
-                                                                botDifficulty = botDifficulty,
-                                                            ))
-                                                        },
-                                                        modifier = Modifier.weight(1f),
-                                                    ) { Text(stringResource(R.string.duels_practice_with_bot)) }
-                                                }
-                                            }
-                                        } else {
-                                            Button(
-                                                onClick = { startLiveSearch(selectedTimerPolicy) },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(stringResource(R.string.duels_call_for_challenge))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // SECOND: Practice with Bot (100% offline, available for all including Child Mode)
+                        // Primary: local Practice with Bot (100% offline, available for all including Child Mode)
                         item(key = "practice_bot") {
                             AppCard {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -794,7 +1330,7 @@ internal fun DuelsHubScreen(
                                             )
                                         }
                                     }
-                                    OutlinedButton(
+                                    Button(
                                         onClick = {
                                             setActiveDuel(DuelLaunchConfig(
                                                 isOnline = false,
@@ -813,8 +1349,66 @@ internal fun DuelsHubScreen(
                             }
                         }
 
-                        // Challenge a Friend (link-only, no invite code entry)
+                        // Ranked search only through actual paired queue/event providers.
                         if (!isChildProfile) {
+                            item(key = "call_for_challenge") {
+                                AppCard {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Text(stringResource(R.string.duels_call_for_challenge), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                        val rankedReady = permitsRankedHubStart(rankedQueueService != null,
+                                            publicDuelEvents != null, renderedPublicOrigin != null)
+                                        Text(
+                                            text = if (rankedReady || isQueueing)
+                                                stringResource(R.string.duels_call_for_challenge_desc, selectedTurnSec)
+                                            else stringResource(R.string.duels_online_unavailable_try_bot),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (isQueueing) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                                Text(
+                                                    text = stringResource(R.string.duels_searching_opponent, queueWaitSeconds),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { stopLiveSearch(practice = false) },
+                                                    modifier = Modifier.weight(1f),
+                                                ) { Text(stringResource(R.string.cancel)) }
+                                                if (queueWaitSeconds >= 10) {
+                                                    Button(
+                                                        onClick = { stopLiveSearch(practice = true) },
+                                                        modifier = Modifier.weight(1f),
+                                                    ) { Text(stringResource(R.string.duels_practice_with_bot)) }
+                                                }
+                                            }
+                                        } else if (rankedReady) {
+                                            Button(
+                                                onClick = { startLiveSearch(selectedTimerPolicy) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(stringResource(R.string.duels_call_for_challenge))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Challenge a Friend (link-only, no invite code entry)
+                        if (!isChildProfile && privateCallService == null && invitation == null) {
                             item(key = "friend_challenge") {
                                 AppCard {
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -823,45 +1417,10 @@ internal fun DuelsHubScreen(
                                             Text(stringResource(R.string.duels_challenge_friend), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                         }
                                         Text(
-                                            text = stringResource(R.string.duels_challenge_friend_desc, selectedTurnSec),
+                                            text = stringResource(R.string.duels_online_unavailable_try_bot),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
-                                        OutlinedButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    val inst = settings.getOrCreateInstallId()
-                                                    val sec = settings.getOrCreateDuelSessionSecret()
-                                                    val res = SupabaseSyncClient.duelMatchmake(
-                                                        installId = inst,
-                                                        secretToken = sec,
-                                                        action = "create_friend_invite",
-                                                        language = selectedLang,
-                                                        timerPolicy = selectedTimerPolicy,
-                                                        matchFormat = selectedFormat,
-                                                        topicFilter = "",
-                                                    )
-                                                    if (res.match != null) {
-                                                        setActiveDuel(DuelLaunchConfig(
-                                                            isOnline = true,
-                                                            language = res.match.language,
-                                                            matchFormat = res.match.matchFormat,
-                                                            timerPolicy = res.match.timerPolicy,
-                                                            topicFilter = res.match.topicFilter,
-                                                            initialMatch = res.match,
-                                                            friendInviteCode = res.code,
-                                                        ))
-                                                    } else {
-                                                        Toast.makeText(context, res.error ?: "Offline", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.duels_create_challenge_link))
-                                        }
                                     }
                                 }
                             }
@@ -879,80 +1438,26 @@ internal fun DuelsHubScreen(
                                 item(key = "check_online_matches") {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
-                                            onClick = { scope.launch { refreshMatches(adultOwner, renderedVisit) } },
+                                            onClick = { refreshMatches(adultOwner, renderedVisit) },
                                             enabled = !isQueueing && matchesStatus != ExplicitMatchesStatus.CHECKING,
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Text(stringResource(R.string.duels_check_online_matches))
                                         }
-                                        if (matchesStatus == ExplicitMatchesStatus.CHECKING) {
-                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                        } else if (matchesStatus == ExplicitMatchesStatus.UNCONFIRMED) {
+                                        if (matchesStatus == ExplicitMatchesStatus.UNCONFIRMED) {
                                             Text(stringResource(R.string.duels_online_matches_unconfirmed),
                                                 style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
                             }
-                            if (adultOwner != null && matchesStatus == ExplicitMatchesStatus.AVAILABLE && activeMatches.isNotEmpty()) {
-                                item(key = "active_matches_hdr") {
-                                    Text("Active & Recent Matches", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                }
-                                items(activeMatches, key = { it.id }) { m ->
-                                    val yourTurn = m.status == "active" && m.currentTurnPlayer == myInstallId
-                                    AppCard(
-                                        modifier = Modifier.clickable(enabled = !isQueueing) {
-                                            scope.launch {
-                                                settings.withCurrentGeneralLearningOwnership(adultOwner) { current ->
-                                                    if (settings.practicePresentation.value.allows(current) &&
-                                                        allowsAdultHubOwner(current, isChildProfile, registeredOnly = false) &&
-                                                        currentHubVisit(renderedVisit) && activeMatches.contains(m)
-                                                    ) {
-                                                        setActiveDuel(DuelLaunchConfig(
-                                                            isOnline = true,
-                                                            language = m.language,
-                                                            matchFormat = m.matchFormat,
-                                                            timerPolicy = m.timerPolicy,
-                                                            topicFilter = m.topicFilter,
-                                                            initialMatch = m,
-                                                        ))
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column {
-                                                Text(
-                                                    text = "${m.language.uppercase()} · ${m.mode.replace('_', ' ')} (Turn ${m.turnSeq})",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                                Text(
-                                                    text = when {
-                                                        m.status == "waiting" -> "Waiting for opponent"
-                                                        yourTurn -> "Your turn — Letter '${m.requiredLetter.uppercase()}'"
-                                                        m.status == "active" -> "Opponent's turn"
-                                                        else -> "Finished (${m.endReason ?: m.status})"
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (yourTurn) LocalExtendedColors.current.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            Text("Open →", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                }
-                            }
+                            // No owner-qualified remote history provider is wired.
+                            // Do not retain or show the old list/turn projection.
                         } else {
                             item(key = "child_notice") {
                                 AppCard {
                                     Text(
-                                        text = "Child Mode keeps public 1v1 matchmaking, championships, and leagues turned off. Enjoy unlimited offline Practice Bot duels above!",
+                                        text = stringResource(R.string.duels_child_local_only),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(16.dp),
@@ -965,193 +1470,12 @@ internal fun DuelsHubScreen(
                     DuelsSegment.CHAMPIONSHIP -> {
                         item(key = "championship_hero") {
                             AppCard {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.EmojiEvents,
-                                            contentDescription = null,
-                                            tint = LocalExtendedColors.current.accentAmber,
-                                            modifier = Modifier.size(32.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stringResource(R.string.duels_championship_title),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            Text(
-                                                text = "English Word-Chain · $currentWeekKey",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (isEnrolledThisWeek) {
-                                            Surface(
-                                                color = LocalExtendedColors.current.success.copy(alpha = 0.14f),
-                                                shape = RoundedCornerShape(999.dp),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.duels_enrolled_badge),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = LocalExtendedColors.current.success,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Text(
-                                        text = stringResource(R.string.duels_championship_desc),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        listOf(
-                                            stringResource(R.string.duels_badge_weekly_season),
-                                            "45s / turn",
-                                            stringResource(R.string.duels_badge_top3),
-                                        ).forEach { badge ->
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                                shape = RoundedCornerShape(999.dp),
-                                            ) {
-                                                Text(
-                                                    text = badge,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    if (isEnrolledThisWeek) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            Button(
-                                                onClick = {
-                                                    selectSegment(DuelsSegment.CHAIN)
-                                                    startLiveSearch("per_turn_45s")
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                            ) {
-                                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(stringResource(R.string.duels_play_championship))
-                                            }
-                                            OutlinedButton(
-                                                onClick = { scope.launch { settings.setChampionshipEnrolledWeek("") } },
-                                            ) {
-                                                Text(stringResource(R.string.duels_withdraw))
-                                            }
-                                        }
-                                    } else {
-                                        Button(
-                                            onClick = {
-                                                scope.launch {
-                                                    settings.setChampionshipEnrolledWeek(currentWeekKey)
-                                                    Toast.makeText(context, R.string.duels_enrolled_toast, Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.duels_enroll_championship))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        item(key = "champions_list") {
-                            AppCard {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.duels_champions_list_title),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        IconButton(
-                                            onClick = { scope.launch { loadChampions() } },
-                                            enabled = !isLoadingChampions,
-                                        ) {
-                                            if (isLoadingChampions) {
-                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                            } else {
-                                                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
-                                            }
-                                        }
-                                    }
-
-                                    if (championWeeks.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.duels_champions_empty),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        championWeeks.forEach { entry ->
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = "Week of ${entry.week}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                entry.winners.forEachIndexed { idx, name ->
-                                                    val medal = when (idx) {
-                                                        0 -> "🥇"
-                                                        1 -> "🥈"
-                                                        else -> "🥉"
-                                                    }
-                                                    val place = when (idx) {
-                                                        0 -> stringResource(R.string.duels_place_gold)
-                                                        1 -> stringResource(R.string.duels_place_silver)
-                                                        else -> stringResource(R.string.duels_place_bronze)
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                        ) {
-                                                            Text("$medal  $name", fontWeight = FontWeight.SemiBold)
-                                                            Text(
-                                                                text = place,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(stringResource(R.string.duels_championship_title),
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.duels_championship_online_held),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -1159,10 +1483,47 @@ internal fun DuelsHubScreen(
                         if (hallOwner != null) {
                             item(key = "public_champions_hall") {
                                 AppCard {
-                                    Column(modifier = Modifier.padding(14.dp)) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stringResource(R.string.duels_champions_list_title),
+                                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        when (archiveStatus) {
+                                            HallArchiveStatus.LOADING -> CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                            HallArchiveStatus.CONFIRMED -> {
+                                                val weeks = lastHallArchive?.sortedWeeks
+                                                if (weeks == null) {
+                                                    Text(stringResource(R.string.duels_hall_archive_unavailable))
+                                                } else if (weeks.isEmpty()) {
+                                                    Text(stringResource(R.string.duels_champions_empty))
+                                                } else weeks.forEach { week ->
+                                                    Text(week.week, style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold)
+                                                    week.winners.forEachIndexed { index, alias ->
+                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            Text(alias, modifier = Modifier.weight(1f),
+                                                                style = MaterialTheme.typography.bodyMedium)
+                                                            Text(stringResource(when (index) {
+                                                                0 -> R.string.duels_place_gold
+                                                                1 -> R.string.duels_place_silver
+                                                                else -> R.string.duels_place_bronze
+                                                            }), style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            else -> Text(stringResource(R.string.duels_hall_archive_unavailable),
+                                                style = MaterialTheme.typography.bodySmall)
+                                        }
                                         OutlinedButton(
-                                            onClick = { openPublicHall(hallOwner, renderedVisit) },
-                                            enabled = !isQueueing && matchesStatus != ExplicitMatchesStatus.CHECKING,
+                                            onClick = { scope.launch { loadStaticHall(hallOwner, renderedPublicFrame, renderedVisit, renderedMountedWitness) } },
+                                            enabled = archiveRequest == null && renderedMountedWitness != null && !isQueueing,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text(stringResource(R.string.duels_hall_refresh)) }
+                                        Text(stringResource(R.string.duels_hall_web_only),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        OutlinedButton(
+                                            onClick = { openPublicHall(hallOwner, renderedPublicFrame, renderedVisit, renderedMountedWitness) },
+                                            enabled = hallOpening == null && renderedMountedWitness != null && !isQueueing,
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1178,101 +1539,12 @@ internal fun DuelsHubScreen(
                     DuelsSegment.LEAGUES -> {
                         item(key = "leagues_card") {
                             AppCard {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.EmojiEvents,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(28.dp),
-                                        )
-                                        Column {
-                                            Text(
-                                                "Per-Language Leagues (${selectedLang.uppercase()} · Bronze–Diamond)",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            val c = leagueCohort
-                                            if (c != null) {
-                                                Text(
-                                                    "${c.myDivision.replaceFirstChar { it.uppercase() }} · ${c.myRating.toInt()} Glicko-2 · ${c.myWins}/${c.myMatches} W",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        if (leaguesEnabled) "Weekly 30-player cohort standings. Zero pay-to-win."
-                                        else "Leagues roll out via remote_config once enough active players join. Play ranked or practice duels to seed your rating!",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text("Opt out of public leaderboards", style = MaterialTheme.typography.bodyMedium)
-                                        Switch(
-                                            checked = leagueOptOut,
-                                            enabled = leagueAdult && leaguesEnabled && !updatingLeagueOptOut,
-                                            onCheckedChange = { optOut ->
-                                                val origin = leagueOrigin
-                                                if (origin != null && leagueAdult && leaguesEnabled && !updatingLeagueOptOut) {
-                                                    val language = selectedLang
-                                                    leagueSnapshot = null
-                                                    updatingLeagueOptOut = true
-                                                    scope.launch {
-                                                        try {
-                                                            val inst = settings.getOrCreateInstallId()
-                                                            val sec = settings.getOrCreateDuelSessionSecret()
-                                                            val ok = SupabaseSyncClient.duelSetLeagueOptOut(inst, sec, language, optOut)
-                                                            if (ok) {
-                                                                settings.setDuelLeagueOptOut(optOut)
-                                                            } else {
-                                                                Toast.makeText(context, "Could not update leaderboard preference offline.", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        } finally {
-                                                            updatingLeagueOptOut = false
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        val cohortList = leagueCohort?.cohort.orEmpty()
-                        if (cohortList.isNotEmpty()) {
-                            items(cohortList.withIndex().toList(), key = { it.value.aliasTag }) { (idx, entry) ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (entry.isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "#${idx + 1} · ${if (entry.isMe) "You" else "Learner-${entry.aliasTag}"}",
-                                            fontWeight = if (entry.isMe) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                        Text(
-                                            text = "${entry.rating.toInt()} (${entry.wins}W/${entry.matchesPlayed}M)",
-                                            style = MaterialTheme.typography.labelLarge,
-                                        )
-                                    }
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(stringResource(R.string.duels_segment_leagues),
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.duels_leagues_online_held),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }

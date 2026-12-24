@@ -33,10 +33,11 @@ internal data class QualifiedPracticeReceipt(
     fun isValidFor(expectedOwnerId: String): Boolean {
         val validId = receiptId.isNotEmpty() && receiptId.length <= 128 &&
             receiptId.none { it == '|' || it == ',' || it == ';' || it == '\n' || it == '\r' }
-        val validDay = runCatching { LocalDate.parse(localDayKey) }.isSuccess
-        val validWeek = isoWeekKey.length in 7..10 && isoWeekKey.contains("-W")
+        val day = runCatching { LocalDate.parse(localDayKey) }.getOrNull() ?: return false
+        val validDay = day.year in 1..9999 && day.toString() == localDayKey
+        val validWeek = validDay && isoWeekKey == isoWeekKeyOf(day)
         return verifiedDurable && validId && ownerId == expectedOwnerId &&
-            ownerId.isNotBlank() && itemId > 0L && completedAtEpochMs > 0L &&
+            validPendingPracticeOwnerId(ownerId) && itemId > 0L && completedAtEpochMs > 0L &&
             validDay && validWeek
     }
 
@@ -56,7 +57,7 @@ internal data class QualifiedPracticeReceipt(
             val thursday = day.plusDays((4 - day.dayOfWeek.value).toLong())
             val weekYear = thursday.year
             val week = ((thursday.dayOfYear - 1) / 7) + 1
-            return "%04d-W%02d".format(weekYear, week)
+            return String.format(java.util.Locale.ROOT, "%04d-W%02d", weekYear, week)
         }
 
         fun decode(raw: String): QualifiedPracticeReceipt? = runCatching {
@@ -79,10 +80,7 @@ internal data class QualifiedPracticeReceipt(
                 isoWeekKey = parts[7],
                 verifiedDurable = true,
             )
-            require(receipt.itemId > 0L && receipt.completedAtEpochMs > 0L &&
-                receipt.ownerId.isNotBlank() && receipt.receiptId.isNotBlank())
-            LocalDate.parse(receipt.localDayKey)
-            require(receipt.isoWeekKey.contains("-W"))
+            require(receipt.isValidFor(receipt.ownerId) && receipt.encode() == raw)
             receipt
         }.getOrNull()
     }
@@ -152,7 +150,10 @@ internal data class PracticeMilestones(
         if (receipt.isoWeekKey != QualifiedPracticeReceipt.isoWeekKeyOf(receiptDay)) return this
         if (lastObservedEpochMs > 0L && receipt.completedAtEpochMs < lastObservedEpochMs) return this
         val updated = record(receiptDay, receipt.completedAtEpochMs, receipt.itemId, receipt.unaided, target)
-        if (updated === this && receiptDay < day) return this
+        // An unchanged projection is not a positive receipt application:
+        // raw item-ID collisions, the daily cap, and rejected clock/date/goal
+        // must not add a receipt marker or reset engagement state.
+        if (updated === this) return this
         val boundedApplied = (updated.appliedReceiptIds + receipt.receiptId).toList().takeLast(MAX_APPLIED_RECEIPTS).toSet()
         return updated.copy(
             lastObservedEpochMs = maxOf(updated.lastObservedEpochMs, receipt.completedAtEpochMs),
@@ -299,40 +300,92 @@ internal data class PracticeMilestones(
     }
 }
 
+/** Delimiters are part of the existing journal/receipt wire format. */
+private fun validPendingPracticeOwnerId(value: String): Boolean =
+    value.isNotBlank() && value.none { it == ';' || it == '\n' || it == '\r' }
+
+internal enum class PendingPracticeAdmission {
+    ADDED, EXACT_ALREADY_PENDING, CONFLICT, FULL, INVALID,
+}
+
+internal data class PendingPracticeEnqueue(
+    val disposition: PendingPracticeAdmission,
+    val journal: PendingPracticeReceiptJournal,
+)
+
+/** Outcome of the local journal transaction, not a grade or reward acknowledgment. */
+internal enum class PracticeJournalWrite {
+    CONFIRMED, FULL, CONFLICT, INVALID, MALFORMED, HELD, UNCONFIRMED,
+}
+
 /**
- * Durable owner-scoped pending receipt journal closing the crash gap between
- * a committed learning grade and the separate milestone projection write.
+ * Owner-scoped pending receipts awaiting the separate milestone projection.
+ * A full, malformed, or unadmitted journal is held for explicit recovery.
+ * This does not itself close the earlier grade-to-journal crash window.
  */
 internal data class PendingPracticeReceiptJournal(
     val ownerId: String,
     val pending: List<QualifiedPracticeReceipt> = emptyList(),
 ) {
-    fun enqueue(receipt: QualifiedPracticeReceipt): PendingPracticeReceiptJournal {
-        if (!receipt.isValidFor(ownerId)) return this
-        if (pending.any { it.receiptId == receipt.receiptId }) return this
-        val next = (pending + receipt).takeLast(MAX_PENDING)
-        return copy(pending = next)
+    private fun canonical(): Boolean =
+        validPendingPracticeOwnerId(ownerId) && pending.size <= MAX_PENDING &&
+            pending.all { it.isValidFor(ownerId) } &&
+            pending.map { it.receiptId }.toSet().size == pending.size
+
+    fun admit(receipt: QualifiedPracticeReceipt): PendingPracticeEnqueue {
+        if (!canonical() || !receipt.isValidFor(ownerId)) {
+            return PendingPracticeEnqueue(PendingPracticeAdmission.INVALID, this)
+        }
+        val existing = pending.singleOrNull { it.receiptId == receipt.receiptId }
+        if (existing != null) {
+            val disposition = if (existing == receipt) PendingPracticeAdmission.EXACT_ALREADY_PENDING
+                else PendingPracticeAdmission.CONFLICT
+            return PendingPracticeEnqueue(disposition, this)
+        }
+        if (pending.size >= MAX_PENDING) {
+            return PendingPracticeEnqueue(PendingPracticeAdmission.FULL, this)
+        }
+        return PendingPracticeEnqueue(PendingPracticeAdmission.ADDED, copy(pending = pending + receipt))
     }
 
+    /** Compatibility convenience only; actual storage callers use explicit admit(). */
+    fun enqueue(receipt: QualifiedPracticeReceipt): PendingPracticeReceiptJournal = admit(receipt).journal
+
     /**
-     * Replays all pending receipts onto [milestones] idempotently and returns
-     * the updated milestones plus the remaining journal (cleared ONLY when
-     * persistence is confirmed by the caller).
+     * Plans an atomic projection + pending journal update. Only a positively
+     * applied exact receipt can leave the journal. A bounded historical ID
+     * marker is not an exact payload proof; an unchanged numeric item count
+     * is not proof of an equivalent activity. Keep these, old-day receipts,
+     * future-clock receipts and other refused rows, without retroactive grants.
+     *
+     * The caller must commit BOTH results together; a false confirmation
+     * returns the original values unchanged.
      */
     fun replayOnto(
         milestones: PracticeMilestones,
         target: Int,
         persistConfirmed: Boolean,
+        observedDay: LocalDate,
+        observedAtMs: Long,
     ): Pair<PracticeMilestones, PendingPracticeReceiptJournal> {
+        if (!persistConfirmed || !canonical() || observedAtMs <= 0L ||
+            observedDay.year !in 1..9999) return milestones to this
         var current = milestones
+        val retained = mutableListOf<QualifiedPracticeReceipt>()
         for (receipt in pending) {
-            current = current.applyQualifiedReceipt(receipt, ownerId, target)
+            if (receipt.localDayKey != observedDay.toString() ||
+                receipt.completedAtEpochMs > observedAtMs) {
+                retained += receipt
+                continue
+            }
+            val next = current.applyQualifiedReceipt(receipt, ownerId, target)
+            if (next === current || receipt.receiptId !in next.appliedReceiptIds) {
+                retained += receipt
+            } else {
+                current = next
+            }
         }
-        return if (persistConfirmed) {
-            current to copy(pending = emptyList())
-        } else {
-            milestones to this
-        }
+        return current to if (retained == pending) this else copy(pending = retained)
     }
 
     fun encode(): String = (listOf(ownerId) + pending.map { it.encode() }).joinToString("\n")
@@ -341,12 +394,19 @@ internal data class PendingPracticeReceiptJournal(
         const val MAX_PENDING = 64
 
         fun decode(raw: String, expectedOwnerId: String): PendingPracticeReceiptJournal? = runCatching {
+            require(validPendingPracticeOwnerId(expectedOwnerId))
+            // Bound work before split; exact receipt ID, owner and fixed wire fields.
+            val maxLength = expectedOwnerId.length.toLong() +
+                MAX_PENDING.toLong() * (expectedOwnerId.length.toLong() + 256L)
+            require(raw.length.toLong() <= maxLength)
             val lines = raw.split('\n')
-            require(lines.isNotEmpty() && lines[0] == expectedOwnerId)
-            val receipts = lines.drop(1).filter { it.isNotEmpty() }.mapNotNull { QualifiedPracticeReceipt.decode(it) }
-                .filter { it.isValidFor(expectedOwnerId) }
-                .takeLast(MAX_PENDING)
-            PendingPracticeReceiptJournal(expectedOwnerId, receipts)
+            require(lines.size in 1..(MAX_PENDING + 1) && lines[0] == expectedOwnerId)
+            val receipts = lines.drop(1).map { line ->
+                QualifiedPracticeReceipt.decode(line) ?: return null
+            }
+            val journal = PendingPracticeReceiptJournal(expectedOwnerId, receipts)
+            require(journal.canonical() && journal.encode() == raw)
+            journal
         }.getOrNull()
     }
 }

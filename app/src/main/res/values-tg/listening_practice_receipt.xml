@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_current_unavailable">Машқи шунидан дастрас нест. Барои кӯшиши нав онро аз нав кушоед.</string>
+    <string name="listening_clip_unavailable">Садои ин супориш бе интернет дастрас нест. Метавонед бе хол гузаред.</string>
+    <string name="listening_local_only">Танҳо машқи маҳаллӣ. Ҷавобҳо ва пешрафт сабт намешаванд.</string>
+    <string name="listening_skip_without_credit">Бе хол гузаштан</string>
+    <string name="listening_clip_preparing">Омодасозии садо…</string>
+    <string name="listening_clip_playing">Садо пахш мешавад…</string>
+    <string name="listening_clip_replay">Такрори садо</string>
+</resources>

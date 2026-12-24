@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocab_review_schedule_preserved">Аллакай барои машқ дастрас аст. Ҷадвали такрор тағйир наёфт.</string>
+    <string name="vocab_review_check">Ҷадвали такрорро санҷидан</string>
+    <string name="vocab_review_unavailable">Машқ дастнорас аст</string>
+</resources>

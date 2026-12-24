@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_evidence_title">Машқи сабтшуда</string>
+    <string name="you_evidence_marked_known">Ҳамчун дониста қайдшуда</string>
+    <string name="you_evidence_reviewed">Бо машқи сабтшуда</string>
+    <string name="you_evidence_high_review_stage">Марҳилаи баланди такрор</string>
+    <string name="you_evidence_skills">Машқ аз рӯи малакаҳо</string>
+    <string name="you_evidence_skills_note">Танҳо калимаҳои дорои машқи сабтшуда ҳисоб мешаванд; такрорҳои пешинаи бе маълумоти малака дохил намешаванд. Ин баҳои забондонӣ нест ва як калима метавонад дар чанд малака ҳисоб шавад. Машқҳои пешинаи калимаҳои боздошташуда ҳам ҳисоб мешаванд.</string>
+    <string name="you_evidence_form">Шакл ва имло</string>
+    <string name="you_evidence_recognition">Шинохтани маъно</string>
+    <string name="you_evidence_context">Матн ва ба ёд овардан</string>
+    <string name="you_evidence_collocation">Ибораҳо ва грамматика</string>
+    <string name="you_evidence_listening">Шунидан</string>
+    <string name="you_evidence_production">Баён кардан</string>
+    <string name="you_evidence_word_count">%1$d калима</string>
+    <string name="you_evidence_milestones">Ҳадафҳои захираи луғавӣ (тахминӣ)</string>
+    <string name="you_evidence_milestones_note">Калимаҳои фаъоли марҳилаи баланди такрор бо машқи сабтшудаи баён ҳисоб мешаванд. Ин ҳадафҳо қобилияти истифодаи забонро дар вазъияти мушаххас исбот намекунанд.</string>
+</resources>

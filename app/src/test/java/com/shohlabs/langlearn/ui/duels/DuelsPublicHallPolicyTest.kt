@@ -101,4 +101,23 @@ class DuelsPublicHallPolicyTest {
         assertNull(uri.userInfo)
         assertTrue(uri.port == -1)
     }
+    @Test
+    fun rankedRequiresBothProvidersAndOriginalMount() {
+        for (queue in listOf(false, true)) for (events in listOf(false, true)) for (mount in listOf(false, true)) {
+            assertEquals(queue && events && mount, permitsRankedHubStart(queue, events, mount))
+        }
+    }
+
+    @Test
+    fun hallOnlyCurrentRegisteredAdultChampionshipOutsideMatchesOrQueue() {
+        val adult = owner(ProfileKind.ADULT, true)
+        assertTrue(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, owner(ProfileKind.CHILD, true), false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, owner(ProfileKind.ADULT, false), false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, true, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, true, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, true, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, false, false))
+    }
 }

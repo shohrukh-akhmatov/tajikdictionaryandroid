@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_unavailable_owned">History is unavailable right now.</string>
+    <string name="history_removal_unconfirmed">Could not confirm this history change. Close and reopen History before trying again.</string>
+</resources>

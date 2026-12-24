@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_due_timer_start">Оғоз — 60 с</string>
+    <string name="writing_due_timer_pause">Таваққуф · %1$d с</string>
+    <string name="writing_due_timer_resume">Идома — %1$d с</string>
+    <string name="writing_due_timer_done">Вақт ба охир расид. Вақте омодаед, навиштанро анҷом диҳед.</string>
+    <string name="writing_due_topic_daily">Ҳаёти ҳаррӯза</string>
+</resources>

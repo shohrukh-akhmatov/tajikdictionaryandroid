@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_local_result_title">Натиҷаи машқ</string>
+    <string name="grammar_completion_not_saved">Пешрафт сабт нашуд. Ҷавобҳо ва натиҷа танҳо дар ин ҷо нишон дода мешаванд.</string>
+    <string name="grammar_completion_unknown">Сабти пешрафт тасдиқ нашуд. Пеш аз кӯшиши нав пешрафти худро санҷед.</string>
+    <string name="grammar_owned_review_unavailable">Ин машқ ё дарси такрорӣ дастрас нест. Баргардед ва аз нав кӯшиш кунед.</string>
+    <string name="grammar_self_check_no_auto_score">Худсанҷӣ: баҳои худкор дода намешавад.</string>
+</resources>

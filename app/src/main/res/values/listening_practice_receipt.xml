@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_current_unavailable">The listening session is unavailable. Reopen it to try again.</string>
+    <string name="listening_clip_unavailable">Audio for this prompt is unavailable offline. You can skip without a score.</string>
+    <string name="listening_local_only">Local practice only. Answers and progress are not saved.</string>
+    <string name="listening_skip_without_credit">Skip without credit</string>
+    <string name="listening_clip_preparing">Preparing audio…</string>
+    <string name="listening_clip_playing">Playing audio…</string>
+    <string name="listening_clip_replay">Replay audio</string>
+</resources>

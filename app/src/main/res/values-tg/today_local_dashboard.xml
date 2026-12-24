@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="today_local_start">Оғози машқ</string>
+    <string name="today_local_round_target">Ҳадаф: кортҳо дар як давр</string>
+    <string name="today_local_target_count">То %1$d</string>
+    <string name="today_local_preparing">Машқ омода мешавад…</string>
+    <string name="today_local_comeback_title">Хуш омадед!</string>
+    <string name="today_local_comeback_detail">Даври кӯтоҳ аз кортҳои мувофиқи такрор.</string>
+    <string name="today_local_comeback_start">Оғози машқ пас аз танаффус</string>
+    <string name="today_local_evidence_note">Машқи сабтшуда аст, на баҳои забондонӣ. Такрорҳои пешинаи бе маълумоти малака ҳисоб намешаванд.</string>
+    <string name="today_local_pronunciation">Талаффуз ва такрори овозӣ</string>
+</resources>

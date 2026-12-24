@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_lookup_unavailable_owned">Ҷустуҷӯи зуд ҳоло дастнорас аст.</string>
+    <string name="quick_lookup_qualified_actions_unavailable">Захира барои омӯзиш ва кушодани мақолаи пурраи луғат дар ин ҷо дастнорасанд.</string>
+    <string name="quick_lookup_offline_audio_unavailable">Садои офлайн барои ин калима дастрас нест.</string>
+    <string name="quick_lookup_translation_unavailable">Тарҷума ба забони интихобшуда дастрас нест.</string>
+    <string name="quick_lookup_matched_entry">Мақолаи ёфташудаи луғат</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_championship_online_held">Championship registration and play are unavailable.</string>
+    <string name="duels_leagues_online_held">League standings and leaderboard preferences are unavailable.</string>
+    <string name="duels_hall_web_only">Open the public Hall for published results.</string>
+    <string name="duels_hall_refresh">Refresh public results</string>
+    <string name="duels_hall_archive_unavailable">Public results are unavailable. Try again.</string>
+    <string name="duels_child_local_only">Public duels, championships and leagues are unavailable in Child Mode. Practice with the bot offline.</string>
+</resources>

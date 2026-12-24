@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_audio_unavailable_read">Audio mavjud emas. Matnni o‘qishingiz mumkin.</string>
+    <string name="watch_local_self_check_only">Faqat mahalliy o‘zini tekshirish. Natija saqlanmaydi.</string>
+    <string name="watch_stop_audio">Audioni to‘xtatish</string>
+</resources>

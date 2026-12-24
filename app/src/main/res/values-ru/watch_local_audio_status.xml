@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_audio_unavailable_read">Аудио недоступно. Вы можете прочитать текст.</string>
+    <string name="watch_local_self_check_only">Только локальная самопроверка. Прогресс не сохраняется.</string>
+    <string name="watch_stop_audio">Остановить аудио</string>
+</resources>

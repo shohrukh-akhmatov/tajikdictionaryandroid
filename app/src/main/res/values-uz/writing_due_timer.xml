@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_due_timer_start">60 soniya boshlash</string>
+    <string name="writing_due_timer_pause">Pauza · %1$d s</string>
+    <string name="writing_due_timer_resume">Davom etish %1$d s</string>
+    <string name="writing_due_timer_done">Vaqt tugadi. Tayyor boʻlganingizda yakunlang.</string>
+    <string name="writing_due_topic_daily">Kundalik hayot</string>
+</resources>

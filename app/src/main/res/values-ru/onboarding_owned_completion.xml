@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_setup_unavailable">Настройка сейчас недоступна. Закройте и снова откройте приложение.</string>
+    <string name="onboarding_save_unconfirmed">Не удалось подтвердить настройки. Закройте и снова откройте приложение перед повторной попыткой.</string>
+</resources>

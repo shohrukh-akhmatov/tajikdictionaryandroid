@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_event_connecting">Tasdiqlangan o‘yin yangilanishlari kutilmoqda. O‘ynash imkonsiz.</string>
+    <string name="duel_event_observed">O‘yin yangilanishi olindi. O‘ynash imkonsiz.</string>
+    <string name="duel_event_terminal">O‘yin yakunlangani haqida yangilanish olindi. Natijalar tasdiqlanmagan.</string>
+</resources>

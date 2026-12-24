@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -61,14 +62,18 @@ import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WritingAnalysisResult
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import com.shohlabs.langlearn.domain.model.WritingTrack
 import com.shohlabs.langlearn.domain.model.WritingPrompt
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyFeatureGateScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -105,11 +110,82 @@ internal class WritingAdvisoryGate<T> {
     fun isCurrent(check: Check<T>, input: T): Boolean =
         visit === check.visit && revision === check.revision && check.input == input
 
+    fun mayRetireDenied(check: Check<T>, input: T, pending: Boolean): Boolean =
+        if (pending) admits(check, input) else isCurrent(check, input)
+
+    fun mayRetryUnavailable(renderedVisit: Any?, renderedRequest: Any, currentRequest: Any,
+                            unavailable: Boolean, mountedCurrent: Boolean): Boolean =
+        renderedVisit != null && visit === renderedVisit && renderedRequest === currentRequest &&
+            unavailable && mountedCurrent
+
     fun finish(check: Check<T>): Boolean {
         if (pending !== check) return false
         pending = null
         return true
     }
+}
+
+/** Only already-reviewed stable English rows, without preview parsing or guessed sense. */
+internal fun storedWritingTargets(rows: List<FlashcardEntity>, mode: DictionaryMode, now: Long): List<FlashcardEntity> {
+    if (Language.ENGLISH !in mode.languages || now <= 0L || rows.map { it.entryId }.distinct().size != rows.size) return emptyList()
+    val simpleWord = Regex("[A-Za-z]{2,40}")
+    val english = rows.filter { it.lang == Language.ENGLISH.code && simpleWord.matches(it.headword) }
+    // A same spelling elsewhere in the English store (even if not due) is
+    // ambiguous; a malformed whitespace alias must not create a second target.
+    val counts = rows.filter { it.lang == Language.ENGLISH.code && simpleWord.matches(it.headword.trim()) }
+        .groupingBy { it.headword.trim().lowercase(java.util.Locale.ROOT) }.eachCount()
+    val selected = english.filter { row ->
+        val reviewed = row.lastReviewedAt
+        row.entryId > 0L && counts[row.headword.lowercase(java.util.Locale.ROOT)] == 1 &&
+            row.vocabState == VocabState.REVIEW.code && !row.isKnownSkipped && row.isSuspended == 0 &&
+            row.repetitions > 0 && row.stabilityDays.isFinite() && row.stabilityDays >= 3.0 &&
+            reviewed != null && reviewed > 0L && reviewed <= now && row.nextReviewAt >= reviewed && row.nextReviewAt <= now
+    }.sortedWith(compareBy<FlashcardEntity> { it.nextReviewAt }.thenBy { it.stabilityDays }.thenBy { it.entryId }).take(3)
+    return selected.takeIf { it.size >= 2 }.orEmpty()
+}
+
+internal enum class WritingDueTopic { WORK, TRAVEL, DAILY_LIFE }
+
+/** Monotonic optional local clock. No forced evaluation, credit or storage. */
+internal class WritingRoundTimer private constructor(
+    val generation: Any, val remainingMs: Long, val deadlineMs: Long?, val observedMs: Long?,
+) {
+    val running: Boolean get() = deadlineMs != null
+    val displaySeconds: Int get() = ((remainingMs + 999L) / 1000L).toInt()
+
+    private fun admits(now: Long): Boolean = now in 0L..(Long.MAX_VALUE - DURATION_MS) &&
+        (observedMs == null || now >= observedMs)
+
+    fun start(now: Long): WritingRoundTimer? {
+        if (running || !admits(now)) return null
+        val remaining = if (remainingMs == 0L) DURATION_MS else remainingMs
+        return WritingRoundTimer(Any(), remaining, now + remaining, now)
+    }
+
+    fun update(now: Long): WritingRoundTimer? {
+        if (!admits(now)) return null
+        val deadline = deadlineMs ?: return WritingRoundTimer(generation, remainingMs, null, now)
+        val remaining = (deadline - now).coerceIn(0L, DURATION_MS)
+        return if (remaining == 0L) WritingRoundTimer(Any(), 0L, null, now)
+        else WritingRoundTimer(generation, remaining, deadline, now)
+    }
+
+    fun pause(now: Long): WritingRoundTimer? {
+        val updated = update(now) ?: return null
+        return WritingRoundTimer(Any(), updated.remainingMs, null, now)
+    }
+
+    companion object {
+        const val DURATION_MS = 60_000L
+        fun fresh(): WritingRoundTimer = WritingRoundTimer(Any(), DURATION_MS, null, null)
+    }
+}
+
+private data class FrozenWritingRound(
+    val visit: Any, val generation: Any, val snapshot: WordGameLaunchSnapshot,
+    val track: WritingTrack, val offset: Int, val prompt: WritingPrompt, val dueRows: List<FlashcardEntity>,
+) {
+    val targetWords: List<String> get() = dueRows.map { it.headword }
 }
 
 private data class WritingAdvisoryInput(
@@ -121,6 +197,8 @@ private data class WritingAdvisoryInput(
     val draft: String,
     val dueCards: List<FlashcardEntity>,
     val targets: List<String>,
+    val roundGeneration: Any,
+    val topic: WritingDueTopic?,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -132,7 +210,8 @@ fun WritingStudioScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val unlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val unlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     if (!unlocked) {
         StudyFeatureGateScreen(
             title = stringResource(R.string.writing_studio_title),
@@ -143,11 +222,17 @@ fun WritingStudioScreen(
         )
         return
     }
-    val entitled by settings.paidWritingEntitlement.collectAsStateWithLifecycle(initialValue = null)
+    val entitled by settings.writingEntitlement.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    @Suppress("StateFlowValueCalledInComposition")
+    val liveWritingFrame = settings.practicePresentation.value
     val current = entitled
-    if (current == null || settings.practicePresentation.value !== frame || !frame.allows(current.owner)) {
+    if (current == null || liveWritingFrame !== frame || current.presentation !== frame || !frame.allows(current.owner)) {
         WritingAdvisoryUnavailable(onBack, modifier)
+        return
+    }
+    if (Language.ENGLISH !in current.owner.mode.languages) {
+        WritingAdvisoryUnavailable(onBack, modifier, message = R.string.writing_advisory_choose_english)
         return
     }
     // A superseding owner or paid epoch must not inherit the old private draft.
@@ -158,7 +243,8 @@ fun WritingStudioScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WritingAdvisoryUnavailable(onBack: () -> Unit, modifier: Modifier, loading: Boolean = false) {
+private fun WritingAdvisoryUnavailable(onBack: () -> Unit, modifier: Modifier, loading: Boolean = false,
+                                       message: Int = R.string.writing_advisory_unavailable, refresh: (() -> Unit)? = null) {
     Scaffold(modifier = modifier, topBar = {
         TopAppBar(title = { Text(stringResource(R.string.writing_studio_title)) },
             navigationIcon = {
@@ -170,7 +256,10 @@ private fun WritingAdvisoryUnavailable(onBack: () -> Unit, modifier: Modifier, l
         if (loading) {
             CircularProgressIndicator(modifier = Modifier.padding(padding).padding(16.dp).size(24.dp))
         } else {
-            Text(stringResource(R.string.writing_advisory_unavailable), modifier = Modifier.padding(padding).padding(16.dp))
+            Column(modifier = Modifier.padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(message))
+                if (refresh != null) Button(onClick = refresh) { Text(stringResource(R.string.qualified_saved_retry)) }
+            }
         }
     }
 }
@@ -189,7 +278,8 @@ private fun AdmittedWritingStudio(
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val gate = remember(paid) { WritingAdvisoryGate<WritingAdvisoryInput>() }
-    val livePaid by settings.paidWritingEntitlement.collectAsStateWithLifecycle(initialValue = null)
+    val livePaid by settings.writingEntitlement.collectAsStateWithLifecycle(initialValue = null)
+    val mountedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     val observedRows by remember(userData) {
         userData.observeSavedRows().map { batch ->
             batch?.let { it.origin to it.flashcards.sortedBy(FlashcardEntity::entryId) }
@@ -198,11 +288,21 @@ private fun AdmittedWritingStudio(
 
     var visit by remember { mutableStateOf<Any?>(null) }
     var receipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var originalWitness by remember { mutableStateOf<Any?>(null) }
     var captureAttempted by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf<WordGameLaunchSnapshot?>(null) }
     var unavailable by remember { mutableStateOf(false) }
     var selectedTrack by remember { mutableStateOf(WritingTrack.DUE_WORDS) }
     var promptOffset by remember { mutableIntStateOf(0) }
+    var frozenRound by remember { mutableStateOf<FrozenWritingRound?>(null) }
+    var roundGeneration by remember { mutableStateOf<Any>(Any()) }
+    var refreshRequired by remember { mutableStateOf(false) }
+    var snapshotRefresh by remember { mutableStateOf<Any>(Any()) }
+    var selectedTopic by remember { mutableStateOf(WritingDueTopic.DAILY_LIFE) }
+    var timer by remember { mutableStateOf(WritingRoundTimer.fresh()) }
+    var timerJob by remember { mutableStateOf<Job?>(null) }
+    var timerRequestJob by remember { mutableStateOf<Job?>(null) }
+    var timerRequest by remember { mutableStateOf<Any?>(null) }
     // Private editable draft is not restored into a different learner/session.
     var draft by remember { mutableStateOf("") }
     var analysis by remember {
@@ -220,9 +320,24 @@ private fun AdmittedWritingStudio(
         checkUnavailable = false
         analysis = null
     }
+    fun resetTimer() {
+        timerRequest = null
+        timerRequestJob?.cancel()
+        timerRequestJob = null
+        timerJob?.cancel()
+        timerJob = null
+        timer = WritingRoundTimer.fresh()
+    }
+    fun retireRound(requireRefresh: Boolean) {
+        invalidateCheck()
+        resetTimer()
+        frozenRound = null
+        roundGeneration = Any()
+        refreshRequired = requireRefresh
+    }
     fun suspendVisit() {
         gate.unmount()
-        invalidateCheck()
+        retireRound(draft.isNotBlank())
         visit = null
         snapshot = null
     }
@@ -252,9 +367,33 @@ private fun AdmittedWritingStudio(
     }
     // The first receipt is captured only for a mounted rendered owner. Once
     // captured, never replace it after a same-ID clear/restore/store switch.
-    LaunchedEffect(visit, observedRows?.first, livePaid) {
+    fun mountedPhysicalCurrent(): Boolean {
+        val captured = receipt ?: return false
+        val witness = originalWitness ?: return false
+        return gate.visit === visit && visit != null && lifecycle.currentState == Lifecycle.State.RESUMED && livePaid == paid &&
+            settings.practicePresentation.value === paid.presentation && paid.presentation.allows(owner) &&
+            captured.settingsAttachment.isCurrent.value && userData.currentLearnStoreWitness() === witness &&
+            userData.isCurrentReaderLibraryMount(captured, paid.presentation, witness)
+    }
+    val attachmentFlow = receipt?.settingsAttachment?.isCurrent
+    val attachmentCurrent = if (attachmentFlow != null) attachmentFlow.collectAsStateWithLifecycle().value else false
+    LaunchedEffect(receipt, mountedWitness, attachmentCurrent, livePaid) {
+        if (receipt != null && !mountedPhysicalCurrent()) {
+            if (visit != null && (mountedWitness == null || mountedWitness !== originalWitness || !attachmentCurrent || livePaid != paid)) {
+                retireRound(draft.isNotBlank())
+                snapshot = null
+                unavailable = true
+                // A positive replacement must not inherit an old private draft.
+                if ((mountedWitness != null && mountedWitness !== originalWitness) ||
+                    receipt?.settingsAttachment?.isCurrent?.value == false || (livePaid != null && livePaid != paid)) draft = ""
+            }
+        }
+    }
+    LaunchedEffect(visit, observedRows?.first, livePaid, mountedWitness) {
         val mounted = visit ?: return@LaunchedEffect
-        if (observedRows?.first != owner.learner || livePaid != paid) return@LaunchedEffect
+        val witness = mountedWitness ?: return@LaunchedEffect
+        if (observedRows?.first != owner.learner || livePaid != paid ||
+            settings.practicePresentation.value !== paid.presentation || userData.currentLearnStoreWitness() !== witness) return@LaunchedEffect
         if (captureAttempted) {
             if (receipt == null) unavailable = true
             return@LaunchedEffect
@@ -266,97 +405,194 @@ private fun AdmittedWritingStudio(
             return@LaunchedEffect
         }
         val admitted = userData.withCurrentPaidWritingOwnerReceipt(captured, paid) {
-            if (gate.visit === mounted && livePaid == paid && settings.practicePresentation.value.allows(owner)) {
+            if (gate.visit === mounted && livePaid == paid && settings.practicePresentation.value === paid.presentation &&
+                paid.presentation.allows(owner) && userData.currentLearnStoreWitness() === witness && captured.settingsAttachment.isCurrent.value) {
                 receipt = captured
+                originalWitness = witness
                 unavailable = false
             }
         }
         if (!admitted && gate.visit === mounted) unavailable = true
     }
-    LaunchedEffect(visit, receipt, observedRows, livePaid) {
+    LaunchedEffect(visit, receipt, observedRows, livePaid, snapshotRefresh, mountedWitness, attachmentCurrent) {
         val mounted = visit ?: return@LaunchedEffect
         val captured = receipt ?: return@LaunchedEffect
-        if (observedRows?.first != owner.learner || livePaid != paid) {
-            invalidateCheck()
+        if (observedRows?.first != owner.learner || livePaid != paid || !mountedPhysicalCurrent()) {
+            retireRound(refreshRequired || frozenRound != null || draft.isNotBlank())
             snapshot = null
             return@LaunchedEffect
         }
         val published = userData.withCurrentPaidWritingLaunchSnapshot(captured, paid) { fresh ->
-            if (gate.visit === mounted && livePaid == paid && fresh.settings.owner == owner &&
-                settings.practicePresentation.value.allows(owner) &&
+            if (gate.visit === mounted && mountedPhysicalCurrent() && fresh.settings.owner == owner &&
                 observedRows?.second == fresh.rows.flashcards.sortedBy(FlashcardEntity::entryId)
             ) {
-                if (snapshot != fresh) invalidateCheck()
+                if (snapshot != fresh) {
+                    if (frozenRound != null) retireRound(true) else invalidateCheck()
+                }
                 snapshot = fresh
                 unavailable = false
             } else if (gate.visit === mounted) {
-                invalidateCheck()
+                retireRound(refreshRequired || frozenRound != null || draft.isNotBlank())
                 snapshot = null
             }
         }
         if (!published && gate.visit === mounted) {
-            invalidateCheck()
+            retireRound(refreshRequired || frozenRound != null || draft.isNotBlank())
             snapshot = null
             unavailable = true
         }
     }
+
+    fun requestRound(track: WritingTrack = selectedTrack, offset: Int = promptOffset) {
+        if (!mountedPhysicalCurrent()) return
+        retireRound(false)
+        selectedTrack = track
+        promptOffset = offset
+        snapshot = null
+        snapshotRefresh = Any()
+    }
+    LaunchedEffect(visit, snapshot, selectedTrack, promptOffset, roundGeneration, refreshRequired) {
+        val mounted = visit ?: return@LaunchedEffect
+        val captured = snapshot ?: return@LaunchedEffect
+        if (refreshRequired || frozenRound != null || !mountedPhysicalCurrent()) return@LaunchedEffect
+        val generation = roundGeneration
+        val track = selectedTrack
+        val offset = promptOffset
+        val candidates = WritingAnalyzer.PROMPTS.filter { it.track == track }
+        val ordinary = candidates.getOrNull(Math.floorMod(offset, candidates.size.coerceAtLeast(1))) ?: return@LaunchedEffect
+        val selectedAt = System.currentTimeMillis()
+        val stored = if (track == WritingTrack.DUE_WORDS) storedWritingTargets(captured.rows.flashcards, owner.mode, selectedAt) else emptyList()
+        val prompt = if (track == WritingTrack.DUE_WORDS && stored.isEmpty()) WritingAnalyzer.GENERAL_WRITING_PROMPT else ordinary
+        val published = userData.withUnchangedPaidWritingSnapshot(captured, paid) {
+            if (gate.visit === mounted && mountedPhysicalCurrent() && snapshot == captured && roundGeneration === generation &&
+                selectedTrack == track && promptOffset == offset && !refreshRequired && System.currentTimeMillis() >= selectedAt) {
+                frozenRound = FrozenWritingRound(mounted, generation, captured, track, offset, prompt, stored.toList())
+            }
+        }
+        if ((!published || frozenRound?.generation !== generation) && gate.visit === mounted && roundGeneration === generation) refreshRequired = true
+    }
     val admitted = snapshot
-    if (visit == null || unavailable || admitted == null || livePaid != paid ||
+    if (visit == null || unavailable || admitted == null || livePaid != paid || !mountedPhysicalCurrent() ||
         observedRows?.first != owner.learner ||
         observedRows?.second != admitted.rows.flashcards.sortedBy(FlashcardEntity::entryId)
     ) {
-        WritingAdvisoryUnavailable(::leave, modifier, loading = !unavailable)
+        val renderedVisit = visit
+        val renderedRequest = snapshotRefresh
+        val retry = if (gate.mayRetryUnavailable(renderedVisit, renderedRequest, snapshotRefresh,
+                unavailable, mountedPhysicalCurrent())) {
+            {
+                if (gate.mayRetryUnavailable(renderedVisit, renderedRequest, snapshotRefresh,
+                        unavailable, mountedPhysicalCurrent())) {
+                    // The same admitted owner may retry a failed fresh read;
+                    // do not recapture a receipt or clear this owner's draft.
+                    unavailable = false
+                    requestRound()
+                }
+            }
+        } else null
+        WritingAdvisoryUnavailable(::leave, modifier, loading = !unavailable, refresh = retry)
         return
     }
-    val flashcards = admitted.rows.flashcards
-
-    val promptsForTrack = remember(selectedTrack) {
-        WritingAnalyzer.PROMPTS.filter { it.track == selectedTrack }
+    val round = frozenRound
+    if (round == null || round.visit !== visit || round.generation !== roundGeneration || round.snapshot != admitted ||
+        round.track != selectedTrack || round.offset != promptOffset || refreshRequired) {
+        WritingAdvisoryUnavailable(::leave, modifier, loading = !refreshRequired,
+            message = R.string.writing_advisory_refresh_round,
+            refresh = if (refreshRequired) ({ requestRound() }) else null)
+        return
     }
-    val activePrompt = remember(promptsForTrack, promptOffset) {
-        promptsForTrack[Math.floorMod(promptOffset, promptsForTrack.size.coerceAtLeast(1))]
-    }
-
-    val dueCards = remember(flashcards, selectedTrack, owner.mode) {
-        if (selectedTrack != WritingTrack.DUE_WORDS || owner.mode.partner != Language.ENGLISH) emptyList()
-        else {
-            val now = System.currentTimeMillis()
-            val englishEligible = flashcards.filter {
-                !it.isKnownSkipped && it.isSuspended == 0 && it.nextReviewAt <= now &&
-                    (it.lang == Language.ENGLISH.code ||
-                        (it.lang == owner.mode.base.code && it.preview.any { ch -> ch in 'a'..'z' }))
-            }
-            val prioritized = englishEligible.sortedWith(
-                compareBy<com.shohlabs.langlearn.data.user.FlashcardEntity> { it.nextReviewAt }
-                    .thenBy { it.stabilityDays },
-            )
-            prioritized.take(3)
-        }
-    }
-
-    val targetWords = remember(dueCards, selectedTrack) {
-        if (selectedTrack != WritingTrack.DUE_WORDS) emptyList()
-        else dueCards.map { card ->
-            if (card.lang == Language.ENGLISH.code) card.headword else card.preview.substringBefore(',').substringBefore(';').trim()
-        }.map { it.trim() }.filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(java.util.Locale.ROOT) }
-            .ifEmpty { listOf("decision", "although", "improve") }
-    }
-
-    val liveDraftLower = remember(draft) { draft.lowercase(java.util.Locale.ROOT) }
+    val promptsForTrack = WritingAnalyzer.PROMPTS.filter { it.track == round.track }
+    val activePrompt = round.prompt
+    val dueCards = round.dueRows
+    val targetWords = round.targetWords
     fun currentInput(): WritingAdvisoryInput? {
         val latest = snapshot ?: return null
-        if (livePaid != paid || gate.visit !== visit || latest.receipt !== receipt ||
-            latest.settings.owner != owner || !settings.practicePresentation.value.allows(owner) ||
+        if (!mountedPhysicalCurrent() || livePaid != paid || gate.visit !== visit || latest.receipt !== receipt ||
+            latest.settings.owner != owner ||
             observedRows?.first != owner.learner ||
             observedRows?.second != latest.rows.flashcards.sortedBy(FlashcardEntity::entryId)
         ) return null
         // Current prompt/targets from this rendered composition; the exact
         // mutable draft and track/offset are checked again before publication.
-        if (activePrompt.track != selectedTrack || promptsForTrack.getOrNull(Math.floorMod(promptOffset, promptsForTrack.size.coerceAtLeast(1))) != activePrompt ||
-            latest != admitted
+        if (frozenRound !== round || round.visit !== visit || round.generation !== roundGeneration || refreshRequired ||
+            round.track != selectedTrack || round.offset != promptOffset || latest != admitted || round.snapshot != latest
         ) return null
-        return WritingAdvisoryInput(owner, paid, latest, selectedTrack, activePrompt, draft, dueCards.toList(), targetWords.toList())
+        return WritingAdvisoryInput(owner, paid, latest, selectedTrack, activePrompt, draft, dueCards.toList(), targetWords.toList(),
+            round.generation, selectedTopic.takeIf { round.track == WritingTrack.DUE_WORDS && round.dueRows.isNotEmpty() })
+    }
+
+    fun retireDeniedCheck(check: WritingAdvisoryGate.Check<WritingAdvisoryInput>, pending: Boolean) {
+        val latest = currentInput() ?: return
+        if (latest.roundGeneration === round.generation &&
+            gate.mayRetireDenied(check, latest, pending)) {
+            // Daily stats/launch settings may change without a flashcard signal.
+            // Keep this same learner's draft, but require a new explicit snapshot
+            // instead of repeating a permanently stale exact-round admission.
+            retireRound(true)
+        }
+    }
+
+    fun timerRoundCurrent(): Boolean = round.track == WritingTrack.DUE_WORDS && round.dueRows.size >= 2 &&
+        frozenRound === round && currentInput()?.roundGeneration === round.generation
+
+    fun pauseTimerForCheck(): Boolean {
+        timerRequest = null
+        timerRequestJob?.cancel()
+        timerRequestJob = null
+        timerJob?.cancel()
+        timerJob = null
+        if (!timer.running) return true
+        val paused = timer.pause(SystemClock.elapsedRealtime()) ?: run { retireRound(true); return false }
+        timer = paused
+        return true
+    }
+
+    fun toggleTimer(rendered: WritingRoundTimer) {
+        if (!timerRoundCurrent() || isAnalyzing || timerRequest != null || timer.generation !== rendered.generation ||
+            timer.running != rendered.running) return
+        if (timer.running) { pauseTimerForCheck(); return }
+        val attempt = Any()
+        val topicAtTap = selectedTopic
+        timerRequest = attempt
+        timerRequestJob = scope.launch {
+            try {
+                var started = false
+                val confirmed = userData.withUnchangedPaidWritingSnapshot(round.snapshot, paid) {
+                    if (timerRequest === attempt && timerRoundCurrent() && selectedTopic == topicAtTap &&
+                        timer.generation === rendered.generation && !timer.running && !isAnalyzing) {
+                        val active = timer.start(SystemClock.elapsedRealtime())
+                        if (active != null) { timer = active; started = true }
+                    }
+                }
+                if (!confirmed || !started) {
+                    if (timerRequest === attempt && timerRoundCurrent() && selectedTopic == topicAtTap &&
+                        timer.generation === rendered.generation) retireRound(true)
+                    return@launch
+                }
+                val generation = timer.generation
+                timerJob?.cancel()
+                timerJob = scope.launch {
+                    while (timerRoundCurrent() && selectedTopic == topicAtTap && timer.generation === generation && timer.running) {
+                        delay(1_000L)
+                        if (!timerRoundCurrent() || selectedTopic != topicAtTap || timer.generation !== generation || !timer.running) break
+                        val updated = timer.update(SystemClock.elapsedRealtime())
+                        if (updated == null) { retireRound(true); break }
+                        timer = updated // elapsed deadline, not an assumed one-second decrement
+                    }
+                    // A normally retired source must not leave a running clock
+                    // with no tick job if the same UI happens to reappear.
+                    if (frozenRound === round && timer.generation === generation && timer.running) retireRound(true)
+                }
+            } catch (cancelled: CancellationException) {
+                if (timerRequest === attempt && timerRoundCurrent()) retireRound(true)
+                throw cancelled
+            }
+            catch (_: Exception) {
+                if (timerRequest === attempt && timerRoundCurrent() && selectedTopic == topicAtTap) retireRound(true)
+            } finally {
+                if (timerRequest === attempt) { timerRequest = null; timerRequestJob = null }
+            }
+        }
     }
 
     Scaffold(
@@ -390,9 +626,7 @@ private fun AdmittedWritingStudio(
                     FilterChip(
                         selected = selectedTrack == track,
                         onClick = {
-                            invalidateCheck()
-                            selectedTrack = track
-                            promptOffset = 0
+                            if (selectedTrack != track && currentInput() != null) requestRound(track, 0)
                         },
                         label = { Text(track.label) },
                     )
@@ -423,8 +657,7 @@ private fun AdmittedWritingStudio(
                     if (promptsForTrack.size > 1) {
                         TextButton(
                             onClick = {
-                                invalidateCheck()
-                                promptOffset += 1
+                                if (currentInput() != null) requestRound(selectedTrack, promptOffset + 1)
                             },
                             modifier = Modifier.align(Alignment.End),
                         ) {
@@ -433,8 +666,39 @@ private fun AdmittedWritingStudio(
                     }
 
                     if (targetWords.isNotEmpty()) {
+                        val renderedTimer = timer
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(enabled = timerRequest == null && !isAnalyzing && timerRoundCurrent(),
+                                onClick = { toggleTimer(renderedTimer) }) {
+                                Text(when {
+                                    renderedTimer.running -> stringResource(R.string.writing_due_timer_pause, renderedTimer.displaySeconds)
+                                    renderedTimer.remainingMs in 1L until WritingRoundTimer.DURATION_MS -> stringResource(R.string.writing_due_timer_resume, renderedTimer.displaySeconds)
+                                    else -> stringResource(R.string.writing_due_timer_start)
+                                })
+                            }
+                            if (renderedTimer.displaySeconds == 0) {
+                                Text(stringResource(R.string.writing_due_timer_done), modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WritingDueTopic.entries.forEach { topic ->
+                                FilterChip(selected = selectedTopic == topic, onClick = {
+                                    if (timerRoundCurrent() && selectedTopic != topic) {
+                                        invalidateCheck()
+                                        resetTimer()
+                                        selectedTopic = topic
+                                    }
+                                }, label = { Text(stringResource(when (topic) {
+                                    WritingDueTopic.WORK -> R.string.topic_work
+                                    WritingDueTopic.TRAVEL -> R.string.topic_travel
+                                    WritingDueTopic.DAILY_LIFE -> R.string.writing_due_topic_daily
+                                })) })
+                            }
+                        }
                         Text(
-                            text = stringResource(R.string.writing_advisory_target_words),
+                            text = stringResource(R.string.writing_advisory_stored_targets),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -443,7 +707,7 @@ private fun AdmittedWritingStudio(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             targetWords.forEach { word ->
-                                val found = WritingAnalyzer.containsLemmaOrInflection(liveDraftLower, word)
+                                val found = WritingAnalyzer.containsExactTargetToken(draft, word)
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (found) {
@@ -468,6 +732,11 @@ private fun AdmittedWritingStudio(
                         }
                     }
 
+                    if (selectedTrack == WritingTrack.DUE_WORDS && targetWords.isEmpty()) {
+                        Text(stringResource(R.string.writing_advisory_no_stored_targets), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
                     if (activePrompt.suggestedConnectors.isNotEmpty()) {
                         Text(
                             text = stringResource(R.string.writing_studio_connectors, activePrompt.suggestedConnectors.joinToString(" · ")),
@@ -481,8 +750,7 @@ private fun AdmittedWritingStudio(
             OutlinedTextField(
                 value = draft,
                 onValueChange = {
-                    if (draft != it) invalidateCheck()
-                    draft = it
+                    if (currentInput() != null && draft != it) { invalidateCheck(); draft = it }
                 },
                 placeholder = {
                     Text(
@@ -510,7 +778,7 @@ private fun AdmittedWritingStudio(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (draft.isNotEmpty()) {
-                    TextButton(onClick = { invalidateCheck(); draft = "" }) {
+                    TextButton(onClick = { if (currentInput() != null) { invalidateCheck(); draft = "" } }) {
                         Text(stringResource(R.string.clear))
                     }
                 }
@@ -520,12 +788,13 @@ private fun AdmittedWritingStudio(
                 enabled = draft.isNotBlank() && !isAnalyzing && currentInput() != null,
                 onClick = {
                     val input = currentInput()
-                    val check = input?.takeIf { it.draft.isNotBlank() }?.let(gate::begin)
+                    val check = input?.takeIf { it.draft.isNotBlank() && pauseTimerForCheck() }?.let(gate::begin)
                     if (input != null && check != null) {
                         analysis = null
                         checkUnavailable = false
                         isAnalyzing = true
                         analysisJob = scope.launch {
+                            var checkingAuthority = true
                             try {
                                 // Admit this exact rendered learner and input before
                                 // starting local analysis; do not remint a successor.
@@ -534,27 +803,35 @@ private fun AdmittedWritingStudio(
                                     val latest = currentInput()
                                     admittedCheck = latest != null && gate.admits(check, latest)
                                 }
-                                if (!admittedCheck) return@launch
+                                if (!admittedCheck) {
+                                    retireDeniedCheck(check, pending = true)
+                                    return@launch
+                                }
+                                checkingAuthority = false
                                 val result = WritingAnalyzer.analyzeAsync(
                                     text = input.draft,
                                     targetWords = input.targets,
                                     minWords = input.prompt.minWords,
                                     maxWords = input.prompt.maxWords,
+                                    exactTargetTokens = true,
                                 )
                                 // Re-read the actual same owner/store/rows/settings,
                                 // then publish synchronously only the exact visit,
                                 // draft revision, track, prompt and target set.
-                                userData.withUnchangedPaidWritingSnapshot(input.snapshot, input.paid) {
+                                checkingAuthority = true
+                                val confirmed = userData.withUnchangedPaidWritingSnapshot(input.snapshot, input.paid) {
                                     val latest = currentInput()
                                     if (latest != null && gate.admits(check, latest)) {
                                         analysis = check to result
                                     }
                                 }
+                                if (!confirmed) retireDeniedCheck(check, pending = true)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                // Local advisory check unavailable; no score, reward,
-                                // mutation, logging or success indication.
+                                // An unconfirmed authority re-read must refresh this
+                                // exact round. A failed local analyzer remains retryable.
+                                if (checkingAuthority) retireDeniedCheck(check, pending = true)
                             } finally {
                                 if (gate.finish(check)) {
                                     isAnalyzing = false
@@ -645,15 +922,19 @@ private fun AdmittedWritingStudio(
                                                 val latest = currentInput()
                                                 if (latest != null && gate.isCurrent(check, latest)) {
                                                     scope.launch {
-                                                        userData.withUnchangedPaidWritingSnapshot(check.input.snapshot, check.input.paid) {
-                                                            val current = currentInput()
-                                                            if (current != null && gate.isCurrent(check, current)) {
-                                                                // Synchronous local navigation under this exact paid/owner
-                                                                // callback; no stale action after the fence is released.
-                                                                suspendVisit()
-                                                                onOpenGrammarTopic(issue.grammarTopicId)
+                                                        try {
+                                                            val confirmed = userData.withUnchangedPaidWritingSnapshot(check.input.snapshot, check.input.paid) {
+                                                                val current = currentInput()
+                                                                if (current != null && gate.isCurrent(check, current)) {
+                                                                    // Synchronous local navigation under this exact paid/owner
+                                                                    // callback; no stale action after the fence is released.
+                                                                    suspendVisit()
+                                                                    onOpenGrammarTopic(issue.grammarTopicId)
+                                                                }
                                                             }
-                                                        }
+                                                            if (!confirmed) retireDeniedCheck(check, pending = false)
+                                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                                        catch (_: Exception) { retireDeniedCheck(check, pending = false) }
                                                     }
                                                 }
                                             },

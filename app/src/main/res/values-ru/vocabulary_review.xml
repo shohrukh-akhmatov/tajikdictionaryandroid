@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocab_review_schedule_preserved">Уже доступно для практики. Расписание повторений не изменилось.</string>
+    <string name="vocab_review_check">Проверить расписание повторений</string>
+    <string name="vocab_review_unavailable">Практика недоступна</string>
+</resources>

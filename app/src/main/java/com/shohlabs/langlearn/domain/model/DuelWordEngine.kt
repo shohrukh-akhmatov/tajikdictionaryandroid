@@ -41,6 +41,7 @@ data class DuelInflectionTarget(
     val form: String,
     val lemmaEntryId: Long,
     val next: String,
+    val formId: String = "",
 )
 
 sealed interface DuelValidationResult {
@@ -229,6 +230,14 @@ class DuelWordEngine(
     private val inflectionsByLang: Map<String, Map<String, DuelInflectionTarget>>,
     private val entriesById: Map<String, Map<Long, DuelLexiconEntry>>,
 ) {
+    private val inflectionsByFormId: Map<String, Map<String, DuelInflectionTarget>> =
+        inflectionsByLang.mapValues { (lang, targets) ->
+            targets.values.mapIndexed { idx, target ->
+                val fid = target.formId.ifBlank { "$lang:i:${target.lemmaEntryId}:$idx" }
+                fid to (if (target.formId.isBlank()) target.copy(formId = fid) else target)
+            }.toMap()
+        }
+
     fun supportsLanguage(lang: String): Boolean = lang in wordsByLang
 
     fun allEntries(lang: String): List<DuelLexiconEntry> =
@@ -236,6 +245,46 @@ class DuelWordEngine(
 
     fun findById(lang: String, entryId: Long): DuelLexiconEntry? =
         entriesById[lang]?.get(entryId)
+
+    /**
+     * Deterministic opaque form ID matching backend `lexiconIndex.ts` (`§30.18.2` zero raw word wire).
+     */
+    fun opaqueFormId(lang: String, normWord: String, lemmaEntryId: Long, isInflectedForm: Boolean): String {
+        if (isInflectedForm) {
+            val inf = inflectionsByLang[lang]?.get(normWord.lowercase())
+            if (inf != null && inf.formId.isNotBlank()) return inf.formId
+        }
+        return "$lang:w:$lemmaEntryId"
+    }
+
+    /**
+     * Resolves an opaque ID-only wire payload (`<lang>:w:<id>` or `<lang>:i:<id>:<idx>`) locally (`§30.18.2`).
+     */
+    fun resolveApprovedForm(lang: String, formIdOrText: String, lemmaEntryId: Long?): Pair<String, String>? {
+        val trimmed = formIdOrText.trim()
+        if (':' in trimmed) {
+            val parts = trimmed.split(':')
+            val effectiveLang = parts.firstOrNull()?.takeIf { supportsLanguage(it) } ?: lang
+            if (parts.size >= 4 && parts[1] == "i") {
+                val target = inflectionsByFormId[effectiveLang]?.get(trimmed) ?: return null
+                if (lemmaEntryId != null && lemmaEntryId != target.lemmaEntryId) return null
+                return target.form to target.form
+            }
+            if (parts.size >= 3 && parts[1] == "w") {
+                val lid = parts[2].toLongOrNull() ?: lemmaEntryId ?: return null
+                val entry = entriesById[effectiveLang]?.get(lid) ?: return null
+                if (lemmaEntryId != null && lemmaEntryId != entry.id) return null
+                return entry.norm to entry.display.ifBlank { entry.norm }
+            }
+            return null
+        }
+        if (trimmed.isEmpty()) {
+            val lid = lemmaEntryId ?: return null
+            val entry = entriesById[lang]?.get(lid) ?: return null
+            return entry.norm to entry.display.ifBlank { entry.norm }
+        }
+        return trimmed.lowercase() to trimmed
+    }
 
     fun candidatesForLetter(
         lang: String,
@@ -485,13 +534,14 @@ class DuelWordEngine(
             val infObj = MiniJson.asObj(root["inflections"])
             for ((lang, rawList) in infObj) {
                 val map = HashMap<String, DuelInflectionTarget>(12_000)
-                for (rowAny in MiniJson.asArr(rawList)) {
+                for ((idx, rowAny) in MiniJson.asArr(rawList).withIndex()) {
                     val row = MiniJson.asArr(rowAny)
                     if (row.size < 3) continue
                     val form = MiniJson.asStr(row[0]) ?: continue
                     val lemmaId = (row[1] as? Number)?.toLong() ?: continue
                     val nxt = MiniJson.asStr(row[2]) ?: continue
-                    map[form] = DuelInflectionTarget(form = form, lemmaEntryId = lemmaId, next = nxt)
+                    val fid = "$lang:i:$lemmaId:$idx"
+                    map[form] = DuelInflectionTarget(form = form, lemmaEntryId = lemmaId, next = nxt, formId = fid)
                 }
                 inflectionsByLang[lang] = map
             }

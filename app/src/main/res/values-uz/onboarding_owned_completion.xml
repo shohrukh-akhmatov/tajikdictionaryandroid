@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_setup_unavailable">Sozlash hozir ishlamayapti. Ilovani yopib, qayta oching.</string>
+    <string name="onboarding_save_unconfirmed">Sozlamalarni tasdiqlab boʻlmadi. Qayta urinishdan oldin ilovani yoping va qayta oching.</string>
+</resources>

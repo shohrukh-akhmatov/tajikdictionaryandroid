@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_choose_english">Барои машқи навиштан ҷуфти забонҳоро бо забони англисӣ дар бахши омӯзиш интихоб кунед.</string>
+    <string name="writing_advisory_stored_targets">Калимаҳои захирашудаи англисӣ барои такрор. Ранг танҳо мувофиқати дақиқи калимаро нишон медиҳад, на дурустии истифода.</string>
+    <string name="writing_advisory_no_stored_targets">Камтар аз ду калимаи мувофиқи захирашудаи англисӣ барои такрор омода аст. Ин машқи одии маҳаллии навиштан аст.</string>
+    <string name="writing_advisory_refresh_round">Машқи навиштан тағйир ёфт. Барои идома супоришро нав кунед. Матни ҷории шумо ҳангоми навкунӣ нигоҳ дошта мешавад.</string>
+</resources>

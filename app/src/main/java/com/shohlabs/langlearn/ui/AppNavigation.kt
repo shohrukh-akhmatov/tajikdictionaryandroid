@@ -65,6 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.activity.compose.LocalActivity
@@ -104,8 +107,6 @@ import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
-import com.shohlabs.langlearn.domain.model.NotificationCadence
-import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import com.shohlabs.langlearn.ui.components.HeaderProfileActions
 import com.shohlabs.langlearn.ui.components.KeyboardDismissRoot
 import com.shohlabs.langlearn.ui.detail.EntryDetailScreen
@@ -371,7 +372,78 @@ internal fun TajikDictionaryRoot(
             if (!placementSeen || currentRoute == "placement") return@LaunchedEffect
             adsWaitForPlacement = false
         }
-        activity?.let { AdsManager.start(it) }
+    }
+
+    // Consent and SDK admission use the registered actual mounted learner store,
+    // never the UI's fallback profile or a cached learner ID. Keep stable owner
+    // identity across a legitimate SDK modal's temporary focus loss.
+    val adsOwner by container.settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val adsFrame by container.settings.practicePresentation.collectAsStateWithLifecycle()
+    val adsMountWitness by container.userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    val adsDrainGeneration by AdsManager.consentDrainGeneration.collectAsStateWithLifecycle()
+    val adsWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val adsActivityOwner = activity as? LifecycleOwner
+    var adsActivityResumed by remember(activity) {
+        mutableStateOf(adsActivityOwner?.lifecycle?.currentState == Lifecycle.State.RESUMED)
+    }
+    DisposableEffect(adsActivityOwner) {
+        val owner = adsActivityOwner
+        val observer = LifecycleEventObserver { _, _ ->
+            adsActivityResumed = owner?.lifecycle?.currentState == Lifecycle.State.RESUMED
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+    var adsAuthority by remember(container, activity) { mutableStateOf<AdsManager.AdultAuthority?>(null) }
+    LaunchedEffect(container, activity, adsOwner, adsFrame, adsMountWitness) {
+        val expected = adsOwner
+        val frame = adsFrame
+        val witness = adsMountWitness
+        if (expected == null || !expected.registered || expected.kind != ProfileKind.ADULT ||
+            witness == null || activity == null || adsActivityOwner == null || !frame.allows(expected)) {
+            // No registered adult proof: no authority is bound. Do not let an
+            // unknown/stale root revoke another valid root's lease merely by
+            // setting a process-global child flag.
+            if (expected?.registered == true && expected.kind == ProfileKind.CHILD &&
+                container.settings.practicePresentation.value === frame && frame.allows(expected)) {
+                AdsManager.isChildProfileActive = true
+            }
+            return@LaunchedEffect
+        }
+        val receipt = container.userData.captureLearnOwnerReceipt(expected) ?: return@LaunchedEffect
+        currentCoroutineContext().ensureActive()
+        if (!container.userData.isCurrentAdMount(receipt, frame, witness) || adsOwner != expected) return@LaunchedEffect
+        var mounted = true
+        fun stable(): Boolean = mounted && adsOwner == expected &&
+            container.userData.isCurrentAdMount(receipt, frame, witness) &&
+            !activity.isFinishing && !activity.isDestroyed
+        val authority = AdsManager.AdultAuthority(
+            stillCurrent = ::stable,
+            mayDispatch = {
+                stable() && onboardingChecked && !showOnboarding && !adsWaitForPlacement &&
+                    navController.currentBackStackEntry?.destination?.route != "placement" &&
+                    adsActivityOwner.lifecycle.currentState == Lifecycle.State.RESUMED && activity.hasWindowFocus()
+            },
+        )
+        if (!stable()) return@LaunchedEffect
+        AdsManager.isChildProfileActive = false
+        AdsManager.bindAdultAuthority(authority)
+        adsAuthority = authority
+        try {
+            awaitCancellation()
+        } finally {
+            mounted = false
+            AdsManager.releaseAdultAuthority(authority)
+            if (adsAuthority === authority) adsAuthority = null
+        }
+    }
+    LaunchedEffect(adsAuthority, adsActivityResumed, adsWindowFocused, onboardingChecked,
+        showOnboarding, adsWaitForPlacement, adsDrainGeneration, currentRoute == "placement") {
+        val authority = adsAuthority ?: return@LaunchedEffect
+        val host = activity ?: return@LaunchedEffect
+        // Manager also checks exact dispatch admission and drains pending UMP/SDK work;
+        // do not loop or retry a physically unresolved operation.
+        if (AdsManager.admitsAdSdkStart(authority)) AdsManager.start(host, authority)
     }
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     // Private links never use LaunchRequest or saved navigation arguments.
@@ -508,21 +580,19 @@ internal fun TajikDictionaryRoot(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) activity?.let { scope.launch { BillingManager.restorePurchases(container.settings, it) } }
+        activity?.applicationContext?.let { appCtx ->
+            scope.launch { AmbientLessonScheduler.reconcile(appCtx, container.settings) }
+        }
     }
     val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
     val installTsMs by container.settings.installTimestampMs.collectAsStateWithLifecycle(initialValue = 0L)
-    val notificationsEnabled by container.settings.notificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val routineAnchorCode by container.settings.routineAnchor.collectAsStateWithLifecycle(initialValue = "evening")
-    val notificationCadenceCode by container.settings.notificationCadence.collectAsStateWithLifecycle(initialValue = "daily")
-    LaunchedEffect(notificationsEnabled, routineAnchorCode, notificationCadenceCode) {
+    val reminderChoice by container.settings.ambientReminderChoices.collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(container.settings, activity, reminderChoice) {
         activity?.applicationContext?.let { appCtx ->
-            AmbientLessonScheduler.schedule(
-                context = appCtx,
-                enabled = notificationsEnabled,
-                anchor = RoutineAnchor.fromCode(routineAnchorCode),
-                cadence = NotificationCadence.fromCode(notificationCadenceCode),
-            )
+            // Read and admit one actual committed configuration in the scheduler.
+            // Rendering/default flow observations cannot schedule an old choice.
+            AmbientLessonScheduler.reconcile(appCtx, container.settings)
         }
     }
     LaunchedEffect(plusActive, adsRemoved) {
@@ -532,9 +602,6 @@ internal fun TajikDictionaryRoot(
         if (installTsMs > 0L) AdsManager.installTimestampMs = installTsMs
         val rounds = container.userData.dailyStats.first().sumOf { it.roundsCompleted }
         AdsManager.lifetimeCompletedRounds = rounds
-    }
-    LaunchedEffect(activeProfile.isChild) {
-        AdsManager.isChildProfileActive = activeProfile.isChild
     }
     // A pinned banner on every screen except Settings and trainer sessions (and off for child profiles);
     // the word detail screen has its own ad unit. Hidden while the keyboard is up.
@@ -1173,9 +1240,12 @@ internal fun TajikDictionaryRoot(
     if (showOnboarding) {
         OnboardingScreen(
             settings = container.settings,
+            userData = container.userData,
             onFinish = { startPlacement ->
-                scope.launch { container.settings.setHasCompletedOnboarding(true) }
+                // The owned screen calls this only after the same durable
+                // completed Settings receipt is read back and re-admitted.
                 if (startPlacement) {
+                    defaultTabApplied = true
                     placementSeen = false
                     adsWaitForPlacement = true
                 }

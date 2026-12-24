@@ -40,7 +40,10 @@ import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -49,7 +52,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 
@@ -65,16 +70,21 @@ import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
-import com.shohlabs.langlearn.domain.model.FsrsRating
 import com.shohlabs.langlearn.domain.model.GrammarGradeResult
 import com.shohlabs.langlearn.domain.model.GrammarGrader
 import com.shohlabs.langlearn.domain.model.GrammarItem
 import com.shohlabs.langlearn.domain.model.GrammarItemType
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAccessRules
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.StudyGateCard
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlin.math.roundToInt
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal fun friendlyGrammarItemType(type: GrammarItemType): String = when (type) {
@@ -86,6 +96,19 @@ internal fun friendlyGrammarItemType(type: GrammarItemType): String = when (type
     GrammarItemType.ORDER_WORDS -> "Word Order"
     GrammarItemType.ERROR_CORRECTION -> "Error Correction"
     GrammarItemType.FREE_WRITE -> "Free Writing"
+}
+
+/** Compose produceState may retain a prior value when a key changes. Never
+ * display or grade it without its exact, currently mounted load identity. */
+internal class GrammarExerciseGenerationGate {
+    private val current = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+    fun mount(generation: Any) { current.set(generation) }
+    fun isCurrent(generation: Any): Boolean = current.get() === generation
+    fun retire(generation: Any): Boolean = current.compareAndSet(generation, null)
+}
+
+internal data class GrammarExerciseLoadResult<T>(val generation: Any, val value: T?) {
+    fun matches(expected: Any): Boolean = generation === expected
 }
 
 private data class LoadedGrammarSession(
@@ -103,7 +126,6 @@ private data class LoadedGrammarSession(
     val itemTopicIds: Map<Int, String> = emptyMap(),
     val itemKeyPointsByTopic: Map<String, String> = emptyMap(),
     val fsrsMode: String = "",
-    val priorConsecutiveFails: Int = 0,
     val items: List<GrammarItem>,
 )
 
@@ -131,46 +153,159 @@ fun GrammarExercisePlayerScreen(
     modifier: Modifier = Modifier,
 ) {
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
-    if (studyMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
+    // Freeze the first settled mounted learner. A public fixed exercise can
+    // still be answered without storage, but never bind to a replacement owner.
+    val ownerObserved by remember(settings) {
+        settings.generalLearningOwnership.map { true to it }
+    }.collectAsStateWithLifecycle(initialValue = false to null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var captureAttempted by remember(scopeType, targetId, grammar, settings, userData, lifecycle) { mutableStateOf(false) }
+    var receipt by remember(scopeType, targetId, grammar, settings, userData, lifecycle) { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var retired by remember(scopeType, targetId, grammar, settings, userData, lifecycle) { mutableStateOf(false) }
+    var firstOwner by remember(scopeType, targetId, grammar, settings, userData, lifecycle) {
+        mutableStateOf<com.shohlabs.langlearn.data.settings.PracticeOwnership?>(null)
+    }
+    var firstFrame by remember(scopeType, targetId, grammar, settings, userData, lifecycle) {
+        mutableStateOf<com.shohlabs.langlearn.data.settings.PracticePresentation?>(null)
+    }
+    var shuffleSeed by remember(scopeType, targetId, grammar, settings, userData, lifecycle) { mutableIntStateOf(0) }
+    val routeToken = remember(scopeType, targetId, grammar, settings, userData, lifecycle) { Any() }
+    val routeGate = remember { GrammarExerciseGenerationGate() }
+    DisposableEffect(routeToken) {
+        routeGate.mount(routeToken)
+        onDispose { routeGate.retire(routeToken) }
+    }
+    val loadGeneration = remember(routeToken, shuffleSeed) { Any() }
+    val generationGate = remember { GrammarExerciseGenerationGate() }
+    DisposableEffect(loadGeneration) {
+        generationGate.mount(loadGeneration)
+        onDispose { generationGate.retire(loadGeneration) }
+    }
+    fun currentGeneration(): Boolean = routeGate.isCurrent(routeToken) &&
+        generationGate.isCurrent(loadGeneration) && !retired &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        studyMode?.partner == com.shohlabs.langlearn.domain.model.Language.ENGLISH &&
+        (!captureAttempted || settings.practicePresentation.value === firstFrame)
+    val attempt = remember(receipt, loadGeneration) {
+        receipt?.let { UserDataRepository.OwnedGrammarExerciseAttempt(it, java.util.UUID.randomUUID().toString()) }
+    }
+    fun closeRoute() {
+        // Back remains available in a held or failed lesson, but stale route
+        // callbacks must not pop a different mounted destination.
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !routeGate.retire(routeToken)) return
+        generationGate.retire(loadGeneration)
+        retired = true
+        attempt?.revoke()
+        onBack()
+    }
+    BackHandler { closeRoute() }
+    DisposableEffect(lifecycle, attempt, loadGeneration) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) {
+                retired = true
+                generationGate.retire(loadGeneration)
+                attempt?.revoke()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            attempt?.revoke()
+            lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(routeToken, studyMode, ownerObserved, frame) {
+        if (studyMode != null && studyMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
+            retired = true
+            generationGate.retire(loadGeneration)
+            attempt?.revoke()
+            return@LaunchedEffect
+        }
+        if (studyMode == null) return@LaunchedEffect
+        if (captureAttempted && (ownerObserved.second != firstOwner || frame !== firstFrame)) {
+            retired = true
+            generationGate.retire(loadGeneration)
+            attempt?.revoke()
+        }
+        if (!captureAttempted && ownerObserved.first && !retired) {
+            captureAttempted = true
+            val expected = ownerObserved.second
+            val expectedFrame = frame
+            firstOwner = expected
+            firstFrame = expectedFrame
+            if (expected != null && expected.mode == studyMode && expectedFrame.allows(expected)) {
+                val admitted = userData.captureLearnOwnerReceipt(expected)
+                currentCoroutineContext().ensureActive()
+                if (!retired && routeGate.isCurrent(routeToken) && settings.practicePresentation.value === expectedFrame &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) receipt = admitted
+            }
+        }
+    }
+    if (retired || scopeType == "fsrs_review" ||
+        studyMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
         Column(modifier.fillMaxSize().padding(24.dp)) {
-            if (studyMode != null) Text("Russian grammar exercises are not available yet.")
-            TextButton(onClick = onBack) { Text("Back") }
+            if (studyMode == null && !retired) Text(stringResource(R.string.grammar_loading_exercises))
+            else Text(stringResource(R.string.grammar_owned_review_unavailable))
+            TextButton(onClick = { closeRoute() }) { Text(stringResource(R.string.grammar_done_btn)) }
         }
         return
     }
-    var shuffleSeed by remember { mutableIntStateOf(0) }
-    var sessionLoaded by remember(scopeType, targetId, shuffleSeed) { mutableStateOf(false) }
-    val session by produceState<LoadedGrammarSession?>(initialValue = null, scopeType, targetId, shuffleSeed) {
-        value = loadSession(grammar, userData, settings, scopeType, targetId, shuffleSeed)
-        sessionLoaded = true
+    val loadedResult by produceState<GrammarExerciseLoadResult<LoadedGrammarSession>?>(null, loadGeneration) {
+        val loaded = try { loadSession(grammar, scopeType, targetId, shuffleSeed) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        currentCoroutineContext().ensureActive()
+        value = GrammarExerciseLoadResult(loadGeneration, loaded)
     }
-    val gateUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val currentLoad = loadedResult?.takeIf { it.matches(loadGeneration) }
+    val sessionLoaded = currentLoad != null
+    val session = currentLoad?.value
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val gateUnlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val scope = rememberCoroutineScope()
-    val sessionId = remember(scopeType, targetId, shuffleSeed) { java.util.UUID.randomUUID().toString() }
 
-    var currentIndex by remember(scopeType, targetId, shuffleSeed) { mutableIntStateOf(0) }
-    var textAnswer by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf("") }
-    val blankAnswers = remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateListOf<String>() }
-    var activeBlankIndex by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableIntStateOf(0) }
-    val orderedTokens = remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateListOf<Int>() }
-    var selectedLeft by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf<String?>(null) }
-    val matchedPairs = remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateMapOf<String, String>() }
-    val rubricChecks = remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateMapOf<Int, Boolean>() }
+    var currentIndex by remember(loadGeneration) { mutableIntStateOf(0) }
+    var textAnswer by remember(loadGeneration, currentIndex) { mutableStateOf("") }
+    val blankAnswers = remember(loadGeneration, currentIndex) { mutableStateListOf<String>() }
+    var activeBlankIndex by remember(loadGeneration, currentIndex) { mutableIntStateOf(0) }
+    val orderedTokens = remember(loadGeneration, currentIndex) { mutableStateListOf<Int>() }
+    var selectedLeft by remember(loadGeneration, currentIndex) { mutableStateOf<String?>(null) }
+    val matchedPairs = remember(loadGeneration, currentIndex) { mutableStateMapOf<String, String>() }
+    val rubricChecks = remember(loadGeneration, currentIndex) { mutableStateMapOf<Int, Boolean>() }
 
-    var hintTier by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableIntStateOf(0) }
-    var lastGrade by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf<GrammarGradeResult?>(null) }
-    var showModelAnswer by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf(false) }
-    var coachResponse by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf<AiAssistantResponse?>(null) }
-    var coachLoading by remember(scopeType, targetId, shuffleSeed, currentIndex) { mutableStateOf(false) }
+    var hintTier by remember(loadGeneration, currentIndex) { mutableIntStateOf(0) }
+    var lastGrade by remember(loadGeneration, currentIndex) { mutableStateOf<GrammarGradeResult?>(null) }
+    var showModelAnswer by remember(loadGeneration, currentIndex) { mutableStateOf(false) }
+    var coachResponse by remember(loadGeneration, currentIndex) { mutableStateOf<AiAssistantResponse?>(null) }
+    var coachLoading by remember(loadGeneration, currentIndex) { mutableStateOf(false) }
 
-    val gradedItems = remember(scopeType, targetId, shuffleSeed) { mutableStateMapOf<Int, Boolean>() }
-    val missedByIndex = remember(scopeType, targetId, shuffleSeed) { mutableStateMapOf<Int, String>() }
-    val appealedIndices = remember(scopeType, targetId, shuffleSeed) { mutableStateMapOf<Int, Boolean>() }
-    val confidenceByIndex = remember(scopeType, targetId, shuffleSeed) { mutableStateMapOf<Int, String>() }
-    val submittedByIndex = remember(scopeType, targetId, shuffleSeed) { mutableStateMapOf<Int, String>() }
-    var finished by remember(scopeType, targetId, shuffleSeed) { mutableStateOf(false) }
-    var completionPersisted by remember(scopeType, targetId, shuffleSeed) { mutableStateOf(false) }
+    val gradedItems = remember(loadGeneration) { mutableStateMapOf<Int, Boolean>() }
+    val missedByIndex = remember(loadGeneration) { mutableStateMapOf<Int, String>() }
+    val mistakes = remember(loadGeneration) { mutableStateMapOf<Int, UserDataRepository.GrammarExerciseMistake>() }
+    val confidenceByIndex = remember(loadGeneration) { mutableStateMapOf<Int, String>() }
+    val submittedByIndex = remember(loadGeneration) { mutableStateMapOf<Int, String>() }
+    var finished by remember(loadGeneration) { mutableStateOf(false) }
+    var completionPending by remember(loadGeneration) { mutableStateOf(false) }
+    var completionOutcome by remember(loadGeneration) {
+        mutableStateOf<UserDataRepository.GrammarExerciseOutcome?>(null)
+    }
+
+    fun openRemediation(topic: String, step: Int) {
+        val captured = attempt ?: return
+        if (!currentGeneration() || !captured.isActive()) return
+        scope.launch {
+            userData.withCurrentLearnOwnerReceipt(captured.receipt) {
+                if (currentGeneration() && captured.isActive() && routeGate.retire(routeToken)) {
+                    generationGate.retire(loadGeneration)
+                    captured.revoke()
+                    retired = true
+                    onOpenRemediationTopic(topic, step)
+                }
+            }
+        }
+    }
 
     val barTitle = when {
         session?.fsrsMode == "interleaved" -> stringResource(R.string.grammar_fsrs_interleaved_title)
@@ -184,7 +319,7 @@ fun GrammarExercisePlayerScreen(
             TopAppBar(
                 title = { Text(barTitle, fontWeight = FontWeight.Bold, maxLines = 1) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { closeRoute() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
@@ -209,6 +344,12 @@ fun GrammarExercisePlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(stringResource(R.string.grammar_not_found), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = {
+                    if (currentGeneration() && generationGate.retire(loadGeneration)) {
+                        attempt?.revoke()
+                        shuffleSeed++
+                    }
+                }) { Text(stringResource(R.string.grammar_topic_retry)) }
             }
             return@Scaffold
         }
@@ -234,10 +375,10 @@ fun GrammarExercisePlayerScreen(
             val autoIndices = loaded.items.indices.filter { loaded.items[it].type.isAutoGraded }
             val totalAuto = autoIndices.size.coerceAtLeast(1)
             val correctAuto = autoIndices.count { gradedItems[it] == true }
-            val scorePct = if (autoIndices.isEmpty()) 0 else (correctAuto * 100) / totalAuto
+            val scorePct = if (autoIndices.isEmpty()) 0 else ((correctAuto.toDouble() / totalAuto) * 100).roundToInt()
             val passed = autoIndices.isNotEmpty() && (correctAuto.toDouble() / totalAuto) >= loaded.passMark
             val uniqueMissed = missedByIndex.values.distinct()
-            val showContinueAnyway = loaded.testScope == "topic" && !passed && (loaded.priorConsecutiveFails + 1) >= 2
+            val committed = completionOutcome as? UserDataRepository.GrammarExerciseOutcome.Committed
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
@@ -246,7 +387,9 @@ fun GrammarExercisePlayerScreen(
             ) {
                 item {
                     AppCard(
-                        containerColor = if (passed) {
+                        containerColor = if (autoIndices.isEmpty() || committed == null) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        } else if (passed) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                         } else {
                             MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
@@ -255,13 +398,16 @@ fun GrammarExercisePlayerScreen(
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(
-                                    imageVector = if (passed) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
+                                    imageVector = if (autoIndices.isEmpty() || committed == null) Icons.Filled.CheckCircle
+                                        else if (passed) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
                                     contentDescription = null,
                                 )
                                 Text(
                                     text = when {
-                                        loaded.testScope == "level" && passed -> stringResource(R.string.grammar_level_completed_title)
-                                        loaded.isTest && passed -> stringResource(R.string.grammar_test_passed_fmt, scorePct)
+                                        committed == null -> stringResource(R.string.grammar_local_result_title)
+                                        autoIndices.isEmpty() -> stringResource(R.string.grammar_local_result_title)
+                                        loaded.testScope == "level" && committed.passed == true -> stringResource(R.string.grammar_level_completed_title)
+                                        loaded.isTest && committed.passed == true -> stringResource(R.string.grammar_test_passed_fmt, scorePct)
                                         loaded.isTest -> stringResource(R.string.grammar_review_try_again_fmt, scorePct)
                                         else -> stringResource(R.string.grammar_practice_complete_fmt, scorePct)
                                     },
@@ -280,7 +426,19 @@ fun GrammarExercisePlayerScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
-                            if (loaded.testScope == "level" && passed) {
+                            if (autoIndices.isEmpty()) {
+                                Text(stringResource(R.string.grammar_self_check_no_auto_score),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (committed == null) {
+                                Text(
+                                    stringResource(if (completionOutcome == UserDataRepository.GrammarExerciseOutcome.Unknown)
+                                        R.string.grammar_completion_unknown else R.string.grammar_completion_not_saved),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (loaded.testScope == "level" && committed?.passed == true) {
                                 Text(
                                     stringResource(R.string.grammar_level_disclaimer_fmt, loaded.levelId),
                                     style = MaterialTheme.typography.bodySmall,
@@ -308,13 +466,15 @@ fun GrammarExercisePlayerScreen(
                                 targetsToReview.forEach { tId ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
-                                            onClick = { onOpenRemediationTopic(tId, 2) },
+                                            enabled = attempt?.isActive() == true,
+                                            onClick = { openRemediation(tId, 2) },
                                             modifier = Modifier.weight(1f),
                                         ) {
                                             Text(stringResource(R.string.grammar_topic_form_btn_fmt, tId))
                                         }
                                         OutlinedButton(
-                                            onClick = { onOpenRemediationTopic(tId, 3) },
+                                            enabled = attempt?.isActive() == true,
+                                            onClick = { openRemediation(tId, 3) },
                                             modifier = Modifier.weight(1f),
                                         ) {
                                             Text(stringResource(R.string.grammar_topic_notes_p2_btn_fmt, tId))
@@ -326,43 +486,17 @@ fun GrammarExercisePlayerScreen(
                     }
                 }
 
-                if (showContinueAnyway) {
-                    item {
-                        AppCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.grammar_continue_anyway_title), fontWeight = FontWeight.Bold)
-                                Text(
-                                    stringResource(R.string.grammar_continue_anyway_body),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            userData.scheduleGrammarTopicForFsrsSupport(
-                                                topicId = loaded.targetId,
-                                                unitId = loaded.unitId,
-                                                levelId = loaded.levelId,
-                                            )
-                                            onBack()
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(stringResource(R.string.grammar_add_fsrs_continue_btn))
-                                }
-                            }
-                        }
-                    }
-                }
-
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
+                            enabled = completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown,
                             onClick = {
-                                shuffleSeed++
-                                currentIndex = 0
-                                finished = false
+                                if (finished && !completionPending && currentGeneration() &&
+                                    completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown &&
+                                    generationGate.retire(loadGeneration)) {
+                                    attempt?.revoke()
+                                    shuffleSeed++
+                                }
                             },
                             modifier = Modifier.weight(1f),
                         ) {
@@ -370,7 +504,7 @@ fun GrammarExercisePlayerScreen(
                             Text(" " + stringResource(R.string.grammar_retake_btn))
                         }
                         Button(
-                            onClick = { onBack() },
+                            onClick = { closeRoute() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(stringResource(R.string.grammar_done_btn))
@@ -381,13 +515,16 @@ fun GrammarExercisePlayerScreen(
             return@Scaffold
         }
 
-        val item = loaded.items[currentIndex]
+        val renderedIndex = currentIndex
+        val item = loaded.items.getOrNull(renderedIndex) ?: return@Scaffold
+        fun currentQuestion(): Boolean = currentGeneration() && !finished && !completionPending &&
+            currentIndex == renderedIndex && loaded.items.getOrNull(renderedIndex) === item
         if (item.type == GrammarItemType.GAP_FILL && blankAnswers.size != item.blanks.size) {
             blankAnswers.clear()
             repeat(item.blanks.size) { blankAnswers.add("") }
         }
 
-        val shuffledRightOptions = remember(item.id) {
+        val shuffledRightOptions = remember(loadGeneration, renderedIndex, item.id) {
             item.pairs.map { it.second }.sorted()
         }
 
@@ -669,7 +806,7 @@ fun GrammarExercisePlayerScreen(
                             GrammarItemType.FREE_WRITE -> {
                                 OutlinedTextField(
                                     value = textAnswer,
-                                    onValueChange = { textAnswer = it },
+                                    onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
                                     placeholder = {
                                         Text(
                                             text = stringResource(R.string.grammar_write_response_fmt, item.minWords),
@@ -708,9 +845,11 @@ fun GrammarExercisePlayerScreen(
                                     OutlinedButton(
                                         enabled = currentWords >= 3 && !coachLoading,
                                         onClick = {
+                                            if (!currentQuestion() || coachLoading) return@OutlinedButton
                                             coachLoading = true
+                                            val capturedText = textAnswer
                                             scope.launch {
-                                                coachResponse = SupabaseSyncClient.offlineStudyFeedback(
+                                                val result = SupabaseSyncClient.offlineStudyFeedback(
                                                     action = "grammar_write_coach",
                                                     headword = loaded.title,
                                                     targetLang = "en",
@@ -720,12 +859,14 @@ fun GrammarExercisePlayerScreen(
                                                     example = item.prompt,
                                                     learnerLevel = loaded.levelId,
                                                     learnerGoal = "grammar",
-                                                    userInput = textAnswer,
+                                                    userInput = capturedText,
                                                     grammarTopicId = activeTopicId,
                                                     grammarRule = activeKeyPointsMd,
                                                     rubric = item.rubric,
                                                     modelAnswer = item.modelAnswers.firstOrNull(),
                                                 )
+                                                currentCoroutineContext().ensureActive()
+                                                if (currentQuestion() && textAnswer == capturedText) coachResponse = result
                                                 coachLoading = false
                                             }
                                         },
@@ -888,7 +1029,8 @@ fun GrammarExercisePlayerScreen(
 
                             if (lastGrade == null) {
                                 val canCheck = when (item.type) {
-                                    GrammarItemType.FREE_WRITE -> true
+                                    GrammarItemType.FREE_WRITE -> textAnswer.isNotBlank() &&
+                                        textAnswer.trim().split(Regex("\\s+")).size >= item.minWords.coerceAtLeast(1)
                                     GrammarItemType.GAP_FILL -> blankAnswers.any { it.isNotBlank() }
                                     GrammarItemType.MATCH -> item.pairs.isNotEmpty() && matchedPairs.size == item.pairs.size
                                     GrammarItemType.ORDER_WORDS -> orderedTokens.isNotEmpty()
@@ -897,6 +1039,7 @@ fun GrammarExercisePlayerScreen(
                                 Button(
                                     enabled = canCheck,
                                     onClick = {
+                                        if (!currentQuestion() || lastGrade != null || !canCheck) return@Button
                                         val submitted = buildSubmittedAnswer(item, textAnswer, blankAnswers, matchedPairs)
                                         submittedByIndex[currentIndex] = submitted
                                         val res = GrammarGrader.grade(
@@ -927,42 +1070,50 @@ fun GrammarExercisePlayerScreen(
                                 }
                             } else {
                                 Button(
+                                    enabled = !completionPending,
                                     onClick = {
-                                        val finalWrong = item.type.isAutoGraded &&
-                                            lastGrade?.isCorrect == false &&
-                                            appealedIndices[currentIndex] != true
-                                        if (finalWrong) {
+                                        if (!currentQuestion() || lastGrade == null) return@Button
+                                        if (item.type.isAutoGraded && lastGrade?.isCorrect == false) {
                                             val conf = confidenceByIndex[currentIndex]
-                                            val actualText = buildString {
-                                                append(submittedByIndex[currentIndex].orEmpty())
-                                                if (!conf.isNullOrBlank()) append(" [$conf]")
-                                            }
-                                            scope.launch {
-                                                userData.recordGrammarErrorEvent(
-                                                    category = "grammar:${loaded.testScope}:${item.targets ?: activeTopicId}",
-                                                    source = loaded.testScope,
-                                                    itemId = item.id,
-                                                    sessionId = sessionId,
-                                                    expectedText = lastGrade?.expectedDisplay.orEmpty(),
-                                                    actualText = actualText,
-                                                )
-                                            }
+                                            mistakes[currentIndex] = UserDataRepository.GrammarExerciseMistake(
+                                                itemId = item.id, target = item.targets ?: activeTopicId,
+                                                expectedText = lastGrade?.expectedDisplay.orEmpty(),
+                                                actualText = buildString {
+                                                    append(submittedByIndex[currentIndex].orEmpty())
+                                                    if (!conf.isNullOrBlank()) append(" [$conf]")
+                                                },
+                                            )
                                         }
                                         if (currentIndex + 1 < loaded.items.size) {
                                             currentIndex++
                                         } else {
-                                            finished = true
-                                            if (!completionPersisted) {
-                                                completionPersisted = true
+                                            val captured = attempt
+                                            val evidence = grammarCompletionEvidence(
+                                                loaded, gradedItems.toMap(), missedByIndex.values.distinct(),
+                                                mistakes.values.toList(),
+                                            )
+                                            if (captured == null || evidence == null || !captured.isActive()) {
+                                                completionOutcome = UserDataRepository.GrammarExerciseOutcome.Denied
+                                                finished = true
+                                            } else {
+                                                completionPending = true
                                                 scope.launch {
-                                                    persistSessionCompletion(
-                                                        loaded = loaded,
-                                                        gradedItems = gradedItems,
-                                                        missedByIndex = missedByIndex,
-                                                        confidenceByIndex = confidenceByIndex,
-                                                        userData = userData,
-                                                        settings = settings,
-                                                    )
+                                                    val result = userData.recordOwnedGrammarExercise(captured, evidence)
+                                                    currentCoroutineContext().ensureActive()
+                                                    if (captured.isActive() && currentGeneration()) {
+                                                        var published = false
+                                                        userData.withCurrentLearnOwnerReceipt(captured.receipt) {
+                                                            if (captured.isActive() && currentGeneration()) {
+                                                                val committed = result as? UserDataRepository.GrammarExerciseOutcome.Committed
+                                                                completionOutcome = if (committed != null && committed.attemptId != captured.id)
+                                                                    UserDataRepository.GrammarExerciseOutcome.Unknown else result
+                                                                finished = true
+                                                                published = true
+                                                            }
+                                                        }
+                                                        if (!published) { retired = true; captured.revoke() }
+                                                    }
+                                                    completionPending = false
                                                 }
                                             }
                                         }
@@ -1004,99 +1155,33 @@ private fun ApostropheHelperBar(enabled: Boolean, onInsert: (String) -> Unit) {
     }
 }
 
-private suspend fun persistSessionCompletion(
+/** An untested modality is null; an assessed zero is genuinely zero. */
+internal fun grammarModalityRatio(indices: List<Int>, graded: Map<Int, Boolean>): Double? =
+    if (indices.isEmpty() || indices.any { it !in graded }) null
+    else indices.count { graded[it] == true }.toDouble() / indices.size
+
+private fun grammarCompletionEvidence(
     loaded: LoadedGrammarSession,
-    gradedItems: Map<Int, Boolean>,
-    missedByIndex: Map<Int, String>,
-    confidenceByIndex: Map<Int, String>,
-    userData: UserDataRepository,
-    settings: SettingsRepository,
-) {
-    val autoIndices = loaded.items.indices.filter { loaded.items[it].type.isAutoGraded }
-
-    if (loaded.testScope == "practice") {
-        val correctCount = autoIndices.count { gradedItems[it] == true }
-        val recIndices = autoIndices.filter { loaded.items[it].type.isReceptive }
-        val prodIndices = autoIndices.filter { !loaded.items[it].type.isReceptive }
-        val recRatio = if (recIndices.isEmpty()) 0.5 else recIndices.count { gradedItems[it] == true }.toDouble() / recIndices.size
-        val prodRatio = if (prodIndices.isEmpty()) 0.5 else prodIndices.count { gradedItems[it] == true }.toDouble() / prodIndices.size
-        userData.recordGrammarPracticeCompletion(
-            topicId = loaded.targetId,
-            unitId = loaded.unitId,
-            levelId = loaded.levelId,
-            stageIndex = loaded.practiceStageIndex.coerceIn(0, 3),
-            correctCount = correctCount,
-            totalCount = autoIndices.size,
-            receptiveRatio = recRatio,
-            productiveRatio = prodRatio,
-            isFreeWrite = autoIndices.isEmpty() || loaded.practiceStageIndex == 3,
-        )
-        return
-    }
-
-    if (loaded.testScope == "unit_review") {
-        userData.recordGrammarUnitReviewCompletion()
-        return
-    }
-
-    if (autoIndices.isEmpty()) return
-
-    if (loaded.testScope == "fsrs_review") {
-        val byTopic = autoIndices.groupBy { loaded.itemTopicIds[it] ?: loaded.targetId }
-        for ((topicId, indices) in byTopic) {
-            val correctCount = indices.count { gradedItems[it] == true }
-            val ratio = correctCount.toDouble() / indices.size
-            val guessedCorrect = indices.count { gradedItems[it] == true && confidenceByIndex[it] == "guessed" }
-            val anyGuessed = guessedCorrect > 0 && guessedCorrect >= correctCount
-            val rating = when {
-                ratio < 0.65 -> FsrsRating.AGAIN
-                ratio < 0.85 || anyGuessed -> FsrsRating.HARD
-                ratio >= 0.95 -> FsrsRating.EASY
-                else -> FsrsRating.GOOD
-            }
-            val recIndices = indices.filter { loaded.items[it].type.isReceptive }
-            val prodIndices = indices.filter { !loaded.items[it].type.isReceptive }
-            val recRatio = if (recIndices.isEmpty()) 0.5 else recIndices.count { gradedItems[it] == true }.toDouble() / recIndices.size
-            val prodRatio = if (prodIndices.isEmpty()) 0.5 else prodIndices.count { gradedItems[it] == true }.toDouble() / prodIndices.size
-            val metaTopic = loaded.items.getOrNull(indices.first())?.targets ?: topicId
-            userData.recordGrammarFsrsReview(
-                topicId = topicId.ifBlank { metaTopic },
-                unitId = loaded.unitId,
-                levelId = loaded.levelId,
-                rating = rating,
-                receptiveCorrectRatio = recRatio,
-                productiveCorrectRatio = prodRatio,
-            )
-        }
-        settings.recordGrammarFsrsSeenItems(loaded.items.map { it.id })
-        return
-    }
-
-    if (loaded.isTest) {
-        val correctCount = autoIndices.count { gradedItems[it] == true }
-        val recIndices = autoIndices.filter { loaded.items[it].type.isReceptive }
-        val prodIndices = autoIndices.filter { !loaded.items[it].type.isReceptive }
-        val recRatio = if (recIndices.isEmpty()) 0.5 else recIndices.count { gradedItems[it] == true }.toDouble() / recIndices.size
-        val prodRatio = if (prodIndices.isEmpty()) 0.5 else prodIndices.count { gradedItems[it] == true }.toDouble() / prodIndices.size
-        userData.recordGrammarTestAttempt(
-            scope = loaded.testScope,
-            targetId = loaded.targetId,
-            unitId = loaded.unitId,
-            levelId = loaded.levelId,
-            correctCount = correctCount,
-            totalCount = autoIndices.size,
-            passMark = loaded.passMark,
-            missedTargets = missedByIndex.values.distinct(),
-            receptiveRatio = recRatio,
-            productiveRatio = prodRatio,
-        )
-    }
+    graded: Map<Int, Boolean>,
+    missed: List<String>,
+    mistakes: List<UserDataRepository.GrammarExerciseMistake>,
+): UserDataRepository.GrammarExerciseEvidence? {
+    val auto = loaded.items.indices.filter { loaded.items[it].type.isAutoGraded }
+    if (auto.any { it !in graded }) return null
+    val receptive = auto.filter { loaded.items[it].type.isReceptive }
+    val productive = auto.filter { !loaded.items[it].type.isReceptive }
+    return UserDataRepository.GrammarExerciseEvidence(
+        scope = loaded.testScope, targetId = loaded.targetId, unitId = loaded.unitId,
+        levelId = loaded.levelId, practiceStage = loaded.practiceStageIndex,
+        correct = auto.count { graded[it] == true }, total = auto.size, passMark = loaded.passMark,
+        receptive = grammarModalityRatio(receptive, graded), productive = grammarModalityRatio(productive, graded),
+        freeWrite = auto.isEmpty() || loaded.practiceStageIndex == 3,
+        missedTargets = missed, mistakes = mistakes,
+    ).takeIf { it.isValid() }
 }
 
 private suspend fun loadSession(
     grammar: GrammarRepository,
-    userData: UserDataRepository,
-    settings: SettingsRepository,
     scopeType: String,
     targetId: String,
     shuffleSeed: Int,
@@ -1104,21 +1189,13 @@ private suspend fun loadSession(
     fun maybeShuffle(items: List<GrammarItem>): List<GrammarItem> =
         if (shuffleSeed == 0) items else items.shuffled(java.util.Random(shuffleSeed.toLong()))
 
-    suspend fun priorFailStreak(scope: String, id: String): Int {
-        val attempts = runCatching { userData.grammarTestAttempts.first() }.getOrDefault(emptyList())
-        return attempts
-            .filter { it.scope == scope && it.targetId == id }
-            .sortedByDescending { it.createdAtMs }
-            .takeWhile { !it.passed }
-            .count()
-    }
-
     return when (scopeType) {
         "practice" -> {
             val parts = targetId.split("-")
             val topicId = if (parts.size >= 3) parts.take(3).joinToString("-") else targetId
             val topic = grammar.loadTopic(topicId) ?: return null
-            val idx = topic.practice.indexOfFirst { it.id == targetId }.let { if (it >= 0) it else 0 }
+            val idx = topic.practice.indexOfFirst { it.id == targetId }
+            if (idx !in 0..3) return null
             val ex = topic.practice.getOrNull(idx) ?: return null
             LoadedGrammarSession(
                 title = "${topic.index.title} · ${ex.stage.uppercase()}",
@@ -1147,7 +1224,6 @@ private suspend fun loadSession(
                 levelId = topic.index.level,
                 passMark = test.passMark,
                 remediationMd = topic.sections["Remediation and Review"].orEmpty(),
-                priorConsecutiveFails = priorFailStreak("topic", topic.index.id),
                 items = maybeShuffle(test.items),
             )
         }
@@ -1178,7 +1254,6 @@ private suspend fun loadSession(
                 unitId = unit.index.id,
                 levelId = unit.index.level,
                 passMark = test.passMark,
-                priorConsecutiveFails = priorFailStreak("unit", unit.index.id),
                 items = maybeShuffle(test.items),
             )
         }
@@ -1193,86 +1268,11 @@ private suspend fun loadSession(
                 unitId = targetId,
                 levelId = targetId,
                 passMark = test.passMark,
-                priorConsecutiveFails = priorFailStreak("level", targetId),
                 items = maybeShuffle(test.items),
             )
         }
-        "fsrs_review" -> {
-            val recentSeenIds = runCatching { settings.recentGrammarFsrsItemIds.first().toSet() }.getOrDefault(emptySet())
-            val nowMs = System.currentTimeMillis()
-            val rnd = java.util.Random(nowMs + shuffleSeed)
-
-            fun prioritizedItems(topic: com.shohlabs.langlearn.domain.model.GrammarTopicDetail): List<GrammarItem> {
-                val all = (topic.practice.filter { it.stage != "free" }.flatMap { it.items } + topic.test?.items.orEmpty())
-                    .filter { it.type.isAutoGraded }
-                val unseen = all.filter { it.id !in recentSeenIds }.shuffled(rnd)
-                val seen = all.filter { it.id in recentSeenIds }.shuffled(rnd)
-                return unseen + seen
-            }
-
-            if (targetId == "interleaved") {
-                val progress = runCatching { userData.grammarProgress.first() }.getOrDefault(emptyList())
-                val dueList = progress
-                    .filter { (it.passed || it.nextReviewAtMs > 0L) && it.nextReviewAtMs in 1..nowMs }
-                    .sortedBy { it.nextReviewAtMs }
-                    .take(3)
-                if (dueList.isEmpty()) return null
-
-                val perTopic = dueList.mapNotNull { entry ->
-                    grammar.loadTopic(entry.topicId)?.let { detail ->
-                        detail to prioritizedItems(detail).take(3).toMutableList()
-                    }
-                }
-                val interleaved = ArrayList<GrammarItem>(8)
-                val itemTopicIds = HashMap<Int, String>()
-                val kpMap = HashMap<String, String>()
-                perTopic.forEach { (detail, _) ->
-                    kpMap[detail.index.id] = detail.sections["Key Points"].orEmpty()
-                }
-                while (interleaved.size < 8 && perTopic.any { it.second.isNotEmpty() }) {
-                    for ((detail, queue) in perTopic) {
-                        if (queue.isNotEmpty() && interleaved.size < 8) {
-                            itemTopicIds[interleaved.size] = detail.index.id
-                            interleaved.add(queue.removeAt(0))
-                        }
-                    }
-                }
-                val firstMeta = perTopic.first().first.index
-                LoadedGrammarSession(
-                    title = "",
-                    instruction = "",
-                    isTest = false,
-                    testScope = "fsrs_review",
-                    targetId = firstMeta.id,
-                    unitId = firstMeta.unitId,
-                    levelId = firstMeta.level,
-                    passMark = 0.75,
-                    keyPointsMd = kpMap[firstMeta.id].orEmpty(),
-                    itemTopicIds = itemTopicIds,
-                    itemKeyPointsByTopic = kpMap,
-                    fsrsMode = "interleaved",
-                    items = interleaved,
-                )
-            } else {
-                val topic = grammar.loadTopic(targetId) ?: return null
-                val pool = prioritizedItems(topic).take(6)
-                val kp = topic.sections["Key Points"].orEmpty()
-                LoadedGrammarSession(
-                    title = topic.index.title,
-                    instruction = "",
-                    isTest = false,
-                    testScope = "fsrs_review",
-                    targetId = topic.index.id,
-                    unitId = topic.index.unitId,
-                    levelId = topic.index.level,
-                    passMark = 0.75,
-                    keyPointsMd = kp,
-                    itemKeyPointsByTopic = mapOf(topic.index.id to kp),
-                    fsrsMode = "single",
-                    items = pool,
-                )
-            }
-        }
+        // Personalized FSRS must use an admitted learner-specific source and writer.
+        "fsrs_review" -> null
         else -> null
     }
 }

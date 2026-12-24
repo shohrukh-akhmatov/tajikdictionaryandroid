@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_choose_english">Yozish mashqi uchun oʻrganish boʻlimida ingliz tili qatnashgan til juftligini tanlang.</string>
+    <string name="writing_advisory_stored_targets">Takrorlash uchun saqlangan inglizcha soʻzlar. Belgilar soʻzning aniq mosligini koʻrsatadi, toʻgʻri qoʻllanganini emas.</string>
+    <string name="writing_advisory_no_stored_targets">Takrorlashga tayyor mos saqlangan inglizcha soʻzlar ikkitadan kam. Bu oddiy oflayn yozish topshirigʻi.</string>
+    <string name="writing_advisory_refresh_round">Yozish seansi oʻzgardi. Davom etish uchun topshiriqni yangilang. Hozirgi qoralamangiz yangilash vaqtida saqlanadi.</string>
+</resources>

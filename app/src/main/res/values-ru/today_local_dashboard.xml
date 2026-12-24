@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="today_local_start">Начать практику</string>
+    <string name="today_local_round_target">Цель: карточек за раунд</string>
+    <string name="today_local_target_count">До %1$d</string>
+    <string name="today_local_preparing">Подготовка практики…</string>
+    <string name="today_local_comeback_title">С возвращением!</string>
+    <string name="today_local_comeback_detail">Короткий раунд по доступным карточкам для повторения.</string>
+    <string name="today_local_comeback_start">Начать повторение после перерыва</string>
+    <string name="today_local_evidence_note">Записанная практика навыков, а не оценка владения языком. Старые повторы без сведений о навыке не включены.</string>
+    <string name="today_local_pronunciation">Произношение и повторение вслух</string>
+</resources>

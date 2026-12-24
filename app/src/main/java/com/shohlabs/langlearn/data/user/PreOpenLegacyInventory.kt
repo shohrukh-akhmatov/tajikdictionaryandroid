@@ -137,14 +137,23 @@ data class PreOpenStorageInventory(
                 scanDatabaseDirectory(databasesDir, entries, unreadablePaths, ambiguousReasons)
             }
 
+            val filesDirUnreadableBefore = unreadablePaths.size
             if (filesDir == null) {
                 unreadablePaths += "filesDir:null"
             } else {
                 scanFilesDirectory(filesDir, entries, unreadablePaths, ambiguousReasons)
             }
+            val filesDirPositivelyAbsent = filesDir != null && !isSymlink(filesDir) &&
+                !filesDir.exists() && unreadablePaths.size == filesDirUnreadableBefore
+            val normalizedFilesDir = if (filesDirPositivelyAbsent) filesDir.toPath().normalize() else null
 
             val distinctBackupDirs = knownLegacyBackupDirs.distinctBy { it.path }
             for (backupDir in distinctBackupDirs) {
+                if (normalizedFilesDir != null && !isSymlink(backupDir) && !backupDir.exists() &&
+                    backupDir.toPath().normalize().startsWith(normalizedFilesDir)
+                ) {
+                    continue
+                }
                 scanBackupDirectory(backupDir, entries, unreadablePaths, ambiguousReasons)
             }
 

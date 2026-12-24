@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ambient
 
+import android.app.NotificationManager
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,25 @@ class AmbientNotificationActionAdmissionTest {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED,
         )) {
             assertFalse(AmbientActionReceiver.acceptsCustomAction(action))
+        }
+    }
+
+    @Test
+    fun neutralReminderRequiresExplicitChoiceAndAllActualNotificationAdmission() {
+        val openChannel = NotificationManager.IMPORTANCE_DEFAULT
+        assertTrue(canPostNeutralLesson(true, 8, true, true, openChannel))
+        assertTrue(canPostNeutralLesson(true, 21, true, true, openChannel))
+        assertFalse(canPostNeutralLesson(false, 12, true, true, openChannel))
+        assertFalse(canPostNeutralLesson(true, 12, false, true, openChannel))
+        assertFalse(canPostNeutralLesson(true, 12, true, false, openChannel))
+        assertFalse(canPostNeutralLesson(true, 12, true, true, null))
+        assertFalse(canPostNeutralLesson(true, 12, true, true, NotificationManager.IMPORTANCE_NONE))
+    }
+
+    @Test
+    fun neutralReminderNeverPostsInsideQuietHoursOrWithInvalidHour() {
+        for (hour in listOf(-1, 0, 7, 22, 23, 24)) {
+            assertFalse(canPostNeutralLesson(true, hour, true, true, NotificationManager.IMPORTANCE_DEFAULT))
         }
     }
 

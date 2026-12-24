@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_championship_online_held">Сабтином ва бозиҳои чемпионат ҳоло дастнорасанд.</string>
+    <string name="duels_leagues_online_held">Ҷадвали лигаҳо ва танзимоти рейтинг дастнорасанд.</string>
+    <string name="duels_hall_web_only">Барои натиҷаҳои нашршуда Толори чемпионҳоро кушоед.</string>
+    <string name="duels_hall_refresh">Нав кардани натиҷаҳо</string>
+    <string name="duels_hall_archive_unavailable">Натиҷаҳои оммавӣ дастнорасанд. Дубора кӯшиш кунед.</string>
+    <string name="duels_child_local_only">Дуэлҳои оммавӣ, чемпионатҳо ва лигаҳо дар реҷаи кӯдак дастнорасанд. Бо бот офлайн машқ кунед.</string>
+</resources>

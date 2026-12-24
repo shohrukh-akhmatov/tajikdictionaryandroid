@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_metrics_title">Usage metrics</string>
+    <string name="you_metrics_unavailable">Turning usage metrics on is currently unavailable. You can turn off an existing preference.</string>
+    <string name="you_metrics_disable_unconfirmed">Could not confirm that usage metrics were turned off.</string>
+</resources>

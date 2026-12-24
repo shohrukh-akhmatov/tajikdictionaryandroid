@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
@@ -107,8 +106,8 @@ import com.shohlabs.langlearn.domain.model.duelTurnSeconds
 import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
-import com.shohlabs.langlearn.ui.share.ShareCardContent
-import com.shohlabs.langlearn.ui.share.ShareCardDialog
+import com.shohlabs.langlearn.ui.share.Preview
+import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.CancellationException
@@ -116,7 +115,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.util.UUID
 
 data class BoardChainMove(
@@ -131,6 +129,60 @@ data class BoardChainMove(
     val peerVerified: Boolean = true,
 )
 
+// Local presentation evidence only: it cannot prove backend authority or
+// authorize an online move. Never trust a sequence number without its exact row.
+internal data class DuelObservedHistoryScope(
+    val matchId: String,
+    val actorId: String,
+    val player1Id: String,
+    val player2Id: String?,
+    val language: String,
+    val matchFormat: String,
+    val timerPolicy: String,
+    val topicFilter: String,
+)
+
+internal class DuelObservedHistory {
+    private var current: DuelObservedHistoryScope? = null
+    private val observed = mutableMapOf<Int, SupabaseSyncClient.RemoteDuelMove>()
+    private val retiredMatchIds = mutableSetOf<String>()
+
+    fun reset() {
+        current = null
+        observed.clear()
+        retiredMatchIds.clear()
+    }
+
+    fun admits(scope: DuelObservedHistoryScope, turnSeq: Int, moves: List<SupabaseSyncClient.RemoteDuelMove>): Boolean {
+        if (scope.matchId.isBlank() || scope.matchId in retiredMatchIds) return false
+        val previousScope = current
+        val replacing = previousScope != null && previousScope.matchId != scope.matchId
+        val p2 = scope.player2Id
+        if (scope.player1Id.isBlank() || p2.isNullOrBlank() || scope.player1Id == p2 ||
+            (scope.actorId != scope.player1Id && scope.actorId != p2) ||
+            (!replacing && previousScope != null && previousScope != scope) || turnSeq < 0 ||
+            moves.size != turnSeq || (!replacing && turnSeq < observed.size)
+        ) return false
+        val observedRowIds = mutableSetOf<String>()
+        for ((index, move) in moves.withIndex()) {
+            if (!move.accepted || move.id.isBlank() || !observedRowIds.add(move.id) || move.turnSeq != index + 1 ||
+                (move.playerId != scope.player1Id && move.playerId != p2)
+            ) return false
+            val previous = if (replacing) null else observed[move.turnSeq]
+            if (previous != null && previous != move) return false
+        }
+        // Only a complete coherent new match replaces the current evidence.
+        // A delayed snapshot of a retired match cannot reopen its observations.
+        if (replacing && previousScope != null) {
+            retiredMatchIds.add(previousScope.matchId)
+            observed.clear()
+        }
+        current = scope
+        for (move in moves) observed.getOrPut(move.turnSeq) { move }
+        return true
+    }
+}
+
 data class DuelLaunchConfig(
     val isOnline: Boolean,
     val language: String,
@@ -144,7 +196,7 @@ data class DuelLaunchConfig(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DuelMatchScreen(
+internal fun DuelMatchScreen(
     config: DuelLaunchConfig,
     engine: DuelWordEngine,
     dictionary: DictionaryRepository,
@@ -153,7 +205,19 @@ fun DuelMatchScreen(
     onOpenEntry: (Long) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onlineEvents: PublicDuelMatchEventAdapter? = null,
+    originalOnlineLaunch: PublicDuelOriginalLaunch? = null,
+    originalOnlineLaunchCurrent: (PublicDuelOriginalLaunch) -> Boolean = { false },
 ) {
+    if (config.isOnline) {
+        // The current Hub supplies no trusted event/command provider. Online
+        // route observation is explicitly held; the bot path below is unchanged.
+        PublicDuelMatchObservationScreen(
+            config, onlineEvents, originalOnlineLaunch, originalOnlineLaunchCurrent,
+            userData, settings, onBack, modifier,
+        )
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
@@ -182,7 +246,7 @@ fun DuelMatchScreen(
     var showGlosses by remember { mutableStateOf(true) }
     var showUsedWordsSheet by remember { mutableStateOf(false) }
     var showPostMatchSheet by remember { mutableStateOf(false) }
-    var duelShareCard by remember { mutableStateOf<ShareCardContent?>(null) }
+    val shareGate = rememberShareCardGate()
     var matchEndedReason by remember { mutableStateOf<String?>(null) }
     var matchWon by remember { mutableStateOf<Boolean?>(null) }
     var disputeBanner by remember { mutableStateOf<String?>(null) }
@@ -222,7 +286,7 @@ fun DuelMatchScreen(
     val usedLemmaIds = remember(chainMoves.size) {
         chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
     }
-    val verifiedPeerTurns = remember { mutableSetOf<Int>() }
+    val observedHistory = remember { DuelObservedHistory() }
 
     // Fetch local preview glosses for played words
     LaunchedEffect(chainMoves.size, glossMode) {
@@ -253,7 +317,7 @@ fun DuelMatchScreen(
             minWordLength = 2
             topicOpenerFound = null
             chainMoves.clear()
-            verifiedPeerTurns.clear()
+            observedHistory.reset()
             matchEndedReason = null
             matchWon = null
             showPostMatchSheet = false
@@ -305,38 +369,56 @@ fun DuelMatchScreen(
         isMyTurn = match.status == "active" && match.currentTurnPlayer == myInstallId
         peerReaction = if (amP1) match.p2Reaction else match.p1Reaction
 
+        val historyScope = DuelObservedHistoryScope(
+            match.id, myInstallId, match.player1Id, match.player2Id,
+            match.language, match.matchFormat, match.timerPolicy, match.topicFilter,
+        )
+        var chainVerified = observedHistory.admits(historyScope, match.turnSeq, moves)
+        if (!chainVerified && (moves.isNotEmpty() || match.turnSeq > 0)) {
+            disputeBanner = context.getString(R.string.private_match_unavailable) + " " +
+                context.getString(R.string.diagnostic_reporting_unavailable)
+        }
         val runningUsed = mutableSetOf<Long>()
         var expectedStart = ""
         val rebuilt = mutableListOf<BoardChainMove>()
         for (m in moves) {
             val isMine = m.playerId == myInstallId
+            // §30.18.2: Resolve opaque ID-only wire payloads (`en:w:<id>` / `en:i:<id>:<idx>`) locally through approved lexicon.
+            val isOpaqueWire = ':' in m.submittedText || m.submittedText.isBlank()
+            val localResolved = engine.resolveApprovedForm(match.language, m.submittedText, m.lemmaEntryId)
+            val resolvedNorm = localResolved?.first ?: m.submittedText
+            val resolvedDisplay = if (isOpaqueWire || ':' in m.canonicalWord || m.canonicalWord.isBlank()) {
+                localResolved?.second ?: m.canonicalWord
+            } else {
+                m.canonicalWord
+            }
             // Receiver peer-verification on opponent moves
-            var verified = true
-            if (!isMine && m.turnSeq !in verifiedPeerTurns && match.status == "active") {
-                val peerCheck = engine.verifyPeerMove(
-                    lang = match.language,
-                    submittedText = m.submittedText,
-                    expectedStartLetter = expectedStart,
-                    claimedLemmaEntryId = m.lemmaEntryId,
-                    claimedNextLetter = m.nextLetter,
-                    usedLemmaIds = runningUsed,
-                    minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
-                    else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
-                    topicFilter = match.topicFilter,
-                )
-                verifiedPeerTurns.add(m.turnSeq)
+            var verified = chainVerified
+            // Recheck the actual peer row in both active and terminal snapshots.
+            // A conflicting or incomplete history cannot become verified merely
+            // because the same sequence number was seen earlier.
+            if (!isMine && chainVerified) {
+                val peerCheck = if (isOpaqueWire && localResolved == null) {
+                    PeerVerifyResult.Invalid(com.shohlabs.langlearn.domain.model.DuelRejectReason.NOT_IN_LEXICON.name)
+                } else {
+                    engine.verifyPeerMove(
+                        lang = match.language,
+                        submittedText = resolvedNorm,
+                        expectedStartLetter = expectedStart,
+                        claimedLemmaEntryId = m.lemmaEntryId,
+                        claimedNextLetter = m.nextLetter,
+                        usedLemmaIds = runningUsed,
+                        minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
+                        else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
+                        topicFilter = match.topicFilter,
+                    )
+                }
                 if (peerCheck is PeerVerifyResult.Invalid) {
                     verified = false
-                    disputeBanner = "Opponent word '${m.submittedText}' failed local engine check (${peerCheck.reason}) — match voided."
-                    scope.launch {
-                        SupabaseSyncClient.duelPeerDispute(
-                            matchId = match.id,
-                            reporterId = myInstallId,
-                            secretToken = mySecret,
-                            turnSeq = m.turnSeq,
-                            reason = peerCheck.reason,
-                        )
-                    }
+                    chainVerified = false
+                    // Local verification is not a report receipt. Never auto-send.
+                    disputeBanner = context.getString(R.string.private_match_unavailable) + " " +
+                        context.getString(R.string.diagnostic_reporting_unavailable)
                 }
             }
             m.lemmaEntryId?.let { runningUsed.add(it) }
@@ -346,9 +428,9 @@ fun DuelMatchScreen(
                     turnSeq = m.turnSeq,
                     isMine = isMine,
                     playerLabel = if (isMine) "You" else "Opponent",
-                    displayWord = m.canonicalWord,
-                    normWord = m.submittedText.lowercase(),
-                    startLetter = m.canonicalWord.take(1).lowercase(),
+                    displayWord = resolvedDisplay,
+                    normWord = resolvedNorm.lowercase(),
+                    startLetter = resolvedDisplay.take(1).lowercase(),
                     nextLetter = m.nextLetter,
                     lemmaEntryId = m.lemmaEntryId,
                     peerVerified = verified,
@@ -365,63 +447,32 @@ fun DuelMatchScreen(
         }
     }
 
-    // Online Live/Waiting match synchronization (polls ONLY while screen is visible & waiting/opponent's turn)
-    LaunchedEffect(config.isOnline, activeMatch?.id, activeMatch?.status, isMyTurn) {
-        if (!config.isOnline) return@LaunchedEffect
-        val matchId = activeMatch?.id ?: return@LaunchedEffect
-        val initial = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
-        if (initial.first != null) applyRemoteState(initial.first!!, initial.second)
-
-        val isAsync = timerPolicy.startsWith("async_")
-        while (activeMatch?.status in listOf("waiting", "active")) {
-            val pollMs = when {
-                activeMatch?.status == "waiting" -> 2000L
-                isAsync -> if (isMyTurn) 30_000L else 10_000L
-                isMyTurn -> 4500L
-                else -> 1500L
-            }
-            delay(pollMs)
-            val (m, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(matchId)
-            if (m != null) applyRemoteState(m, mvs)
-        }
-    }
-
-    // Live countdown ticker & timeout handling
-    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, activeMatch?.turnDeadlineEpochMs, localOpeningReady) {
-        if (!localOpeningReady || matchEndedReason != null) return@LaunchedEffect
-        var lastClaimAttemptMs = 0L
+    // Public online synchronization is exclusively the route-owned event
+    // adapter above, never a periodic match-state callable.
+    // Offline countdown only. No automatic online timeout claim.
+    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, localOpeningReady) {
+        if (config.isOnline || !localOpeningReady || matchEndedReason != null) return@LaunchedEffect
         while (matchEndedReason == null) {
             val now = System.currentTimeMillis()
-            val deadline = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
-                else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
+            val deadline = localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
             if (deadline > 0L && now > deadline + 850L) {
-                if (!config.isOnline) {
-                    if (matchFormat == "three_lives") {
-                        myLives -= 1
-                        if (myLives <= 0) {
-                            matchEndedReason = "timeout"
-                            matchWon = false
-                            showPostMatchSheet = true
-                            break
-                        } else {
-                            localError = "Time's up! Lost 1 life ($myLives left)."
-                            val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
-                            botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
-                        }
-                    } else {
+                if (matchFormat == "three_lives") {
+                    myLives -= 1
+                    if (myLives <= 0) {
                         matchEndedReason = "timeout"
                         matchWon = false
                         showPostMatchSheet = true
                         break
+                    } else {
+                        localError = "Time's up! Lost 1 life ($myLives left)."
+                        val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
+                        botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
                     }
-                } else if (!isMyTurn && activeMatch?.status == "active" && now - lastClaimAttemptMs >= 3_000L) {
-                    lastClaimAttemptMs = now
-                    val m = activeMatch!!
-                    val claimed = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "claim_timeout")
-                    if (claimed != null) {
-                        val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
-                        applyRemoteState(claimed, mvs)
-                    }
+                } else {
+                    matchEndedReason = "timeout"
+                    matchWon = false
+                    showPostMatchSheet = true
+                    break
                 }
             }
             delay(250L)
@@ -574,6 +625,12 @@ fun DuelMatchScreen(
                     }
                 } else {
                     val match = activeMatch ?: return
+                    val wireFormId = engine.opaqueFormId(
+                        lang = match.language,
+                        normWord = check.normWord,
+                        lemmaEntryId = check.lemmaEntryId,
+                        isInflectedForm = check.isInflectedForm,
+                    )
                     isSubmitting = true
                     scope.launch {
                         val res = SupabaseSyncClient.duelSubmitMove(
@@ -587,11 +644,25 @@ fun DuelMatchScreen(
                             lemmaEntryId = check.lemmaEntryId,
                             nextLetter = check.nextLetter,
                             idempotencyKey = UUID.randomUUID().toString(),
+                            language = match.language,
+                            formId = wireFormId,
                         )
                         isSubmitting = false
                         if (res.outcome == "ACCEPTED" && res.match != null) {
-                            val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(match.id)
-                            applyRemoteState(res.match, mvs)
+                            // Use returned move directly instead of a redundant 2nd network fetch per turn!
+                            val nextMoves = chainMoves.map {
+                                SupabaseSyncClient.RemoteDuelMove(
+                                    id = "${match.id}:${it.turnSeq}",
+                                    turnSeq = it.turnSeq,
+                                    playerId = if (it.isMine) myInstallId else (res.match.player2Id ?: ""),
+                                    submittedText = it.normWord,
+                                    canonicalWord = it.displayWord,
+                                    lemmaEntryId = it.lemmaEntryId,
+                                    nextLetter = it.nextLetter,
+                                    accepted = true,
+                                )
+                            } + listOfNotNull(res.move)
+                            applyRemoteState(res.match, nextMoves)
                         } else {
                             localError = "Move rejected (${res.outcome})."
                         }
@@ -680,8 +751,7 @@ fun DuelMatchScreen(
                             scope.launch {
                                 val res = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "resign")
                                 if (res != null) {
-                                    val (_, mvs) = SupabaseSyncClient.duelFetchMatchAndMoves(m.id)
-                                    applyRemoteState(res, mvs)
+                                    applyRemoteState(res, emptyList())
                                 }
                             }
                         }) {
@@ -733,17 +803,24 @@ fun DuelMatchScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        if (config.friendInviteCode.isNotBlank()) {
+                        if (config.friendInviteCode.isNotBlank() && shareGate.canPresent) {
                             Button(
                                 onClick = {
-                                    val msg = "Challenge me to a Jahon Word-Chain Duel (${turnSec}s/turn)!\n" +
-                                        "Join: zabonomuz://duel/${config.friendInviteCode}?lang=en&fmt=classic\n" +
-                                        "Download Jahon: ${AppLinks.downloadUrl()}"
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                    shareGate.performAction {
+                                        val inviteUrl = com.shohlabs.langlearn.core.AppLinks.canonicalDuelInviteUrl(
+                                            code = config.friendInviteCode,
+                                            format = matchFormat,
+                                            isAdult = true,
+                                        ) ?: "https://jahon.web.app/duel/${config.friendInviteCode}?lang=en&fmt=classic"
+                                        val msg = "Challenge me to a Jahon Word-Chain Duel (${turnSec}s/turn)!\n" +
+                                            "Join: $inviteUrl\n" +
+                                            "Download Jahon: ${AppLinks.downloadUrl()}"
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, msg)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, context.getString(R.string.duels_share_link)))
                                     }
-                                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.duels_share_link)))
                                 },
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1058,26 +1135,9 @@ fun DuelMatchScreen(
             favIds = favIds,
             glossCache = glossCache,
             isOnline = config.isOnline,
-            opponentId = activeMatch?.let { if (it.player1Id == myInstallId) it.player2Id else it.player1Id },
             onToggleSave = ::toggleSaveWord,
-            onReportMissingWord = { word ->
-                if (config.isOnline) scope.launch {
-                    SupabaseSyncClient.submitContentFeedback(
-                        installId = myInstallId,
-                        entryId = null,
-                        headword = word,
-                        feedbackType = "duel_missing_word",
-                        payloadJson = JSONObject().put("language", duelLanguage).put("word", word),
-                    )
-                    Toast.makeText(context, "Word reported for review", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onBlockOpponent = { oppId ->
-                scope.launch {
-                    SupabaseSyncClient.duelBlockOrReport(myInstallId, mySecret, oppId, "block_and_report", activeMatch?.id, "post_match")
-                    Toast.makeText(context, "Player blocked", Toast.LENGTH_SHORT).show()
-                }
-            },
+            // No participant/owner-bound feedback acknowledgment is available.
+            // The sheet exposes local draft only, with external actions held.
             onRematch = {
                 showPostMatchSheet = false
                 if (!config.isOnline) {
@@ -1090,7 +1150,6 @@ fun DuelMatchScreen(
                     scope.launch {
                         val next = SupabaseSyncClient.duelRematch(m.id, myInstallId, mySecret)
                         if (next != null) {
-                            verifiedPeerTurns.clear()
                             disputeBanner = null
                             matchEndedReason = null
                             matchWon = null
@@ -1099,22 +1158,29 @@ fun DuelMatchScreen(
                     }
                 }
             },
+            canShareSummary = shareGate.canPresent,
             onShareSummary = {
-                val longest = chainMoves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
-                val myWordsCount = chainMoves.count { it.isMine }
-                val opponentLabel = if (config.isOnline) "Live opponent" else "Bot · ${config.botDifficulty.label}"
-                val turnSec = duelTurnSeconds(timerPolicy)
-                duelShareCard = ShareCardsContent.duelResult(
-                    context = context,
-                    won = matchWon,
-                    endReason = matchEndedReason.orEmpty(),
-                    opponentLabel = opponentLabel,
-                    language = duelLanguage,
-                    turnSeconds = turnSec,
-                    totalWords = chainMoves.size,
-                    longestWord = longest,
-                    myWordsCount = myWordsCount,
-                )
+                shareGate.present {
+                    val longest = chainMoves.maxByOrNull { it.displayWord.length }?.displayWord.orEmpty()
+                    val myWordsCount = chainMoves.count { it.isMine }
+                    val opponentLabel = if (config.isOnline) {
+                        context.getString(R.string.share_duel_opponent_live)
+                    } else {
+                        "Bot · ${config.botDifficulty.label}"
+                    }
+                    val turnSec = duelTurnSeconds(timerPolicy)
+                    ShareCardsContent.duelResult(
+                        context = context,
+                        won = matchWon,
+                        endReason = matchEndedReason.orEmpty(),
+                        opponentLabel = opponentLabel,
+                        language = duelLanguage,
+                        turnSeconds = turnSec,
+                        totalWords = chainMoves.size,
+                        longestWord = longest,
+                        myWordsCount = myWordsCount,
+                    )
+                }
             },
             onDismiss = {
                 showPostMatchSheet = false
@@ -1123,12 +1189,7 @@ fun DuelMatchScreen(
         )
     }
 
-    duelShareCard?.let { cardContent ->
-        ShareCardDialog(
-            content = cardContent,
-            onDismiss = { duelShareCard = null },
-        )
-    }
+    shareGate.Preview()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1253,11 +1314,9 @@ private fun DuelPostMatchSheet(
     favIds: Set<Long>,
     glossCache: Map<Long, String>,
     isOnline: Boolean,
-    opponentId: String?,
     onToggleSave: (BoardChainMove) -> Unit,
-    onReportMissingWord: (String) -> Unit,
-    onBlockOpponent: (String) -> Unit,
     onRematch: () -> Unit,
+    canShareSummary: Boolean,
     onShareSummary: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1300,7 +1359,7 @@ private fun DuelPostMatchSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("Rematch")
                 }
-                OutlinedButton(onClick = onShareSummary, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onShareSummary, enabled = canShareSummary, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Share")
@@ -1343,34 +1402,23 @@ private fun DuelPostMatchSheet(
                 }
             }
 
-            if (isOnline) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = reportInput,
-                    onValueChange = { reportInput = it },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = "Report a missing valid word…",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
+            if (isOnline) {
+                Text(
+                    stringResource(R.string.duel_post_match_feedback_unavailable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(
-                    enabled = reportInput.isNotBlank(),
-                    onClick = {
-                        onReportMissingWord(reportInput.trim())
-                        reportInput = ""
-                    },
-                ) { Text("Report") }
-            }
-
-            if (isOnline && !opponentId.isNullOrBlank()) {
-                TextButton(onClick = { onBlockOpponent(opponentId) }) {
-                    Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Block & Report Opponent")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Draft stays local and unchanged; no provider or owner-bound
+                    // acknowledgment is available to authorize sending it.
+                    OutlinedTextField(
+                        value = reportInput,
+                        onValueChange = { reportInput = it },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.report_missing_word), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = false, onClick = {}) { Text(stringResource(R.string.report_missing_word)) }
                 }
             }
             Spacer(Modifier.height(10.dp))

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_current_unavailable">Сеанс аудирования недоступен. Откройте его снова, чтобы повторить попытку.</string>
+    <string name="listening_clip_unavailable">Аудио для этого задания недоступно офлайн. Можно пропустить без оценки.</string>
+    <string name="listening_local_only">Только локальная практика. Ответы и прогресс не сохраняются.</string>
+    <string name="listening_skip_without_credit">Пропустить без зачёта</string>
+    <string name="listening_clip_preparing">Подготовка аудио…</string>
+    <string name="listening_clip_playing">Воспроизведение аудио…</string>
+    <string name="listening_clip_replay">Повторить аудио</string>
+</resources>

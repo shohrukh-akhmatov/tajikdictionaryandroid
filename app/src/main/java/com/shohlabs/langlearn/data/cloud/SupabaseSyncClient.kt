@@ -22,8 +22,24 @@ data class RemoteEconomyConfig(
     val dailyDueCap: Int = 25,
     val newUserAdGraceDays: Int = 3,
     val newUserAdGraceSessions: Int = 5,
+    val interstitialsEnabled: Boolean = false,
     val interstitialMaxPerDay: Int = 3,
     val duelLeaguesEnabled: Boolean = false,
+    val championshipEnabled: Boolean = true,
+    val referralsEnabled: Boolean = false,
+    val cloudSyncEnabled: Boolean = false,
+    val studyBuddyEnabled: Boolean = false,
+    val functionsBaseUrl: String = "",
+    val rtdbUrl: String = "",
+)
+
+data class ChampionshipStatus(
+    val weekKey: String,
+    val enrolled: Boolean,
+    val points: Int = 0,
+    val wins: Int = 0,
+    val matchesPlayed: Int = 0,
+    val bestChain: Int = 0,
 )
 
 data class ReferralSummary(
@@ -65,9 +81,17 @@ object SupabaseSyncClient {
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImllZWZlYXN4a2RudmJqZGhxYnp6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MTYyMjQsImV4cCI6MjExMjQ5MjIyNH0.doCiXqjMkItcsPrcyfMNNMrUtXNW6QDsHlfnAAEwL4k"
 
     private val registeredDuelTokens = java.util.Collections.synchronizedSet(HashSet<String>())
+    @Volatile private var lastSyncedBuddySig: String = ""
+    @Volatile private var lastCachedBuddyStatus: StudyBuddyStatus? = null
+    @Volatile private var lastSyncedSnapshotSig: String = ""
+    private val matchMoveCache = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Int, RemoteDuelMove>>()
 
     private val isLegacySupabaseActive: Boolean
         get() = LEGACY_SUPABASE_ENABLED && cachedConfig.duelsBackend == "supabase"
+
+    private val isFirebaseFunctionsActive: Boolean
+        get() = cachedConfig.duelsBackend == "firebase" &&
+            cachedConfig.functionsBaseUrl.startsWith("https://")
 
     @Volatile
     var cachedConfig: RemoteEconomyConfig = RemoteEconomyConfig()
@@ -115,20 +139,30 @@ object SupabaseSyncClient {
     private fun parseFirebaseRemoteConfigObject(raw: String, base: RemoteEconomyConfig): RemoteEconomyConfig? {
         val trimmed = raw.trim()
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+        fun boolField(key: String, fallback: Boolean): Boolean =
+            Regex(""""$key"\s*:\s*(true|false)""")
+                .find(trimmed)?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: fallback
+        fun stringField(key: String, fallback: String): String =
+            Regex(""""$key"\s*:\s*"([^"]*)"""")
+                .find(trimmed)?.groupValues?.get(1)?.trim() ?: fallback
         val backend = Regex(""""duelsBackend"\s*:\s*"([^"]+)"""")
             .find(trimmed)?.groupValues?.get(1)
             ?.trim()?.lowercase()?.ifBlank { base.duelsBackend }
             ?: base.duelsBackend
-        val leagues = Regex(""""duelLeaguesEnabled"\s*:\s*(true|false)""")
-            .find(trimmed)?.groupValues?.get(1)?.toBooleanStrictOrNull()
-            ?: base.duelLeaguesEnabled
         val maxInterstitials = Regex(""""maxInterstitialsPerDay"\s*:\s*(-?\d+)""")
             .find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
             ?: base.interstitialMaxPerDay
         return base.copy(
             duelsBackend = backend,
-            duelLeaguesEnabled = leagues,
+            duelLeaguesEnabled = boolField("duelLeaguesEnabled", base.duelLeaguesEnabled),
+            championshipEnabled = boolField("championshipEnabled", base.championshipEnabled),
+            referralsEnabled = boolField("referralsEnabled", base.referralsEnabled),
+            cloudSyncEnabled = boolField("cloudSyncEnabled", base.cloudSyncEnabled),
+            studyBuddyEnabled = boolField("studyBuddyEnabled", base.studyBuddyEnabled),
+            interstitialsEnabled = boolField("interstitialsEnabled", base.interstitialsEnabled),
             interstitialMaxPerDay = maxInterstitials,
+            functionsBaseUrl = stringField("functionsBaseUrl", base.functionsBaseUrl),
+            rtdbUrl = stringField("rtdbUrl", base.rtdbUrl),
         )
     }
 
@@ -328,6 +362,18 @@ object SupabaseSyncClient {
         feedbackType: String,
         payloadJson: JSONObject,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("installId", installId ?: JSONObject.NULL)
+                    .put("entryId", entryId ?: JSONObject.NULL)
+                    .put("headword", headword ?: JSONObject.NULL)
+                    .put("feedbackType", feedbackType)
+                    .put("payload", payloadJson)
+                val raw = postFirebaseFunction("submitContentFeedback", fbBody) ?: return@runCatching false
+                JSONObject(raw).optBoolean("ok", false)
+            }.getOrDefault(false)
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_install_id", installId ?: JSONObject.NULL)
@@ -339,7 +385,22 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun pushSyncSnapshot(syncCode: String, payloadJsonString: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pushSyncSnapshot(syncCode: String, payloadJsonString: String, consentConfirmed: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val hash = sha256Hex(syncCode)
+                val sig = "$hash|${sha256RawHex(payloadJsonString)}"
+                if (sig == lastSyncedSnapshotSig) return@runCatching true
+                val fbBody = JSONObject()
+                    .put("syncCodeHash", hash)
+                    .put("payloadJson", payloadJsonString)
+                    .put("consentConfirmed", consentConfirmed)
+                val raw = postFirebaseFunction("pushSyncSnapshot", fbBody) ?: return@runCatching false
+                val ok = JSONObject(raw).optBoolean("ok", false)
+                if (ok) lastSyncedSnapshotSig = sig
+                ok
+            }.getOrDefault(false)
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_sync_code_hash", sha256Hex(syncCode))
@@ -355,6 +416,19 @@ object SupabaseSyncClient {
     }
 
     suspend fun pullSyncSnapshotResult(syncCode: String): PullSnapshotResult = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject().put("syncCodeHash", sha256Hex(syncCode))
+                val raw = postFirebaseFunction("pullSyncSnapshot", fbBody) ?: return@runCatching PullSnapshotResult.Failed
+                val obj = JSONObject(raw)
+                if (obj.optBoolean("found", false)) {
+                    val payload = obj.optJSONObject("payload")?.toString()
+                    if (payload != null) PullSnapshotResult.Found(payload) else PullSnapshotResult.NotFound
+                } else {
+                    PullSnapshotResult.NotFound
+                }
+            }.getOrElse { PullSnapshotResult.Failed }
+        }
         runCatching {
             val body = JSONObject().put("p_sync_code_hash", sha256Hex(syncCode))
             val response = postResponse("/rest/v1/rpc/pull_sync_snapshot", body.toString())
@@ -427,6 +501,31 @@ object SupabaseSyncClient {
         weeklyGoalDays: Int,
         lastActiveDay: String?,
     ): StudyBuddyStatus? = withContext(Dispatchers.IO) {
+        val sig = "$installId|$buddyCode|$displayAlias|$weeklyActiveDays|$weeklyGoalDays|${lastActiveDay.orEmpty()}"
+        if (sig == lastSyncedBuddySig && lastCachedBuddyStatus != null) {
+            return@withContext lastCachedBuddyStatus
+        }
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("buddyCode", buddyCode)
+                    .put("displayAlias", displayAlias)
+                    .put("weeklyActiveDays", weeklyActiveDays)
+                    .put("weeklyGoalDays", weeklyGoalDays)
+                    .put("lastActiveDay", lastActiveDay ?: JSONObject.NULL)
+                val raw = postFirebaseFunction("upsertStudyBuddyProfile", fbBody) ?: return@runCatching null
+                val o = JSONObject(raw)
+                StudyBuddyStatus(
+                    buddyCode = o.optString("buddy_code", buddyCode),
+                    displayAlias = o.optString("display_alias", displayAlias),
+                    weeklyActiveDays = o.optInt("weekly_active_days", weeklyActiveDays),
+                    weeklyGoalDays = o.optInt("weekly_goal_days", weeklyGoalDays),
+                ).also {
+                    lastSyncedBuddySig = sig
+                    lastCachedBuddyStatus = it
+                }
+            }.getOrNull()
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_install_id", installId)
@@ -450,6 +549,26 @@ object SupabaseSyncClient {
 
     suspend fun linkStudyBuddy(myInstallId: String, partnerBuddyCode: String): StudyBuddyStatus? =
         withContext(Dispatchers.IO) {
+            if (isFirebaseFunctionsActive) {
+                return@withContext runCatching {
+                    val fbBody = JSONObject().put("partnerBuddyCode", partnerBuddyCode)
+                    val raw = postFirebaseFunction("linkStudyBuddy", fbBody) ?: return@runCatching null
+                    val o = JSONObject(raw)
+                    StudyBuddyStatus(
+                        buddyCode = partnerBuddyCode,
+                        displayAlias = "",
+                        weeklyActiveDays = 0,
+                        weeklyGoalDays = 3,
+                        partnerInstallId = "",
+                        partnerCode = o.optString("partner_code"),
+                        partnerAlias = o.optString("partner_alias", "Buddy"),
+                        partnerActiveDays = o.optInt("partner_active_days"),
+                        partnerGoalDays = o.optInt("partner_goal_days", 3),
+                        lastNudgeNote = o.optString("last_nudge_note"),
+                        canNudgeToday = o.optBoolean("can_nudge_today", true),
+                    )
+                }.getOrNull()
+            }
             runCatching {
                 val body = JSONObject()
                     .put("p_my_install_id", myInstallId)
@@ -489,6 +608,15 @@ object SupabaseSyncClient {
 
     suspend fun sendBuddyNudgeByCode(fromInstallId: String, partnerBuddyCode: String, note: String = "Keep going — 1 card today!"): Boolean =
         withContext(Dispatchers.IO) {
+            if (isFirebaseFunctionsActive) {
+                return@withContext runCatching {
+                    val fbBody = JSONObject()
+                        .put("partnerBuddyCode", partnerBuddyCode)
+                        .put("note", note)
+                    val raw = postFirebaseFunction("sendBuddyNudge", fbBody) ?: return@runCatching false
+                    JSONObject(raw).optBoolean("sent", false)
+                }.getOrDefault(false)
+            }
             runCatching {
                 val body = JSONObject()
                     .put("p_from_install_id", fromInstallId)
@@ -663,32 +791,60 @@ object SupabaseSyncClient {
         return runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull()
     }
 
-    private fun parseMatchJson(o: JSONObject?): RemoteDuelMatch? {
-        if (o == null || o.optString("id").isBlank()) return null
+    internal fun parseMatchJson(o: JSONObject?, fallbackId: String = ""): RemoteDuelMatch? {
+        if (o == null) return null
+        val id = o.optString("id").ifBlank { o.optString("matchId").ifBlank { fallbackId } }
+        if (id.isBlank()) return null
+        val deadlineMs = if (o.has("dl")) {
+            o.optLong("dl", 0L).takeIf { it > 0L }
+        } else {
+            parseIsoEpochMs(o.optString("turn_deadline_at").takeIf { it != "null" })
+        }
         return RemoteDuelMatch(
-            id = o.optString("id"),
-            language = o.optString("language", "en"),
+            id = id,
+            language = o.optString("l").ifBlank { o.optString("language", "en") },
             mode = o.optString("mode", "ranked_classic"),
-            timerPolicy = o.optString("timer_policy", "per_turn_30s"),
-            matchFormat = o.optString("match_format", "escalating"),
+            timerPolicy = o.optString("tp").ifBlank { o.optString("timer_policy", "per_turn_45s") },
+            matchFormat = o.optString("f").ifBlank { o.optString("match_format", "classic") },
             topicFilter = o.optString("topic_filter", ""),
-            player1Id = o.optString("player1_id"),
-            player2Id = o.optString("player2_id").takeIf { it.isNotBlank() && it != "null" },
-            status = o.optString("status", "waiting"),
-            currentTurnPlayer = o.optString("current_turn_player").takeIf { it.isNotBlank() && it != "null" },
-            requiredLetter = o.optString("required_letter", "a"),
-            turnSeq = o.optInt("turn_seq", 0),
-            turnDeadlineEpochMs = parseIsoEpochMs(o.optString("turn_deadline_at").takeIf { it != "null" }),
+            player1Id = o.optString("p1").ifBlank { o.optString("player1_id") },
+            player2Id = (o.optString("p2").ifBlank { o.optString("player2_id") }).takeIf { it.isNotBlank() && it != "null" },
+            status = o.optString("st").ifBlank { o.optString("status", "waiting") },
+            currentTurnPlayer = (o.optString("turn").ifBlank { o.optString("current_turn_player") }).takeIf { it.isNotBlank() && it != "null" },
+            requiredLetter = o.optString("req").ifBlank { o.optString("required_letter", "a") },
+            turnSeq = if (o.has("seq")) o.optInt("seq", 0) else o.optInt("turn_seq", 0),
+            turnDeadlineEpochMs = deadlineMs,
             p1BankMs = o.optInt("p1_bank_ms", 180_000),
             p2BankMs = o.optInt("p2_bank_ms", 180_000),
-            p1Lives = o.optInt("p1_lives", 3),
-            p2Lives = o.optInt("p2_lives", 3),
-            minWordLength = o.optInt("min_word_length", 2),
-            winnerId = o.optString("winner_id").takeIf { it.isNotBlank() && it != "null" },
-            endReason = o.optString("end_reason").takeIf { it.isNotBlank() && it != "null" },
+            p1Lives = if (o.has("l1")) o.optInt("l1", 3) else o.optInt("p1_lives", 3),
+            p2Lives = if (o.has("l2")) o.optInt("l2", 3) else o.optInt("p2_lives", 3),
+            minWordLength = if (o.has("minL")) o.optInt("minL", 2) else o.optInt("min_word_length", 2),
+            winnerId = (o.optString("winner").ifBlank { o.optString("winner_id") }).takeIf { it.isNotBlank() && it != "null" },
+            endReason = (o.optString("endReason").ifBlank { o.optString("end_reason") }).takeIf { it.isNotBlank() && it != "null" },
             disputeReason = o.optString("dispute_reason").takeIf { it.isNotBlank() && it != "null" },
-            p1Reaction = o.optString("p1_reaction").takeIf { it.isNotBlank() && it != "null" },
-            p2Reaction = o.optString("p2_reaction").takeIf { it.isNotBlank() && it != "null" },
+            p1Reaction = (o.optString("rx1").ifBlank { o.optString("p1_reaction") }).takeIf { it.isNotBlank() && it != "null" },
+            p2Reaction = (o.optString("rx2").ifBlank { o.optString("p2_reaction") }).takeIf { it.isNotBlank() && it != "null" },
+        )
+    }
+
+    internal fun parseCompactLastMove(match: RemoteDuelMatch, last: JSONObject?): RemoteDuelMove? {
+        if (last == null) return null
+        val seq = last.optInt("s", 0)
+        if (seq <= 0) return null
+        val lemmaId = last.optLong("i", 0L).takeIf { it > 0L }
+        val pSlot = last.optInt("p", 1)
+        val moverId = if (pSlot == 1) match.player1Id else (match.player2Id ?: "")
+        val formId = last.optString("f")
+        val nextLetter = last.optString("n")
+        return RemoteDuelMove(
+            id = "${match.id}:$seq",
+            turnSeq = seq,
+            playerId = moverId,
+            submittedText = formId,
+            canonicalWord = formId,
+            lemmaEntryId = lemmaId,
+            nextLetter = nextLetter,
+            accepted = true,
         )
     }
 
@@ -732,11 +888,31 @@ object SupabaseSyncClient {
         secretToken: String,
         action: String,
         language: String = "en",
-        timerPolicy: String = "per_turn_30s",
+        timerPolicy: String = "per_turn_45s",
         matchFormat: String = "escalating",
         topicFilter: String = "",
         code: String? = null,
     ): DuelMatchmakeResult = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("action", action)
+                    .put("language", language)
+                    .put("timerPolicy", timerPolicy)
+                    .put("matchFormat", matchFormat)
+                    .put("code", code ?: JSONObject.NULL)
+                val raw = postFirebaseFunction("duelMatchmake", fbBody)
+                    ?: return@runCatching DuelMatchmakeResult("error", error = "OFFLINE")
+                val o = JSONObject(raw)
+                val err = o.optString("error").takeIf { it.isNotBlank() }
+                if (err != null) return@runCatching DuelMatchmakeResult("error", error = err)
+                DuelMatchmakeResult(
+                    status = o.optString("status", "queued"),
+                    code = o.optString("code"),
+                    match = parseMatchJson(o.optJSONObject("match") ?: o.optJSONObject("header"), o.optString("matchId")),
+                )
+            }.getOrElse { DuelMatchmakeResult("error", error = "NETWORK_ERROR") }
+        }
         runCatching {
             if (!ensureDuelTokenRegistered(installId, secretToken)) {
                 return@runCatching DuelMatchmakeResult("error", error = "OFFLINE")
@@ -774,7 +950,44 @@ object SupabaseSyncClient {
         lemmaEntryId: Long,
         nextLetter: String,
         idempotencyKey: String,
+        language: String = "en",
+        formId: String? = null,
     ): DuelSubmitResult = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                // §30.18.2 ID-only wire: send opaque formId + lemmaEntryId + opId; never send raw word text!
+                val wireFormId = formId?.takeIf { it.isNotBlank() } ?: "$language:w:$lemmaEntryId"
+                val fbBody = JSONObject()
+                    .put("matchId", matchId)
+                    .put("expectedTurnSeq", expectedTurnSeq)
+                    .put("opId", idempotencyKey)
+                    .put("formId", wireFormId)
+                    .put("lemmaEntryId", lemmaEntryId)
+                val raw = postFirebaseFunction("duelSubmitMove", fbBody)
+                    ?: return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
+                val o = JSONObject(raw)
+                val updated = parseMatchJson(o.optJSONObject("header") ?: o.optJSONObject("match"), matchId)
+                val move = if (updated != null) {
+                    RemoteDuelMove(
+                        id = "$matchId:${expectedTurnSeq + 1}",
+                        turnSeq = expectedTurnSeq + 1,
+                        playerId = playerId,
+                        submittedText = normWord,
+                        canonicalWord = displayWord,
+                        lemmaEntryId = lemmaEntryId,
+                        nextLetter = updated.requiredLetter,
+                        accepted = true,
+                    ).also { mv ->
+                        matchMoveCache.computeIfAbsent(matchId) { java.util.concurrent.ConcurrentHashMap() }[mv.turnSeq] = mv
+                    }
+                } else null
+                DuelSubmitResult(
+                    outcome = o.optString("outcome", "SERVICE_UNAVAILABLE"),
+                    move = move,
+                    match = updated,
+                )
+            }.getOrElse { DuelSubmitResult("SERVICE_UNAVAILABLE") }
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_match_id", matchId)
@@ -805,6 +1018,16 @@ object SupabaseSyncClient {
         turnSeq: Int,
         reason: String,
     ): RemoteDuelMatch? = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("matchId", matchId)
+                    .put("turnSeq", turnSeq)
+                    .put("reason", "invalid_lexicon_entry")
+                postFirebaseFunction("duelReportContent", fbBody)
+                null
+            }.getOrNull()
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_match_id", matchId)
@@ -823,6 +1046,17 @@ object SupabaseSyncClient {
         secretToken: String,
         action: String,
     ): RemoteDuelMatch? = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject().put("matchId", matchId).put("action", action)
+                val raw = postFirebaseFunction("duelFinishOrClaim", fbBody) ?: return@runCatching null
+                val parsed = parseMatchJson(JSONObject(raw).optJSONObject("header") ?: JSONObject(raw).optJSONObject("match"), matchId)
+                if (parsed?.status == "finished" || parsed?.status == "voided") {
+                    matchMoveCache.remove(matchId)
+                }
+                parsed
+            }.getOrNull()
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_match_id", matchId)
@@ -840,6 +1074,13 @@ object SupabaseSyncClient {
         secretToken: String,
         reaction: String,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject().put("matchId", matchId).put("reaction", reaction)
+                val raw = postFirebaseFunction("duelSendReaction", fbBody) ?: return@runCatching false
+                JSONObject(raw).optBoolean("ok", false)
+            }.getOrDefault(false)
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_match_id", matchId)
@@ -851,11 +1092,41 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
+    suspend fun duelRematchPropose(prevMatchId: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        runCatching {
+            val raw = postFirebaseFunction("duelRematchPropose", JSONObject().put("matchId", prevMatchId))
+                ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    suspend fun duelRematchAccept(prevMatchId: String, language: String = "en", timerPolicy: String = "per_turn_45s"): RemoteDuelMatch? =
+        withContext(Dispatchers.IO) {
+            if (!isFirebaseFunctionsActive) return@withContext null
+            runCatching {
+                val fbBody = JSONObject()
+                    .put("matchId", prevMatchId)
+                    .put("language", language)
+                    .put("timerPolicy", timerPolicy)
+                val raw = postFirebaseFunction("duelRematchAccept", fbBody) ?: return@runCatching null
+                val o = JSONObject(raw)
+                parseMatchJson(o.optJSONObject("header"), o.optString("matchId"))
+            }.getOrNull()
+        }
+
     suspend fun duelRematch(
         prevMatchId: String,
         actorId: String,
         secretToken: String,
     ): RemoteDuelMatch? = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            // §2.4 & §43.1: Consent-based 2-step rematch — never start a unilateral ticking clock!
+            val accepted = duelRematchAccept(prevMatchId)
+            if (accepted != null) return@withContext accepted
+            duelRematchPropose(prevMatchId)
+            return@withContext null
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_prev_match_id", prevMatchId)
@@ -874,6 +1145,17 @@ object SupabaseSyncClient {
         matchId: String? = null,
         reason: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject()
+                    .put("targetUid", targetId)
+                    .put("action", action)
+                    .put("matchId", matchId ?: JSONObject.NULL)
+                    .put("reason", reason)
+                val raw = postFirebaseFunction("duelBlockOrReport", fbBody) ?: return@runCatching false
+                JSONObject(raw).optBoolean("ok", false)
+            }.getOrDefault(false)
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_actor_id", actorId)
@@ -893,6 +1175,13 @@ object SupabaseSyncClient {
         language: String,
         optOut: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val fbBody = JSONObject().put("language", language).put("optOut", optOut)
+                val raw = postFirebaseFunction("duelSetLeagueOptOut", fbBody) ?: return@runCatching false
+                JSONObject(raw).optBoolean("ok", false)
+            }.getOrDefault(false)
+        }
         runCatching {
             if (!ensureDuelTokenRegistered(installId, secretToken)) return@runCatching false
             val body = JSONObject()
@@ -906,6 +1195,38 @@ object SupabaseSyncClient {
     }
 
     suspend fun duelGetLeagueCohort(installId: String, language: String): DuelLeagueCohort? = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val raw = postFirebaseFunction("duelGetLeagueCohort", JSONObject().put("language", language))
+                    ?: return@runCatching null
+                val o = JSONObject(raw)
+                val arr = o.optJSONArray("cohort") ?: JSONArray()
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        add(
+                            DuelLeagueEntry(
+                                aliasTag = item.optString("alias", item.optString("alias_tag", "------")),
+                                isMe = item.optBoolean("is_me", false),
+                                rating = item.optDouble("rating", 1500.0),
+                                matchesPlayed = item.optInt("matches", item.optInt("matches_played", 0)),
+                                wins = item.optInt("wins", 0),
+                                division = item.optString("division", "bronze"),
+                            ),
+                        )
+                    }
+                }
+                DuelLeagueCohort(
+                    seasonId = o.optString("season_id"),
+                    myRating = o.optDouble("my_rating", 1500.0),
+                    myDivision = o.optString("my_division", "bronze"),
+                    myMatches = o.optInt("my_matches", 0),
+                    myWins = o.optInt("my_wins", 0),
+                    leagueOptOut = o.optBoolean("league_opt_out", false),
+                    cohort = list,
+                )
+            }.getOrNull()
+        }
         runCatching {
             val body = JSONObject()
                 .put("p_install_id", installId)
@@ -941,6 +1262,17 @@ object SupabaseSyncClient {
     }
 
     suspend fun duelGetActiveMatches(installId: String, secretToken: String): List<RemoteDuelMatch> = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val raw = postFirebaseFunction("duelGetActiveMatches", JSONObject()) ?: return@runCatching emptyList()
+                val arr = JSONObject(raw).optJSONArray("matches") ?: return@runCatching emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        parseMatchJson(arr.optJSONObject(i))?.let(::add)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
         runCatching {
             if (!ensureDuelTokenRegistered(installId, secretToken)) return@runCatching emptyList()
             val body = JSONObject()
@@ -957,6 +1289,23 @@ object SupabaseSyncClient {
     }
 
     suspend fun duelFetchMatchAndMoves(matchId: String): Pair<RemoteDuelMatch?, List<RemoteDuelMove>> = withContext(Dispatchers.IO) {
+        if (isFirebaseFunctionsActive) {
+            return@withContext runCatching {
+                val raw = postFirebaseFunction("duelFetchMatchState", JSONObject().put("matchId", matchId))
+                    ?: return@runCatching (null to emptyList())
+                val o = JSONObject(raw)
+                val match = parseMatchJson(o.optJSONObject("match"), matchId) ?: return@runCatching (null to emptyList())
+                val cache = matchMoveCache.computeIfAbsent(matchId) { java.util.concurrent.ConcurrentHashMap() }
+                parseCompactLastMove(match, o.optJSONObject("last"))?.let { lastMove ->
+                    cache.putIfAbsent(lastMove.turnSeq, lastMove)
+                }
+                val moves = cache.values.sortedBy { it.turnSeq }
+                if (match.status == "finished" || match.status == "voided") {
+                    matchMoveCache.remove(matchId)
+                }
+                match to moves
+            }.getOrDefault(null to emptyList())
+        }
         runCatching {
             val mRaw = get("/rest/v1/duel_matches?id=eq.$matchId&select=*")
             val match = mRaw?.let { JSONArray(it).optJSONObject(0) }?.let(::parseMatchJson)
@@ -971,6 +1320,138 @@ object SupabaseSyncClient {
             }
             match to moves
         }.getOrDefault(null to emptyList())
+    }
+
+    suspend fun duelChampionshipEnroll(
+        installId: String,
+        secretToken: String,
+        weekKey: String,
+        alias: String,
+        language: String = "en",
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("weekKey", weekKey)
+                .put("alias", alias)
+                .put("language", language)
+            val raw = postFirebaseFunction("duelChampionshipEnroll", body) ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    suspend fun duelChampionshipWithdraw(
+        installId: String,
+        secretToken: String,
+        weekKey: String,
+        language: String = "en",
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("weekKey", weekKey)
+                .put("language", language)
+            val raw = postFirebaseFunction("duelChampionshipWithdraw", body) ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    suspend fun duelChampionshipStatus(
+        installId: String,
+        weekKey: String,
+        language: String = "en",
+    ): ChampionshipStatus? = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext null
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("weekKey", weekKey)
+                .put("language", language)
+            val raw = postFirebaseFunction("duelChampionshipStatus", body) ?: return@runCatching null
+            val o = JSONObject(raw)
+            val my = o.optJSONObject("myStats")
+            ChampionshipStatus(
+                weekKey = o.optString("weekKey", weekKey),
+                enrolled = o.optBoolean("enrolled", false),
+                points = my?.optInt("points", 0) ?: 0,
+                wins = my?.optInt("wins", 0) ?: 0,
+                matchesPlayed = my?.optInt("matchesPlayed", 0) ?: 0,
+                bestChain = my?.optInt("bestChain", 0) ?: 0,
+            )
+        }.getOrNull()
+    }
+
+    suspend fun duelCallForChallenge(
+        installId: String,
+        secretToken: String,
+        targetUid: String,
+        language: String = "en",
+        timerPolicy: String = "per_turn_45s",
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("targetUid", targetUid)
+                .put("language", language)
+                .put("timerPolicy", timerPolicy)
+            val raw = postFirebaseFunction("duelCallForChallenge", body) ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    suspend fun upsertFcmToken(
+        token: String,
+        platform: String = "android",
+        quietStartHour: Int = 22,
+        quietEndHour: Int = 8,
+        notificationsOptIn: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        val trimmed = token.trim()
+        if (trimmed.length < 10 || trimmed.length > 4096) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("token", trimmed)
+                .put("platform", platform)
+                .put("quietStartHour", quietStartHour.coerceIn(0, 23))
+                .put("quietEndHour", quietEndHour.coerceIn(0, 23))
+                .put("notificationsOptIn", notificationsOptIn)
+            val raw = postFirebaseFunction("upsertFcmToken", body) ?: return@runCatching false
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
+        if (!isFirebaseFunctionsActive) return null
+        val base = cachedConfig.functionsBaseUrl.trimEnd('/')
+        val idToken = FirebaseAuthSession.validIdToken()
+        val conn = (URL("$base/$functionName").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 6000
+            readTimeout = 10000
+            setRequestProperty("Content-Type", "application/json")
+            if (!idToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+        }
+        return try {
+            val envelope = JSONObject().put("data", data).toString()
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(envelope) }
+            val status = conn.responseCode
+            if (status in 200..299) {
+                val text = conn.inputStream.bufferedReader().readText()
+                val obj = JSONObject(text)
+                obj.optJSONObject("result")?.toString() ?: text
+            } else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun get(path: String): String? {

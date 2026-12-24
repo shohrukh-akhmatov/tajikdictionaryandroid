@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="today_local_start">Start practice</string>
+    <string name="today_local_round_target">Target cards per round</string>
+    <string name="today_local_target_count">Up to %1$d</string>
+    <string name="today_local_preparing">Preparing practice…</string>
+    <string name="today_local_comeback_title">Welcome back!</string>
+    <string name="today_local_comeback_detail">A short round from your eligible review cards.</string>
+    <string name="today_local_comeback_start">Start comeback practice</string>
+    <string name="today_local_evidence_note">Recorded skill activity, not proficiency. Older reviews without skill detail are excluded.</string>
+    <string name="today_local_pronunciation">Pronunciation &amp; shadowing</string>
+</resources>

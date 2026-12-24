@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AlertDialog
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,11 +48,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
-import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -77,14 +74,19 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.core.text.TextNormalizer
-import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import com.shohlabs.langlearn.ui.ai.AiExplainSheet
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.ImmersionMode
@@ -103,9 +105,19 @@ import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.share.ShareCardContent
-import com.shohlabs.langlearn.ui.share.ShareCardDialog
+import com.shohlabs.langlearn.ui.share.Preview
+import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.share.WordSpotlight
+
+/** An unavailable suggestion is only an informational action; no draft or provider authority. */
+internal fun admitsEntrySuggestionNotice(
+    originalOwner: PracticeOwnership?, origin: DictionaryStudyOrigin?, renderedFrame: PracticePresentation,
+    currentFrame: PracticePresentation, mode: DictionaryMode, sameDetail: Boolean, resumed: Boolean,
+): Boolean = originalOwner != null && origin != null && origin.owner == originalOwner &&
+    originalOwner.registered && originalOwner.kind == ProfileKind.ADULT &&
+    renderedFrame === currentFrame && currentFrame.allows(originalOwner) &&
+    origin.dictionaryMode == mode && sameDetail && resumed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,10 +151,40 @@ fun EntryDetailScreen(
     }
     val speaker = rememberTtsSpeaker()
     val scope = rememberCoroutineScope()
-    var spotlightShare by remember { mutableStateOf<ShareCardContent?>(null) }
+    val shareGate = rememberShareCardGate()
     var showAiSheet by remember { mutableStateOf(false) }
-    var showSuggestDialog by remember { mutableStateOf(false) }
-    var suggestedSentence by remember { mutableStateOf("") }
+    val suggestionOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+    val suggestionFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
+    val suggestionLifecycleState by suggestionLifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val renderedSuggestionOrigin = suggestionOrigin
+    val renderedSuggestionFrame = suggestionFrame
+    var suggestionOwner by remember(viewModel, settings) { mutableStateOf<PracticeOwnership?>(null) }
+    LaunchedEffect(suggestionOwner, suggestionOrigin, suggestionFrame) {
+        if (suggestionOwner == null && suggestionFrame === settings.practicePresentation.value) {
+            suggestionOrigin?.owner?.takeIf { suggestionFrame.allows(it) }?.let { suggestionOwner = it }
+        }
+    }
+
+    fun showSuggestionUnavailable(detail: EntryDetail, origin: DictionaryStudyOrigin?, frame: PracticePresentation) {
+        val expected = origin ?: return
+        fun current(): Boolean = suggestionOrigin == expected &&
+            admitsEntrySuggestionNotice(suggestionOwner, expected, frame, settings.practicePresentation.value,
+                viewModel.uiState.value.mode, viewModel.uiState.value.detail === detail,
+                suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        if (!current()) return
+        scope.launch {
+            var admitted = false
+            val observed = settings.withCurrentDictionaryStudyOrigin(expected) {
+                admitted = current()
+            }
+            if (observed && admitted && current()) {
+                // The approved feature awaits a trusted provider and a physical
+                // owner receipt. Do not solicit text, send it, or claim delivery.
+                Toast.makeText(context, R.string.diagnostic_reporting_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val buildSpotlight: (EntryDetail) -> ShareCardContent = { d ->
         val preferred = state.mode.translationTarget(d.entry.language)
@@ -279,7 +321,8 @@ fun EntryDetailScreen(
                                 Text(stringResource(R.string.study_action), maxLines = 1, style = MaterialTheme.typography.labelMedium)
                             }
                             OutlinedButton(
-                                onClick = { spotlightShare = buildSpotlight(d) },
+                                onClick = { shareGate.present { buildSpotlight(d) } },
+                                enabled = shareGate.canPresent,
                                 modifier = Modifier.weight(0.85f),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -317,10 +360,18 @@ fun EntryDetailScreen(
                     speechRate = state.speechRate,
                     fontScale = state.fontScale.scale,
                     cardProgress = state.cardProgress,
-                    onCopy = { copyEntry(context, detail) },
-                    onShare = { spotlightShare = buildSpotlight(detail) },
+                    onCopy = { shareGate.performAction { copyEntry(context, detail) } },
+                    onShare = { shareGate.present { buildSpotlight(detail) } },
                     onOpenAi = { showAiSheet = true },
-                    onSuggestExample = { showSuggestDialog = true },
+                    onSuggestExample = if (admitsEntrySuggestionNotice(
+                        suggestionOwner, renderedSuggestionOrigin, renderedSuggestionFrame,
+                        @Suppress("StateFlowValueCalledInComposition") settings.practicePresentation.value,
+                        state.mode,
+                        @Suppress("StateFlowValueCalledInComposition") (viewModel.uiState.value.detail === detail),
+                        suggestionLifecycleState.isAtLeast(Lifecycle.State.RESUMED),
+                    )) {
+                        { showSuggestionUnavailable(detail, renderedSuggestionOrigin, renderedSuggestionFrame) }
+                    } else null,
                     onQueueForPractice = { viewModel.queueForPractice() },
                     onMarkKnown = { viewModel.markAsKnown() },
                     onEntryClick = onEntryClick,
@@ -330,7 +381,7 @@ fun EntryDetailScreen(
             }
         }
     }
-    spotlightShare?.let { ShareCardDialog(it, onDismiss = { spotlightShare = null }) }
+    shareGate.Preview()
     if (showAiSheet && state.detail != null) {
         AiExplainSheet(
             detail = state.detail!!,
@@ -344,52 +395,7 @@ fun EntryDetailScreen(
             onDismiss = { showAiSheet = false },
         )
     }
-    if (showSuggestDialog && state.detail != null) {
-        AlertDialog(
-            onDismissRequest = { showSuggestDialog = false },
-            title = { Text(stringResource(R.string.detail_suggest_example)) },
-            text = {
-                OutlinedTextField(
-                    value = suggestedSentence,
-                    onValueChange = { suggestedSentence = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = {
-                        Text(
-                            text = stringResource(R.string.detail_suggest_example_hint),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = suggestedSentence.isNotBlank(),
-                    onClick = {
-                        val d = state.detail!!
-                        val txt = suggestedSentence.trim()
-                        showSuggestDialog = false
-                        suggestedSentence = ""
-                        Toast.makeText(context, context.getString(R.string.practice_appeal_sent), Toast.LENGTH_SHORT).show()
-                        scope.launch {
-                            SupabaseSyncClient.submitContentFeedback(
-                                installId = state.installId.takeIf { it.isNotBlank() },
-                                entryId = d.entry.id,
-                                headword = d.entry.headword,
-                                feedbackType = "example_suggestion",
-                                payloadJson = JSONObject().put("sentence", txt),
-                            )
-                        }
-                    },
-                ) { Text(stringResource(R.string.submit)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSuggestDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
-    }
+
 }
 
 private data class SenseGroup(
@@ -412,7 +418,7 @@ private fun DetailContent(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onOpenAi: () -> Unit,
-    onSuggestExample: () -> Unit,
+    onSuggestExample: (() -> Unit)?,
     onQueueForPractice: () -> Unit,
     onMarkKnown: () -> Unit,
     onEntryClick: (Long) -> Unit,
@@ -870,7 +876,7 @@ private fun DetailContent(
                     }
                 }
             }
-        } else {
+        } else if (onSuggestExample != null) {
             item(key = "suggest_example") {
                 OutlinedButton(
                     onClick = onSuggestExample,
@@ -881,6 +887,11 @@ private fun DetailContent(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.detail_suggest_example))
                 }
+                Text(
+                    stringResource(R.string.diagnostic_reporting_unavailable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

@@ -129,6 +129,18 @@ internal fun latchProgressGeneralOwner(
     frame === currentFrame && frame.allows(it)
 }
 
+/** Logical learner equality alone cannot authorize personal rows after a store replacement. */
+internal fun admitsProgressPhysicalMount(
+    mounted: Any?, observed: Any?, receipt: Any?, actual: Any?, attachmentCurrent: Boolean, exactMountCurrent: Boolean,
+): Boolean = mounted != null && mounted === observed && mounted === receipt && mounted === actual &&
+    attachmentCurrent && exactMountCurrent
+
+/** A Settings admission is only a snapshot. Physical store/visit must still
+ * be current after that fence is released, immediately before navigation. */
+internal fun admitsPostSettingsLearnAction(
+    settingsAdmitted: Boolean, frameCurrent: Boolean, visitCurrent: Boolean, physicalCurrent: Boolean,
+): Boolean = settingsAdmitted && frameCurrent && visitCurrent && physicalCurrent
+
 /** One Progress visit; a stale read cannot publish after another request or mount. */
 internal class ProgressReadGate<K> {
     class Request<K>(val visit: Any, val signal: K)
@@ -170,6 +182,8 @@ internal fun computeOwnedProgressSummary(
 private data class ProgressInvalidation(
     val owner: PracticeOwnership?,
     val frame: PracticePresentation,
+    val witness: Any?,
+    val attachmentCurrent: Boolean,
     val cards: List<FlashcardEntity>,
     val days: List<DailyStatsEntity>,
     val learning: WordGameLaunchSettings?,
@@ -177,6 +191,7 @@ private data class ProgressInvalidation(
 
 private data class ProgressPublication(
     val request: ProgressReadGate.Request<ProgressInvalidation>,
+    val receipt: LearnOwnerReceipt?,
     val summary: GamificationSummary?, // Null is explicitly unavailable, not zero.
 )
 
@@ -210,16 +225,26 @@ fun LearnProgressScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val gate = remember(settings, userData, dictionary, lifecycle) { ProgressReadGate<ProgressInvalidation>() }
     var visit by remember(gate) { mutableStateOf<Any?>(null) }
-    var receipt by remember(gate) { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var receipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
     var publication by remember(gate) { mutableStateOf<ProgressPublication?>(null) }
 
     val generalOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val observedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     var mountedGeneralOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
-    LaunchedEffect(generalOwner, frame) {
+    var mountedWitness by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(generalOwner, frame, observedWitness) {
         mountedGeneralOwner = latchProgressGeneralOwner(
             mountedGeneralOwner, generalOwner, frame, settings.practicePresentation.value,
         )
+        val owner = generalOwner
+        val original = mountedGeneralOwner
+        val witness = observedWitness
+        if (mountedWitness == null && owner != null && original != null &&
+            sameProgressVisitOwner(original, owner) && frame === settings.practicePresentation.value &&
+            frame.allows(owner) && witness != null && witness === userData.currentLearnStoreWitness()) {
+            mountedWitness = witness
+        }
     }
     val firstOwner = mountedGeneralOwner
     val currentOwner = generalOwner?.takeIf {
@@ -231,8 +256,24 @@ fun LearnProgressScreen(
     val invalidatingCards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val invalidatingDays by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     val invalidatingLearning by settings.wordGameLaunchSettings.collectAsStateWithLifecycle(initialValue = null)
-    val signal = ProgressInvalidation(currentOwner, frame, invalidatingCards, invalidatingDays, invalidatingLearning)
+    val heldReceipt = receipt
+    val attachmentCurrent = if (heldReceipt == null) false else
+        heldReceipt.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
+    val signal = ProgressInvalidation(currentOwner, frame, observedWitness, attachmentCurrent,
+        invalidatingCards, invalidatingDays, invalidatingLearning)
     val latestSignal by rememberUpdatedState(signal)
+
+    fun witnessCurrent(expected: Any?): Boolean =
+        expected != null && mountedWitness === expected && observedWitness === expected &&
+            userData.currentLearnStoreWitness() === expected
+
+    fun physicalCurrent(expected: LearnOwnerReceipt, expectedFrame: PracticePresentation, witness: Any?): Boolean {
+        val original = mountedWitness ?: return false
+        return receipt === expected && witness === original &&
+            admitsProgressPhysicalMount(original, observedWitness, expected.mountedStore.witness,
+                userData.currentLearnStoreWitness(), expected.settingsAttachment.isCurrent.value,
+                userData.isCurrentReaderLibraryMount(expected, expectedFrame, original))
+    }
 
     fun retireProgress() {
         gate.retire()
@@ -259,7 +300,7 @@ fun LearnProgressScreen(
         }
     }
     LaunchedEffect(settings, frame) { settings.refreshPracticePresentation() }
-    LaunchedEffect(visit, signal) {
+    LaunchedEffect(visit, signal, mountedWitness) {
         val mounted = visit ?: return@LaunchedEffect
         val request = gate.begin(mounted, signal) ?: return@LaunchedEffect
         publication = null
@@ -267,10 +308,10 @@ fun LearnProgressScreen(
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             settings.practicePresentation.value === signal.frame
         fun unavailable() {
-            if (eligible()) publication = ProgressPublication(request, null)
+            if (eligible()) publication = ProgressPublication(request, null, null)
         }
         val owner = signal.owner
-        if (owner == null) {
+        if (owner == null || !witnessCurrent(signal.witness)) {
             unavailable()
             return@LaunchedEffect
         }
@@ -281,21 +322,30 @@ fun LearnProgressScreen(
             if (captured == null) {
                 captured = userData.captureLearnOwnerReceipt(owner)
                 currentCoroutineContext().ensureActive()
-                if (!eligible()) return@LaunchedEffect
-                if (captured != null) receipt = captured
+                if (!eligible() || !witnessCurrent(signal.witness)) return@LaunchedEffect
+                if (captured != null) {
+                    if (captured.mountedStore.witness !== signal.witness ||
+                        !captured.settingsAttachment.isCurrent.value ||
+                        !userData.isCurrentReaderLibraryMount(captured, signal.frame, signal.witness ?: return@LaunchedEffect)) {
+                        unavailable()
+                        return@LaunchedEffect
+                    }
+                    receipt = captured
+                }
             }
-            if (captured == null || captured.settingsOwner != owner) {
+            val ownerReceipt = captured
+            if (ownerReceipt == null || ownerReceipt.settingsOwner != owner || !physicalCurrent(ownerReceipt, signal.frame, signal.witness)) {
                 unavailable()
                 return@LaunchedEffect
             }
-            val snapshot = userData.readWordGameLaunchSnapshot(captured, includeSaved = false)
-            if (snapshot == null || snapshot.receipt !== captured || snapshot.settings.owner != owner) {
+            val snapshot = userData.readWordGameLaunchSnapshot(ownerReceipt, includeSaved = false)
+            if (snapshot == null || snapshot.receipt !== ownerReceipt || snapshot.settings.owner != owner) {
                 unavailable()
                 return@LaunchedEffect
             }
             val lexicon = dictionary.lexiconStats()
             currentCoroutineContext().ensureActive()
-            if (!eligible()) return@LaunchedEffect
+            if (!eligible() || !physicalCurrent(ownerReceipt, signal.frame, signal.witness)) return@LaunchedEffect
             val summary = computeOwnedProgressSummary(
                 progress = snapshot.rows.flashcards.map { it.toSnapshot() },
                 logs = snapshot.rows.dailyStats.map { it.toSnapshot() },
@@ -311,8 +361,8 @@ fun LearnProgressScreen(
             // Publish only after the actual same receipt and rows/settings are
             // re-admitted. No external chooser or asynchronous writer is authorized.
             val published = userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) {
-                if (eligible() && receipt === captured) {
-                    publication = ProgressPublication(request, summary)
+                if (eligible() && physicalCurrent(ownerReceipt, signal.frame, signal.witness)) {
+                    publication = ProgressPublication(request, ownerReceipt, summary)
                 }
             }
             if (!published) unavailable()
@@ -326,9 +376,16 @@ fun LearnProgressScreen(
     val rendered = publication?.takeIf {
         gate.admits(it.request, signal) && visit != null &&
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-            settings.practicePresentation.value === frame && currentOwner != null
+            settings.practicePresentation.value === frame && currentOwner != null &&
+            (it.summary == null || it.receipt?.let { ownerReceipt ->
+                physicalCurrent(ownerReceipt, frame, signal.witness)
+            } == true)
     }
     val summary = rendered?.summary
+    val renderReceipt = receipt
+    val sourcePhysicalCurrent = currentOwner != null && renderReceipt != null &&
+        currentOwner == renderReceipt.settingsOwner && attachmentCurrent &&
+        physicalCurrent(renderReceipt, frame, signal.witness)
     val animatedRecognition by key(rendered?.request) {
         animateFloatAsState(
             targetValue = ((summary?.textRecognitionPercent ?: 0.0).toFloat() / 100f).coerceIn(0f, 1f),
@@ -341,27 +398,43 @@ fun LearnProgressScreen(
         val renderedOwnership = observedOwnership
         val visitOwner = mountedOwnership
         val renderedVisit = visit
-        if (renderedOwnership != null && visitOwner != null &&
+        val actionReceipt = renderReceipt
+        val actionWitness = signal.witness
+        val actionFrame = frame
+        if (sourcePhysicalCurrent && actionReceipt != null && renderedOwnership != null && visitOwner != null &&
             renderedOwnership.mode.partner == Language.ENGLISH &&
             sameProgressVisitOwner(visitOwner, renderedOwnership)
         ) {
             OutlinedButton(
                 onClick = {
                     if (!openingPractice && renderedVisit != null && visit === renderedVisit &&
-                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        physicalCurrent(actionReceipt, actionFrame, actionWitness)) {
                         openingPractice = true
                         scope.launch {
                             var opened = false
                             try {
-                                settings.withCurrentPracticeOwnership(renderedOwnership) { current ->
-                                    if (visit === renderedVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                var settingsAdmitted = false
+                                val confirmed = settings.withCurrentPracticeOwnership(renderedOwnership) { current ->
+                                    // Synchronous Settings-only admission; do not
+                                    // acquire the UDR monitor or navigate under this fence.
+                                    settingsAdmitted = visit === renderedVisit &&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                                         current == renderedOwnership &&
                                         sameProgressVisitOwner(visitOwner, current) &&
+                                        settings.practicePresentation.value === actionFrame &&
+                                        actionFrame.allows(current) && receipt === actionReceipt &&
                                         current.mode.partner == Language.ENGLISH
-                                    ) {
-                                        onOpenPlacement()
-                                        opened = true
-                                    }
+                                }
+                                if (confirmed && settingsAdmitted &&
+                                    admitsPostSettingsLearnAction(
+                                        true, settings.practicePresentation.value === actionFrame &&
+                                            actionFrame.allows(renderedOwnership),
+                                        visit === renderedVisit && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                                        physicalCurrent(actionReceipt, actionFrame, actionWitness),
+                                    )) {
+                                    onOpenPlacement()
+                                    opened = true
                                 }
                             } finally {
                                 if (!opened) openingPractice = false
@@ -407,7 +480,8 @@ fun LearnProgressScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (currentOwner == null || rendered != null) {
+                if (currentOwner == null || !witnessCurrent(signal.witness) ||
+                    (renderReceipt != null && !sourcePhysicalCurrent) || rendered != null) {
                     Text(stringResource(R.string.progress_snapshot_unavailable))
                 } else {
                     CircularProgressIndicator()
@@ -465,7 +539,7 @@ fun LearnProgressScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    "Estimate",
+                                    stringResource(R.string.learn_progress_estimate_badge),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -479,7 +553,7 @@ fun LearnProgressScreen(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                "Vocabulary practice estimate",
+                                stringResource(R.string.learn_progress_vocab_practice_estimate),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -610,7 +684,13 @@ fun LearnProgressScreen(
                             stringResource(R.string.game_vocab_progress),
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        TextButton(onClick = onOpenVocabulary) {
+                        TextButton(onClick = {
+                            val shown = rendered
+                            val expected = shown?.receipt
+                            if (shown != null && expected != null && gate.admits(shown.request, latestSignal) &&
+                                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                physicalCurrent(expected, frame, signal.witness)) onOpenVocabulary()
+                        }) {
                             Text(stringResource(R.string.vocab_open_browser))
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,

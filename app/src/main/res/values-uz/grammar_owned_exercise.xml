@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_local_result_title">Mashq natijasi</string>
+    <string name="grammar_completion_not_saved">Natijangiz saqlanmadi. Javoblar va natija faqat shu yerda koʻrsatiladi.</string>
+    <string name="grammar_completion_unknown">Natija saqlangani tasdiqlanmadi. Qayta urinishdan oldin natijalaringizni tekshiring.</string>
+    <string name="grammar_owned_review_unavailable">Bu mashq yoki takrorlash seansi mavjud emas. Orqaga qayting va yana urinib koʻring.</string>
+    <string name="grammar_self_check_no_auto_score">Oʻzini tekshirish: avtomatik baho berilmaydi.</string>
+</resources>

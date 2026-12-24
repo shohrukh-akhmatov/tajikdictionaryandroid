@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_graded_stories">Адаптированные рассказы</string>
+    <string name="reader_graded_audio_unavailable">Аудио рассказа недоступно</string>
+    <string name="reader_graded_read_only">Только чтение. Откройте раздел чтения заново для упражнений и поиска слов.</string>
+    <string name="reader_graded_select_phrase">Выбрать фразу (2–5 слов)</string>
+    <string name="reader_graded_phrase_unsaved">Фраза выбрана. Сохранение для практики недоступно.</string>
+    <string name="reader_graded_local_score">Результат самопроверки: %1$d%%</string>
+    <string name="reader_graded_local_unsaved">Только самопроверка. Прогресс не сохранён.</string>
+    <string name="reader_graded_quiz_unavailable">Проверка понимания недоступна</string>
+</resources>

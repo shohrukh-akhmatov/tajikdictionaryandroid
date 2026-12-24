@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_audio_unavailable_read">Сабт дастнорас аст. Шумо метавонед матнро хонед.</string>
+    <string name="watch_local_self_check_only">Танҳо худсанҷии маҳаллӣ. Пешрафт захира намешавад.</string>
+    <string name="watch_stop_audio">Қатъ кардани сабт</string>
+</resources>

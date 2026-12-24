@@ -8,7 +8,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.shohlabs.langlearn.ambient.FcmRegistration
 import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
+import com.shohlabs.langlearn.data.cloud.FirebaseAuthSession
 import com.shohlabs.langlearn.data.dictionary.DictionaryDatabase
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
@@ -71,6 +73,8 @@ class AppContainer(context: Context) {
     val settings: SettingsRepository by lazy { SettingsRepository(appContext) }
 
     init {
+        FirebaseAuthSession.attachContext(appContext)
+        FcmRegistration.ensureChannel(appContext)
         userData.attachDictionary(dictionary)
         appScope.launch {
             settings.activeProfileId.collectLatest { profileId ->

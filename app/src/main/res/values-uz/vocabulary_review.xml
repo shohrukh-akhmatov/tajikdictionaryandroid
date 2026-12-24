@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocab_review_schedule_preserved">Mashq qilish uchun allaqachon mavjud. Takrorlash jadvali o‘zgarmadi.</string>
+    <string name="vocab_review_check">Takrorlash jadvalini tekshirish</string>
+    <string name="vocab_review_unavailable">Mashq qilish mavjud emas</string>
+</resources>

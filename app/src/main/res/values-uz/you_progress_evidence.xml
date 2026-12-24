@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_evidence_title">Qayd etilgan mashqlar</string>
+    <string name="you_evidence_marked_known">Bilaman deb belgilangan</string>
+    <string name="you_evidence_reviewed">Ko‘nikma mashqi qayd etilgan</string>
+    <string name="you_evidence_high_review_stage">Yuqori takrorlash bosqichi</string>
+    <string name="you_evidence_skills">Ko‘nikmalar bo‘yicha mashq</string>
+    <string name="you_evidence_skills_note">Faqat ko‘nikma mashqi qayd etilgan so‘zlar hisoblanadi; ko‘nikma maʼlumoti bo‘lmagan eski takrorlashlar kiritilmaydi. Bu til bilish bahosi emas, bitta so‘z bir nechta ko‘nikmada hisoblanishi mumkin. To‘xtatib qo‘yilgan so‘zlarning oldingi mashqlari ham hisoblanadi.</string>
+    <string name="you_evidence_form">Shakl va imlo</string>
+    <string name="you_evidence_recognition">Maʼnoni tanish</string>
+    <string name="you_evidence_context">Kontekst va eslash</string>
+    <string name="you_evidence_collocation">So‘z birikmalari va grammatika</string>
+    <string name="you_evidence_listening">Tinglab tushunish</string>
+    <string name="you_evidence_production">So‘zni ifodalash</string>
+    <string name="you_evidence_word_count">%1$d ta so‘z</string>
+    <string name="you_evidence_milestones">Lug‘at maqsadlari (taxminiy)</string>
+    <string name="you_evidence_milestones_note">Yuqori takrorlash bosqichidagi, so‘zni ifodalash mashqi qayd etilgan faol so‘zlar hisoblanadi. Bu maqsadlar aniq vaziyatda tilni qo‘llay olishni isbotlamaydi.</string>
+</resources>

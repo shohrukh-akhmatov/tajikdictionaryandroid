@@ -1,8 +1,11 @@
 package com.shohlabs.langlearn.ui.share
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.os.Looper
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -48,6 +51,9 @@ import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,12 +81,21 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.TajikDictionaryApp
 import com.shohlabs.langlearn.core.AppLinks
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ChallengeCodeResult
 import com.shohlabs.langlearn.domain.model.GamificationSummary
 import com.shohlabs.langlearn.domain.model.PlacementResult
@@ -141,9 +156,11 @@ object ShareCardsContent {
             headline = context.getString(R.string.share_headline_round),
             subtitle = context.getString(R.string.share_headline_level, cefr),
             stats = stats,
+            badge = context.getString(R.string.share_badge_round),
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -166,9 +183,11 @@ object ShareCardsContent {
             ),
             ShareStat("${result.correctCount}/${result.totalCount}", context.getString(R.string.share_stat_score)),
         ),
+        badge = context.getString(R.string.share_badge_placement),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -192,9 +211,11 @@ object ShareCardsContent {
             ShareStat("~${summary.estimatedKnownWords}", context.getString(R.string.share_stat_known_words)),
             ShareStat(summary.cefrLevel.code, context.getString(R.string.share_stat_level)),
         ),
+        badge = context.getString(R.string.share_badge_progress),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -214,9 +235,11 @@ object ShareCardsContent {
             ShareStat("${summary.totalXp}", "XP"),
             ShareStat("${summary.longestStreakDays}", context.getString(R.string.share_stat_best_streak)),
         ),
+        badge = context.getString(R.string.share_badge_achievement),
         identity = identity,
         footerPills = ShareCardContent.defaultFooterPills(context),
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -251,6 +274,7 @@ object ShareCardsContent {
             shareUrl = if (validCode != null) AppLinks.challengeUrl(validCode) else AppLinks.downloadUrl(),
             code = validCode,
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -271,6 +295,7 @@ object ShareCardsContent {
         footerPills = ShareCardContent.defaultFooterPills(context),
         spotlight = spotlight,
         appTitle = context.getString(R.string.app_name),
+        brandSubtitle = context.getString(R.string.share_brand_subtitle),
         defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
@@ -297,6 +322,7 @@ object ShareCardsContent {
             code = validCode,
             podium = entries,
             appTitle = context.getString(R.string.app_name),
+            brandSubtitle = context.getString(R.string.share_brand_subtitle),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -323,7 +349,12 @@ object ShareCardsContent {
                 context.getString(R.string.duel_share_draw)
             }
         }
-        val subtitle = "vs $opponentLabel · ${turnSeconds}s/turn · ${language.uppercase(Locale.ROOT)}"
+        val subtitle = context.getString(
+            R.string.share_duel_subtitle,
+            opponentLabel,
+            turnSeconds,
+            language.uppercase(Locale.ROOT),
+        )
         val stats = listOf(
             ShareStat("$totalWords", context.getString(R.string.duel_share_words_chained)),
             ShareStat(longestWord.ifBlank { "—" }, context.getString(R.string.duel_share_longest_word)),
@@ -335,13 +366,14 @@ object ShareCardsContent {
             headline = headline,
             subtitle = subtitle,
             stats = stats,
-            badge = "WORD-CHAIN DUEL · ${turnSeconds}S",
+            badge = context.getString(R.string.share_duel_badge, turnSeconds),
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = context.getString(R.string.share_qr_download),
             shareUrl = AppLinks.downloadUrl(),
             appTitle = context.getString(R.string.app_name),
             brandSubtitle = context.getString(R.string.share_brand_subtitle),
+            tagline = context.getString(R.string.share_duel_tagline),
             defaultQrDownloadLabel = context.getString(R.string.share_qr_download),
             defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
         )
@@ -349,6 +381,222 @@ object ShareCardsContent {
 }
 
 // MARK: buttons + preview dialog (the card is rendered only after a tap, never in lists)
+
+// A rendered share control is bound once to its learner and presentation frame.
+// The default/fallback profile is not permission to export a payload. A child
+// path is intentionally unavailable here; no parent authorization is wired.
+internal data class ShareCardLease(
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+) {
+    fun admits(observed: PracticeOwnership?, currentFrame: PracticePresentation): Boolean =
+        owner.registered && owner.kind == ProfileKind.ADULT && observed == owner &&
+            currentFrame === frame && frame.allows(owner)
+}
+
+// A foreground grant is intentionally a fresh identity every time RESUMED
+// is left. Even if the same learner returns, old asynchronous requests cannot
+// revive a sheet or launch a chooser after Activity/navigation pause.
+internal class ShareForegroundSession(private val isActuallyResumed: () -> Boolean) {
+    private var grant by mutableStateOf<Any?>(null)
+
+    fun refresh() {
+        if (isActuallyResumed()) {
+            if (grant == null) grant = Any()
+        } else revoke()
+    }
+
+    fun onLifecycleEvent(event: Lifecycle.Event) {
+        when (event) {
+            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> revoke()
+            else -> refresh()
+        }
+    }
+
+    fun revoke() { grant = null }
+
+    fun capture(): Any? = grant?.takeIf { isActuallyResumed() }
+
+    fun admits(expected: Any): Boolean = capture() === expected
+}
+
+internal class ShareActionReceipt(
+    val lease: ShareCardLease,
+    val foregroundGrant: Any,
+)
+
+internal class ShareCardPresentation(
+    val receipt: ShareActionReceipt,
+    val content: ShareCardContent,
+) {
+    val lease: ShareCardLease get() = receipt.lease
+}
+
+// Bound to the first settled render. Never rebind an old screen's card to a
+// replacement learner or a different activation of the same numeric/profile ID.
+internal class ShareCardGate(
+    private val settings: SettingsRepository?,
+    private val scope: CoroutineScope,
+    private val foreground: ShareForegroundSession,
+) {
+    private var bound by mutableStateOf<ShareCardLease?>(null)
+    private var observed by mutableStateOf<PracticeOwnership?>(null)
+    private var alive by mutableStateOf(true)
+    var presentation by mutableStateOf<ShareCardPresentation?>(null)
+        private set
+
+    fun observe(owner: PracticeOwnership?, frame: PracticePresentation?) {
+        if (!alive) return
+        observed = owner
+        if (bound == null && owner != null && frame != null &&
+            frame === settings?.practicePresentation?.value && frame.allows(owner)) {
+            bound = ShareCardLease(owner, frame)
+        }
+        if (bound?.let { !currentOwner(it) } == true) {
+            // Once a mounted origin loses authority, it must never become
+            // live again (including a Child → Adult or A → B → A transition).
+            close()
+        }
+    }
+
+    private fun currentOwner(lease: ShareCardLease): Boolean =
+        alive && bound === lease &&
+            settings?.practicePresentation?.value?.let { lease.admits(observed, it) } == true
+
+    // Check actual lifecycle state at the tap and again at the synchronous
+    // dispatch boundary. Composition state is only for presentation.
+    val canPresent: Boolean get() = bound?.let(::currentOwner) == true && foreground.capture() != null
+
+    fun isCurrent(expected: ShareCardPresentation): Boolean =
+        presentation === expected && isCurrentAction(expected.receipt)
+
+    // For an already-admitted owner-scoped repository export, the caller
+    // holds the repository/Settings fence. Do not re-enter that fence here.
+    fun captureAction(owner: PracticeOwnership? = null): ShareActionReceipt? {
+        val lease = bound?.takeIf { currentOwner(it) && (owner == null || it.owner == owner) } ?: return null
+        val grant = foreground.capture() ?: return null
+        return ShareActionReceipt(lease, grant)
+    }
+
+    fun isCurrentAction(expected: ShareActionReceipt): Boolean =
+        currentOwner(expected.lease) && foreground.admits(expected.foregroundGrant)
+
+    fun refreshForeground() {
+        if (!alive) return
+        foreground.refresh()
+        if (foreground.capture() == null) presentation = null
+    }
+
+    fun onLifecycleEvent(event: Lifecycle.Event) {
+        if (!alive) return
+        foreground.onLifecycleEvent(event)
+        if (foreground.capture() == null) presentation = null
+    }
+
+    fun revokeForeground() {
+        foreground.revoke()
+        presentation = null
+    }
+
+    fun performAction(action: () -> Unit) {
+        val expected = captureAction() ?: return
+        val repository = settings ?: return
+        scope.launch {
+            repository.withCurrentGeneralLearningOwnership(expected.lease.owner) {
+                if (isCurrentAction(expected)) action()
+            }
+        }
+    }
+
+    fun present(build: () -> ShareCardContent) {
+        val expected = captureAction() ?: return
+        val repository = settings ?: return
+        scope.launch {
+            repository.withCurrentGeneralLearningOwnership(expected.lease.owner) {
+                if (isCurrentAction(expected) && presentation == null) {
+                    val content = build()
+                    if (isCurrentAction(expected)) presentation = ShareCardPresentation(expected, content)
+                }
+            }
+        }
+    }
+
+    fun perform(expected: ShareCardPresentation, action: () -> Unit) {
+        val repository = settings ?: return
+        if (!isCurrent(expected)) return
+        scope.launch {
+            repository.withCurrentGeneralLearningOwnership(expected.lease.owner) {
+                // Recheck the exact sheet and frame immediately before the actual
+                // synchronous clipboard / native chooser action, not at render time.
+                if (isCurrent(expected)) action()
+            }
+        }
+    }
+
+    fun dismiss(expected: ShareCardPresentation) {
+        if (presentation === expected) presentation = null
+    }
+
+    fun close() {
+        alive = false
+        revokeForeground()
+    }
+}
+
+private fun findShareActivity(context: Context): Activity? {
+    var cursor = context
+    // Require a real, current Activity even through a themed context. A
+    // malformed wrapper or application-only context must fail closed.
+    repeat(16) {
+        if (cursor is Activity) return cursor as Activity
+        val wrapper = cursor as? ContextWrapper ?: return null
+        val next = wrapper.baseContext
+        if (next === cursor) return null
+        cursor = next
+    }
+    return null
+}
+
+@Composable
+internal fun rememberShareCardGate(): ShareCardGate {
+    val context = LocalContext.current
+    val settings = remember(context) { (context.applicationContext as? TajikDictionaryApp)?.container?.settings }
+    val owner by settings?.generalLearningOwnership?.collectAsState(initial = null)
+        ?: remember { mutableStateOf<PracticeOwnership?>(null) }
+    val frame = settings?.practicePresentation?.collectAsState()?.value
+    val scope = rememberCoroutineScope()
+    val activity = remember(context) { findShareActivity(context) }
+    val activityOwner = activity as? LifecycleOwner
+    val mountedOwner = LocalLifecycleOwner.current
+    val gate = remember(settings, scope, activity, mountedOwner) {
+        ShareCardGate(settings, scope, ShareForegroundSession {
+            Looper.myLooper() === Looper.getMainLooper() &&
+                activity != null && !activity.isFinishing && !activity.isDestroyed &&
+                activityOwner?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+                mountedOwner.lifecycle.currentState == Lifecycle.State.RESUMED
+        })
+    }
+    SideEffect { gate.observe(owner, frame) }
+    DisposableEffect(gate, activityOwner, mountedOwner) {
+        val observer = LifecycleEventObserver { _, event -> gate.onLifecycleEvent(event) }
+        activityOwner?.lifecycle?.addObserver(observer)
+        if (mountedOwner !== activityOwner) mountedOwner.lifecycle.addObserver(observer)
+        gate.refreshForeground()
+        onDispose {
+            gate.close()
+            activityOwner?.lifecycle?.removeObserver(observer)
+            if (mountedOwner !== activityOwner) mountedOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    return gate
+}
+
+@Composable
+internal fun ShareCardGate.Preview() {
+    presentation?.let { expected ->
+        if (isCurrent(expected)) ShareCardDialog(expected, this, onDismiss = { dismiss(expected) })
+    }
+}
 
 /** Full-width high-contrast "Share result" button; [content] is built when tapped. */
 @Composable
@@ -358,9 +606,10 @@ fun ShareCardButton(
     label: String? = null,
 ) {
     val context = LocalContext.current
-    var presented by remember { mutableStateOf<ShareCardContent?>(null) }
+    val gate = rememberShareCardGate()
+    if (!gate.canPresent) return
     FilledTonalButton(
-        onClick = { presented = content(context) },
+        onClick = { gate.present { content(context) } },
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
@@ -373,7 +622,7 @@ fun ShareCardButton(
         Spacer(Modifier.width(8.dp))
         Text(label ?: stringResource(R.string.share_action), fontWeight = FontWeight.Bold)
     }
-    presented?.let { ShareCardDialog(it, onDismiss = { presented = null }) }
+    gate.Preview()
 }
 
 /** High-contrast Share pill/circle button (streak card, toolbar, unlocked achievements). */
@@ -384,10 +633,11 @@ fun ShareCardIconButton(
     showLabel: Boolean = true,
 ) {
     val context = LocalContext.current
-    var presented by remember { mutableStateOf<ShareCardContent?>(null) }
+    val gate = rememberShareCardGate()
+    if (!gate.canPresent) return
     if (showLabel) {
         Surface(
-            onClick = { presented = content(context) },
+            onClick = { gate.present { content(context) } },
             shape = RoundedCornerShape(999.dp),
             color = MaterialTheme.colorScheme.primary,
             modifier = modifier,
@@ -413,7 +663,7 @@ fun ShareCardIconButton(
         }
     } else {
         Surface(
-            onClick = { presented = content(context) },
+            onClick = { gate.present { content(context) } },
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primary,
             modifier = modifier.size(32.dp),
@@ -428,14 +678,19 @@ fun ShareCardIconButton(
             }
         }
     }
-    presented?.let { ShareCardDialog(it, onDismiss = { presented = null }) }
+    gate.Preview()
 }
 
 /** Preview of the rendered card plus theme/format/privacy controls and Share / Copy buttons. */
 @Composable
-fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
+private fun ShareCardDialog(
+    presentation: ShareCardPresentation,
+    gate: ShareCardGate,
+    onDismiss: () -> Unit,
+) {
+    if (!gate.isCurrent(presentation)) return
+    val content = presentation.content
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val settings = remember(context) { (context.applicationContext as? TajikDictionaryApp)?.container?.settings }
     val activeProfile by settings?.activeProfile?.collectAsState(initial = null)
         ?: remember { mutableStateOf(null) }
@@ -447,32 +702,24 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
     var showNameOverride by remember(content, storedShowName) { mutableStateOf<Boolean?>(null) }
     var copiedJustNow by remember { mutableStateOf(false) }
 
-    val isChild = activeProfile?.isChild ?: false
-    val effectiveShowName = !isChild && (showNameOverride ?: storedShowName)
+    val profile = activeProfile ?: return
+    val expectedOwner = presentation.lease.owner
+    if (profile.id != expectedOwner.learner.profileId || profile.kind != ProfileKind.ADULT ||
+        profile.createdAtMs != expectedOwner.createdAtMs) return
+    val effectiveShowName = showNameOverride ?: storedShowName
 
     val effectiveContent = remember(content, selectedTheme, selectedFormat, activeProfile, effectiveShowName) {
-        val profile = activeProfile
-        val identity = profile?.let {
-            ShareIdentity(
-                avatar = it.avatar,
-                name = if (effectiveShowName) it.name else null,
-            )
-        } ?: content.identity?.let {
-            if (isChild) it.copy(name = null) else it
-        }
-        val resolvedCode = if (isChild) {
-            null
-        } else {
-            content.code?.let { rawCode ->
-                val decoded = WeeklyChallengeEngine.decodeCode(rawCode)
-                if (decoded is ChallengeCodeResult.Success) {
-                    val updated = decoded.data.copy(
-                        name = if (effectiveShowName) profile?.name ?: decoded.data.name else "",
-                    )
-                    WeeklyChallengeEngine.encodeCode(updated)
-                } else {
-                    rawCode
-                }
+        val identity = ShareIdentity(
+            avatar = profile.avatar,
+            name = if (effectiveShowName) profile.name else null,
+        )
+        val resolvedCode = content.code?.let { rawCode ->
+            val decoded = WeeklyChallengeEngine.decodeCode(rawCode)
+            if (decoded is ChallengeCodeResult.Success) {
+                val updated = decoded.data.copy(name = if (effectiveShowName) profile.name else "")
+                WeeklyChallengeEngine.encodeCode(updated)
+            } else {
+                null // Never forward an unrecognized code carrying unknown identity.
             }
         }
         val resolvedUrl = resolvedCode?.let { AppLinks.challengeUrl(it) } ?: AppLinks.downloadUrl()
@@ -496,10 +743,21 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
 
     val symbolPainter = rememberVectorPainter(effectiveContent.symbol)
     var card by remember(effectiveContent) { mutableStateOf<Bitmap?>(null) }
-    val cta = stringResource(R.string.share_cta)
+    val currentContent by rememberUpdatedState(effectiveContent)
+    val currentCard by rememberUpdatedState(card)
+    val currentProfile by rememberUpdatedState(profile)
+    fun payloadIsCurrent(expected: ShareCardContent): Boolean =
+        currentContent == expected && selectedTheme == expected.theme && selectedFormat == expected.format &&
+            currentProfile == profile && effectiveShowName == (showNameOverride ?: storedShowName)
+
+    val cta = stringResource(R.string.share_dock_cta)
 
     LaunchedEffect(effectiveContent) {
-        val symbol = symbolPainter.rasterize(120, ComposeColor(0xFFE8A33D))
+        val accentTint = when (effectiveContent.theme) {
+            ShareTheme.PAMIR_MIDNIGHT -> ComposeColor(0xFF6FD8AC)
+            ShareTheme.EMERALD_PRIDE, ShareTheme.NAVRUZ_SUNRISE -> ComposeColor(0xFFF5C451)
+        }
+        val symbol = symbolPainter.rasterize(120, accentTint)
         val brand = rasterizeAppLogo(context, 128)
         card = withContext(Dispatchers.Default) {
             runCatching { ShareCards.render(effectiveContent, cta, symbol, brand) }.getOrNull()
@@ -577,8 +835,8 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                 ) {
                     ThemeChip(
                         label = stringResource(R.string.share_theme_emerald),
-                        swatchA = ComposeColor(0xFF11698E),
-                        swatchB = ComposeColor(0xFF0A3D52),
+                        swatchA = ComposeColor(0xFF0A8A61),
+                        swatchB = ComposeColor(0xFF032B1F),
                         selected = selectedTheme == ShareTheme.EMERALD_PRIDE,
                         onClick = { selectedTheme = ShareTheme.EMERALD_PRIDE },
                     )
@@ -598,7 +856,7 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                     )
                 }
 
-                if (activeProfile != null && !isChild) {
+                run {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -616,8 +874,9 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                         Switch(
                             checked = effectiveShowName,
                             onCheckedChange = { checked ->
+                                // Sheet-local preference: do not asynchronously write
+                                // the newly selected profile's setting after an owner change.
                                 showNameOverride = checked
-                                scope.launch { settings?.setShowNameOnShareCards(checked) }
                             },
                         )
                     }
@@ -631,15 +890,19 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                     if (code != null) {
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(
-                                    ClipData.newPlainText(
-                                        "challenge",
-                                        "${AppLinks.challengeUrl(code)} ($code)",
-                                    ),
-                                )
-                                copiedJustNow = true
-                                Toast.makeText(context, R.string.share_copied, Toast.LENGTH_SHORT).show()
+                                gate.perform(presentation) {
+                                    if (gate.isCurrent(presentation) && payloadIsCurrent(effectiveContent)) {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                "challenge",
+                                                "${AppLinks.challengeUrl(code)} ($code)",
+                                            ),
+                                        )
+                                        copiedJustNow = true
+                                        Toast.makeText(context, R.string.share_copied, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
@@ -659,7 +922,15 @@ fun ShareCardDialog(content: ShareCardContent, onDismiss: () -> Unit) {
                     }
 
                     Button(
-                        onClick = { ShareCards.share(context, effectiveContent, card) },
+                        onClick = {
+                            val expectedCard = card
+                            gate.perform(presentation) {
+                                if (gate.isCurrent(presentation) && expectedCard != null &&
+                                    currentCard === expectedCard && payloadIsCurrent(effectiveContent)) {
+                                    ShareCards.share(context, effectiveContent, expectedCard)
+                                }
+                            }
+                        },
                         enabled = card != null,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),

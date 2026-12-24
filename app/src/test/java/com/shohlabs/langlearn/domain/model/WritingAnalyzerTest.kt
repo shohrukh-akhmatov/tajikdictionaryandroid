@@ -2,6 +2,7 @@ package com.shohlabs.langlearn.domain.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class WritingAnalyzerTest {
@@ -22,6 +23,21 @@ class WritingAnalyzerTest {
         assertTrue("however" in res.cohesionMarkersFound)
         assertTrue("because" in res.cohesionMarkersFound)
         assertTrue(res.issues.any { it.grammarTopicId == "A1-U01-T01" })
+    }
+
+    @Test
+    fun exactAdvisoryPresenceUsesWholeTokensNotSubstringsOrGuessedForms() {
+        assertTrue(WritingAnalyzer.containsExactTargetToken("A Decision, please.", "decision"))
+        assertFalse(WritingAnalyzer.containsExactTargetToken("indecision decisions decision2 decision_id", "decision"))
+        assertFalse(WritingAnalyzer.containsExactTargetToken("improved improving", "improve"))
+        assertFalse(WritingAnalyzer.containsExactTargetToken("decision's", "decision"))
+        assertFalse(WritingAnalyzer.containsExactTargetToken("super-market market_id market2", "market"))
+        assertFalse(WritingAnalyzer.containsExactTargetToken("Kite", "kite"))
+        assertTrue(WritingAnalyzer.containsExactTargetToken("The market.", "market"))
+        val result = WritingAnalyzer.analyze("I improved my decision.", listOf("improve", "decision"),
+            minWords = 5, exactTargetTokens = true)
+        assertEquals(listOf("decision"), result.usedTargetWords)
+        assertEquals(listOf("improve"), result.missingTargetWords)
     }
 
     @Test

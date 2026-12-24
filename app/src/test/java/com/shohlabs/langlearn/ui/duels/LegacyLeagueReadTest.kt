@@ -8,8 +8,8 @@ import java.time.LocalDate
 
 class LegacyLeagueReadTest {
     @Test
-    fun onlyVisibleEligibleLeagueReadsAreAllowed() {
-        assertTrue(shouldReadLegacyLeague(DuelsSegment.LEAGUES, true, true, false, false))
+    fun unboundLegacyLeagueReadIsAlwaysHeld() {
+        assertFalse(shouldReadLegacyLeague(DuelsSegment.LEAGUES, true, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.CHAIN, true, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.CHAMPIONSHIP, true, true, false, false))
         assertFalse(shouldReadLegacyLeague(DuelsSegment.LEAGUES, false, true, false, false))

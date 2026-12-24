@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
 }
 
 /**
@@ -179,8 +180,12 @@ dependencies {
     implementation(libs.google.mobile.ads)
     implementation(libs.google.ump)
     implementation(libs.play.billing.ktx)
+    // Firebase Cloud Messaging for duel challenges and server push notifications.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
     // Runs the real search SQL against the bundled dictionary in plain JVM tests.
     testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.androidx.junit)

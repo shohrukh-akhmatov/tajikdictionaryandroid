@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_metrics_title">Омори истифода</string>
+    <string name="you_metrics_unavailable">Фаъол кардани омори истифода ҳоло дастнорас аст. Шумо метавонед танзими пештар фаъолшударо хомӯш кунед.</string>
+    <string name="you_metrics_disable_unconfirmed">Хомӯш шудани омори истифода тасдиқ нашуд.</string>
+</resources>

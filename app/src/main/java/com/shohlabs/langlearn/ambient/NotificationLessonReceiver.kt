@@ -1,17 +1,21 @@
 package com.shohlabs.langlearn.ambient
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.TajikDictionaryApp
-import com.shohlabs.langlearn.domain.model.NotificationCadence
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.util.Calendar
+import java.time.ZoneId
 
 /**
  * Handles system broadcasts (boot / package replaced / timezone changed) for ambient lessons.
@@ -40,6 +44,8 @@ class AmbientActionReceiver : BroadcastReceiver() {
         // Old KNOW/REVEAL handles are not authorization. Ignore before any
         // asynchronous work, preferences, learner storage, or notification mutation.
         if (!acceptsCustomAction(action)) return
+        if (action == AmbientLessonScheduler.ACTION_SHOW_LESSON &&
+            AmbientLessonScheduler.alarmOccurrence(intent) == null) return
         handleAmbientIntent(context, intent, goAsync())
     }
 
@@ -53,6 +59,19 @@ class AmbientActionReceiver : BroadcastReceiver() {
             action != null && action in CUSTOM_ACTIONS
     }
 }
+
+/** Neutral reminder admission only; no learner state or delivery receipt is inferred. */
+internal fun canPostNeutralLesson(
+    enabled: Boolean,
+    hour: Int,
+    appNotificationsEnabled: Boolean,
+    runtimePermissionGranted: Boolean,
+    channelImportance: Int?,
+): Boolean =
+    enabled &&
+        hour in 0..23 && !ZeroWillpowerEngine.isQuietHour(hour) &&
+        appNotificationsEnabled && runtimePermissionGranted &&
+        channelImportance != null && channelImportance > NotificationManager.IMPORTANCE_NONE
 
 private fun handleAmbientIntent(
     context: Context,
@@ -69,7 +88,6 @@ private fun handleAmbientIntent(
         try {
             val container = app.container
             val settings = container.settings
-            val userData = container.userData
 
             when (intent.action) {
                 Intent.ACTION_BOOT_COMPLETED,
@@ -78,12 +96,9 @@ private fun handleAmbientIntent(
                     if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
                         AmbientLessonScheduler.retireLegacyLessonNotification(context)
                     }
-                    val enabled = settings.notificationsEnabled.first()
-                    val anchor = com.shohlabs.langlearn.domain.model.RoutineAnchor.fromCode(settings.routineAnchor.first())
-                    val cadence = NotificationCadence.fromCode(settings.notificationCadence.first())
-                    AmbientLessonScheduler.schedule(context, enabled, anchor, cadence)
+                    AmbientLessonScheduler.reconcile(context, settings)
                     val trialStart = settings.trialStartEpochMs.first()
-                    if (trialStart > 0L && !settings.plusActive.first()) {
+                    if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED && trialStart > 0L && !settings.plusActive.first()) {
                         AmbientLessonScheduler.scheduleTrialReminder(
                             context,
                             trialStart + 5L * AmbientLessonScheduler.DAY_MS,
@@ -92,43 +107,36 @@ private fun handleAmbientIntent(
                 }
 
                 AmbientLessonScheduler.ACTION_SHOW_LESSON -> {
-                    val enabled = settings.notificationsEnabled.first()
-                    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                    if (!enabled || ZeroWillpowerEngine.isQuietHour(hour)) return@launch
-
-                    val ignored = settings.ignoredNotificationCount.first() + 1
-                    val currentCadence = NotificationCadence.fromCode(settings.notificationCadence.first())
-                    val nextCadence = ZeroWillpowerEngine.nextNotificationCadence(currentCadence, ignored, hadPositiveEngagement = false)
-                    settings.setNotificationCadence(nextCadence.code, ignored)
-                    if (currentCadence != nextCadence) {
-                        AmbientLessonScheduler.schedule(
-                            context = context,
-                            enabled = true,
-                            anchor = com.shohlabs.langlearn.domain.model.RoutineAnchor.fromCode(settings.routineAnchor.first()),
-                            cadence = nextCadence
-                        )
+                    val occurrence = AmbientLessonScheduler.alarmOccurrence(intent) ?: return@launch
+                    AmbientLessonScheduler.reconcile(context, settings, occurrence) {
+                        // The exact neutral occurrence is already admitted and
+                        // consumed under the same local Settings fence. Recheck
+                        // current system permission/quiet hour immediately before
+                        // posting; the OS can still revoke asynchronously.
+                        runCatching {
+                            val manager = context.getSystemService(NotificationManager::class.java)
+                                ?: return@runCatching false
+                            val runtimePermissionGranted =
+                                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                                    PackageManager.PERMISSION_GRANTED
+                            ZoneId.systemDefault().id == occurrence.zoneId &&
+                                System.currentTimeMillis() >= occurrence.atMs &&
+                                canPostNeutralLesson(
+                                    enabled = true,
+                                    hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+                                    appNotificationsEnabled = manager.areNotificationsEnabled(),
+                                    runtimePermissionGranted = runtimePermissionGranted,
+                                    channelImportance = manager.getNotificationChannel(
+                                        AmbientLessonScheduler.CHANNEL_ID,
+                                    )?.importance,
+                                )
+                        }.getOrDefault(false)
                     }
-
-                    val mode = settings.studyMode.first()
-                    val progress = userData.flashcards.first()
-                    val excluded = progress
-                        .filter { it.isKnownSkipped || it.isSuspended != 0 }
-                        .map { it.entryId }
-                        .toSet()
-                    // Keep the prior candidate eligibility check; no entry identity
-                    // or content is passed to the reminder or its PendingIntent.
-                    if (container.dictionary.learningCandidates(
-                            mode = mode,
-                            limit = 25,
-                            excludingIds = excluded,
-                        ).isEmpty()) return@launch
-                    AmbientLessonScheduler.postLessonNotification(
-                        context = context,
-                        lockScreenPrivate = settings.lockScreenPrivate.first(),
-                    )
                 }
 
                 AmbientLessonScheduler.ACTION_TRIAL_REMINDER -> {
+                    if (!com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) return@launch
                     if (settings.plusActive.first()) return@launch
                     val trialStart = settings.trialStartEpochMs.first()
                     if (trialStart > 0L && System.currentTimeMillis() > trialStart + 7L * AmbientLessonScheduler.DAY_MS) {

@@ -27,21 +27,18 @@ import com.yandex.mobile.ads.interstitial.InterstitialAdEventListener
 import com.yandex.mobile.ads.interstitial.InterstitialAdLoadListener
 import com.yandex.mobile.ads.interstitial.InterstitialAdLoader
 import java.lang.ref.WeakReference
-import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import com.shohlabs.langlearn.BuildConfig
 import com.google.android.libraries.ads.mobile.sdk.common.AdRequest as GoogleAdRequest
@@ -80,11 +77,122 @@ object AdsManager {
     }
 
     private var consentUpdateStarted = false
-    private var sdkInitStarted = false
-    private var sdkInitComplete = false
+    // Each physical initialization can be dispatched at most once. Null means not dispatched;
+    // a completed false result means unknown/failure, never permission to repeat that SDK call.
+    internal class SdkInitLeg {
+        enum class State { UNDISPATCHED, DISPATCHED, ACKNOWLEDGED, UNKNOWN, SKIPPED }
+        var state = State.UNDISPATCHED
+            private set
+        var result: CompletableDeferred<Boolean>? = null
+            private set
+        fun begin(): CompletableDeferred<Boolean> {
+            check(state == State.UNDISPATCHED)
+            state = State.DISPATCHED
+            return CompletableDeferred<Boolean>().also { result = it }
+        }
+        val acknowledged: Boolean get() = state == State.ACKNOWLEDGED
+        val ready: Boolean get() = acknowledged || state == State.SKIPPED
+        fun skipIfUndispatched() {
+            if (state != State.UNDISPATCHED) return
+            state = State.SKIPPED
+            result = CompletableDeferred(true)
+        }
+        fun finish(acknowledged: Boolean) {
+            if (state != State.DISPATCHED) return
+            state = if (acknowledged) State.ACKNOWLEDGED else State.UNKNOWN
+            result?.complete(acknowledged)
+        }
+    }
+    private val googleInit = SdkInitLeg()
+    private val yandexInit = SdkInitLeg()
+    private val sdkInitComplete get() = googleInit.ready && yandexInit.ready
+
+    private enum class ConsentPhase { UPDATE, FORM, PRIVACY }
+    private class ConsentAttempt(val authority: AdultAuthority, var phase: ConsentPhase) {
+        var timedOut = false
+    }
+    // Do not start another UMP operation while a prior physical callback is outstanding.
+    private var consentAttempt: ConsentAttempt? = null
+    private var confirmedConsent: ConsentAttempt? = null
+    private var activeSdkFlow: ConsentAttempt? = null
+    private val _consentDrainGeneration = MutableStateFlow(0L)
+    /** A stale physical consent operation returned. Root may re-evaluate the fresh mounted adult. */
+    internal val consentDrainGeneration = _consentDrainGeneration.asStateFlow()
     private var privacyFormShowing = false
     private var privacyFormWatchdog: Job? = null
     private var googleRequestConfig: RequestConfiguration? = null
+
+    /** Process-local, exact mounted adult owner. The predicate must synchronously fence role,
+     * active learner/incarnation, mount and lifecycle at every SDK boundary. Default is denied. */
+    internal class AdultAuthority(val stillCurrent: () -> Boolean, val mayDispatch: () -> Boolean) {
+        constructor(stillCurrent: () -> Boolean) : this(stillCurrent, stillCurrent)
+        internal var retired = false
+    }
+    private var adultAuthority: AdultAuthority? = null
+
+    @MainThread
+    internal fun bindAdultAuthority(authority: AdultAuthority) {
+        if (adultAuthority === authority) {
+            current(authority)
+            return
+        }
+        if (authority.retired || isChildProfileActive || !runCatching(authority.stillCurrent).getOrDefault(false)) {
+            authority.retired = true
+            return // A stale incoming proof must not evict an unrelated valid adult.
+        }
+        revokeAdultWork()
+        adultAuthority = authority
+    }
+
+    @MainThread
+    internal fun releaseAdultAuthority(authority: AdultAuthority) {
+        if (adultAuthority === authority) revokeAdultWork()
+    }
+
+    @MainThread
+    private fun current(authority: AdultAuthority?): Boolean {
+        if (authority == null || authority.retired || adultAuthority !== authority) return false
+        if (isChildProfileActive || !runCatching(authority.stillCurrent).getOrDefault(false)) {
+            revokeAdultWork()
+            return false
+        }
+        return true
+    }
+
+    @MainThread
+    internal fun admitsAdSdkStart(authority: AdultAuthority): Boolean =
+        current(authority) && runCatching(authority.mayDispatch).getOrDefault(false)
+
+    /** Banner factories use the exact captured adult ticket, not a cached Boolean. */
+    @MainThread
+    internal fun captureAdLoadTicket(): AdultAuthority? =
+        adultAuthority?.takeIf { admitsAdSdkStart(it) && _canShowAds.value && !isAdsSuppressed }
+
+    @MainThread
+    internal fun isAdLoadCurrent(ticket: AdultAuthority): Boolean =
+        current(ticket) && _canShowAds.value && !isAdsSuppressed
+
+    @MainThread
+    internal fun mayDispatchAdLoad(ticket: AdultAuthority): Boolean =
+        isAdLoadCurrent(ticket) && admitsAdSdkStart(ticket)
+
+    @MainThread
+    private fun revokeAdultWork() {
+        adultAuthority?.retired = true
+        adultAuthority = null
+        consentUpdateStarted = false
+        confirmedConsent = null
+        privacyFormShowing = false
+        // The pending physical UMP operation/watchdog retains its own identity until completion.
+        _canShowAds.value = false
+        _isPrivacyOptionsRequired.value = false
+        interstitial = null
+        deferredGoogleFallback.clear()
+        interstitialAttempt++
+        isLoadingInterstitial = false
+        yandexLoader = null
+        cancelInterstitialTimeouts()
+    }
 
     private val _canShowAds = MutableStateFlow(false)
     /** True once consent allows ad requests and both SDKs are initialised. */
@@ -99,12 +207,7 @@ object AdsManager {
     var isChildProfileActive: Boolean = false
         set(value) {
             field = value
-            if (value) {
-                interstitial = null
-                interstitialAttempt++
-                isLoadingInterstitial = false
-                cancelInterstitialTimeouts()
-            }
+            if (value) revokeAdultWork()
         }
 
     /** True when Plus or Remove Ads is active (no banners, no interstitials, no preloads). */
@@ -114,6 +217,7 @@ object AdsManager {
             field = value
             if (value) {
                 interstitial = null
+                deferredGoogleFallback.clear()
                 interstitialAttempt++
                 isLoadingInterstitial = false
                 cancelInterstitialTimeouts()
@@ -129,9 +233,20 @@ object AdsManager {
 
     /** Requests fresh consent information once per process. Safe to call on every recomposition. */
     @MainThread
-    fun start(activity: Activity) {
-        if (!BuildConfig.ADS_ENABLED || consentUpdateStarted) return
+    internal fun start(activity: Activity, authority: AdultAuthority? = null) {
+        authority ?: return
+        if (!BuildConfig.ADS_ENABLED || !admitsAdSdkStart(authority) || consentAttempt != null) return
+        val proof = confirmedConsent
+        if (proof != null && proof.authority === authority) {
+            if (!_canShowAds.value) finishConsentFlow(proof)
+            else loadInterstitial() // fresh eligible foreground may resume an undispatched fallback
+            return
+        }
+        if (consentUpdateStarted) return
         consentUpdateStarted = true
+        confirmedConsent = null
+        val attempt = ConsentAttempt(authority, ConsentPhase.UPDATE)
+        consentAttempt = attempt
         if (!::appContext.isInitialized) {
             appContext = activity.applicationContext
             // Conservative defaults before either SDK can start.
@@ -156,65 +271,88 @@ object AdsManager {
             activity,
             params,
             {
-                updatePrivacyRequirement()
-                val current = activityRef.get()?.takeUnless { it.isDestroyed }
-                if (current == null) {
-                    // Rotated away mid-fetch: let the next Activity ask again instead of ads staying off.
-                    consentUpdateStarted = false
-                    finishConsentFlow()
+                if (consentAttempt !== attempt || attempt.phase != ConsentPhase.UPDATE) return@requestConsentInfoUpdate
+                val presenter = activityRef.get()?.takeUnless { it.isDestroyed || it.isFinishing }
+                if (!admitsAdSdkStart(authority) || presenter == null || !presenter.hasWindowFocus()) {
+                    completeConsentAttempt(attempt, ConsentPhase.UPDATE, false)
                 } else {
-                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(current) { error ->
+                    attempt.phase = ConsentPhase.FORM
+                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(presenter) { error ->
                         if (error != null) Log.w(TAG, "Consent form could not complete: ${error.message}")
-                        finishConsentFlow()
+                        completeConsentAttempt(attempt, ConsentPhase.FORM, error == null)
                     }
                 }
             },
             { error ->
                 Log.w(TAG, "Consent info update failed: ${error.message}")
-                consentUpdateStarted = false
-                finishConsentFlow()
+                completeConsentAttempt(attempt, ConsentPhase.UPDATE, false)
             },
         )
+    }
 
-        // A valid choice from an earlier launch lets ads start without waiting for the network.
-        if (consentInfo.canRequestAds()) initializeSdksOnce()
+    @MainThread
+    private fun completeConsentAttempt(attempt: ConsentAttempt, phase: ConsentPhase, success: Boolean) {
+        if (consentAttempt !== attempt || attempt.phase != phase) return
+        consentAttempt = null
+        if (phase == ConsentPhase.PRIVACY) {
+            privacyFormWatchdog?.cancel()
+            privacyFormWatchdog = null
+        }
+        if (!current(attempt.authority)) {
+            // Do not publish stale consent. Signal the current owner's own fresh admission path.
+            if (adultAuthority?.let { current(it) } == true) _consentDrainGeneration.value++
+            return
+        }
+        privacyFormShowing = false
+        if (!success || attempt.timedOut || !consentInfo.canRequestAds()) {
+            confirmedConsent = null
+            consentUpdateStarted = false
+            _canShowAds.value = false
+            updatePrivacyRequirement()
+            return
+        }
+        consentUpdateStarted = true
+        confirmedConsent = attempt
+        finishConsentFlow(attempt)
     }
 
     /** Opens the UMP privacy options form; every banner is torn down while it is up. */
     @MainThread
     fun presentPrivacyOptions(activity: Activity) {
-        if (!BuildConfig.ADS_ENABLED || !::appContext.isInitialized) return
+        val authority = adultAuthority ?: return
+        if (!BuildConfig.ADS_ENABLED || !admitsAdSdkStart(authority) || !::appContext.isInitialized ||
+            consentAttempt != null || activity.isDestroyed || activity.isFinishing || !activity.hasWindowFocus()) return
+        val attempt = ConsentAttempt(authority, ConsentPhase.PRIVACY)
+        consentAttempt = attempt
+        confirmedConsent = null
         privacyFormShowing = true
         _canShowAds.value = false
+        interstitial = null
+        deferredGoogleFallback.clear()
+        interstitialAttempt++
+        isLoadingInterstitial = false
+        cancelInterstitialTimeouts()
 
         privacyFormWatchdog?.cancel()
         privacyFormWatchdog = scope.launch {
             delay(PRIVACY_FORM_TIMEOUT_MILLIS)
-            if (privacyFormShowing) {
-                privacyFormShowing = false
-                finishConsentFlow()
+            if (consentAttempt === attempt && attempt.phase == ConsentPhase.PRIVACY) {
+                attempt.timedOut = true
+                // No fresh consent proof: retain the physical operation fence and do not publish.
+                if (current(authority)) _canShowAds.value = false
             }
         }
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { error ->
-            privacyFormWatchdog?.cancel()
-            privacyFormWatchdog = null
-            privacyFormShowing = false
             if (error != null) Log.w(TAG, "Privacy options form could not complete: ${error.message}")
-            finishConsentFlow()
+            completeConsentAttempt(attempt, ConsentPhase.PRIVACY, error == null)
         }
     }
 
     @MainThread
-    private fun finishConsentFlow() {
+    private fun finishConsentFlow(proof: ConsentAttempt) {
+        if (!current(proof.authority) || confirmedConsent !== proof) return
         updatePrivacyRequirement()
-        if (consentInfo.canRequestAds()) {
-            initializeSdksOnce()
-        } else {
-            // False only when ads must not be requested at all. Declining the form still reports
-            // true; applyPrivacySignals downgrades those requests to non-personalized instead.
-            applyPrivacySignals()
-            _canShowAds.value = false
-        }
+        if (consentAllowsSdk(proof)) initializeSdksOnce(proof)
     }
 
     @MainThread
@@ -242,65 +380,73 @@ object AdsManager {
     // ---- SDK initialisation ---------------------------------------------------------------------
 
     @MainThread
-    private fun initializeSdksOnce() {
-        applyPrivacySignals()
-        if (sdkInitStarted) {
-            publishAdsAvailable()
-            return
-        }
-        sdkInitStarted = true
-        scope.launch {
-            val outcome = runCatching {
-                withTimeoutOrNull(SDK_INIT_TIMEOUT_MILLIS) {
-                    coroutineScope {
-                        val google = async(Dispatchers.IO) { initializeGoogle() }
-                        val yandex = async { initializeYandex() }
-                        google.await()
-                        yandex.await()
-                    }
-                    true
-                } == true
-            }
-            outcome.exceptionOrNull()?.let { e ->
-                if (e is CancellationException) throw e
-                Log.w(TAG, "Ad SDK initialisation failed", e)
-            }
-            // Both SDKs keep initialising on their own; never strand every slot on a lost callback.
-            if (outcome.getOrNull() == false) Log.w(TAG, "Ad SDK initialisation timed out")
-            sdkInitComplete = true
-            publishAdsAvailable()
-        }
-    }
-
-    @MainThread
-    private fun publishAdsAvailable() {
-        if (!sdkInitComplete) return
+    private fun consentAllowsSdk(proof: ConsentAttempt): Boolean {
+        if (!admitsAdSdkStart(proof.authority) || confirmedConsent !== proof || privacyFormShowing ||
+            consentAttempt != null || !consentInfo.canRequestAds()) return false
         val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
         val signals = TcfConsentSignals(
             gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
             purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
             additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
         )
-        _canShowAds.value = !privacyFormShowing && consentInfo.canRequestAds() && signals.allowsStorage(consentNotRequired)
-        if (_canShowAds.value) {
-            loadInterstitial()
-        } else {
-            interstitial = null
+        return signals.allowsStorage(consentNotRequired)
+    }
+
+    @MainThread
+    private fun initializeSdksOnce(proof: ConsentAttempt) {
+        if (!consentAllowsSdk(proof) || activeSdkFlow === proof) return
+        activeSdkFlow = proof
+        scope.launch {
+            try {
+                if (!consentAllowsSdk(proof)) return@launch
+                applyPrivacySignals()
+                // Await process-wide actual acknowledgements; only fresh current consent can
+                // launch an as-yet undispatched leg or publish readiness.
+                if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000")) {
+                    googleInit.skipIfUndispatched() // intentionally configured out, no SDK dispatch
+                }
+                if (!awaitSdkLeg(googleInit, proof) {
+                    val builder = InitializationConfig.Builder(BuildConfig.ADMOB_APP_ID)
+                    googleRequestConfig?.let { builder.setRequestConfiguration(it) }
+                    MobileAds.initialize(appContext, builder.build()) {
+                        scope.launch { googleInit.finish(true) }
+                    }
+                }) return@launch
+                if (!awaitSdkLeg(yandexInit, proof) {
+                    YandexAds.initialize(appContext) { scope.launch { yandexInit.finish(true) } }
+                }) return@launch
+                publishAdsAvailable(proof)
+            } finally {
+                if (activeSdkFlow === proof) activeSdkFlow = null
+            }
         }
     }
 
-    private suspend fun initializeGoogle() = suspendCancellableCoroutine { cont ->
-        if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000")) {
-            if (cont.isActive) cont.resume(Unit)
-            return@suspendCancellableCoroutine
+    @MainThread
+    private suspend fun awaitSdkLeg(leg: SdkInitLeg, proof: ConsentAttempt, dispatch: () -> Unit): Boolean {
+        if (!consentAllowsSdk(proof)) return false
+        val pending = leg.result ?: leg.begin().also {
+            try {
+                dispatch()
+            } catch (e: Exception) {
+                leg.finish(false)
+                if (e is CancellationException) throw e
+                Log.w(TAG, "Ad SDK dispatch outcome unknown", e)
+            }
         }
-        val builder = InitializationConfig.Builder(BuildConfig.ADMOB_APP_ID)
-        googleRequestConfig?.let { builder.setRequestConfiguration(it) }
-        MobileAds.initialize(appContext, builder.build()) { if (cont.isActive) cont.resume(Unit) }
+        // This is not a retry timer: timeout irreversibly retires the ambiguous leg.
+        val acknowledged = withTimeoutOrNull(SDK_INIT_TIMEOUT_MILLIS) { pending.await() }
+        if (acknowledged == null) leg.finish(false)
+        return acknowledged == true && leg.ready && consentAllowsSdk(proof)
     }
 
-    private suspend fun initializeYandex() = suspendCancellableCoroutine { cont ->
-        YandexAds.initialize(appContext) { if (cont.isActive) cont.resume(Unit) }
+    @MainThread
+    private fun publishAdsAvailable(proof: ConsentAttempt) {
+        if (!sdkInitComplete || !consentAllowsSdk(proof)) return
+        // Consent was freshly confirmed for this mounted owner. A stale owner's callback
+        // can only complete the process-wide leg, never publish or start another leg.
+        _canShowAds.value = true
+        loadInterstitial()
     }
 
     /** DISABLED marks every Google request non-personalized; DEFAULT lets AdMob apply consent. */
@@ -327,6 +473,20 @@ object AdsManager {
         class Google(val ad: GoogleInterstitial, override val loadedAtMs: Long) : ReadyInterstitial
     }
 
+    /** One undispatched fallback, bound to the exact current consent generation.
+     * Retain it while a stable adult temporarily lacks foreground admission. */
+    internal class DeferredGoogleFallback {
+        private var proof: Any? = null
+        fun deferFor(currentProof: Any) { proof = currentProof }
+        fun pendingFor(currentProof: Any?): Boolean = currentProof != null && proof === currentProof
+        fun takeFor(currentProof: Any?): Boolean {
+            if (!pendingFor(currentProof)) return false
+            clear()
+            return true
+        }
+        fun clear() { proof = null }
+    }
+    private val deferredGoogleFallback = DeferredGoogleFallback()
     private var interstitial: ReadyInterstitial? = null
     private var yandexLoader: InterstitialAdLoader? = null
     /** Bumped per load leg; callbacks and timeouts from an older leg are ignored. */
@@ -365,7 +525,7 @@ object AdsManager {
     @MainThread
     private fun loadInterstitial() {
         val ids = AdPlacement.INTERSTITIAL.ids() ?: return
-        if (isChildProfileActive || isAdsSuppressed || !_canShowAds.value || isLoadingInterstitial) return
+        if (captureAdLoadTicket() == null || isLoadingInterstitial) return
         interstitial?.let { if (SystemClock.elapsedRealtime() - it.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS) return }
         interstitial = null
         if (!appContext.isCurrentlyOnline() || !AdsAvailability.shouldTryAds()) return
@@ -373,7 +533,9 @@ object AdsManager {
         val hasGoogle = ids.google.isNotBlank()
         if (!hasYandex && !hasGoogle) return
         isLoadingInterstitial = true
-        if (hasYandex && AdsAvailability.shouldTryYandex()) {
+        if (hasGoogle && deferredGoogleFallback.pendingFor(confirmedConsent)) {
+            loadGoogleInterstitial(ids)
+        } else if (hasYandex && AdsAvailability.shouldTryYandex()) {
             loadYandexInterstitial(ids)
         } else if (hasGoogle) {
             loadGoogleInterstitial(ids)
@@ -384,17 +546,27 @@ object AdsManager {
 
     @MainThread
     private fun loadYandexInterstitial(ids: AdPlacement.Ids) {
+        val authority = captureAdLoadTicket() ?: run {
+            isLoadingInterstitial = false
+            return
+        }
         val attempt = ++interstitialAttempt
         cancelInterstitialTimeouts()
         val onFailed = {
-            if (attempt == interstitialAttempt) {
+            if (attempt == interstitialAttempt && isAdLoadCurrent(authority)) {
+                // Retire this exact failed leg before attempting anything else;
+                // a late success or duplicate failure cannot re-open it.
+                interstitialAttempt++
+                isLoadingInterstitial = false
+                yandexLoader = null
                 cancelInterstitialTimeouts()
                 AdsAvailability.recordYandexFailure(isOnline = appContext.isCurrentlyOnline())
-                if (ids.google.isNotBlank()) {
-                    loadGoogleInterstitial(ids)
-                } else {
-                    interstitialAttempt++
-                    isLoadingInterstitial = false
+                val proof = confirmedConsent
+                if (ids.google.isNotBlank() && proof != null && proof.authority === authority) {
+                    deferredGoogleFallback.deferFor(proof)
+                    // loadInterstitial rechecks foreground, fresh consent, suppression and connectivity.
+                    // Without eligibility the one fallback stays undispatched and loading remains false.
+                    loadInterstitial()
                 }
             }
         }
@@ -407,7 +579,7 @@ object AdsManager {
             AdRequest.Builder(ids.yandex).build(),
             object : InterstitialAdLoadListener {
                 override fun onAdLoaded(ad: YandexInterstitial) {
-                    if (attempt != interstitialAttempt) return
+                    if (attempt != interstitialAttempt || !isAdLoadCurrent(authority)) return
                     interstitialAttempt++
                     cancelInterstitialTimeouts()
                     AdsAvailability.recordYandexSuccess()
@@ -425,14 +597,19 @@ object AdsManager {
 
     @MainThread
     private fun loadGoogleInterstitial(ids: AdPlacement.Ids) {
+        val authority = captureAdLoadTicket() ?: run {
+            isLoadingInterstitial = false
+            return // keep a still-current deferred fallback until actual admission
+        }
         if (ids.google.isBlank()) {
             isLoadingInterstitial = false
             return
         }
+        deferredGoogleFallback.takeFor(confirmedConsent)
         val attempt = ++interstitialAttempt
         cancelInterstitialTimeouts()
         val onFailed = {
-            if (attempt == interstitialAttempt) {
+            if (attempt == interstitialAttempt && isAdLoadCurrent(authority)) {
                 cancelInterstitialTimeouts()
                 interstitialAttempt++
                 AdsAvailability.recordAdsFailure(isOnline = appContext.isCurrentlyOnline())
@@ -449,7 +626,7 @@ object AdsManager {
             object : AdLoadCallback<GoogleInterstitial> {
                 override fun onAdLoaded(ad: GoogleInterstitial) {
                     scope.launch {
-                        if (attempt != interstitialAttempt) return@launch
+                        if (attempt != interstitialAttempt || !isAdLoadCurrent(authority)) return@launch
                         interstitialAttempt++
                         cancelInterstitialTimeouts()
                         AdsAvailability.recordAdsSuccess()
@@ -474,7 +651,7 @@ object AdsManager {
     /** Call once per finished game round. */
     fun recordFinishedRound() {
         lifetimeCompletedRounds += 1
-        if (isChildProfileActive || isAdsSuppressed) return
+        if (captureAdLoadTicket() == null) return
         roundsSinceLastInterstitial += 1
         if (::appContext.isInitialized) loadInterstitial()
     }
@@ -511,7 +688,7 @@ object AdsManager {
             maxPerDay = maxPerDay,
         )
         val fresh = ready != null && now - ready.loadedAtMs < INTERSTITIAL_MAX_AGE_MILLIS
-        if (activity == null || isChildProfileActive || isAdsSuppressed || !_canShowAds.value || !fresh || !due) {
+        if (activity == null || captureAdLoadTicket() == null || !fresh || !due) {
             onDone()
             return
         }
@@ -527,7 +704,7 @@ object AdsManager {
     @MainThread
     fun showInterstitialForTransition(activity: Activity?, onContinue: () -> Unit) {
         if (interstitialShowing) return
-        if (activity == null || isChildProfileActive || isAdsSuppressed || !_canShowAds.value) {
+        if (activity == null || captureAdLoadTicket() == null) {
             onContinue()
             return
         }
@@ -556,22 +733,31 @@ object AdsManager {
 
     @MainThread
     private fun presentReadyInterstitial(activity: Activity, ready: ReadyInterstitial, onDone: () -> Unit) {
+        val authority = captureAdLoadTicket() ?: run { onDone(); return }
+        if (activity.isFinishing || activity.isDestroyed || !activity.hasWindowFocus()) {
+            onDone()
+            return
+        }
         interstitialShowing = true
         var finished = false
         val finish = {
             if (!finished) {
                 finished = true
                 interstitialShowing = false
-                loadInterstitial()
-                onDone()
+                if (current(authority)) {
+                    loadInterstitial()
+                    onDone()
+                }
             }
         }
         val markShown = {
-            roundsSinceLastInterstitial = 0
-            lastInterstitialAtMs = SystemClock.elapsedRealtime()
-            val curDay = java.time.LocalDate.now().toEpochDay()
-            val current = loadDailyShownCount(curDay)
-            saveDailyShownCount(curDay, current + 1)
+            if (isAdLoadCurrent(authority)) {
+                roundsSinceLastInterstitial = 0
+                lastInterstitialAtMs = SystemClock.elapsedRealtime()
+                val curDay = java.time.LocalDate.now().toEpochDay()
+                val count = loadDailyShownCount(curDay)
+                saveDailyShownCount(curDay, count + 1)
+            }
         }
         when (ready) {
             is ReadyInterstitial.Yandex -> {

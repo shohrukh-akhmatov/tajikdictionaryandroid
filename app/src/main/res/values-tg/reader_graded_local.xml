@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_graded_stories">Ҳикояҳои сатҳбандӣ</string>
+    <string name="reader_graded_audio_unavailable">Сабти аудиоии ҳикоя дастнорас аст</string>
+    <string name="reader_graded_read_only">Танҳо хониш. Барои машқ ва ҷустуҷӯ бахши хонишро аз нав кушоед.</string>
+    <string name="reader_graded_select_phrase">Интихоби ибора (2–5 калима)</string>
+    <string name="reader_graded_phrase_unsaved">Ибора интихоб шуд. Сабт барои машқ дастнорас аст.</string>
+    <string name="reader_graded_local_score">Натиҷаи худсанҷӣ: %1$d%%</string>
+    <string name="reader_graded_local_unsaved">Танҳо худсанҷӣ. Пешрафт сабт нашуд.</string>
+    <string name="reader_graded_quiz_unavailable">Санҷиши фаҳмиш дастнорас аст</string>
+</resources>

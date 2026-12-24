@@ -321,7 +321,16 @@
     <string name="share_stat_mastered">Oʻzlashtirilgan</string>
     <string name="share_stat_level">Daraja</string>
     <string name="share_stat_best_streak">Eng yaxshi seriya</string>
-    <string name="share_cta">Tojik tilini bepul oʻrganing, hatto oflayn</string>
+    <string name="share_cta">Jahon ilovasini yuklab oling — bepul oflayn lugʻat, grammatika va duellar</string>
+    <string name="share_dock_cta">Jahon yuklab olish</string>
+    <string name="share_duel_tagline">Soʻz zanjirimdan oʻta olasizmi? Jahon’da oʻynang!</string>
+    <string name="share_badge_round">DAVR</string>
+    <string name="share_badge_placement">DARAJA TESTI</string>
+    <string name="share_badge_progress">NATIJALAR</string>
+    <string name="share_badge_achievement">YUTUQ</string>
+    <string name="share_duel_badge">SOʻZ DUELI · %1$dS</string>
+    <string name="share_duel_subtitle">%1$s bilan · %2$d s/yurish · %3$s</string>
+    <string name="share_duel_opponent_live">Jonli raqib</string>
     <string name="study_language">Oʻrganish tili</string>
     <string name="onboarding_welcome_title">Tojikcha lugʻatga xush kelibsiz</string>
     <string name="onboarding_feature_search">16 000+ soʻzni qidiring, hatto oflayn</string>
@@ -412,7 +421,7 @@
     <string name="weekly_stat_words">Soʻzlar</string>
     <string name="weekly_stat_attempt">Urinish</string>
     <string name="weekly_leaderboard">Haftalik reyting</string>
-    <string name="share_qr_challenge">Natijamni yengish uchun skanerlang</string>
+    <string name="share_qr_challenge">NATIJANI YENGISH</string>
     <string name="share_spotlight_subtitle">Tojikcha soʻz</string>
     <string name="share_format_feed">4:5 post</string>
     <string name="share_format_story">9:16 storis</string>
@@ -435,7 +444,7 @@
     <string name="share_pill_free">Bepul</string>
     <string name="share_pill_platforms">iOS va Android</string>
     <string name="share_challenge_cta">Natijamni yengasizmi? Xuddi shu 10 soʻz, bepul va oflayn!</string>
-    <string name="share_qr_download">BEPUL OLISH UCHUN SKANERLANG</string>
+    <string name="share_qr_download">YUKLAB OLISH</string>
     <string name="days_short">%1$d kun</string>
     <string name="missing_word_subject">Yetishmayotgan soʻz: %1$s</string>
     <string name="missing_word_body">Iltimos, qoʻshing: %1$s (%2$s)</string>
@@ -761,6 +770,10 @@
     <string name="learn_start_learning">Oʻrganishni boshlash</string>
     <string name="learn_options">Oʻrganish sozlamalari</string>
     <string name="fluency_home_start">Ravonlik mashqini boshlash</string>
+    <string name="fluency_local_saved_drill_title">Saqlangan so\'zlar bilan mahalliy mashq</string>
+    <string name="fluency_local_saved_drill_body">Saqlangan so\'zlarni shu qurilmada mashq qiling. Mashq natijasi saqlanmaydi.</string>
+    <string name="fluency_local_saved_meaning">Saqlangan ma\'noni bosing</string>
+    <string name="fluency_local_saved_unavailable">Bu mashq uchun turli saqlangan so\'zlar yetarli emas.</string>
     <string name="dictionary_language_title">Lugʻat tili</string>
     <string name="dictionary_language_subtitle">Til juftligini tanlang</string>
     <string name="jahon_plans">Jahon tariflari</string>
@@ -788,6 +801,8 @@
     <string name="duels_length_hint">Standart vaqt har yurishga 45s. Chaqiruv yuborgan yoki duel boshlagan o‘yinchi vaqtni belgilaydi.</string>
     <string name="duels_call_for_challenge">Chaqiruv yuborish</string>
     <string name="duels_call_for_challenge_desc">Jonli raqib qidirish (%1$ds/yurish). 10 soniyadan keyin qidiruv paytida bot bilan mashq qilish mumkin.</string>
+    <string name="duels_online_unavailable_try_bot">Firebase duellari ulanayotgani sababli onlayn qidiruv vaqtincha mavjud emas. Bot bilan mashqni sinab ko‘ring!</string>
+    <string name="profile_single_device_note">Bir qurilmaga bitta hisob. Yuqorida ism, avatar va Katta/Bolalar rejimini o‘zgartirishingiz mumkin.</string>
     <string name="duels_searching_opponent">Raqib qidirilmoqda (%1$ds)…</string>
     <string name="duels_practice_with_bot">Bot bilan mashq</string>
     <string name="duels_practice_bot_desc">Oflayn mashq (%1$ds/yurish). Natija reytingga ta’sir qilmaydi.</string>

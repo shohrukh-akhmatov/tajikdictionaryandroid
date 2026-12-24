@@ -321,7 +321,16 @@
     <string name="share_stat_mastered">Mastered</string>
     <string name="share_stat_level">Level</string>
     <string name="share_stat_best_streak">Best streak</string>
-    <string name="share_cta">Learn Tajik for free, even offline</string>
+    <string name="share_cta">Download Jahon — free offline dictionary, grammar &amp; word duels</string>
+    <string name="share_dock_cta">Download Jahon</string>
+    <string name="share_duel_tagline">Can you beat my word chain? Play on Jahon!</string>
+    <string name="share_badge_round">ROUND</string>
+    <string name="share_badge_placement">LEVEL CHECK</string>
+    <string name="share_badge_progress">PROGRESS</string>
+    <string name="share_badge_achievement">ACHIEVEMENT</string>
+    <string name="share_duel_badge">WORD-CHAIN DUEL · %1$dS</string>
+    <string name="share_duel_subtitle">vs %1$s · %2$ds/turn · %3$s</string>
+    <string name="share_duel_opponent_live">Live opponent</string>
     <string name="study_language">Learning language</string>
     <string name="onboarding_welcome_title">Welcome to Jahon</string>
     <string name="onboarding_feature_search">Search 16,000+ words, even offline</string>
@@ -412,7 +421,7 @@
     <string name="weekly_stat_words">Words</string>
     <string name="weekly_stat_attempt">Attempt</string>
     <string name="weekly_leaderboard">Weekly Leaderboard</string>
-    <string name="share_qr_challenge">Scan to beat my score</string>
+    <string name="share_qr_challenge">SCAN TO BEAT ME</string>
     <string name="share_spotlight_subtitle">Tajik Word Spotlight</string>
     <string name="share_format_feed">4:5 Post</string>
     <string name="share_format_story">9:16 Story</string>
@@ -435,7 +444,7 @@
     <string name="share_pill_free">Free</string>
     <string name="share_pill_platforms">iOS &amp; Android</string>
     <string name="share_challenge_cta">Can you beat my score? Same 10 words, free offline!</string>
-    <string name="share_qr_download">SCAN TO GET FREE</string>
+    <string name="share_qr_download">SCAN TO DOWNLOAD</string>
     <string name="days_short">%1$dd</string>
     <string name="missing_word_subject">Missing word: %1$s</string>
     <string name="missing_word_body">Please add: %1$s (%2$s)</string>
@@ -761,6 +770,10 @@
     <string name="learn_start_learning">Start learning</string>
     <string name="learn_options">Learning options</string>
     <string name="fluency_home_start">Start fluency practice</string>
+    <string name="fluency_local_saved_drill_title">Local saved-vocabulary drill</string>
+    <string name="fluency_local_saved_drill_body">Practice stored words on this device. Progress is not saved.</string>
+    <string name="fluency_local_saved_meaning">Tap the saved meaning</string>
+    <string name="fluency_local_saved_unavailable">Not enough distinct saved words for this drill.</string>
     <string name="dictionary_language_title">Dictionary language</string>
     <string name="dictionary_language_subtitle">Choose your language pair</string>
     <string name="jahon_plans">Jahon plans</string>
@@ -788,6 +801,8 @@
     <string name="duels_length_hint">Default is 45s per turn. Whoever calls for a challenge or starts a duel sets the turn length.</string>
     <string name="duels_call_for_challenge">Call for Challenge</string>
     <string name="duels_call_for_challenge_desc">Find a live opponent (%1$ds/turn). After 10 seconds you can practice with a bot while searching.</string>
+    <string name="duels_online_unavailable_try_bot">Online matchmaking is temporarily unavailable while Firebase duels are being connected. Try Practice with Bot!</string>
+    <string name="profile_single_device_note">One account per device. You can edit your name, avatar, and Adult/Child mode above.</string>
     <string name="duels_searching_opponent">Looking for opponent (%1$ds)…</string>
     <string name="duels_practice_with_bot">Practice with Bot</string>
     <string name="duels_practice_bot_desc">Offline practice (%1$ds/turn). Wins and losses do not affect your ranking.</string>

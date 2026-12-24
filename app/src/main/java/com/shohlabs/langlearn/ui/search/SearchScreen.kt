@@ -409,10 +409,22 @@ internal fun SearchScreen(
                                 )
                             }
                             DictionarySegment.HISTORY -> {
+                                val historyOriginState = viewModel.voiceDictionaryOrigin.collectAsStateWithLifecycle(initialValue = null)
+                                val historyFrameState = viewModel.voicePracticeFrame.collectAsStateWithLifecycle()
                                 HistoryPane(
                                     userData = userData,
-                                    onEntryClick = navigateToEntry,
                                     modifier = Modifier.fillMaxSize(),
+                                    origin = historyOriginState.value,
+                                    frame = historyFrameState.value,
+                                    ownerCurrent = { expected, frame ->
+                                        viewModel.voiceDictionaryOrigin.value?.owner == expected &&
+                                            viewModel.voicePracticeFrame.value === frame && frame.allows(expected)
+                                    },
+                                    onSearchCurrentWord = { word ->
+                                        // Explicitly search today's dictionary; do not reopen a historic numeric ID.
+                                        changeSegment(DictionarySegment.EXPLORE)
+                                        viewModel.onQueryChange(word)
+                                    },
                                 )
                             }
                         }

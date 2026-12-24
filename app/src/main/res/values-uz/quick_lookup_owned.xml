@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_lookup_unavailable_owned">Tezkor qidiruv hozir mavjud emas.</string>
+    <string name="quick_lookup_qualified_actions_unavailable">Bu yerda oʻrganish uchun saqlash va toʻliq lugʻat maqolasini ochish mavjud emas.</string>
+    <string name="quick_lookup_offline_audio_unavailable">Bu soʻz uchun oflayn audio mavjud emas.</string>
+    <string name="quick_lookup_translation_unavailable">Tanlangan tilga tarjima mavjud emas.</string>
+    <string name="quick_lookup_matched_entry">Topilgan lugʻat maqolasi</string>
+</resources>

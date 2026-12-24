@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "422201806143",
+    "firebase_url": "https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "zabonomuz",
+    "storage_bucket": "zabonomuz.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:422201806143:android:637e40dcda4bec30c3978a",
+        "android_client_info": {
+          "package_name": "com.shohlabs.langlearn"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBLYTLnfWWffpALAMra3oYL49fKY0Iu9Rw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_event_connecting">Waiting for verified match updates. Playing is unavailable.</string>
+    <string name="duel_event_observed">A match update was received. Playing is unavailable.</string>
+    <string name="duel_event_terminal">A terminal match update was observed. Results are not verified.</string>
+</resources>

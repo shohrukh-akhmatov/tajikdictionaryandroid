@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_metrics_title">Статистика использования</string>
+    <string name="you_metrics_unavailable">Включение статистики пока недоступно. Вы можете отключить ранее включённую настройку.</string>
+    <string name="you_metrics_disable_unconfirmed">Не удалось подтвердить отключение статистики использования.</string>
+</resources>

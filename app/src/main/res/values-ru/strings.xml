@@ -321,7 +321,16 @@
     <string name="share_stat_mastered">Выучено</string>
     <string name="share_stat_level">Уровень</string>
     <string name="share_stat_best_streak">Лучшая серия</string>
-    <string name="share_cta">Учите таджикский бесплатно, даже офлайн</string>
+    <string name="share_cta">Скачайте Jahon — бесплатный офлайн-словарь, грамматика и дуэли</string>
+    <string name="share_dock_cta">Скачать Jahon</string>
+    <string name="share_duel_tagline">Сможете побить мою цепочку слов? Играйте в Jahon!</string>
+    <string name="share_badge_round">РАУНД</string>
+    <string name="share_badge_placement">ПРОВЕРКА УРОВНЯ</string>
+    <string name="share_badge_progress">ПРОГРЕСС</string>
+    <string name="share_badge_achievement">ДОСТИЖЕНИЕ</string>
+    <string name="share_duel_badge">ДУЭЛЬ СЛОВ · %1$dС</string>
+    <string name="share_duel_subtitle">против %1$s · %2$d с/ход · %3$s</string>
+    <string name="share_duel_opponent_live">Живой соперник</string>
     <string name="study_language">Язык обучения</string>
     <string name="onboarding_welcome_title">Добро пожаловать в Таджикский словарь</string>
     <string name="onboarding_feature_search">Поиск по 16 000+ словам, даже без интернета</string>
@@ -412,7 +421,7 @@
     <string name="weekly_stat_words">Слова</string>
     <string name="weekly_stat_attempt">Попытка</string>
     <string name="weekly_leaderboard">Рейтинг недели</string>
-    <string name="share_qr_challenge">Сканируй и побей результат</string>
+    <string name="share_qr_challenge">СКАНИРУЙ И ПОБЕЙ</string>
     <string name="share_spotlight_subtitle">Слово на таджикском</string>
     <string name="share_format_feed">4:5 Пост</string>
     <string name="share_format_story">9:16 Сторис</string>
@@ -761,6 +770,10 @@
     <string name="learn_start_learning">Начать обучение</string>
     <string name="learn_options">Настройки обучения</string>
     <string name="fluency_home_start">Начать тренировку беглости</string>
+    <string name="fluency_local_saved_drill_title">Локальная тренировка сохранённых слов</string>
+    <string name="fluency_local_saved_drill_body">Тренируйте сохранённые слова на этом устройстве. Прогресс не сохраняется.</string>
+    <string name="fluency_local_saved_meaning">Нажмите сохранённое значение</string>
+    <string name="fluency_local_saved_unavailable">Недостаточно разных сохранённых слов для этой тренировки.</string>
     <string name="dictionary_language_title">Язык словаря</string>
     <string name="dictionary_language_subtitle">Выберите языковую пару</string>
     <string name="jahon_plans">Тарифы Jahon</string>
@@ -788,6 +801,8 @@
     <string name="duels_length_hint">По умолчанию 45 секунд на ход. Тот, кто бросает вызов или начинает дуэль, задаёт длительность.</string>
     <string name="duels_call_for_challenge">Бросить вызов</string>
     <string name="duels_call_for_challenge_desc">Поиск живого соперника (%1$dс/ход). Через 10 секунд можно потренироваться с ботом во время поиска.</string>
+    <string name="duels_online_unavailable_try_bot">Онлайн-поиск временно недоступен, пока подключаются дуэли через Firebase. Попробуйте тренировку с ботом!</string>
+    <string name="profile_single_device_note">Один аккаунт на устройство. Вы можете изменить имя, аватар и режим (Взрослый/Ребёнок) выше.</string>
     <string name="duels_searching_opponent">Поиск соперника (%1$dс)…</string>
     <string name="duels_practice_with_bot">Тренировка с ботом</string>
     <string name="duels_practice_bot_desc">Офлайн-тренировка (%1$dс/ход). Победы и поражения не влияют на рейтинг.</string>

@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +59,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
+import com.shohlabs.langlearn.domain.model.Language
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 
 private const val STEP_COUNT = 4
+
+private data class OnboardingMount(
+    val receipt: LearnOwnerReceipt,
+    val witness: Any,
+    val origin: SettingsRepository.OnboardingOrigin,
+)
 
 /**
  * First-launch 4-page swipeable intro:
@@ -72,44 +88,147 @@ private const val STEP_COUNT = 4
 @Composable
 fun OnboardingScreen(
     settings: SettingsRepository,
+    userData: UserDataRepository,
     onFinish: (startPlacement: Boolean) -> Unit,
 ) {
-    val pagerState = rememberPagerState(pageCount = { STEP_COUNT + 1 })
+    val pagerState = rememberPagerState(pageCount = { STEP_COUNT })
     val step = pagerState.currentPage.coerceAtMost(STEP_COUNT - 1)
     val scope = rememberCoroutineScope()
-    var finished by remember { mutableStateOf(false) }
-    var selectedAnchor by remember { mutableStateOf(RoutineAnchor.EVENING) }
-    var selectedMode by remember { mutableStateOf(DictionaryMode.TJ_EN) }
+    val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val observedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val visit = remember(settings, userData, lifecycle) { AtomicBoolean(true) }
+    var mounted by remember(visit) { mutableStateOf<OnboardingMount?>(null) }
+    var captureFailed by remember(visit) { mutableStateOf(false) }
+    var saving by remember(visit) { mutableStateOf(false) }
+    var unknown by remember(visit) { mutableStateOf(false) }
+    var finished by remember(visit) { mutableStateOf(false) }
+    var selectedAnchor by remember(visit) { mutableStateOf<RoutineAnchor?>(null) }
+    var selectedMode by remember(visit) { mutableStateOf<DictionaryMode?>(null) }
+    var selectedLanguage by remember(visit) { mutableStateOf<String?>(null) }
 
-    val finishOnboarding: () -> Unit = {
-        if (!finished) {
-            finished = true
-            onFinish(false)
+    DisposableEffect(visit, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                visit.set(false)
+                if (!finished) {
+                    if (saving) unknown = true else captureFailed = true
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { visit.set(false); lifecycle.removeObserver(observer) }
+    }
+
+    val original = mounted
+    val attachmentLive = original?.receipt?.settingsAttachment?.isCurrent?.collectAsStateWithLifecycle()?.value == true
+    // The physical witness survives our own intentional study-mode epoch change.
+    // Durable Settings admission checks the original/new frame in the writer.
+    fun physicalCurrent(receipt: LearnOwnerReceipt, witness: Any): Boolean =
+        visit.get() && receipt.settingsAttachment.isCurrent.value &&
+            userData.currentLearnStoreWitness() === witness
+
+    LaunchedEffect(owner, frame, observedWitness, visit) {
+        // Never remint a changed owner/store into the old onboarding screen.
+        if (mounted != null || captureFailed || !visit.get()) return@LaunchedEffect
+        val expected = owner ?: return@LaunchedEffect
+        val witness = observedWitness ?: return@LaunchedEffect
+        val initialFrame = frame
+        if (!initialFrame.allows(expected) || settings.practicePresentation.value !== initialFrame) return@LaunchedEffect
+        try {
+            val receipt = userData.captureLearnOwnerReceipt(expected)
+            if (receipt == null || receipt.mountedStore.witness !== witness ||
+                !physicalCurrent(receipt, witness)) {
+                captureFailed = true
+                return@LaunchedEffect
+            }
+            val origin = settings.captureOnboardingOrigin(expected, initialFrame) { physicalCurrent(receipt, witness) }
+            if (origin == null || !physicalCurrent(receipt, witness)) captureFailed = true
+            else mounted = OnboardingMount(receipt, witness, origin)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { captureFailed = true }
+    }
+
+    @Suppress("StateFlowValueCalledInComposition")
+    val liveOnboardingFrame = settings.practicePresentation.value
+    val originalCurrent = original != null && attachmentLive && observedWitness === original.witness &&
+        owner == original.receipt.settingsOwner && frame === original.origin.presentation &&
+        liveOnboardingFrame === original.origin.presentation &&
+        physicalCurrent(original.receipt, original.witness)
+    val canChoose = originalCurrent && !finished && !captureFailed && !unknown && !saving
+    val displayedMode = selectedMode ?: original?.origin?.dictionary?.owner?.mode ?: DictionaryMode.TJ_EN
+    val displayedAnchor = selectedAnchor ?: RoutineAnchor.entries.firstOrNull { it.code == original?.origin?.anchorRaw }
+        ?: RoutineAnchor.EVENING
+    val displayedLanguage = selectedLanguage ?: AppLanguage.resolveSupported(original?.origin?.languageRaw)
+        ?: AppLanguage.currentActive()
+    val placementAvailable = displayedMode.partner == Language.ENGLISH
+
+    val submit: (Boolean) -> Unit = { startPlacement ->
+        val captured = mounted
+        if (!saving && !finished && !unknown && !captureFailed && captured != null &&
+            lifecycle.currentState == Lifecycle.State.RESUMED &&
+            settings.practicePresentation.value === captured.origin.presentation &&
+            userData.isCurrentReaderLibraryMount(captured.receipt, captured.origin.presentation, captured.witness) &&
+            physicalCurrent(captured.receipt, captured.witness) &&
+            (!startPlacement || (selectedMode ?: captured.origin.dictionary.owner.mode).partner == Language.ENGLISH)
+        ) {
+            val draft = SettingsRepository.OnboardingDraft(selectedMode, selectedAnchor, selectedLanguage, startPlacement)
+            saving = true
+            val current = { physicalCurrent(captured.receipt, captured.witness) }
+            scope.launch {
+                try {
+                    when (val result = settings.finishOwnedOnboarding(captured.origin, draft, current)) {
+                        is SettingsRepository.OnboardingCompletion.Committed -> {
+                            val presented = settings.withCurrentOnboardingCompletion(result, current) {
+                                finished = true
+                                onFinish(result.startPlacement)
+                            }
+                            if (!presented) unknown = true
+                            // Apply only the explicitly selected, durably committed locale.
+                            // Never infer interface language from the learning direction.
+                            if (presented) result.appliedLanguage?.let(AppLanguage::apply)
+                        }
+                        SettingsRepository.OnboardingCompletion.Denied -> captureFailed = true
+                        SettingsRepository.OnboardingCompletion.Unconfirmed -> unknown = true
+                    }
+                } catch (cancelled: CancellationException) {
+                    unknown = true
+                    throw cancelled
+                } catch (_: Exception) {
+                    unknown = true
+                } finally { saving = false }
+            }
         }
     }
-    val finishWithPlacement: () -> Unit = {
-        if (!finished) {
-            finished = true
-            onFinish(true)
-        }
-    }
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage >= STEP_COUNT) {
-            finishOnboarding()
-        }
-    }
-
+    val finishOnboarding: () -> Unit = { submit(false) }
+    val finishWithPlacement: () -> Unit = { submit(true) }
     val goToStep: (Int) -> Unit = { target ->
-        val clamped = target.coerceIn(0, STEP_COUNT - 1)
-        scope.launch { pagerState.animateScrollToPage(clamped) }
+        if (canChoose) {
+            val clamped = target.coerceIn(0, STEP_COUNT - 1)
+            scope.launch { pagerState.animateScrollToPage(clamped) }
+        }
     }
     val next: () -> Unit = { goToStep(pagerState.currentPage + 1) }
-
-    BackHandler(enabled = step > 0) { goToStep(step - 1) }
+    BackHandler(enabled = canChoose && step > 0) { goToStep(step - 1) }
+    BackHandler(enabled = saving) { /* Wait for the one in-flight commit. */ }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+            if (unknown || captureFailed || (!saving && original != null && !originalCurrent)) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(stringResource(if (unknown) R.string.onboarding_save_unconfirmed else R.string.onboarding_setup_unavailable),
+                        textAlign = TextAlign.Center)
+                }
+                return@Column
+            }
+            if (saving || original == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
+                return@Column
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -131,14 +250,11 @@ fun OnboardingScreen(
 
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = true,
+                userScrollEnabled = canChoose,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) { current ->
-                if (current >= STEP_COUNT) {
-                    Box(modifier = Modifier.fillMaxSize())
-                } else {
-                    Box(
+                Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.TopCenter,
                     ) {
@@ -173,29 +289,37 @@ fun OnboardingScreen(
                                         ) {
                                             Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
                                         }
-                                        Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                                        Text(stringResource(R.string.settings_app_language), style = MaterialTheme.typography.titleMedium)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            AppLanguage.supportedCodes.forEach { code ->
+                                                val label = when (code) {
+                                                    AppLanguage.TAJIK -> R.string.app_language_tg
+                                                    AppLanguage.ENGLISH -> R.string.app_language_en
+                                                    AppLanguage.UZBEK -> R.string.app_language_uz
+                                                    else -> R.string.app_language_ru
+                                                }
+                                                FilterChip(selected = displayedLanguage == code,
+                                                    onClick = { if (canChoose) selectedLanguage = code },
+                                                    label = { Text(stringResource(label)) })
+                                            }
+                                        }
+                                        Text(stringResource(R.string.study_language), style = MaterialTheme.typography.titleMedium)
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             DictionaryMode.entries.forEach { option ->
                                                 FilterChip(
-                                                    selected = selectedMode == option,
-                                                    onClick = {
-                                                        selectedMode = option
-                                                        scope.launch {
-                                                            if (option.base == com.shohlabs.langlearn.domain.model.Language.UZBEK) {
-                                                                AppLanguage.apply(AppLanguage.UZBEK)
-                                                                settings.setAppLanguage(AppLanguage.UZBEK)
-                                                            }
-                                                            settings.setMode(option)
-                                                            settings.setStudyMode(option)
-                                                        }
-                                                    },
+                                                    selected = displayedMode == option,
+                                                    onClick = { if (canChoose) selectedMode = option },
                                                     label = { Text(option.title) },
                                                 )
                                             }
                                         }
+                                        Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                                         RoutineAnchor.entries.forEach { anchor ->
                                             val label = when (anchor) {
                                                 RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
@@ -204,11 +328,8 @@ fun OnboardingScreen(
                                                 RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
                                             }
                                             FilterChip(
-                                                selected = selectedAnchor == anchor,
-                                                onClick = {
-                                                    selectedAnchor = anchor
-                                                    scope.launch { settings.setRoutineAnchor(anchor.code) }
-                                                },
+                                                selected = displayedAnchor == anchor,
+                                                onClick = { if (canChoose) selectedAnchor = anchor },
                                                 label = { Text(label) },
                                             )
                                         }
@@ -233,13 +354,12 @@ fun OnboardingScreen(
                                     description = stringResource(R.string.onboarding_slide3_desc),
                                     actionLabel = stringResource(R.string.onboarding_get_started),
                                     onAction = finishOnboarding,
-                                    secondaryActionLabel = stringResource(R.string.onboarding_take_placement),
-                                    onSecondaryAction = finishWithPlacement,
+                                    secondaryActionLabel = if (placementAvailable) stringResource(R.string.onboarding_take_placement) else null,
+                                    onSecondaryAction = if (placementAvailable) finishWithPlacement else null,
                                 )
                             }
                         }
                     }
-                }
             }
 
             PageDots(step = step, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp))

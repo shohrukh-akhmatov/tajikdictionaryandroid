@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_evidence_title">Записанная практика</string>
+    <string name="you_evidence_marked_known">Отмечено как известное</string>
+    <string name="you_evidence_reviewed">С записанной практикой навыков</string>
+    <string name="you_evidence_high_review_stage">Высокий этап повторения</string>
+    <string name="you_evidence_skills">Практика по навыкам</string>
+    <string name="you_evidence_skills_note">Учитываются только слова с записанной практикой навыков; старые повторы без сведений о навыке не включены. Это не оценка владения языком, и слово может учитываться в нескольких навыках. Прошлые занятия с приостановленными словами по-прежнему учитываются.</string>
+    <string name="you_evidence_form">Форма и правописание</string>
+    <string name="you_evidence_recognition">Распознавание значения</string>
+    <string name="you_evidence_context">Контекст и вспоминание</string>
+    <string name="you_evidence_collocation">Сочетания слов и грамматика</string>
+    <string name="you_evidence_listening">Аудирование</string>
+    <string name="you_evidence_production">Воспроизведение</string>
+    <string name="you_evidence_word_count">%1$d слов</string>
+    <string name="you_evidence_milestones">Цели по словарному запасу (оценка)</string>
+    <string name="you_evidence_milestones_note">Учитываются активные слова на высоком этапе повторения с записанной практикой воспроизведения. Эти цели не подтверждают владение языком в конкретной ситуации.</string>
+</resources>

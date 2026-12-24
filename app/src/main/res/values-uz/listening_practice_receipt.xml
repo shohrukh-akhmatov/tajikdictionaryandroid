@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_current_unavailable">Tinglash mashqi mavjud emas. Qayta urinish uchun uni qayta oching.</string>
+    <string name="listening_clip_unavailable">Bu topshiriq audiosi oflayn mavjud emas. Bahosiz o‘tkazib yuborish mumkin.</string>
+    <string name="listening_local_only">Faqat mahalliy mashq. Javoblar va natijalar saqlanmaydi.</string>
+    <string name="listening_skip_without_credit">Bahosiz o‘tkazib yuborish</string>
+    <string name="listening_clip_preparing">Audio tayyorlanmoqda…</string>
+    <string name="listening_clip_playing">Audio ijro etilmoqda…</string>
+    <string name="listening_clip_replay">Audioni qayta tinglash</string>
+</resources>

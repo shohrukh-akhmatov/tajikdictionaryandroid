@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.data.user
 
 import android.content.Context
+import android.os.Build
 import android.os.Looper
 import android.os.Process
 import android.system.ErrnoException
@@ -474,10 +475,13 @@ internal class FreshQualifiedStoreRegistration(
         if (directoryNode(path, privateMode = true) != expected) throw IOException("reserved directory changed")
     }
 
+    private val openCloexec: Int
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0x80000
+
     private fun syncDirectory(path: File, expected: Node) {
         requireSameDirectory(path, expected)
         val fd = Os.open(path.path, OsConstants.O_RDONLY or
-            OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+            OsConstants.O_NOFOLLOW or openCloexec, 0)
         try {
             val s = Os.fstat(fd)
             if (!OsConstants.S_ISDIR(s.st_mode) || node(s) != expected) throw IOException("directory descriptor changed")
@@ -493,7 +497,7 @@ internal class FreshQualifiedStoreRegistration(
             throw IOException("unexpected path")
         }
         val fd = Os.open(path.path, OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or
-            OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 384) // 0600
+            OsConstants.O_NOFOLLOW or openCloexec, 384) // 0600
         val created = try {
             val createdNode = regularNode(Os.fstat(fd)) ?: throw IOException("not an exclusive regular file")
             var offset = 0
@@ -514,7 +518,7 @@ internal class FreshQualifiedStoreRegistration(
 
     private fun matchesExact(path: File, expected: Node, bytes: ByteArray): Boolean = try {
         if (databaseNode(path) != expected) false else {
-            val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+            val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or openCloexec, 0)
             try {
                 val stat = Os.fstat(fd)
                 if (regularNode(stat) != expected || stat.st_size != bytes.size.toLong()) false
@@ -565,7 +569,7 @@ internal class FreshQualifiedStoreRegistration(
      */
     private suspend fun closedImage(layout: Layout, reserved: Node, directory: Node): ClosedImage {
         val journal = closedJournal(layout, reserved, directory)
-        val fd = Os.open(layout.database.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(layout.database.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or openCloexec, 0)
         val image = try {
             val stat = Os.fstat(fd)
             if (regularNode(stat) != reserved || stat.st_size !in 1L..16_777_216L) throw IOException("unknown fresh image size")
@@ -591,7 +595,7 @@ internal class FreshQualifiedStoreRegistration(
 
     private fun syncExactFile(path: File, expected: Node, requireEmpty: Boolean) {
         if (databaseNode(path) != expected) throw IOException("file changed")
-        val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or openCloexec, 0)
         try {
             val stat = Os.fstat(fd)
             if (regularNode(stat) != expected || (requireEmpty && stat.st_size != 0L) ||

@@ -1,9 +1,9 @@
 package com.shohlabs.langlearn.ui.study
 
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -58,6 +58,7 @@ import com.shohlabs.langlearn.core.text.TajikTransliterator
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,9 +76,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicReference
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.QualifiedDictionaryEntryProof
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
+import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
+import com.shohlabs.langlearn.data.user.FavoriteEntity
+import com.shohlabs.langlearn.data.user.admitsClassicStudyRows
+import com.shohlabs.langlearn.data.user.isValidClassicStudySchedule
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -97,6 +110,42 @@ data class StudyCard(
     val imageKey: String? = null,
 )
 
+/** Process-local round identities; deck A→B→A never reuses authority. */
+internal class ClassicStudyVisit {
+    private val token = AtomicReference<Any?>(Any())
+    fun current(): Any? = token.get()
+    fun next(expected: Any): Any? {
+        val replacement = Any()
+        return replacement.takeIf { token.compareAndSet(expected, replacement) }
+    }
+    fun allows(expected: Any): Boolean = token.get() === expected
+    fun revoke() { token.set(null) }
+}
+
+private data class ClassicStudyMount(
+    val receipt: LearnOwnerReceipt,
+    val frame: PracticePresentation,
+    val witness: Any,
+)
+private data class ClassicStudyRound(
+    val token: Any,
+    val mount: ClassicStudyMount,
+    val snapshot: WordGameLaunchSnapshot,
+    val cards: List<StudyCard>,
+)
+private data class ClassicStudyProof(val round: ClassicStudyRound, val index: Int, val proof: QualifiedDictionaryEntryProof)
+
+/** Exact base-language saved snapshots only; no first matching translation or fallback preview. */
+internal fun classicSavedCards(
+    favorites: List<FavoriteEntity>, candidates: List<StudyCard>, mode: DictionaryMode,
+): List<StudyCard> {
+    val exactRows = favorites.groupBy { it.entryId }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+    return candidates.groupBy { it.entryId }.values.mapNotNull { it.singleOrNull() }.filter { card ->
+        val saved = exactRows[card.entryId] ?: return@filter false
+        admitsClassicStudyRows(saved, null, saved, null, card.entryId, card.language, card.headword, card.preview, mode)
+    }
+}
+
 private sealed interface StudyDeck {
     data object Frequency : StudyDeck
     data object Illustrated : StudyDeck
@@ -114,63 +163,116 @@ fun StudyScreen(
     wordImages: WordImageCatalog = WordImageCatalog.Empty,
     onBack: () -> Unit,
 ) {
-    val mode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
-    val hasCompletedPlacement by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = false)
-    val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
-    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val progress by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
+    val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val witness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    val visit = remember(dictionary, userData, settings) { ClassicStudyVisit() }
+    DisposableEffect(visit) { onDispose { visit.revoke() } }
+    BackHandler { visit.revoke(); onBack() }
+    var roundToken by remember(visit) { mutableStateOf(requireNotNull(visit.current())) }
+    var frozenMount by remember(visit) { mutableStateOf<ClassicStudyMount?>(null) }
+    val mount = frozenMount
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    val attachmentLive = mount?.receipt?.settingsAttachment?.isCurrent?.collectAsStateWithLifecycle()?.value == true
+    fun currentMount(candidate: ClassicStudyMount): Boolean =
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            candidate.receipt.settingsAttachment.isCurrent.value &&
+            settings.practicePresentation.value === candidate.frame &&
+            userData.isCurrentReaderLibraryMount(candidate.receipt, candidate.frame, candidate.witness)
+
+    val mode = mount?.receipt?.studyMode ?: owner?.mode ?: DictionaryMode.TJ_EN
     val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, mode) {
         value = dictionary.topics(mode)
     }
-
-    var selectedDeck by remember(initialTopic) {
+    var selectedDeck by remember(initialTopic, visit) {
         mutableStateOf<StudyDeck>(initialTopic?.let { StudyDeck.Topic(it) } ?: StudyDeck.Frequency)
     }
-    var cards by remember { mutableStateOf<List<StudyCard>>(emptyList()) }
-    var currentIndex by remember { mutableIntStateOf(0) }
-    var flipped by remember { mutableStateOf(false) }
-    var reviewedCount by remember { mutableIntStateOf(0) }
-    var gradingCard by remember { mutableStateOf(false) }
-    var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var round by remember(visit) { mutableStateOf<ClassicStudyRound?>(null) }
+    var currentIndex by remember(visit) { mutableIntStateOf(0) }
+    var flipped by remember(visit) { mutableStateOf(false) }
+    var reviewedCount by remember(visit) { mutableIntStateOf(0) }
+    var gradingCard by remember(visit) { mutableStateOf(false) }
+    var failed by remember(visit) { mutableStateOf(false) }
+    var loading by remember(visit) { mutableStateOf(true) }
+    DisposableEffect(visit, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumed = true
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) {
+                resumed = false
+                visit.revoke()
+                failed = true
+                round = null
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    var cardPresentedAtMs by remember(visit) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(selectedDeck, favorites, mode, hasCompletedPlacement, placementBaselineWords, progress) {
-        val now = System.currentTimeMillis()
-        val dueMap = progress.associateBy { it.entryId }
-        val previousEntryId = cards.getOrNull(currentIndex)?.entryId
-        val raw: List<StudyCard> = when (val deck = selectedDeck) {
-            StudyDeck.Frequency -> {
-                val startOffset = if (hasCompletedPlacement) placementBaselineWords else 0
-                dictionary.learningCandidates(
-                    topic = null,
-                    mode = mode,
-                    startOffset = startOffset,
-                    limit = 100,
-                ).map {
-                    StudyCard(
-                        it.entryId,
-                        it.language,
-                        it.headword,
-                        it.preview,
-                        wordImages.imageKeyFor(it.language, it.headword),
-                    )
+    val renderedMount = frozenMount
+    val renderedOwner = owner
+    val renderedFrame = frame
+    val renderedWitness = witness
+    val generation = roundToken
+    val deck = selectedDeck
+    fun changeDeck(next: StudyDeck, restart: Boolean = false) {
+        if (gradingCard || failed || (!restart && next == selectedDeck)) return
+        val mounted = frozenMount ?: return
+        if (!currentMount(mounted)) return
+        val successor = visit.next(roundToken) ?: return
+        round = null
+        loading = true
+        roundToken = successor
+        selectedDeck = next
+    }
+    LaunchedEffect(visit, generation, deck, renderedOwner, renderedFrame, renderedWitness, attachmentLive, resumed) {
+        if (!resumed || !visit.allows(generation) || failed) return@LaunchedEffect
+        val original = frozenMount
+        if (original != null && !currentMount(original)) {
+            visit.revoke()
+            round = null
+            failed = true
+            return@LaunchedEffect
+        }
+        val expected = renderedOwner ?: return@LaunchedEffect
+        val physical = renderedWitness ?: return@LaunchedEffect
+        if (settings.practicePresentation.value !== renderedFrame || !renderedFrame.allows(expected)) return@LaunchedEffect
+        try {
+            val mounted = original ?: run {
+                val receipt = userData.captureLearnOwnerReceipt(expected) ?: run {
+                    if (visit.allows(generation)) { loading = false; failed = true }
+                    return@LaunchedEffect
+                }
+                if (receipt.mountedStore.witness !== physical) return@LaunchedEffect
+                ClassicStudyMount(receipt, renderedFrame, physical).also {
+                    if (!currentMount(it) || !visit.allows(generation)) return@LaunchedEffect
+                    frozenMount = it
                 }
             }
-
-            StudyDeck.Illustrated -> {
-                dictionary.illustratedCandidates(
-                    mode = mode,
-                    imageCatalog = wordImages,
-                    limit = 450,
-                ).mapNotNull { cand ->
-                    val key = wordImages.imageKeyFor(cand.language, cand.headword) ?: return@mapNotNull null
-                    StudyCard(cand.entryId, cand.language, cand.headword, cand.preview, key)
-                }
+            if (mounted.receipt.settingsOwner != expected || mounted.frame !== renderedFrame ||
+                mounted.witness !== physical || !currentMount(mounted)) return@LaunchedEffect
+            if (round?.token === generation) return@LaunchedEffect
+            val snapshot = userData.readWordGameLaunchSnapshot(mounted.receipt, includeSaved = true)
+            if (snapshot == null || !visit.allows(generation) || !currentMount(mounted)) {
+                if (visit.allows(generation)) { loading = false; failed = true }
+                return@LaunchedEffect
             }
-
-            is StudyDeck.Topic -> {
-                dictionary.learningCandidates(topic = deck.topic, mode = mode, limit = 200)
-                    .map {
+            val mode = mounted.receipt.studyMode
+            val progress = snapshot.rows.flashcards
+            val favorites = requireNotNull(snapshot.rows.savedFavorites)
+            val now = System.currentTimeMillis()
+            val dueMap = progress.associateBy { it.entryId }
+            val raw: List<StudyCard> = when (deck) {
+                StudyDeck.Frequency -> {
+                    val startOffset = snapshot.settings.placementStartOffset
+                    dictionary.learningCandidates(
+                        topic = null,
+                        mode = mode,
+                        startOffset = startOffset,
+                        limit = 100,
+                    ).map {
                         StudyCard(
                             it.entryId,
                             it.language,
@@ -179,72 +281,103 @@ fun StudyScreen(
                             wordImages.imageKeyFor(it.language, it.headword),
                         )
                     }
+                }
+
+                StudyDeck.Illustrated -> {
+                    dictionary.illustratedCandidates(
+                        mode = mode,
+                        imageCatalog = wordImages,
+                        limit = 450,
+                    ).mapNotNull { cand ->
+                        val key = wordImages.imageKeyFor(cand.language, cand.headword) ?: return@mapNotNull null
+                        StudyCard(cand.entryId, cand.language, cand.headword, cand.preview, key)
+                    }
+                }
+
+                is StudyDeck.Topic -> {
+                    dictionary.learningCandidates(topic = deck.topic, mode = mode, limit = 200)
+                        .map {
+                            StudyCard(
+                                it.entryId,
+                                it.language,
+                                it.headword,
+                                it.preview,
+                                wordImages.imageKeyFor(it.language, it.headword),
+                            )
+                        }
+                }
+
+                StudyDeck.Saved -> {
+                    val resolved = dictionary.learningCandidates(
+                        forEntryIds = favorites.map { it.entryId }, mode = mode, canonicalizeToTajik = false,
+                    ).map {
+                        StudyCard(it.entryId, it.language, it.headword, it.preview,
+                            wordImages.imageKeyFor(it.language, it.headword))
+                    }
+                    classicSavedCards(favorites, resolved, mode)
+                }
             }
 
-            StudyDeck.Saved -> {
-                // Saved deck: resolve favourites to their Tajik concept, dedupe, and fall back to the
-                // stored preview for anything the dictionary can no longer resolve.
-                val resolved = dictionary.learningCandidates(
-                    forEntryIds = favorites.map { it.entryId },
-                    mode = mode,
-                    canonicalizeToTajik = true,
-                )
-                val resolvedById = resolved.associateBy { it.entryId }
-                val seen = HashSet<Long>()
-                val list = ArrayList<StudyCard>(resolved.size + favorites.size)
-                for (cand in resolved) {
-                    if (seen.add(cand.entryId)) {
-                        list += StudyCard(
-                            cand.entryId,
-                            cand.language,
-                            cand.headword,
-                            cand.preview,
-                            wordImages.imageKeyFor(cand.language, cand.headword),
-                        )
-                    }
-                }
-                for (fav in favorites) {
-                    if (fav.entryId in seen || resolvedById[fav.entryId] != null) continue
-                    val freshPreview = dictionary.preview(fav.entryId, mode).ifBlank { fav.preview }
-                    if (freshPreview.isNotBlank() && seen.add(fav.entryId)) {
-                        val lang = Language.entries.firstOrNull { it.code == fav.lang } ?: continue
-                        list += StudyCard(
-                            fav.entryId,
-                            lang,
-                            fav.headword,
-                            freshPreview,
-                            wordImages.imageKeyFor(lang, fav.headword),
-                        )
-                    }
-                }
-                list
+            val savedMap = favorites.associateBy { it.entryId }
+            val indexed = raw.groupBy { it.entryId }.values.mapNotNull { it.singleOrNull() }
+                .mapIndexed { index, card -> index to card }
+            val activeIndexed = indexed.filter { (_, card) ->
+                val favorite = savedMap[card.entryId]
+                val existing = dueMap[card.entryId]
+                admitsClassicStudyRows(favorite, existing, favorite, existing, card.entryId,
+                    card.language, card.headword, card.preview, mode) &&
+                    (existing == null || isValidClassicStudySchedule(existing, now))
             }
+            val dueOnly = activeIndexed.filter { (_, card) -> (dueMap[card.entryId]?.nextReviewAt ?: 0L) <= now }
+            val chosen = if (dueOnly.isEmpty()) activeIndexed else dueOnly
+            val newCards = chosen.sortedWith(compareBy({ dueMap[it.second.entryId]?.nextReviewAt ?: 0L }, { it.first }))
+                .map { it.second }
+            val admitted = userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && visit.allows(generation) &&
+                    settings.practicePresentation.value === mounted.frame) {
+                    round = ClassicStudyRound(generation, mounted, snapshot, newCards)
+                    currentIndex = 0
+                    reviewedCount = 0
+                    flipped = false
+                    loading = false
+                }
+            }
+            if (!admitted || round?.token !== generation) {
+                if (visit.allows(generation)) { failed = true; loading = false }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (visit.allows(generation)) { failed = true; loading = false }
         }
-        // Preserve frequency-list order among cards that are equally due (or not yet studied).
-        val indexed = raw.mapIndexed { index, card -> index to card }
-        val activeIndexed = indexed.filter { (_, card) ->
-            val item = dueMap[card.entryId]
-            item?.isKnownSkipped != true && item?.isSuspended != 1
+    }
+
+    val displayedRound = round?.takeIf {
+        !failed && visit.allows(it.token) && attachmentLive && renderedOwner == it.mount.receipt.settingsOwner &&
+            renderedFrame === it.mount.frame && renderedWitness === it.mount.witness && currentMount(it.mount)
+    }
+    val cards = displayedRound?.cards.orEmpty()
+    val displayedIndex = currentIndex
+    var qualification by remember(displayedRound, displayedIndex) { mutableStateOf<ClassicStudyProof?>(null) }
+    LaunchedEffect(displayedRound, displayedIndex) {
+        val shown = displayedRound ?: return@LaunchedEffect
+        val card = shown.cards.getOrNull(displayedIndex) ?: return@LaunchedEffect
+        val proof = try {
+            dictionary.qualifyCurrentEntry(card.entryId, shown.mount.receipt.studyMode.partner)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        val dueOnly = activeIndexed.filter { (_, card) ->
-            val item = dueMap[card.entryId]
-            (item?.nextReviewAt ?: 0L) <= now
+        if (!visit.allows(shown.token) || !currentMount(shown.mount)) return@LaunchedEffect
+        if (proof == null || proof.entry.id != card.entryId || proof.entry.lang != card.language.code ||
+            proof.entry.headword != card.headword || proof.preview != card.preview || proof.partnerRelationCount <= 0
+        ) {
+            failed = true
+            return@LaunchedEffect
         }
-        val chosen = if (dueOnly.isEmpty()) activeIndexed else dueOnly
-        val newCards = chosen
-            .sortedWith(compareBy({ dueMap[it.second.entryId]?.nextReviewAt ?: 0L }, { it.first }))
-            .map { it.second }
-        cards = newCards
-        val preservedIndex = if (previousEntryId != null) newCards.indexOfFirst { it.entryId == previousEntryId } else -1
-        if (preservedIndex >= 0) {
-            currentIndex = preservedIndex
-        } else {
-            currentIndex = 0
-            flipped = false
-            reviewedCount = 0
-        }
-        gradingCard = false
-        cardPresentedAtMs = System.currentTimeMillis()
+        qualification = ClassicStudyProof(shown, displayedIndex, proof)
+        cardPresentedAtMs = SystemClock.elapsedRealtime()
     }
 
     val deckTitle = (selectedDeck as? StudyDeck.Topic)?.let {
@@ -262,7 +395,7 @@ fun StudyScreen(
                     StudyLanguageTitle(deckTitle, settings)
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { visit.revoke(); onBack() }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
@@ -280,7 +413,7 @@ fun StudyScreen(
             ) {
                 item(key = "deck_frequency") {
                     AssistChip(
-                        onClick = { selectedDeck = StudyDeck.Frequency },
+                        onClick = { changeDeck(StudyDeck.Frequency) },
                         label = {
                             Text(
                                 if (selectedDeck == StudyDeck.Frequency) "✓ ${stringResource(R.string.study_most_common)}"
@@ -292,7 +425,7 @@ fun StudyScreen(
                 if (wordImages.totalMappedWords > 0) {
                     item(key = "deck_illustrated") {
                         AssistChip(
-                            onClick = { selectedDeck = StudyDeck.Illustrated },
+                            onClick = { changeDeck(StudyDeck.Illustrated) },
                             label = {
                                 Text(
                                     if (selectedDeck == StudyDeck.Illustrated) "✓ ${stringResource(R.string.study_illustrated)}"
@@ -304,7 +437,7 @@ fun StudyScreen(
                 }
                 item(key = "deck_saved") {
                     AssistChip(
-                        onClick = { selectedDeck = StudyDeck.Saved },
+                        onClick = { changeDeck(StudyDeck.Saved) },
                         label = {
                             Text(
                                 if (selectedDeck == StudyDeck.Saved) "✓ ${stringResource(R.string.tab_saved)}"
@@ -317,7 +450,7 @@ fun StudyScreen(
                     val name = localizedTopicName(topic.topic)
                     val isSelected = selectedDeck == StudyDeck.Topic(topic.topic)
                     AssistChip(
-                        onClick = { selectedDeck = StudyDeck.Topic(topic.topic) },
+                        onClick = { changeDeck(StudyDeck.Topic(topic.topic)) },
                         label = {
                             Text(if (isSelected) "✓ $name" else name)
                         },
@@ -328,6 +461,16 @@ fun StudyScreen(
             Spacer(Modifier.height(12.dp))
 
             when {
+                failed || (renderedMount != null && !currentMount(renderedMount)) -> {
+                    EmptyState(
+                        icon = Icons.Filled.School,
+                        title = stringResource(R.string.study_flashcards),
+                        message = stringResource(R.string.wordgame_session_unavailable),
+                    )
+                }
+                loading || displayedRound == null -> {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 cards.isEmpty() -> {
                     EmptyState(
                         icon = Icons.Filled.School,
@@ -361,17 +504,19 @@ fun StudyScreen(
                         )
                         Spacer(Modifier.height(16.dp))
                         Button(
-                            onClick = {
-                                currentIndex = 0
-                                reviewedCount = 0
-                                flipped = false
-                            },
+                            onClick = { changeDeck(selectedDeck, restart = true) },
                         ) { Text(stringResource(R.string.study_restart)) }
                     }
                 }
 
+                qualification == null -> {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 else -> {
-                    val card = cards[currentIndex]
+                    val shown = requireNotNull(displayedRound)
+                    val index = displayedIndex
+                    val card = cards[index]
+                    val proof = requireNotNull(qualification).takeIf { it.round === shown && it.index == index }?.proof
                     LinearProgressIndicator(
                         progress = { (currentIndex.toFloat() / cards.size.toFloat()).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
@@ -384,46 +529,66 @@ fun StudyScreen(
                     )
                     Spacer(Modifier.height(16.dp))
 
-                    // Same path as the buttons: progress, XP and the daily log all update.
-                    // Works on every card, including the last one (it then shows "Session complete").
-                    val grade: (ReviewRating) -> Unit = { rating ->
-                        if (!gradingCard) {
+                    // All inputs use the exact rendered round/index. No advance or
+                    // progress confirmation before the actual owned transaction ACK.
+                    val grade: (ReviewRating) -> Boolean = { rating ->
+                        if (!gradingCard && !failed && proof != null && round === shown && currentIndex == index &&
+                            visit.allows(shown.token) && currentMount(shown.mount)
+                        ) {
                             gradingCard = true
-                            val elapsedMs = max(500L, System.currentTimeMillis() - cardPresentedAtMs)
-                            scope.launch {
-                                userData.reviewFlashcard(
-                                    card.entryId,
-                                    card.language,
-                                    card.headword,
-                                    card.preview,
-                                    rating,
-                                    elapsedMs,
-                                )
-                                reviewedCount += 1
-                                currentIndex += 1
-                                flipped = false
-                                gradingCard = false
-                                cardPresentedAtMs = System.currentTimeMillis()
+                            val elapsedMs = max(500L, SystemClock.elapsedRealtime() - cardPresentedAtMs)
+                            val previous = shown.snapshot.rows.flashcards.singleOrNull { it.entryId == card.entryId }
+                            val favorite = shown.snapshot.rows.savedFavorites?.singleOrNull { it.entryId == card.entryId }
+                            val current = {
+                                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                    shown.mount.receipt.settingsAttachment.isCurrent.value &&
+                                    visit.allows(shown.token) && settings.practicePresentation.value === shown.mount.frame &&
+                                    round === shown && currentIndex == index
                             }
-                        }
+                            scope.launch {
+                                try {
+                                    val result = userData.reviewFlashcardOwned(
+                                        shown.mount.receipt, card.entryId, card.language, card.headword, card.preview,
+                                        rating, elapsedMs, proof, favorite, previous, current,
+                                    )
+                                    var advanced = false
+                                    if (result == UserDataRepository.EntryDetailMutationOutcome.Committed) {
+                                        userData.withCurrentLearnOwnerReceipt(shown.mount.receipt) {
+                                            if (current() && round === shown && currentIndex == index) {
+                                                reviewedCount += 1
+                                                currentIndex += 1
+                                                flipped = false
+                                                advanced = true
+                                            }
+                                        }
+                                    }
+                                    if (!advanced && visit.allows(shown.token)) failed = true
+                                } catch (cancelled: CancellationException) {
+                                    if (visit.allows(shown.token)) failed = true
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    if (visit.allows(shown.token)) failed = true
+                                } finally {
+                                    if (visit.allows(shown.token)) gradingCard = false
+                                }
+                            }
+                            true
+                        } else false
                     }
 
                     val density = LocalDensity.current
                     val thresholdPx = with(density) { SwipeThreshold.toPx() }
                     val flingPx = with(density) { SwipeFlingVelocity.toPx() }
                     // Keyed by entryId so the next card always starts centred.
-                    val dragOffset = remember(card.entryId) { Animatable(0f) }
-                    var flyingOut by remember(card.entryId) { mutableStateOf(false) }
+                    val dragOffset = remember(shown.token, index) { Animatable(0f) }
+                    var flyingOut by remember(shown.token, index) { mutableStateOf(false) }
                     val swipe: (Boolean) -> Unit = { right ->
-                        if (!flyingOut) {
+                        if (!flyingOut && !gradingCard && visit.allows(shown.token) && currentIndex == index) {
                             flyingOut = true
+                            grade(if (right) ReviewRating.GOOD else ReviewRating.AGAIN)
                             scope.launch {
-                                val target = with(density) { 700.dp.toPx() }
-                                dragOffset.animateTo(
-                                    if (right) target else -target,
-                                    tween(durationMillis = 200, easing = FastOutLinearInEasing),
-                                )
-                                grade(if (right) ReviewRating.GOOD else ReviewRating.AGAIN)
+                                dragOffset.animateTo(0f, spring(dampingRatio = 0.7f))
+                                flyingOut = false
                             }
                         }
                     }
@@ -432,7 +597,7 @@ fun StudyScreen(
 
                     AppCard(
                         cornerRadius = 20.dp,
-                        onClick = { if (!flyingOut) flipped = !flipped },
+                        onClick = { if (!flyingOut && !gradingCard && currentIndex == index && visit.allows(shown.token)) flipped = !flipped },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -441,7 +606,7 @@ fun StudyScreen(
                                 rotationZ = dragOffset.value / density.density / 25f
                                 transformOrigin = TransformOrigin(0.5f, 1f)
                             }
-                            .pointerInput(card.entryId) {
+                            .pointerInput(shown.token, index) {
                                 val tracker = VelocityTracker()
                                 detectHorizontalDragGestures(
                                     onDragStart = { tracker.resetTracking() },
@@ -473,8 +638,8 @@ fun StudyScreen(
                             }
                             .semantics {
                                 customActions = listOf(
-                                    CustomAccessibilityAction(goodLabel) { grade(ReviewRating.GOOD); true },
-                                    CustomAccessibilityAction(againLabel) { grade(ReviewRating.AGAIN); true },
+                                    CustomAccessibilityAction(goodLabel) { grade(ReviewRating.GOOD) },
+                                    CustomAccessibilityAction(againLabel) { grade(ReviewRating.AGAIN) },
                                 )
                             },
                     ) {
@@ -544,17 +709,19 @@ fun StudyScreen(
 
                     if (!flipped) {
                         Button(
-                            onClick = { if (!flyingOut) flipped = true },
+                            onClick = { if (!flyingOut && !gradingCard && currentIndex == index && visit.allows(shown.token)) flipped = true },
+                            enabled = !gradingCard && !flyingOut,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.study_reveal)) }
                     } else {
-                        val gradeIfIdle: (ReviewRating) -> Unit = { if (!flyingOut) grade(it) }
+                        val gradeIfIdle: (ReviewRating) -> Unit = { if (!flyingOut && !gradingCard) grade(it) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
                                 onClick = { gradeIfIdle(ReviewRating.AGAIN) },
+                                enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error,
@@ -562,10 +729,12 @@ fun StudyScreen(
                             ) { Text(stringResource(R.string.study_again)) }
                             FilledTonalButton(
                                 onClick = { gradeIfIdle(ReviewRating.GOOD) },
+                                enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
                             ) { Text(stringResource(R.string.study_good)) }
                             Button(
                                 onClick = { gradeIfIdle(ReviewRating.EASY) },
+                                enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
                             ) { Text(stringResource(R.string.study_easy)) }
                         }

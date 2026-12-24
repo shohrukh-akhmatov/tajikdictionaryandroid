@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_event_connecting">Интизори навсозиҳои санҷидашудаи бозӣ. Бозӣ дастрас нест.</string>
+    <string name="duel_event_observed">Навсозии бозӣ қабул шуд. Бозӣ дастрас нест.</string>
+    <string name="duel_event_terminal">Навсозӣ дар бораи анҷоми бозӣ қабул шуд. Натиҷаҳо санҷида нашудаанд.</string>
+</resources>

@@ -49,6 +49,20 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/duel" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/r" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/c" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/w" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/download" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/champions" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/grammar" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/watch" />
+                <data android:scheme="https" android:host="jahon.web.app" android:pathPrefix="/lookup" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/grammar" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/watch" />
                 <data android:scheme="https" android:host="zabonomuz.app" android:pathPrefix="/duel" />
@@ -146,6 +160,12 @@
                 android:name="autoStoreLocales"
                 android:value="true" />
         </service>
+
+        <!-- Remote FCM held pending trusted owner/consent and verified delivery.
+             Local reminders use separate channels and receivers. Defaults alone do not
+             prove that SDK/system-tray delivery is disabled on existing installations. -->
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_messaging_notification_delegation_enabled" android:value="false" />
     </application>
 
     <queries>

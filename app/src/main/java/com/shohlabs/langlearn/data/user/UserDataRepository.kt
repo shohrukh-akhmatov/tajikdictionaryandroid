@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
@@ -32,9 +33,11 @@ import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.ChallengeCodeData
 import com.shohlabs.langlearn.domain.model.ChallengeCodePlatform
 import com.shohlabs.langlearn.domain.model.DailyStudySnapshot
+import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.FlashcardState
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.LexiconStats
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.ReviewRating
@@ -58,11 +61,71 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Pure helper for queueing a flashcard for practice without resetting an existing
- * card's FSRS schedule (repetitions, interval, ease, stability, difficulty, mastery,
- * lapses, lastReviewedAt, or skill/confidence counters).
- */
+/** Exact legacy snapshot comparison. A numeric ID is not a cross-package sense identity. */
+internal fun matchesLegacyEntrySnapshot(
+    storedId: Long, storedLang: String, storedHeadword: String, storedPreview: String,
+    entryId: Long, language: Language, headword: String, preview: String,
+): Boolean = storedId == entryId && storedLang == language.code &&
+    storedHeadword == headword && storedPreview == preview
+
+/** Reject any conflicting historical row at this numeric ID, not only the row being edited. */
+internal fun admitsLegacyEntryRows(
+    favorite: FavoriteEntity?, card: FlashcardEntity?,
+    entryId: Long, language: Language, headword: String, preview: String,
+): Boolean =
+    entryId > 0L && headword.isNotBlank() && preview.isNotBlank() &&
+    (favorite == null || matchesLegacyEntrySnapshot(
+        favorite.entryId, favorite.lang, favorite.headword, favorite.preview, entryId, language, headword, preview,
+    )) && (card == null || matchesLegacyEntrySnapshot(
+        card.entryId, card.lang, card.headword, card.preview, entryId, language, headword, preview,
+    ))
+
+internal fun legacyCardAllowsOrdinaryQueue(card: FlashcardEntity): Boolean =
+    !card.isKnownSkipped && card.isSuspended == 0 &&
+        card.vocabState != VocabState.KNOWN.code && card.vocabState != VocabState.SUSPENDED.code
+
+/** No unchecked scheduler increment or corrupt numeric/state preimage is admitted. */
+internal fun isValidClassicStudySchedule(card: FlashcardEntity, nowMs: Long): Boolean =
+    nowMs > 0L && card.entryId > 0L && card.nextReviewAt > 0L &&
+        (card.lastReviewedAt?.let { it in 1L..nowMs } ?: true) &&
+        card.masteryStage in 0..4 && card.intervalDays in 0 until Int.MAX_VALUE &&
+        card.easeFactor.isFinite() && card.easeFactor > 0.0 &&
+        card.difficulty.isFinite() && card.difficulty in 1.0..10.0 &&
+        card.stabilityDays.isFinite() && card.stabilityDays >= 0.0 &&
+        card.stabilityDays < Int.MAX_VALUE.toDouble() &&
+        VocabState.entries.any { it.code == card.vocabState } &&
+        listOf(card.repetitions, card.lapses, card.recognitionReps, card.productionReps,
+            card.contextReps, card.listeningReps, card.formReps, card.collocationReps,
+            card.calibratedGuesses, card.overconfidentErrors).all { it in 0 until Int.MAX_VALUE }
+
+/** A missing historical timestamp is not proof that an established card is new. */
+internal fun classicStudyLearnedDelta(
+    newlyLearned: Boolean, isCorrect: Boolean, previous: FlashcardEntity?,
+): Int {
+    val previouslyUntouched = previous == null || (
+        previous.lastReviewedAt == null && previous.masteryStage == 0 && previous.intervalDays == 0 &&
+        previous.stabilityDays in 0.0..0.25 &&
+        previous.easeFactor == 2.5 && previous.difficulty == 5.0 &&
+        previous.vocabState in listOf(VocabState.NEW.code, VocabState.LEARNING.code) &&
+        !previous.isKnownSkipped && previous.isSuspended == 0 &&
+        listOf(previous.repetitions, previous.lapses, previous.recognitionReps, previous.productionReps,
+            previous.contextReps, previous.listeningReps, previous.formReps, previous.collocationReps,
+            previous.calibratedGuesses, previous.overconfidentErrors).all { it == 0 }
+    )
+    return if (newlyLearned && isCorrect && previouslyUntouched) 1 else 0
+}
+
+/** A classic review must still name exactly the rows from its rendered round. */
+internal fun admitsClassicStudyRows(
+    expectedFavorite: FavoriteEntity?, expectedCard: FlashcardEntity?,
+    actualFavorite: FavoriteEntity?, actualCard: FlashcardEntity?,
+    entryId: Long, language: Language, headword: String, preview: String,
+    mode: DictionaryMode,
+): Boolean = language == mode.base && expectedFavorite == actualFavorite && expectedCard == actualCard &&
+    admitsLegacyEntryRows(actualFavorite, actualCard, entryId, language, headword, preview) &&
+    (actualCard == null || legacyCardAllowsOrdinaryQueue(actualCard))
+
+/** Preserve every field of an exact existing card. Never rewrite a different legacy snapshot. */
 internal fun queueCardPreservingSchedule(
     existing: FlashcardEntity?,
     entryId: Long,
@@ -71,22 +134,8 @@ internal fun queueCardPreservingSchedule(
     preview: String,
     nowMs: Long,
 ): FlashcardEntity = if (existing != null) {
-    val restoredState = if (existing.isKnownSkipped || existing.isSuspended != 0 ||
-        existing.vocabState == VocabState.KNOWN.code || existing.vocabState == VocabState.SUSPENDED.code
-    ) {
-        if (existing.stabilityDays >= 4.0 && existing.repetitions >= 2) VocabState.REVIEW.code
-        else VocabState.LEARNING.code
-    } else {
-        existing.vocabState
-    }
-    existing.copy(
-        lang = language.code,
-        headword = headword,
-        preview = preview,
-        isKnownSkipped = false,
-        isSuspended = 0,
-        vocabState = restoredState,
-    )
+    require(admitsLegacyEntryRows(null, existing, entryId, language, headword, preview))
+    existing
 } else {
     FlashcardEntity(
         entryId = entryId,
@@ -121,27 +170,32 @@ internal data class TodayDueRows(
 }
 
 /** A mounted activation names a reference identity rather than a Room path or learner ID. */
-internal class LearnStoreActivation<Db : Any>(val profileId: String, val database: Db)
+internal class LearnStoreActivation<Db : Any>(val profileId: String, val database: Db) {
+    internal val witness = Any()
+}
 
 internal class LearnStoreActivations<Db : Any> {
-    // Production calls are serialized by UserDataRepository.writeMutex.
-    private var mounted: LearnStoreActivation<Db>? = null
+    // Production mutations remain serialized by UserDataRepository.writeMutex.
+    // Publish only opaque activation identity to read-only presentation consumers.
+    // StateFlow provides a synchronously visible immutable activation reference.
+    private val mounted = MutableStateFlow<LearnStoreActivation<Db>?>(null)
+    val witnesses: Flow<Any?> = mounted.map { it?.witness }.distinctUntilChanged()
 
     fun willSwitch(profileId: String) {
-        if (mounted?.profileId != profileId) mounted = null
+        if (mounted.value?.profileId != profileId) mounted.value = null
     }
 
     fun didSwitch(profileId: String, database: Db) {
-        val current = mounted
+        val current = mounted.value
         if (current == null || current.profileId != profileId || current.database !== database) {
-            mounted = LearnStoreActivation(profileId, database)
+            mounted.value = LearnStoreActivation(profileId, database)
         }
     }
 
     fun revokeForClear(database: Db) {
-        val current = mounted
+        val current = mounted.value
         if (current != null && current.database === database) {
-            mounted = LearnStoreActivation(current.profileId, database)
+            mounted.value = LearnStoreActivation(current.profileId, database)
         }
     }
 
@@ -150,13 +204,19 @@ internal class LearnStoreActivations<Db : Any> {
         database: Db,
         initialized: Boolean,
         registered: Map<String, Db>,
-    ): LearnStoreActivation<Db>? = mounted?.takeIf {
+    ): LearnStoreActivation<Db>? = mounted.value?.takeIf {
         initialized && it.profileId == profileId && it.database === database &&
             registered[profileId] === database && registered.values.count { db -> db === database } == 1
     }
 }
 
-internal class LearnSettingsAttachment<S : Any>(val settings: S?)
+internal class LearnSettingsAttachment<S : Any>(val settings: S?) {
+    // Per-old-receipt revocation signal. It exposes no settings/learner data
+    // and never becomes true again when this same object is replaced.
+    private val current = MutableStateFlow(true)
+    val isCurrent = current.asStateFlow()
+    internal fun revoke() { current.value = false }
+}
 
 internal class LearnSettingsAttachments<S : Any> {
     private val latest = AtomicReference(LearnSettingsAttachment<S>(null))
@@ -164,13 +224,17 @@ internal class LearnSettingsAttachments<S : Any> {
 
     @Synchronized
     fun attach(settings: S) {
-        if (latest.get().settings !== settings) latest.set(LearnSettingsAttachment(settings))
+        val previous = latest.get()
+        if (previous.settings !== settings) {
+            previous.revoke()
+            latest.set(LearnSettingsAttachment(settings))
+        }
     }
 
     /** Serialize the last attachment check and the synchronous, no-I/O callback. */
     @Synchronized
     fun withCurrent(expected: LearnSettingsAttachment<S>, action: () -> Unit): Boolean {
-        if (latest.get() !== expected) return false
+        if (latest.get() !== expected || !expected.isCurrent.value) return false
         action()
         return true
     }
@@ -236,6 +300,8 @@ class UserDataRepository(
     private val settingsAttachments = LearnSettingsAttachments<SettingsRepository>()
     private val settingsRef: SettingsRepository? get() = settingsAttachments.current().settings
     private val learnStoreActivations = LearnStoreActivations<UserDatabase>()
+    /** No database instance or row is exposed to the UI's observation. */
+    internal val mountedLearnStoreWitness: Flow<Any?> = learnStoreActivations.witnesses
     @Volatile
     private var dictionaryRef: DictionaryRepository? = null
 
@@ -348,6 +414,15 @@ class UserDataRepository(
     internal suspend fun withCurrentLearnOwnerReceipt(receipt: LearnOwnerReceipt, action: () -> Unit): Boolean =
         writeMutex.withLock { withCurrentLearnOwnerReceiptLocked(receipt, action = action) }
 
+    /** Dictionary feedback also requires the exact original durable dictionary-mode epoch. */
+    internal suspend fun withCurrentLearnOwnerReceipt(
+        receipt: LearnOwnerReceipt,
+        dictionaryOrigin: DictionaryStudyOrigin,
+        action: () -> Unit,
+    ): Boolean = writeMutex.withLock {
+        withCurrentLearnOwnerReceiptLocked(receipt, dictionaryOrigin, action)
+    }
+
     private suspend fun withCurrentLearnOwnerReceiptLocked(
         receipt: LearnOwnerReceipt,
         dictionaryOrigin: DictionaryStudyOrigin? = null,
@@ -398,12 +473,16 @@ class UserDataRepository(
         receipt: LearnOwnerReceipt,
         dictionaryOrigin: DictionaryStudyOrigin? = null,
         transaction: suspend (UserDatabase) -> T,
-    ): T? = withOwnedLearningTransaction(receipt, dictionaryOrigin, null, transaction)
+    ): T? = withOwnedLearningTransaction(receipt, dictionaryOrigin, null, transaction = transaction)
 
     private suspend fun <T : Any> withOwnedLearningTransaction(
         receipt: LearnOwnerReceipt,
         dictionaryOrigin: DictionaryStudyOrigin?,
         qualifiedFavoriteEntryId: Long?,
+        legacyEntryId: Long? = null,
+        legacyFavoriteRemoval: Boolean = false,
+        legacyDictionaryFavorite: Boolean = false,
+        legacyStudyEntryId: Long? = null,
         transaction: suspend (UserDatabase) -> T,
     ): T? = writeMutex.withLock {
         val attachment = settingsAttachments.current()
@@ -417,7 +496,9 @@ class UserDataRepository(
         // replacements share writeMutex, so no alias or replacement may become
         // registered during suspension. Settings transitions take only its fence.
         settings.withCurrentWordGameWriterOwnership(receipt.settingsOwner, dictionaryOrigin,
-            qualifiedFavoriteEntryId = qualifiedFavoriteEntryId) {
+            qualifiedFavoriteEntryId = qualifiedFavoriteEntryId, legacyEntryId = legacyEntryId,
+            legacyFavoriteRemoval = legacyFavoriteRemoval,
+            legacyDictionaryFavorite = legacyDictionaryFavorite, legacyStudyEntryId = legacyStudyEntryId) {
             currentCoroutineContext().ensureActive()
             check(settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted)
             val database = mounted.database
@@ -505,7 +586,7 @@ class UserDataRepository(
             receipt.profileId != receipt.mountedStore.profileId
         ) return false
         var published = false
-        settings.withCurrentPaidWritingEntitlement(paid, expectedLearning) {
+        settings.withCurrentWritingEntitlement(paid, expectedLearning) {
             settingsAttachments.withCurrent(attachment) {
                 synchronized(dbsByProfile) {
                     callerContext.ensureActive()
@@ -598,6 +679,31 @@ class UserDataRepository(
         learnStoreActivations.current(activeProfileId, active, opened, dbsByProfile)
     }
 
+    /**
+     * Read-only event-time witness for an already captured adult presentation.
+     * This checks the actual mounted activation and attachment, not just a
+     * learner ID or a cached Settings receipt. No database open, read, or write.
+     * It is not transaction authority; owned storage writes still use the
+     * original coroutine locks and Settings fence.
+     */
+    internal fun isCurrentAdMount(
+        receipt: LearnOwnerReceipt, frame: PracticePresentation, witness: Any,
+    ): Boolean {
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return false
+        val owner = receipt.settingsOwner
+        if (attachment !== receipt.settingsAttachment || !owner.registered ||
+            owner.kind != ProfileKind.ADULT || receipt.mountedStore.witness !== witness ||
+            settings.practicePresentation.value !== frame || !frame.allows(owner)) return false
+        // Registry lookup is synchronized; the activation itself is now an
+        // atomic StateFlow reference. Repeat after attachment/frame reads to
+        // reject an observed crossing, including same-ID clear and A→B→A.
+        return currentLearnStoreLocked() === receipt.mountedStore &&
+            settingsAttachments.current() === attachment &&
+            settings.practicePresentation.value === frame &&
+            currentLearnStoreLocked() === receipt.mountedStore
+    }
+
     internal suspend fun withAuthorizedSavedRows(origin: SavedRowsOrigin, action: () -> Unit) {
         writeMutex.withLock {
             if (activeProfileId != origin.profileId) return@withLock
@@ -641,6 +747,93 @@ class UserDataRepository(
         check(dao.get(doc.id) == doc && current())
         true
     } == true
+
+    /**
+     * Current opaque physical activation for read-only presentation guards.
+     * The observed Flow is a change signal, not a synchronous StateFlow.
+     * This uses the existing synchronized/open/unique registered-store check,
+     * works for local adult/child/unregistered learners, and is not write authority.
+     */
+    internal fun currentLearnStoreWitness(): Any? = currentLearnStoreLocked()?.witness
+
+    /** Read-only display check; compose with the atomic mounted-store witness.
+     * Never open a database, infer a profile, or authorize a writer here. */
+    internal fun isCurrentReaderLibraryMount(
+        receipt: LearnOwnerReceipt, frame: PracticePresentation, witness: Any,
+    ): Boolean {
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return false
+        return attachment === receipt.settingsAttachment && receipt.mountedStore.witness === witness &&
+            settings.practicePresentation.value === frame && frame.allows(receipt.settingsOwner) &&
+            currentLearnStoreLocked() === receipt.mountedStore &&
+            settingsAttachments.current() === attachment &&
+            settings.practicePresentation.value === frame &&
+            currentLearnStoreLocked() === receipt.mountedStore
+    }
+
+    /** The library may display only rows read from its exact admitted learner store. */
+    internal suspend fun readerDocumentsOwned(
+        receipt: LearnOwnerReceipt, current: () -> Boolean,
+    ): List<ReaderDocumentEntity>? {
+        return try {
+            val rows = withOwnedLearningTransaction(receipt, null, null) { db ->
+                check(current())
+                db.readerDocuments().getAll().also { check(current()) }
+            } ?: return null
+            var admitted = false
+            withCurrentLearnOwnerReceipt(receipt) { admitted = current() }
+            rows.takeIf { admitted }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Opening a stored document is a read, not an implicit recency write. */
+    internal suspend fun readerDocumentMatchesOwned(
+        receipt: LearnOwnerReceipt, expected: ReaderDocumentEntity, current: () -> Boolean,
+    ): Boolean = try {
+        withOwnedLearningTransaction(receipt, null, null) { db ->
+            current() && db.readerDocuments().get(expected.id) == expected && current()
+        } == true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    /** A document ID alone is not a deletion target. Admit the actual rendered row,
+     * old mounted database, and current visit, then prove absence after commit. */
+    internal suspend fun deleteReaderDocumentOwned(
+        receipt: LearnOwnerReceipt, expected: ReaderDocumentEntity, current: () -> Boolean,
+    ): EntryDetailMutationOutcome {
+        if (expected.id.isBlank() || !current()) return EntryDetailMutationOutcome.Denied
+        return try {
+            val outcome = withOwnedLearningTransaction(receipt, null, null) { db ->
+                val dao = db.readerDocuments()
+                if (!current() || dao.get(expected.id) != expected || !current()) {
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                }
+                dao.deleteById(expected.id)
+                check(dao.get(expected.id) == null && current())
+                EntryDetailMutationOutcome.Committed
+            } ?: EntryDetailMutationOutcome.Denied
+            if (outcome != EntryDetailMutationOutcome.Committed) return outcome
+            // A separate read after the Room commit; owner or row uncertainty
+            // cannot be reported as success or auto-retried.
+            val absent = withOwnedLearningTransaction(receipt, null, null) { db ->
+                current() && db.readerDocuments().get(expected.id) == null && current()
+            } == true
+            var admitted = false
+            if (absent) withCurrentLearnOwnerReceipt(receipt) { admitted = current() }
+            if (admitted) EntryDetailMutationOutcome.Committed else EntryDetailMutationOutcome.Unknown
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EntryDetailMutationOutcome.Unknown
+        }
+    }
 
     suspend fun deleteReaderDocument(id: String) {
         val db = activeDbFlow.first()
@@ -1246,6 +1439,161 @@ class UserDataRepository(
             studySecondsDelta = min(60, max(1, ((responseMs + 500L) / 1000L).toInt())),
             correctDelta = if (rating != ReviewRating.AGAIN) 1 else 0,
         )
+    }
+
+    /**
+     * Grade one exact rendered classic flashcard and the corresponding daily credit
+     * in one owned Room transaction. A legacy numeric ID alone never identifies the
+     * current meaning, and an existing known/suspended/different row cannot be reset.
+     * Unknown means the caller must retire the round, not automatically retry.
+     */
+    internal suspend fun reviewFlashcardOwned(
+        receipt: LearnOwnerReceipt,
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+        rating: ReviewRating,
+        responseMs: Long,
+        proof: QualifiedDictionaryEntryProof,
+        expectedFavorite: FavoriteEntity?,
+        expectedCard: FlashcardEntity?,
+        current: () -> Boolean,
+    ): EntryDetailMutationOutcome {
+        val dictionary = dictionaryRef ?: return EntryDetailMutationOutcome.Denied
+        if (!current() || responseMs < 0L ||
+            (expectedCard != null && !isValidClassicStudySchedule(expectedCard, System.currentTimeMillis())) ||
+            !admitsClassicStudyRows(expectedFavorite, expectedCard, expectedFavorite, expectedCard,
+                entryId, language, headword, preview, receipt.studyMode) ||
+            proof.entry.id != entryId || proof.entry.lang != language.code || proof.entry.headword != headword ||
+            proof.preview != preview || proof.previewTarget != receipt.studyMode.partner || proof.partnerRelationCount <= 0
+        ) return EntryDetailMutationOutcome.Denied
+        var committedCard: FlashcardEntity? = null
+        var committedStats: DailyStatsEntity? = null
+        return try {
+            if (!dictionary.isCurrentQualifiedEntry(proof) || dictionaryRef !== dictionary || !current())
+                return EntryDetailMutationOutcome.Denied
+            val outcome = withOwnedLearningTransaction(receipt, null, null, legacyStudyEntryId = entryId) { database ->
+                if (!current() || dictionaryRef !== dictionary)
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val cards = database.flashcards()
+                val actualFavorite = database.favorites().get(entryId)
+                val existing = cards.get(entryId)
+                if (!admitsClassicStudyRows(expectedFavorite, expectedCard, actualFavorite, existing,
+                        entryId, language, headword, preview, receipt.studyMode) || !current()
+                ) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val now = System.currentTimeMillis()
+                if (now <= 0L || (existing != null && !isValidClassicStudySchedule(existing, now)))
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val currentFsrs = existing?.toFsrsState() ?: FsrsState()
+                val fsrsRating = when (rating) {
+                    ReviewRating.AGAIN -> FsrsRating.AGAIN
+                    ReviewRating.GOOD -> FsrsRating.GOOD
+                    ReviewRating.EASY -> FsrsRating.EASY
+                }
+                val elapsedDays = existing?.lastReviewedAt?.let {
+                    max(0.0, (now - it).toDouble() / FsrsScheduler.DAY_MS)
+                } ?: 0.0
+                val fsrsResult = FsrsScheduler.review(
+                    current = currentFsrs,
+                    rating = fsrsRating,
+                    elapsedDays = elapsedDays,
+                    nowMs = now,
+                    skill = LearningSkill.RECOGNITION,
+                    isCollocation = ' ' in headword.trim(),
+                    isFormPrompt = false,
+                )
+                val interval = fsrsResult.intervalDays
+                if (interval !in 0 until Int.MAX_VALUE)
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val due = Math.addExact(now, if (interval == 0) 10 * 60_000L
+                    else Math.multiplyExact(interval.toLong(), FsrsScheduler.DAY_MS))
+                if (due <= now || fsrsResult.nextReviewAtMs != due)
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val (eval, isCorrect) = WordGameEngine.evaluateClassicFlashcard(
+                    existing = existing?.toSnapshot(),
+                    entryId = entryId,
+                    rating = rating,
+                    intervalDays = max(1, fsrsResult.intervalDays),
+                    nextDueMs = fsrsResult.nextReviewAtMs,
+                    nowMs = now,
+                )
+                val updated = FlashcardEntity(
+                    entryId = entryId,
+                    lang = language.code,
+                    headword = headword,
+                    preview = preview,
+                    repetitions = fsrsResult.state.reps,
+                    intervalDays = max(1, fsrsResult.intervalDays),
+                    easeFactor = existing?.easeFactor ?: 2.5,
+                    nextReviewAt = fsrsResult.nextReviewAtMs,
+                    masteryStage = eval.updated.masteryStage,
+                    stabilityDays = fsrsResult.state.stabilityDays,
+                    lapses = fsrsResult.state.lapses,
+                    lastReviewedAt = now,
+                    isKnownSkipped = false,
+                    difficulty = fsrsResult.state.difficulty,
+                    vocabState = fsrsResult.state.vocabState.code,
+                    recognitionReps = fsrsResult.state.recognitionReps,
+                    productionReps = fsrsResult.state.productionReps,
+                    contextReps = fsrsResult.state.contextReps,
+                    listeningReps = fsrsResult.state.listeningReps,
+                    isSuspended = existing?.isSuspended ?: 0,
+                    formReps = fsrsResult.state.formReps,
+                    collocationReps = fsrsResult.state.collocationReps,
+                    calibratedGuesses = fsrsResult.state.calibratedGuesses,
+                    overconfidentErrors = fsrsResult.state.overconfidentErrors,
+                )
+                if (!isValidClassicStudySchedule(updated, now) ||
+                    !eval.updated.stabilityDays.isFinite() ||
+                    eval.updated.masteryStage !in 0..4 ||
+                    eval.updated.repetitions !in 0 until Int.MAX_VALUE ||
+                    eval.updated.lapses !in 0 until Int.MAX_VALUE ||
+                    eval.xpAwarded < 0)
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val dateKey = WordGameEngine.dateKey(now)
+                val stats = database.dailyStats()
+                val today = stats.get(dateKey)
+                if (today != null && listOf(today.wordsReviewed, today.wordsLearned, today.xpEarned,
+                        today.roundsCompleted, today.studySeconds, today.correctReviews).any { it < 0 })
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                val updatedStats = DailyStatsEntity(
+                    dateKey = dateKey,
+                    wordsReviewed = Math.addExact(today?.wordsReviewed ?: 0, 1),
+                    wordsLearned = Math.addExact(today?.wordsLearned ?: 0, classicStudyLearnedDelta(eval.newlyLearned, isCorrect, existing)),
+                    xpEarned = Math.addExact(today?.xpEarned ?: 0, eval.xpAwarded),
+                    roundsCompleted = today?.roundsCompleted ?: 0,
+                    studySeconds = Math.addExact(today?.studySeconds ?: 0,
+                        ((responseMs.coerceIn(500L, 60_000L) + 500L) / 1000L).toInt().coerceIn(1, 60)),
+                    correctReviews = Math.addExact(today?.correctReviews ?: 0, if (isCorrect) 1 else 0),
+                )
+                check(current() && dictionaryRef === dictionary)
+                cards.upsert(updated)
+                stats.upsert(updatedStats)
+                check(cards.get(entryId) == updated && stats.get(dateKey) == updatedStats &&
+                    database.favorites().get(entryId) == actualFavorite && current() && dictionaryRef === dictionary)
+                committedCard = updated
+                committedStats = updatedStats
+                EntryDetailMutationOutcome.Committed
+            } ?: EntryDetailMutationOutcome.Denied
+            if (outcome != EntryDetailMutationOutcome.Committed) return outcome
+            val saved = committedCard ?: return EntryDetailMutationOutcome.Unknown
+            val credit = committedStats ?: return EntryDetailMutationOutcome.Unknown
+            if (!current() || !dictionary.isCurrentQualifiedEntry(proof) || dictionaryRef !== dictionary)
+                return EntryDetailMutationOutcome.Unknown
+            val confirmed = withOwnedLearningTransaction(receipt, null, null, legacyStudyEntryId = entryId) { database ->
+                current() && database.flashcards().get(entryId) == saved &&
+                    database.favorites().get(entryId) == expectedFavorite &&
+                    database.dailyStats().get(credit.dateKey) == credit && current() && dictionaryRef === dictionary
+            } == true
+            var admitted = false
+            if (confirmed) withCurrentLearnOwnerReceipt(receipt) { admitted = current() && dictionaryRef === dictionary }
+            if (admitted) EntryDetailMutationOutcome.Committed else EntryDetailMutationOutcome.Unknown
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            EntryDetailMutationOutcome.Unknown
+        }
     }
 
     enum class Confidence { CERTAIN, UNSURE, GUESSED }
@@ -1946,6 +2294,13 @@ class UserDataRepository(
         }
 
     suspend fun syncPendingCoinTransactions(installId: String): Int {
+        // Zero-Currency policy: coins are retired and never synced to the backend.
+        // Local Room CoinLedgerEntity remains untouched for schema stability.
+        return 0
+    }
+
+    @Suppress("unused")
+    private suspend fun retiredSyncPendingCoinTransactions(installId: String): Int {
         val (targetDb, pending) = writeMutex.withLock {
             db to db.coinLedger().getUnsynced()
         }
@@ -2048,6 +2403,65 @@ class UserDataRepository(
         data object Unknown : EntryDetailMutationOutcome
     }
 
+    /** Current package proof is read-side evidence only, not a migration or cross-revision mapping. */
+    private suspend fun currentLegacyEntrySource(
+        receipt: LearnOwnerReceipt, origin: DictionaryStudyOrigin?, proof: QualifiedDictionaryEntryProof?,
+        entryId: Long, language: Language, headword: String, preview: String,
+        legacyDictionaryFavorite: Boolean = false,
+    ): DictionaryRepository? {
+        val dictionary = dictionaryRef ?: return null
+        if (origin == null || proof == null || origin.owner != receipt.settingsOwner ||
+            (!legacyDictionaryFavorite && origin.dictionaryMode != receipt.studyMode) ||
+            language !in origin.dictionaryMode.languages ||
+            proof.previewTarget != origin.dictionaryMode.translationTarget(language) ||
+            proof.entry.id != entryId || proof.entry.lang != language.code ||
+            proof.entry.headword != headword || proof.preview != preview ||
+            proof.partnerRelationCount <= 0 || preview.isBlank()
+        ) return null
+        val current = try { dictionary.isCurrentQualifiedEntry(proof) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        return dictionary.takeIf { current && dictionaryRef === it }
+    }
+
+    private data class LegacyEntryRows(val favorite: FavoriteEntity?, val card: FlashcardEntity?)
+
+    private suspend fun legacyEntryRows(database: UserDatabase, entryId: Long): LegacyEntryRows =
+        LegacyEntryRows(database.favorites().get(entryId), database.flashcards().get(entryId))
+
+    private suspend fun confirmLegacyEntryMutation(
+        result: EntryDetailMutationOutcome, receipt: LearnOwnerReceipt, origin: DictionaryStudyOrigin,
+        proof: QualifiedDictionaryEntryProof, dictionary: DictionaryRepository, entryId: Long,
+        expectedRows: LegacyEntryRows?, admit: () -> Boolean,
+        legacyDictionaryFavorite: Boolean = false, expectedMarker: String? = null,
+    ): EntryDetailMutationOutcome {
+        if (result != EntryDetailMutationOutcome.Committed) return result
+        if (expectedRows == null) return EntryDetailMutationOutcome.Unknown
+        val sourceCurrent = try { dictionary.isCurrentQualifiedEntry(proof) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        if (!sourceCurrent || dictionaryRef !== dictionary) return EntryDetailMutationOutcome.Unknown
+        val published = try {
+            writeMutex.withLock {
+                val attachment = settingsAttachments.current()
+                val settings = attachment.settings ?: return@withLock false
+                val mounted = currentLearnStoreLocked() ?: return@withLock false
+                if (attachment !== receipt.settingsAttachment || mounted !== receipt.mountedStore ||
+                    mounted.profileId != receipt.profileId) return@withLock false
+                settings.withCurrentWordGameWriterOwnership(
+                    receipt.settingsOwner, origin, legacyEntryId = entryId,
+                    legacyDictionaryFavorite = legacyDictionaryFavorite, legacyExpectedMarker = expectedMarker,
+                ) {
+                    legacyEntryRows(mounted.database, entryId) == expectedRows &&
+                        settingsAttachments.current() === attachment && currentLearnStoreLocked() === mounted &&
+                        dictionaryRef === dictionary && admit()
+                } == true
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        return if (published) result else EntryDetailMutationOutcome.Unknown
+    }
+
     /**
      * Owner-bound favorite toggle with exact Room readback verification.
      * Never mutates numeric IDs or reports success on denied/unknown commits.
@@ -2060,12 +2474,29 @@ class UserDataRepository(
         headword: String,
         preview: String,
         favorite: Boolean,
+        proof: QualifiedDictionaryEntryProof? = null,
+        admit: () -> Boolean = { false },
     ): EntryDetailMutationOutcome {
-        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
+        val sourceOrigin = origin ?: return EntryDetailMutationOutcome.Denied
+        val sourceProof = proof ?: return EntryDetailMutationOutcome.Denied
+        val dictionary = currentLegacyEntrySource(receipt, sourceOrigin, sourceProof, entryId, language, headword, preview,
+            legacyDictionaryFavorite = true) ?: return EntryDetailMutationOutcome.Denied
+        var expectedRows: LegacyEntryRows? = null
+        suspend fun committed(database: UserDatabase): EntryDetailMutationOutcome {
+            expectedRows = legacyEntryRows(database, entryId)
+            return EntryDetailMutationOutcome.Committed
+        }
         val outcome = try {
-            withOwnedLearningTransaction(receipt, origin, null) { database ->
+            withOwnedLearningTransaction(receipt, sourceOrigin, null, legacyEntryId = entryId, legacyFavoriteRemoval = !favorite,
+                legacyDictionaryFavorite = true) { database ->
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                 val dao = database.favorites()
+                val existing = dao.get(entryId)
+                if (!admitsLegacyEntryRows(existing, database.flashcards().get(entryId), entryId, language, headword, preview))
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                 if (favorite) {
+                    if (existing != null) return@withOwnedLearningTransaction committed(database)
                     val entity = FavoriteEntity(
                         entryId = entryId,
                         lang = language.code,
@@ -2076,31 +2507,41 @@ class UserDataRepository(
                     dao.upsert(entity)
                     check(dao.get(entryId) == entity)
                 } else {
+                    // An absent numeric favorite is not authority to create a new deletion marker.
+                    if (existing == null) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                     dao.delete(entryId)
                     check(dao.get(entryId) == null)
                 }
-                EntryDetailMutationOutcome.Committed
+                committed(database)
             } ?: EntryDetailMutationOutcome.Denied
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             EntryDetailMutationOutcome.Unknown
         }
-        if (outcome is EntryDetailMutationOutcome.Committed) {
-            // Sync legacy tombstone outside the Room/Settings transaction fence.
-            val settings = receipt.settingsAttachment.settings
-            if (settings != null && withCurrentLearnOwnerReceipt(receipt) {}) {
-                try {
-                    if (favorite) settings.clearDeletedFavoriteId(receipt.profileId, entryId)
-                    else settings.recordDeletedFavoriteId(receipt.profileId, entryId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Favorite row commit is already readback-verified.
+        var expectedMarker: String? = null
+        if (outcome == EntryDetailMutationOutcome.Committed && !favorite) {
+            // A deletion must retain its exact owner-bound historical marker. Never clear a
+            // retained numeric tombstone and never claim that Room and Settings are atomic.
+            expectedMarker = try {
+                writeMutex.withLock {
+                    val attachment = settingsAttachments.current()
+                    val settings = attachment.settings ?: return@withLock null
+                    if (attachment !== receipt.settingsAttachment || currentLearnStoreLocked() !== receipt.mountedStore)
+                        return@withLock null
+                    val database = receipt.mountedStore.database
+                    // A new save or mismatched card at this ID may have arrived after
+                    // the Room deletion; do not mark another operation's row deleted.
+                    if (expectedRows == null || legacyEntryRows(database, entryId) != expectedRows)
+                        return@withLock null
+                    settings.recordOwnedLegacyFavoriteTombstone(receipt.settingsOwner, sourceOrigin, entryId)
                 }
-            }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (expectedMarker == null) return EntryDetailMutationOutcome.Unknown
         }
-        return outcome
+        return confirmLegacyEntryMutation(outcome, receipt, sourceOrigin, sourceProof, dictionary, entryId,
+            expectedRows, admit, legacyDictionaryFavorite = true, expectedMarker = expectedMarker)
     }
 
     /**
@@ -2114,12 +2555,31 @@ class UserDataRepository(
         language: Language,
         headword: String,
         preview: String,
+        proof: QualifiedDictionaryEntryProof? = null,
+        admit: () -> Boolean = { false },
     ): EntryDetailMutationOutcome {
-        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
-        return try {
-            withOwnedLearningTransaction(receipt, origin, null) { database ->
+        val sourceOrigin = origin ?: return EntryDetailMutationOutcome.Denied
+        val sourceProof = proof ?: return EntryDetailMutationOutcome.Denied
+        val dictionary = currentLegacyEntrySource(receipt, sourceOrigin, sourceProof, entryId, language, headword, preview)
+            ?: return EntryDetailMutationOutcome.Denied
+        var expectedRows: LegacyEntryRows? = null
+        suspend fun committed(database: UserDatabase): EntryDetailMutationOutcome {
+            expectedRows = legacyEntryRows(database, entryId)
+            return EntryDetailMutationOutcome.Committed
+        }
+        val outcome = try {
+            withOwnedLearningTransaction(receipt, sourceOrigin, null, legacyEntryId = entryId) { database ->
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                 val cards = database.flashcards()
                 val existing = cards.get(entryId)
+                if (!admitsLegacyEntryRows(database.favorites().get(entryId), existing, entryId, language, headword, preview))
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                if (existing != null) {
+                    // Generic Study must not silently reactivate a known or suspended card.
+                    return@withOwnedLearningTransaction if (legacyCardAllowsOrdinaryQueue(existing))
+                        committed(database) else EntryDetailMutationOutcome.Denied
+                }
                 val updated = queueCardPreservingSchedule(
                     existing = existing,
                     entryId = entryId,
@@ -2130,13 +2590,14 @@ class UserDataRepository(
                 )
                 cards.upsert(updated)
                 check(cards.get(entryId) == updated)
-                EntryDetailMutationOutcome.Committed
+                committed(database)
             } ?: EntryDetailMutationOutcome.Denied
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             EntryDetailMutationOutcome.Unknown
         }
+        return confirmLegacyEntryMutation(outcome, receipt, sourceOrigin, sourceProof, dictionary, entryId, expectedRows, admit)
     }
 
     /**
@@ -2149,12 +2610,30 @@ class UserDataRepository(
         language: Language,
         headword: String,
         preview: String,
+        proof: QualifiedDictionaryEntryProof? = null,
+        admit: () -> Boolean = { false },
     ): EntryDetailMutationOutcome {
-        if (entryId <= 0L || headword.isBlank()) return EntryDetailMutationOutcome.Denied
-        return try {
-            withOwnedLearningTransaction(receipt, origin, null) { database ->
+        val sourceOrigin = origin ?: return EntryDetailMutationOutcome.Denied
+        val sourceProof = proof ?: return EntryDetailMutationOutcome.Denied
+        val dictionary = currentLegacyEntrySource(receipt, sourceOrigin, sourceProof, entryId, language, headword, preview)
+            ?: return EntryDetailMutationOutcome.Denied
+        var expectedRows: LegacyEntryRows? = null
+        suspend fun committed(database: UserDatabase): EntryDetailMutationOutcome {
+            expectedRows = legacyEntryRows(database, entryId)
+            return EntryDetailMutationOutcome.Committed
+        }
+        val outcome = try {
+            withOwnedLearningTransaction(receipt, sourceOrigin, null, legacyEntryId = entryId) { database ->
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                 val cards = database.flashcards()
                 val existing = cards.get(entryId)
+                if (!admitsLegacyEntryRows(database.favorites().get(entryId), existing, entryId, language, headword, preview))
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                if (!admit() || dictionaryRef !== dictionary) return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
+                if (existing?.isKnownSkipped == true || existing?.vocabState == VocabState.KNOWN.code)
+                    return@withOwnedLearningTransaction committed(database)
+                if (existing != null && existing.isSuspended != 0)
+                    return@withOwnedLearningTransaction EntryDetailMutationOutcome.Denied
                 val now = System.currentTimeMillis()
                 val future = now + 180L * WordGameEngine.DAY_MS
                 val updated = existing?.copy(
@@ -2188,13 +2667,14 @@ class UserDataRepository(
                 )
                 cards.upsert(updated)
                 check(cards.get(entryId) == updated)
-                EntryDetailMutationOutcome.Committed
+                committed(database)
             } ?: EntryDetailMutationOutcome.Denied
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             EntryDetailMutationOutcome.Unknown
         }
+        return confirmLegacyEntryMutation(outcome, receipt, sourceOrigin, sourceProof, dictionary, entryId, expectedRows, admit)
     }
 
     suspend fun queueWordForPractice(
@@ -2207,6 +2687,9 @@ class UserDataRepository(
         val targetId = canonical.entryId
         val now = System.currentTimeMillis()
         val existing = db.flashcards().get(targetId)
+        if (!admitsLegacyEntryRows(db.favorites().get(targetId), existing, targetId, canonical.language, canonical.headword, canonical.preview))
+            return@withLock
+        if (existing != null) return@withLock // exact existing schedule/state remains untouched
         val newCard = queueCardPreservingSchedule(
             existing = existing,
             entryId = targetId,
@@ -3209,6 +3692,169 @@ class UserDataRepository(
             )
         }
         db.grammarTopicProgress().upsert(updated)
+    }
+
+    /** A mounted grammar exercise owns one attempt. Never remint it for a stale route. */
+    internal class OwnedGrammarExerciseAttempt(
+        internal val receipt: LearnOwnerReceipt,
+        internal val id: String,
+    ) {
+        private val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        private val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun isActive(): Boolean = active.get()
+        internal fun revoke() { active.set(false) }
+        internal fun consume(): Boolean = isActive() && consumed.compareAndSet(false, true) && isActive()
+    }
+
+    internal data class GrammarExerciseMistake(
+        val itemId: String,
+        val target: String,
+        val expectedText: String,
+        val actualText: String,
+    )
+
+    internal data class GrammarExerciseEvidence(
+        val scope: String,
+        val targetId: String,
+        val unitId: String,
+        val levelId: String,
+        val practiceStage: Int,
+        val correct: Int,
+        val total: Int,
+        val passMark: Double,
+        val receptive: Double?,
+        val productive: Double?,
+        val freeWrite: Boolean,
+        val missedTargets: List<String>,
+        val mistakes: List<GrammarExerciseMistake>,
+    ) {
+        fun isValid(): Boolean =
+            scope in setOf("practice", "unit_review", "topic", "unit", "level") &&
+                targetId.isNotBlank() && unitId.isNotBlank() && levelId.isNotBlank() &&
+                total >= 0 && correct in 0..total && passMark.isFinite() && passMark in 0.0..1.0 &&
+                (receptive == null || receptive.isFinite() && receptive in 0.0..1.0) &&
+                (productive == null || productive.isFinite() && productive in 0.0..1.0) &&
+                (total != 0 || (receptive == null && productive == null)) &&
+                (scope != "practice" || practiceStage in 0..3) &&
+                (scope in setOf("practice", "unit_review") || total > 0)
+    }
+
+    internal sealed interface GrammarExerciseOutcome {
+        data object Denied : GrammarExerciseOutcome
+        data object Unknown : GrammarExerciseOutcome
+        data class Committed(val attemptId: String, val passed: Boolean?) : GrammarExerciseOutcome
+    }
+
+    /**
+     * Ordinary fixed lesson/test completion. A nullable modality means NO evidence;
+     * it never invents a midpoint. Progress, test record, mistakes and XP all use
+     * the same captured Room transaction. Do not retry an unknown acknowledgement.
+     * Personalized FSRS selection/seen evidence needs a separate owned batch.
+     */
+    internal suspend fun recordOwnedGrammarExercise(
+        attempt: OwnedGrammarExerciseAttempt,
+        evidence: GrammarExerciseEvidence,
+        nowMs: Long = System.currentTimeMillis(),
+    ): GrammarExerciseOutcome {
+        if (!attempt.consume() || !evidence.isValid() || nowMs < 0L ||
+            attempt.id.isBlank() || attempt.receipt.studyMode.partner != Language.ENGLISH
+        ) return GrammarExerciseOutcome.Denied
+        return try {
+            withOwnedWordGameTransaction<GrammarExerciseOutcome>(attempt.receipt) { database ->
+                if (!attempt.isActive()) return@withOwnedWordGameTransaction GrammarExerciseOutcome.Denied
+                val e = evidence
+                val isTest = e.scope in setOf("topic", "unit", "level")
+                val scorePct = if (e.total > 0) ((e.correct.toDouble() / e.total) * 100).roundToInt() else 0
+                val passed = isTest && e.correct.toDouble() / e.total >= e.passMark
+                val topicDao = database.grammarTopicProgress()
+                val current = if (e.scope == "topic" || e.scope == "practice") topicDao.get(e.targetId) else null
+                if (current != null && (current.unitId != e.unitId || current.levelId != e.levelId)) {
+                    return@withOwnedWordGameTransaction GrammarExerciseOutcome.Denied
+                }
+                if (isTest && database.grammarTestAttempts().getForTarget(e.targetId).any { it.id == attempt.id }) {
+                    return@withOwnedWordGameTransaction GrammarExerciseOutcome.Denied
+                }
+                val missedJson = org.json.JSONArray(e.missedTargets.distinct()).toString()
+                if (isTest) {
+                    val row = GrammarTestAttemptEntity(
+                        id = attempt.id, scope = e.scope, targetId = e.targetId,
+                        scorePct = scorePct, correctCount = e.correct, totalCount = e.total,
+                        passed = passed, missedTargetsJson = missedJson, createdAtMs = nowMs,
+                    )
+                    database.grammarTestAttempts().upsert(row)
+                    check(database.grammarTestAttempts().getForTarget(e.targetId).any { it == row })
+                }
+                if (e.scope == "topic" || e.scope == "practice") {
+                    val cur = current ?: GrammarTopicProgressEntity(
+                        topicId = e.targetId, unitId = e.unitId, levelId = e.levelId,
+                    )
+                    val next = if (e.scope == "practice") {
+                        val supportsMastery = !e.freeWrite && e.total > 0
+                        cur.copy(
+                            lessonStageMask = cur.lessonStageMask or (1 shl (4 + e.practiceStage)),
+                            receptiveMastery = if (supportsMastery && e.receptive != null)
+                                maxOf(cur.receptiveMastery, e.receptive * 0.75) else cur.receptiveMastery,
+                            productiveMastery = if (supportsMastery && e.productive != null)
+                                maxOf(cur.productiveMastery, e.productive * 0.75) else cur.productiveMastery,
+                            updatedAtMs = maxOf(cur.updatedAtMs, nowMs),
+                        )
+                    } else {
+                        val previous = if (cur.stabilityDays > 0.0 || cur.repetitions > 0) FsrsState(
+                            stabilityDays = cur.stabilityDays, difficulty = cur.difficulty,
+                            reps = cur.repetitions, lapses = cur.lapses,
+                            vocabState = if (cur.passed) VocabState.REVIEW else VocabState.LEARNING,
+                        ) else FsrsState()
+                        val rating = if (!passed) FsrsRating.AGAIN else if (scorePct >= 95) FsrsRating.EASY else FsrsRating.GOOD
+                        val elapsed = cur.lastReviewedAtMs?.let { max(0.0, (nowMs - it) / 86_400_000.0) } ?: 0.0
+                        val scheduled = FsrsScheduler.review(previous, rating, elapsed, nowMs, skill = LearningSkill.PRODUCTION)
+                        cur.copy(
+                            bestScorePct = maxOf(cur.bestScorePct, scorePct), passed = cur.passed || passed,
+                            receptiveMastery = e.receptive?.let { maxOf(cur.receptiveMastery, it) } ?: cur.receptiveMastery,
+                            productiveMastery = e.productive?.let { maxOf(cur.productiveMastery, it) } ?: cur.productiveMastery,
+                            stabilityDays = scheduled.state.stabilityDays, difficulty = scheduled.state.difficulty,
+                            repetitions = scheduled.state.reps, lapses = scheduled.state.lapses,
+                            lastReviewedAtMs = nowMs,
+                            nextReviewAtMs = if (passed || cur.passed) max(nowMs + 86_400_000L, scheduled.nextReviewAtMs) else cur.nextReviewAtMs,
+                            weakTargetsJson = missedJson, updatedAtMs = maxOf(cur.updatedAtMs, nowMs),
+                        )
+                    }
+                    topicDao.upsert(next)
+                    check(topicDao.get(e.targetId) == next)
+                }
+                val xp = when (e.scope) {
+                    "practice" -> if (e.freeWrite) 10 else 12
+                    "unit_review" -> 15
+                    else -> if (!passed) 8 else when (e.scope) { "level" -> 60; "unit" -> 35; else -> 20 }
+                }
+                val dateKey = WordGameEngine.dateKey(nowMs)
+                val statsDao = database.dailyStats()
+                val prior = statsDao.get(dateKey) ?: DailyStatsEntity(dateKey, 0, 0, 0, 0)
+                val stats = prior.copy(
+                    xpEarned = Math.addExact(prior.xpEarned, xp),
+                    roundsCompleted = Math.addExact(prior.roundsCompleted, 1),
+                )
+                statsDao.upsert(stats)
+                check(statsDao.get(dateKey) == stats)
+                // Error examples are local only and share the same learner and commit.
+                e.mistakes.forEach { mistake ->
+                    database.errorEvents().upsert(ErrorEventEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        category = "grammar:${e.scope}:${mistake.target}",
+                        source = e.scope, itemId = mistake.itemId, sessionId = attempt.id,
+                        expectedText = mistake.expectedText, actualText = mistake.actualText, createdAtMs = nowMs,
+                    ))
+                }
+                if (e.mistakes.isNotEmpty()) database.errorEvents().trimToRollingCap()
+                // Losing the route before this point rolls the transaction back.
+                // A cancellation after commit is still unknown, never an automatic retry.
+                check(attempt.isActive())
+                GrammarExerciseOutcome.Committed(attempt.id, passed.takeIf { isTest })
+            } ?: GrammarExerciseOutcome.Denied
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            GrammarExerciseOutcome.Unknown
+        }
     }
 
     suspend fun recordGrammarTestAttempt(

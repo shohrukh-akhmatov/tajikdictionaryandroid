@@ -23,7 +23,9 @@ import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.matchesLegacyEntrySnapshot
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Entry
@@ -61,6 +63,20 @@ private data class QualifiedEntryPreviewReceipt(
     val detail: EntryDetail,
     val generation: Long,
     val proof: QualifiedDictionaryEntryProof,
+)
+
+/** The physical learner store and dictionary visit captured before the visible detail load. */
+private class MountedEntryActionOwner(
+    val receipt: LearnOwnerReceipt,
+    val origin: DictionaryStudyOrigin,
+    val frame: PracticePresentation,
+    val detail: EntryDetail,
+)
+
+private class EntryDetailMutationRequest(
+    val capture: EntryDetailActionCapture,
+    val mounted: MountedEntryActionOwner,
+    val source: QualifiedEntryPreviewReceipt,
 )
 
 /**
@@ -212,6 +228,7 @@ class EntryDetailViewModel(
 
     private val loaded = MutableStateFlow<Pair<EntryDetail?, Boolean>>(null to true)
     private val canonicalReceipt = MutableStateFlow<QualifiedEntryPreviewReceipt?>(null)
+    private val mountedActionOwner = MutableStateFlow<MountedEntryActionOwner?>(null)
     private val previewGeneration = MutableStateFlow(0L)
     private val routeGeneration = MutableStateFlow(0L)
     private val latestOwner = MutableStateFlow<PracticeOwnership?>(null)
@@ -224,7 +241,8 @@ class EntryDetailViewModel(
     val saveFeedback: StateFlow<EntryDetailSaveFeedback> = saveFeedbackFlow
 
     // A result that was valid before an origin/detail/frame change must not be
-    // projected by a stale combined UI state. No writer consumes this receipt.
+    // projected by a stale combined UI state. The guarded legacy writer may use
+    // this exact read proof, never as cross-package identity or migration authority.
     val canonicalPreview: StateFlow<EntryCanonicalPreview?> = combine(
         canonicalReceipt, loaded, settings.dictionaryStudyOrigin,
         settings.practicePresentation, previewGeneration,
@@ -240,25 +258,21 @@ class EntryDetailViewModel(
 
     private fun observeCanonicalPreview() {
         viewModelScope.launch {
-            var mounted = false
-            var mountedOwner: PracticeOwnership? = null
-            combine(loaded, settings.dictionaryStudyOrigin, settings.practicePresentation, ::Triple)
-                .collectLatest { (load, origin, frame) ->
+            combine(loaded, settings.dictionaryStudyOrigin, settings.practicePresentation, mountedActionOwner) { load, origin, frame, mounted ->
+                Triple(load, origin, frame) to mounted
+            }.collectLatest { (context, mounted) ->
+                    val (load, origin, frame) = context
                     // Retire even a canceled/failed request, including A -> B -> A.
                     val generation = maxOf(previewGeneration.value, routeGeneration.value) + 1L
                     previewGeneration.value = generation
                     routeGeneration.value = generation
                     canonicalReceipt.value = null
                     latestOrigin.value = origin
-                    if (!mounted) {
-                        mounted = true
-                        mountedOwner = origin?.owner?.takeIf {
-                            frame === settings.practicePresentation.value && frame.allows(it)
-                        }
-                    }
                     val detail = load.first ?: return@collectLatest
-                    val owner = mountedOwner ?: return@collectLatest
-                    if (load.second || origin == null || !sameEntryPreviewVisitOwner(owner, origin.owner) ||
+                    val bound = mounted ?: return@collectLatest
+                    val owner = bound.receipt.settingsOwner
+                    if (load.second || origin == null || detail !== bound.detail || origin != bound.origin ||
+                        owner != origin.owner || frame !== bound.frame ||
                         frame !== settings.practicePresentation.value || !frame.allows(origin.owner)
                     ) return@collectLatest
                     val target = canonicalPreviewTarget(detail.entry.language, origin.dictionaryMode)
@@ -291,17 +305,28 @@ class EntryDetailViewModel(
     }
 
     val uiState: StateFlow<EntryDetailUiState> = combine(
-        combine(loaded, userData.isFavorite(entryId), userData.flashcard(entryId), ::Triple),
+        combine(loaded, userData.favorites, userData.flashcard(entryId), canonicalReceipt) { load, favorites, card, proof ->
+            Triple(load, favorites.firstOrNull { it.entryId == entryId }, card) to proof
+        },
         combine(settings.mode, settings.speechRate, settings.fontScale, ::Triple),
         combine(settings.appLanguage, settings.learnerGoalTag, settings.aiMemoryEnabled, ::Triple),
         combine(settings.placementLevel, settings.installId, settings.immersionLevel, ::Triple),
-    ) { (loadPair, fav, card), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId, immRaw) ->
+    ) { (rows, canonical), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId, immRaw) ->
+        val (loadPair, fav, card) = rows
         val (detail, loading) = loadPair
+        val displayed = canonical?.takeIf {
+            detail != null && it.detail === detail && it.origin.dictionaryMode == mode &&
+                it.frame === settings.practicePresentation.value && it === canonicalReceipt.value
+        }
+        fun matchesSnapshot(id: Long, lang: String, headword: String, preview: String): Boolean =
+            detail != null && displayed != null && matchesLegacyEntrySnapshot(
+                id, lang, headword, preview, detail.entry.id, detail.entry.language, detail.entry.headword, displayed.proof.preview,
+            )
         EntryDetailUiState(
             detail = detail,
             isLoading = loading,
-            isFavorite = fav,
-            cardProgress = card,
+            isFavorite = fav?.let { matchesSnapshot(it.entryId, it.lang, it.headword, it.preview) } == true,
+            cardProgress = card?.takeIf { matchesSnapshot(it.entryId, it.lang, it.headword, it.preview) },
             mode = mode,
             speechRate = rate,
             fontScale = scale,
@@ -337,7 +362,19 @@ class EntryDetailViewModel(
         viewModelScope.launch {
             val mode = settings.mode.first()
             latestMode.value = mode
+            val original = settings.dictionaryStudyOrigin.first()
+            val frame = settings.practicePresentation.value
+            val receipt = original?.takeIf {
+                it.dictionaryMode == mode && frame.allows(it.owner)
+            }?.let { userData.captureLearnOwnerReceipt(it.owner) }
             val detail = dictionary.detail(entryId, mode)
+            if (detail != null && receipt != null && original != null) {
+                userData.withCurrentLearnOwnerReceipt(receipt) {
+                    if (settings.practicePresentation.value === frame && frame.allows(original.owner)) {
+                        mountedActionOwner.value = MountedEntryActionOwner(receipt, original, frame, detail)
+                    }
+                }
+            }
             loaded.value = detail to false
             if (detail != null) {
                 userData.recordView(
@@ -350,16 +387,23 @@ class EntryDetailViewModel(
         }
     }
 
-    private fun currentActionCapture(expectedEntryId: Long): EntryDetailActionCapture? {
-        val loadedEntryId = loaded.value.first?.entry?.id ?: return null
-        if (loadedEntryId != expectedEntryId) return null
+    private fun captureMutation(expectedEntryId: Long): EntryDetailMutationRequest? {
+        val detail = loaded.value.first ?: return null
+        val mounted = mountedActionOwner.value ?: return null
+        val source = canonicalReceipt.value ?: return null
         val owner = latestOwner.value ?: return null
         val mode = latestMode.value ?: return null
+        val origin = latestOrigin.value ?: return null
         val frame = settings.practicePresentation.value
-        if (!frame.allows(owner)) return null
-        val origin = latestOrigin.value?.takeIf { it.owner == owner && it.dictionaryMode == owner.mode }
-        return EntryDetailActionCapture(
-            entryId = loadedEntryId,
+        if (detail.entry.id != expectedEntryId || detail !== mounted.detail || detail !== source.detail ||
+            owner != mounted.receipt.settingsOwner || origin != mounted.origin || origin != source.origin ||
+            origin.owner != owner || origin.dictionaryMode != mode ||
+            frame !== mounted.frame || frame !== source.frame || !frame.allows(owner) ||
+            source.generation != previewGeneration.value || source.generation != routeGeneration.value ||
+            !matchesCanonicalPreviewEntry(detail.entry, source.proof.entry) || source.proof.preview.isBlank()
+        ) return null
+        val capture = EntryDetailActionCapture(
+            entryId = expectedEntryId,
             profileId = owner.learner.profileId,
             storeIncarnation = owner.learner.epoch,
             mode = mode,
@@ -367,12 +411,54 @@ class EntryDetailViewModel(
             owner = owner,
             dictionaryOrigin = origin,
         )
+        return EntryDetailMutationRequest(capture, mounted, source)
+    }
+
+    private fun currentActionCapture(expectedEntryId: Long): EntryDetailActionCapture? =
+        captureMutation(expectedEntryId)?.capture
+
+    private fun admitsMutation(expected: EntryDetailMutationRequest): Boolean {
+        val current = captureMutation(expected.capture.entryId) ?: return false
+        return current.mounted === expected.mounted && current.source === expected.source &&
+            expected.capture.matches(current.capture)
+    }
+
+    /** Re-admit the exact physical learner at the UI publication boundary as well. */
+    private suspend fun publishOwnedSaveFeedback(
+        request: EntryDetailMutationRequest,
+        outcome: UserDataRepository.EntryDetailMutationOutcome,
+        targetIsFavorite: Boolean,
+        action: EntryDetailSaveAction,
+        allowLearnNavigation: Boolean,
+    ) {
+        val captured = request.capture
+        fun publish(current: EntryDetailActionCapture?, result: UserDataRepository.EntryDetailMutationOutcome) {
+            saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
+                captured, current, result, targetIsFavorite, action, allowLearnNavigation,
+                saveEventSeq.incrementAndGet(),
+            )
+        }
+        if (outcome == UserDataRepository.EntryDetailMutationOutcome.Committed) {
+            var published = false
+            userData.withCurrentLearnOwnerReceipt(request.mounted.receipt, request.mounted.origin) {
+                if (admitsMutation(request)) {
+                    publish(captured, outcome)
+                    published = true
+                }
+            }
+            if (!published) publish(
+                currentActionCapture(captured.entryId),
+                UserDataRepository.EntryDetailMutationOutcome.Unknown,
+            )
+        } else {
+            publish(currentActionCapture(captured.entryId), outcome)
+        }
     }
 
     fun toggleFavorite() {
         val state = uiState.value
         val detail = state.detail ?: return
-        val captured = currentActionCapture(detail.entry.id) ?: run {
+        val request = captureMutation(detail.entry.id) ?: run {
             saveFeedbackFlow.value = EntryDetailSaveFeedback(
                 status = EntryDetailSaveStatus.FAILED,
                 action = EntryDetailSaveAction.FAVORITE,
@@ -382,8 +468,9 @@ class EntryDetailViewModel(
             return
         }
         if (!actionInFlight.compareAndSet(false, true)) return
+        val captured = request.capture
         val targetFavorite = !state.isFavorite
-        val preview = previewFor(detail, captured.mode)
+        val preview = request.source.proof.preview
         saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
             status = EntryDetailSaveStatus.PENDING,
             action = EntryDetailSaveAction.FAVORITE,
@@ -391,28 +478,23 @@ class EntryDetailViewModel(
         )
         viewModelScope.launch {
             try {
-                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
-                val outcome = if (receipt == null) {
+                val outcome = if (!admitsMutation(request)) {
                     UserDataRepository.EntryDetailMutationOutcome.Denied
                 } else {
                     userData.setFavoriteOwned(
-                        receipt = receipt,
+                        receipt = request.mounted.receipt,
                         origin = captured.dictionaryOrigin,
                         entryId = detail.entry.id,
                         language = detail.entry.language,
                         headword = detail.entry.headword,
                         preview = preview,
                         favorite = targetFavorite,
+                        proof = request.source.proof,
+                        admit = { admitsMutation(request) },
                     )
                 }
-                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
-                    captured = captured,
-                    current = currentActionCapture(detail.entry.id),
-                    outcome = outcome,
-                    targetIsFavorite = targetFavorite,
-                    action = EntryDetailSaveAction.FAVORITE,
-                    allowLearnNavigation = false,
-                    eventId = saveEventSeq.incrementAndGet(),
+                publishOwnedSaveFeedback(
+                    request, outcome, targetFavorite, EntryDetailSaveAction.FAVORITE, false,
                 )
             } catch (cancelled: CancellationException) {
                 saveFeedbackFlow.value = EntryDetailSaveFeedback(
@@ -431,7 +513,7 @@ class EntryDetailViewModel(
     fun queueForPractice() {
         val state = uiState.value
         val detail = state.detail ?: return
-        val captured = currentActionCapture(detail.entry.id) ?: run {
+        val request = captureMutation(detail.entry.id) ?: run {
             saveFeedbackFlow.value = EntryDetailSaveFeedback(
                 status = EntryDetailSaveStatus.FAILED,
                 action = EntryDetailSaveAction.QUEUE_PRACTICE,
@@ -441,8 +523,8 @@ class EntryDetailViewModel(
             return
         }
         if (!actionInFlight.compareAndSet(false, true)) return
-        val studyMode = captured.owner.mode
-        val preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, captured.mode) }
+        val captured = request.capture
+        val preview = request.source.proof.preview
         saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
             status = EntryDetailSaveStatus.PENDING,
             action = EntryDetailSaveAction.QUEUE_PRACTICE,
@@ -450,27 +532,22 @@ class EntryDetailViewModel(
         )
         viewModelScope.launch {
             try {
-                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
-                val outcome = if (receipt == null) {
+                val outcome = if (!admitsMutation(request) || captured.mode != captured.owner.mode) {
                     UserDataRepository.EntryDetailMutationOutcome.Denied
                 } else {
                     userData.queueWordForPracticeOwned(
-                        receipt = receipt,
+                        receipt = request.mounted.receipt,
                         origin = captured.dictionaryOrigin,
                         entryId = detail.entry.id,
                         language = detail.entry.language,
                         headword = detail.entry.headword,
                         preview = preview,
+                        proof = request.source.proof,
+                        admit = { admitsMutation(request) },
                     )
                 }
-                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
-                    captured = captured,
-                    current = currentActionCapture(detail.entry.id),
-                    outcome = outcome,
-                    targetIsFavorite = false,
-                    action = EntryDetailSaveAction.QUEUE_PRACTICE,
-                    allowLearnNavigation = true,
-                    eventId = saveEventSeq.incrementAndGet(),
+                publishOwnedSaveFeedback(
+                    request, outcome, false, EntryDetailSaveAction.QUEUE_PRACTICE, true,
                 )
             } catch (cancelled: CancellationException) {
                 saveFeedbackFlow.value = EntryDetailSaveFeedback(
@@ -489,7 +566,7 @@ class EntryDetailViewModel(
     fun markAsKnown() {
         val state = uiState.value
         val detail = state.detail ?: return
-        val captured = currentActionCapture(detail.entry.id) ?: run {
+        val request = captureMutation(detail.entry.id) ?: run {
             saveFeedbackFlow.value = EntryDetailSaveFeedback(
                 status = EntryDetailSaveStatus.FAILED,
                 action = EntryDetailSaveAction.MARK_KNOWN,
@@ -499,8 +576,8 @@ class EntryDetailViewModel(
             return
         }
         if (!actionInFlight.compareAndSet(false, true)) return
-        val studyMode = captured.owner.mode
-        val preview = previewFor(detail, studyMode).ifBlank { previewFor(detail, captured.mode) }
+        val captured = request.capture
+        val preview = request.source.proof.preview
         saveFeedbackFlow.value = saveFeedbackFlow.value.copy(
             status = EntryDetailSaveStatus.PENDING,
             action = EntryDetailSaveAction.MARK_KNOWN,
@@ -508,27 +585,22 @@ class EntryDetailViewModel(
         )
         viewModelScope.launch {
             try {
-                val receipt = userData.captureLearnOwnerReceipt(captured.owner)
-                val outcome = if (receipt == null) {
+                val outcome = if (!admitsMutation(request) || captured.mode != captured.owner.mode) {
                     UserDataRepository.EntryDetailMutationOutcome.Denied
                 } else {
                     userData.markEntryKnownOwned(
-                        receipt = receipt,
+                        receipt = request.mounted.receipt,
                         origin = captured.dictionaryOrigin,
                         entryId = detail.entry.id,
                         language = detail.entry.language,
                         headword = detail.entry.headword,
                         preview = preview,
+                        proof = request.source.proof,
+                        admit = { admitsMutation(request) },
                     )
                 }
-                saveFeedbackFlow.value = reduceEntryDetailSaveOutcome(
-                    captured = captured,
-                    current = currentActionCapture(detail.entry.id),
-                    outcome = outcome,
-                    targetIsFavorite = false,
-                    action = EntryDetailSaveAction.MARK_KNOWN,
-                    allowLearnNavigation = false,
-                    eventId = saveEventSeq.incrementAndGet(),
+                publishOwnedSaveFeedback(
+                    request, outcome, false, EntryDetailSaveAction.MARK_KNOWN, false,
                 )
             } catch (cancelled: CancellationException) {
                 saveFeedbackFlow.value = EntryDetailSaveFeedback(

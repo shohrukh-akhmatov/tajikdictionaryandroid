@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duels_championship_online_held">Chempionatda ro‘yxatdan o‘tish va o‘ynash hozircha mavjud emas.</string>
+    <string name="duels_leagues_online_held">Liga jadvali va reyting sozlamalari mavjud emas.</string>
+    <string name="duels_hall_web_only">E’lon qilingan natijalar uchun Chempionlar zalini oching.</string>
+    <string name="duels_hall_refresh">Natijalarni yangilash</string>
+    <string name="duels_hall_archive_unavailable">Ommaviy natijalar mavjud emas. Qayta urinib ko‘ring.</string>
+    <string name="duels_child_local_only">Bolalar rejimida ommaviy duellar, chempionatlar va ligalar mavjud emas. Bot bilan oflayn mashq qiling.</string>
+</resources>

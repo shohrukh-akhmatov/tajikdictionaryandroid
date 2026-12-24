@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_setup_unavailable">Setup is unavailable now. Close and reopen the app to try again.</string>
+    <string name="onboarding_save_unconfirmed">Could not confirm your setup. Close and reopen the app before trying again.</string>
+</resources>

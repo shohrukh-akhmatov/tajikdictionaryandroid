@@ -1,6 +1,12 @@
 package com.shohlabs.langlearn.ui.study
 
-import android.widget.Toast
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,12 +49,12 @@ import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +74,190 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
-import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
-import com.shohlabs.langlearn.ui.components.TtsSpeaker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** One exact mounted quiz card. Player completion is a technical receipt, not proof a human heard it. */
+internal class ListeningClipEvidence {
+    var isActive: Boolean = true
+        private set
+    private var playback: Any? = null
+    private var completed = false
+    private var graded = false
+
+    fun begin(): Any? {
+        if (!isActive || graded) return null
+        completed = false
+        return Any().also { playback = it }
+    }
+
+    fun complete(token: Any): Boolean {
+        if (!isActive || playback !== token || completed || graded) return false
+        completed = true
+        return true
+    }
+
+    fun fail(token: Any) {
+        if (playback !== token) return
+        playback = null
+        completed = false
+    }
+
+    fun canGrade(): Boolean = isActive && completed && !graded
+    fun grade(): Boolean {
+        if (!canGrade()) return false
+        graded = true
+        return true
+    }
+    fun retire() {
+        isActive = false
+        playback = null
+        completed = false
+    }
+}
+
+internal fun listeningClipPath(path: String?): String? {
+    val raw = path ?: return null
+    val normalized = if (raw.startsWith("audio/")) raw else "audio/$raw"
+    return normalized.takeIf {
+        it.length <= 250 && it.matches(Regex("audio/[A-Za-z0-9_./-]+\\.(mp3|m4a|wav|ogg)")) &&
+            it.split('/').none { segment -> segment.isEmpty() || segment == "." || segment == ".." }
+    }
+}
+
+/**
+ * One screen-owned player, with distinct preparation and successful completion
+ * receipts. All asset/native I/O happens outside learner/Settings mutexes.
+ * Call from the mounted UI scope. An old callback cannot release a successor.
+ */
+internal class ListeningLocalPlayer(private val context: Context) {
+    private class Attempt(val media: MediaPlayer, val ownershipToken: Any) {
+        val prepared = CompletableDeferred<Boolean>()
+        val finished = CompletableDeferred<Boolean>()
+        var started = false
+        var failed = false
+        var focusRequest: AudioFocusRequest? = null
+        var focusGranted = false
+    }
+
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var active: Attempt? = null
+    var playing by mutableStateOf(false)
+        private set
+    var preparing by mutableStateOf(false)
+        private set
+
+    fun stop(ownershipToken: Any? = null) {
+        val attempt = active ?: return
+        if (ownershipToken != null && attempt.ownershipToken !== ownershipToken) return
+        active = null // retire before callbacks or resource release
+        playing = false
+        preparing = false
+        attempt.prepared.complete(false)
+        attempt.finished.complete(false)
+        runCatching { attempt.media.setOnPreparedListener(null); attempt.media.setOnCompletionListener(null); attempt.media.setOnErrorListener(null) }
+        runCatching { attempt.media.release() }
+        if (attempt.focusGranted) {
+            val manager = audioManager
+            if (manager != null) {
+                runCatching {
+                    attempt.focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                }
+            }
+        }
+    }
+
+    private fun focus(attempt: Attempt): Boolean {
+        val manager = audioManager ?: return false
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            // minSdk 26: this listener uses the main handler supplied below.
+            if (change < 0 && active === attempt) {
+                attempt.failed = true
+                stop()
+            }
+        }
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener(listener, mainHandler).build()
+        attempt.focusRequest = request
+        val granted = manager.requestAudioFocus(request)
+        attempt.focusGranted = granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (attempt.focusGranted && active !== attempt) {
+            runCatching { manager.abandonAudioFocusRequest(request) }
+            attempt.focusGranted = false
+        }
+        return attempt.focusGranted && active === attempt
+    }
+
+    suspend fun play(path: String, rate: Float, ownershipToken: Any, current: () -> Boolean,
+                     admit: suspend () -> Boolean): Boolean {
+        if (!current() || listeningClipPath(path) != path || !rate.isFinite() || rate !in 0.5f..2f) return false
+        stop()
+        val candidate = try { MediaPlayer() } catch (_: Exception) { return false }
+        val attempt = Attempt(candidate, ownershipToken)
+        active = attempt
+        preparing = true
+        try {
+            if (!current() || !admit() || !current() || active !== attempt) return false
+            candidate.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            context.assets.openFd(path).use { afd ->
+                candidate.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            candidate.setOnPreparedListener { if (active === attempt) attempt.prepared.complete(true) }
+            candidate.setOnCompletionListener {
+                if (active === attempt && attempt.started && !attempt.failed) attempt.finished.complete(true)
+            }
+            candidate.setOnErrorListener { _, _, _ ->
+                if (active === attempt) {
+                    attempt.failed = true
+                    attempt.prepared.complete(false)
+                    attempt.finished.complete(false)
+                }
+                true
+            }
+            if (!current() || active !== attempt) return false
+            candidate.prepareAsync()
+            if (withTimeoutOrNull(10_000L) { attempt.prepared.await() } != true ||
+                attempt.finished.isCompleted || !current() || active !== attempt) return false
+            // Focus and prepared-player operations are outside owner locks.
+            if (!focus(attempt) || !current() || active !== attempt) return false
+            // Exact event-time owner admission immediately before the native
+            // dispatch. There is no asset/SDK I/O inside the admission callback.
+            if (!admit() || !current() || active !== attempt || attempt.finished.isCompleted) return false
+            attempt.started = true
+            candidate.start()
+            if (rate != 1f) {
+                if (!current() || active !== attempt) return false
+                candidate.playbackParams = candidate.playbackParams.setSpeed(rate)
+            }
+            preparing = false
+            playing = true
+            val completed = withTimeoutOrNull(30_000L) { attempt.finished.await() } == true
+            // No error/stop/timeout counts as a successful clip.
+            return completed && !attempt.failed && current() && active === attempt
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return false
+        } finally {
+            if (active === attempt) stop()
+        }
+    }
+}
+
+/** Immutable local draft; changing any input or generation invalidates the queued result. */
+internal data class ListeningAnswerDraft(
+    val generation: Any, val mode: String, val text: String, val tiles: List<Int>,
+) {
+    fun matches(current: ListeningAnswerDraft): Boolean = generation === current.generation &&
+        mode == current.mode && text == current.text && tiles == current.tiles
+}
 
 private enum class QuizInputMode(val label: String) {
     CLOZE("Cloze Blank"),
@@ -100,18 +286,20 @@ private fun analyzeConnectedSpeechNotes(sentence: String): List<String> {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ListeningQuizCard(
+internal fun ListeningQuizCard(
     card: WordCardCandidate,
-    speaker: TtsSpeaker,
     studyMode: DictionaryMode,
-    onAnswerEvaluated: (isCorrect: Boolean, isAppeal: Boolean) -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     audioCatalog: PrebundledAudioCatalog = PrebundledAudioCatalog.Empty,
-    installId: String = "",
+    evidence: ListeningClipEvidence,
+    current: () -> Boolean,
+    admit: suspend (() -> Unit) -> Boolean,
+    registerAudioRetirement: (() -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
 
     val clozeData = remember(card, studyMode) {
         WordGameEngine.clozePromptAndAnswers(card, studyMode)
@@ -121,69 +309,116 @@ fun ListeningQuizCard(
     val targetSentence = remember(card, clozeData, studyMode) {
         clozeData?.first?.fullSentence?.takeIf { it.isNotBlank() }
             ?: card.examplePartner?.takeIf { it.isNotBlank() }
-            ?: WordGameEngine.primaryTargetWord(card.preview).ifEmpty { card.headword }
+            ?: card.headword
     }
     val audioLang = remember(card, clozeData, partnerLang) {
         if (clozeData != null || !card.examplePartner.isNullOrBlank()) partnerLang else card.language
     }
-    val bundledAsset = remember(card.entryId, targetSentence, audioLang, audioCatalog) {
-        audioCatalog.audioAssetFor(audioLang, targetSentence)
-            ?: audioCatalog.audioAssetForEntry(card.entryId)
+    val bundledAsset = remember(evidence, audioCatalog, targetSentence, audioLang) {
+        // No numeric entry fallback: the file must name this exact language/text.
+        listeningClipPath(audioCatalog.audioAssetFor(audioLang, targetSentence))
     }
 
     val sentenceTokens = remember(targetSentence) {
         targetSentence.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
     }
-    val shuffledTiles = remember(card.entryId, sentenceTokens) {
+    val shuffledTiles = remember(evidence, sentenceTokens) {
         sentenceTokens.withIndex().shuffled()
     }
-    val pickedTileIndices = remember(card.entryId) { mutableStateListOf<Int>() }
+    val pickedTileIndices = remember(evidence) { mutableStateListOf<Int>() }
 
-    var inputMode by remember(card.entryId) {
+    var inputMode by remember(evidence) {
         mutableStateOf(
             if (clozeData != null) QuizInputMode.CLOZE
             else if (sentenceTokens.size >= 2) QuizInputMode.TILES
             else QuizInputMode.CLOZE,
         )
     }
-    var typedInput by remember(card.entryId) { mutableStateOf("") }
-    var playbackRate by remember(card.entryId) { mutableFloatStateOf(1.0f) }
-    var isSubmitted by remember(card.entryId) { mutableStateOf(false) }
-    var isCorrect by remember(card.entryId) { mutableStateOf(false) }
-    var showConnectedSpeech by remember(card.entryId) { mutableStateOf(false) }
+    var typedInput by remember(evidence) { mutableStateOf("") }
+    var isSubmitted by remember(evidence) { mutableStateOf(false) }
+    var isCorrect by remember(evidence) { mutableStateOf(false) }
+    var showConnectedSpeech by remember(evidence) { mutableStateOf(false) }
     val connectedNotes = remember(targetSentence) { analyzeConnectedSpeechNotes(targetSentence) }
 
-    LaunchedEffect(card.entryId, speaker.isReady, bundledAsset) {
-        if (bundledAsset == null && speaker.canSpeak(audioLang, targetSentence)) {
-            speaker.speak(targetSentence, audioLang, playbackRate, "quiz_${card.entryId}")
-        }
+    val localPlayer = remember(context, evidence) { ListeningLocalPlayer(context) }
+    var clipCompleted by remember(evidence) { mutableStateOf(false) }
+    var clipFailed by remember(evidence) { mutableStateOf(false) }
+    var clipBusy by remember(evidence) { mutableStateOf(false) }
+    var draftGeneration by remember(evidence) { mutableStateOf(Any()) }
+    var pendingAnswer by remember(evidence) { mutableStateOf<Any?>(null) }
+
+    DisposableEffect(evidence, localPlayer) {
+        registerAudioRetirement { localPlayer.stop() }
+        onDispose { localPlayer.stop() }
     }
 
-    fun playTts() {
-        if (speaker.canSpeak(audioLang, targetSentence)) {
-            speaker.speak(targetSentence, audioLang, playbackRate, "quiz_manual_${card.entryId}")
-        } else {
-            Toast.makeText(context, "TTS unavailable for this language on device", Toast.LENGTH_SHORT).show()
+    fun draft() = ListeningAnswerDraft(draftGeneration, inputMode.name, typedInput, pickedTileIndices.toList())
+    fun canEdit() = current() && !isSubmitted && pendingAnswer == null
+    fun edit(action: () -> Unit) {
+        if (!canEdit()) return
+        draftGeneration = Any()
+        action()
+    }
+
+    fun playClip() {
+        if (!current() || isSubmitted || clipBusy || pendingAnswer != null) return
+        val path = bundledAsset ?: return
+        val token = evidence.begin() ?: return
+        clipCompleted = false
+        clipFailed = false
+        clipBusy = true
+        scope.launch {
+            try {
+                val completed = localPlayer.play(path, 1f, token, current) { admit { } }
+                if (!current()) return@launch
+                var published = false
+                val admitted = admit {
+                    if (current() && completed && evidence.complete(token)) {
+                        clipCompleted = true
+                        published = true
+                    }
+                }
+                if (!admitted || !published) {
+                    evidence.fail(token)
+                    if (current()) clipFailed = true
+                }
+            } finally { clipBusy = false }
         }
     }
 
     fun checkAnswer() {
-        if (isSubmitted) return
-        keyboardController?.hide()
-        val match = when (inputMode) {
-            QuizInputMode.CLOZE -> {
-                val accepted = clozeData?.second ?: listOf(WordGameEngine.primaryTargetWord(card.preview).ifEmpty { card.headword })
-                DiagnosticAnswerGrader.gradeBlank(typedInput, accepted, typoTolerance = true)
-            }
-            QuizInputMode.TILES -> {
-                val assembled = pickedTileIndices.mapNotNull { idx -> sentenceTokens.getOrNull(idx) }.joinToString(" ")
-                DiagnosticAnswerGrader.normalize(assembled) == DiagnosticAnswerGrader.normalize(targetSentence)
+        if (!current() || isSubmitted || !clipCompleted || !evidence.canGrade() || pendingAnswer != null) return
+        val captured = draft()
+        val hasInput = if (captured.mode == QuizInputMode.CLOZE.name) captured.text.isNotBlank() else captured.tiles.isNotEmpty()
+        if (!hasInput) return
+        val attempt = Any()
+        pendingAnswer = attempt // reserve at tap, before any suspended admission
+        val match = if (captured.mode == QuizInputMode.CLOZE.name) {
+            val accepted = clozeData?.second ?: listOf(targetSentence)
+            DiagnosticAnswerGrader.gradeBlank(captured.text, accepted, typoTolerance = true)
+        } else {
+            val assembled = captured.tiles.mapNotNull { idx -> sentenceTokens.getOrNull(idx) }.joinToString(" ")
+            DiagnosticAnswerGrader.normalize(assembled) == DiagnosticAnswerGrader.normalize(targetSentence)
+        }
+        scope.launch {
+            var applied = false
+            try {
+                admit {
+                    if (!current() || pendingAnswer !== attempt || !captured.matches(draft()) ||
+                        isSubmitted || !clipCompleted || !evidence.grade()) return@admit
+                    isCorrect = match
+                    isSubmitted = true
+                    applied = true
+                }
+                if (applied && current()) keyboardController?.hide()
+            } finally {
+                if (pendingAnswer === attempt) pendingAnswer = null
             }
         }
-        isCorrect = match
-        isSubmitted = true
-        onAnswerEvaluated(match, false)
     }
+
+    // Until this exact card and owner are still mounted, never show its draft.
+    if (!current()) return
 
     Column(
         modifier = modifier
@@ -203,8 +438,8 @@ fun ListeningQuizCard(
                     QuizInputMode.entries.forEach { modeOption ->
                         FilterChip(
                             selected = inputMode == modeOption,
-                            enabled = !isSubmitted,
-                            onClick = { inputMode = modeOption },
+                            enabled = canEdit(),
+                            onClick = { edit { inputMode = modeOption } },
                             label = { Text(modeOption.label) },
                         )
                     }
@@ -224,46 +459,26 @@ fun ListeningQuizCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (bundledAsset != null) {
-                        BundledSentenceAudioPlayer(
-                            audioFileName = bundledAsset,
-                            autoPlay = true,
-                        )
-                    } else {
-                        Surface(
-                            onClick = { playTts() },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(68.dp),
+                    if (bundledAsset != null && !clipFailed) {
+                        Button(
+                            enabled = !isSubmitted && !clipBusy && pendingAnswer == null && current(),
+                            onClick = { playClip() },
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Listen Sentence Audio",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                            Text(stringResource(when {
+                                localPlayer.preparing || (clipBusy && !localPlayer.playing) -> R.string.listening_clip_preparing
+                                localPlayer.playing -> R.string.listening_clip_playing
+                                clipCompleted -> R.string.listening_clip_replay
+                                else -> R.string.listening_play_audio
+                            }))
                         }
-                        AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.15f to "1.15x").forEach { (rate, label) ->
-                                FilterChip(
-                                    selected = playbackRate == rate,
-                                    onClick = {
-                                        playbackRate = rate
-                                        playTts()
-                                    },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                    } else {
+                        Text(stringResource(R.string.listening_clip_unavailable),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-
-                    Text(
-                        text = stringResource(R.string.listening_mode_sub),
+                    Text(stringResource(R.string.listening_local_only),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     val prompt = clozeData?.first
                     if (inputMode == QuizInputMode.CLOZE) {
@@ -283,8 +498,8 @@ fun ListeningQuizCard(
                                 }
                                 OutlinedTextField(
                                     value = typedInput,
-                                    onValueChange = { if (!isSubmitted) typedInput = it },
-                                    enabled = !isSubmitted,
+                                    onValueChange = { value -> edit { typedInput = value } },
+                                    enabled = canEdit(),
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.titleMedium.copy(
                                         fontSize = 19.sp,
@@ -327,8 +542,8 @@ fun ListeningQuizCard(
                             )
                             OutlinedTextField(
                                 value = typedInput,
-                                onValueChange = { if (!isSubmitted) typedInput = it },
-                                enabled = !isSubmitted,
+                                onValueChange = { value -> edit { typedInput = value } },
+                                enabled = canEdit(),
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
@@ -339,7 +554,7 @@ fun ListeningQuizCard(
 
                         SpecialCharKeyboardBar(
                             targetLanguage = audioLang,
-                            onInsert = { if (!isSubmitted) typedInput += it },
+                            onInsert = { value -> edit { typedInput += value } },
                         )
                     } else {
                         Text(
@@ -372,8 +587,8 @@ fun ListeningQuizCard(
                                                 .equals(DiagnosticAnswerGrader.normalize(sentenceTokens[pos]), ignoreCase = true)
                                         FilterChip(
                                             selected = !tokenMismatch,
-                                            enabled = !isSubmitted,
-                                            onClick = { pickedTileIndices.removeAt(pos) },
+                                            enabled = canEdit(),
+                                            onClick = { edit { if (pos in pickedTileIndices.indices) pickedTileIndices.removeAt(pos) } },
                                             label = {
                                                 Text(
                                                     text = word,
@@ -395,8 +610,8 @@ fun ListeningQuizCard(
                                 if (!alreadyPicked) {
                                     FilterChip(
                                         selected = false,
-                                        enabled = !isSubmitted,
-                                        onClick = { pickedTileIndices.add(indexed.index) },
+                                        enabled = canEdit(),
+                                        onClick = { edit { if (indexed.index !in pickedTileIndices) pickedTileIndices.add(indexed.index) } },
                                         label = { Text(indexed.value) },
                                     )
                                 }
@@ -406,7 +621,7 @@ fun ListeningQuizCard(
                 }
             }
 
-            AppCard(onClick = { showConnectedSpeech = !showConnectedSpeech }) {
+            AppCard(onClick = { if (current()) showConnectedSpeech = !showConnectedSpeech }) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -489,7 +704,7 @@ fun ListeningQuizCard(
                 }
                 Button(
                     onClick = { checkAnswer() },
-                    enabled = canSubmit,
+                    enabled = canSubmit && clipCompleted && evidence.canGrade() && pendingAnswer == null && current(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
@@ -498,14 +713,14 @@ fun ListeningQuizCard(
                     Text(text = "Check Answer", fontSize = 16.sp)
                 }
                 TextButton(
-                    onClick = onNext,
+                    onClick = { if (current()) onNext() },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Can't listen right now — skip")
+                    Text(stringResource(R.string.listening_skip_without_credit))
                 }
             } else {
                 Button(
-                    onClick = onNext,
+                    onClick = { if (current()) onNext() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
@@ -514,7 +729,7 @@ fun ListeningQuizCard(
                         containerColor = if (isCorrect) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
                     ),
                 ) {
-                    Text(text = "Next Card", fontSize = 16.sp)
+                    Text(text = stringResource(R.string.listening_next_card), fontSize = 16.sp)
                 }
             }
         }

@@ -5,4 +5,5 @@
          progress explicitly with the in-app backup/sync feature. -->
     <include domain="sharedpref" path="." />
     <exclude domain="sharedpref" path="dictionary_db.xml" />
+    <exclude domain="sharedpref" path="firebase_auth_session_v1.xml" />
 </full-backup-content>

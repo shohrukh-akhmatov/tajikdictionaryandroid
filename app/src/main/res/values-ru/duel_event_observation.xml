@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_event_connecting">Ожидание проверенных обновлений матча. Игра недоступна.</string>
+    <string name="duel_event_observed">Получено обновление матча. Игра недоступна.</string>
+    <string name="duel_event_terminal">Получено обновление о завершении матча. Результаты не проверены.</string>
+</resources>

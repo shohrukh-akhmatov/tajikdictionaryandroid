@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_due_timer_start">Start 60s</string>
+    <string name="writing_due_timer_pause">Pause · %1$ds</string>
+    <string name="writing_due_timer_resume">Resume %1$ds</string>
+    <string name="writing_due_timer_done">Time is up. Finish whenever you are ready.</string>
+    <string name="writing_due_topic_daily">Daily life</string>
+</resources>

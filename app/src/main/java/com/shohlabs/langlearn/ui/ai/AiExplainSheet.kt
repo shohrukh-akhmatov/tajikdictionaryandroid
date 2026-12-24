@@ -41,19 +41,41 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.domain.model.ProfileKind
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyGateCard
 import com.shohlabs.langlearn.ui.study.SentenceCheckCard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 
+/** Informational only: a local answer is never a report transport capability. */
+internal fun admitsAiReportUnavailableNotice(
+    originalOrigin: DictionaryStudyOrigin?, observedOrigin: DictionaryStudyOrigin?,
+    originalFrame: PracticePresentation?, renderedFrame: PracticePresentation, currentFrame: PracticePresentation,
+    sameDetail: Boolean, hasLocalResponse: Boolean, resumed: Boolean,
+): Boolean = originalOrigin != null && originalOrigin == observedOrigin &&
+    originalOrigin.owner.registered && originalOrigin.owner.kind == ProfileKind.ADULT &&
+    originalFrame === renderedFrame && renderedFrame === currentFrame &&
+    currentFrame.allows(originalOrigin.owner) && sameDetail && hasLocalResponse && resumed
+
+private class AiReportNoticeOrigin(
+    val origin: DictionaryStudyOrigin,
+    val frame: PracticePresentation,
+    val detail: EntryDetail,
+)
+
+@Suppress("UNUSED_PARAMETER") // Existing caller's installId is intentionally never used for reporting.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiExplainSheet(
@@ -69,7 +91,8 @@ fun AiExplainSheet(
 ) {
     val scope = rememberCoroutineScope()
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
-    val roleplayUnlocked by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
+    val roleplayUnlocked = StudyAccessPolicy.isStudyUnlimited || plusActive
     var selectedAction by remember { mutableStateOf("explain") }
     var userInput by remember { mutableStateOf("") }
     var compareWith by remember { mutableStateOf("") }
@@ -77,7 +100,18 @@ fun AiExplainSheet(
     var turnIndex by remember { mutableStateOf(0) }
     var response by remember { mutableStateOf<AiAssistantResponse?>(null) }
     var isLoading by remember { mutableStateOf(false) }
-    var reported by remember { mutableStateOf(false) }
+    val reportOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+    val reportFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val reportLifecycle = LocalLifecycleOwner.current.lifecycle
+    val reportLifecycleState by reportLifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    var originalReportOrigin by remember(settings) { mutableStateOf<AiReportNoticeOrigin?>(null) }
+    LaunchedEffect(originalReportOrigin, reportOrigin, reportFrame, detail) {
+        if (originalReportOrigin == null && reportFrame === settings.practicePresentation.value) {
+            reportOrigin?.takeIf { reportFrame.allows(it.owner) }?.let {
+                originalReportOrigin = AiReportNoticeOrigin(it, reportFrame, detail)
+            }
+        }
+    }
 
     val translations = remember(detail, preferredLanguage) {
         (detail.translations[preferredLanguage] ?: detail.translations.values.flatten())
@@ -327,26 +361,28 @@ fun AiExplainSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    enabled = !reported && response != null,
-                    onClick = {
-                        reported = true
-                        scope.launch {
-                            SupabaseSyncClient.submitContentFeedback(
-                                installId = installId,
-                                entryId = detail.entry.id,
-                                headword = detail.entry.headword,
-                                feedbackType = "ai_report",
-                                payloadJson = JSONObject()
-                                    .put("action", selectedAction)
-                                    .put("text", response?.text.orEmpty()),
-                            )
-                        }
-                    },
-                ) {
-                    Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(if (reported) "Reported — thank you" else "Report issue")
+                val original = originalReportOrigin
+                @Suppress("StateFlowValueCalledInComposition")
+                val liveReportFrame = settings.practicePresentation.value
+                if (admitsAiReportUnavailableNotice(
+                    original?.origin, reportOrigin, original?.frame, reportFrame, liveReportFrame,
+                    original?.detail === detail, response != null && !isLoading && showResponseCard,
+                    reportLifecycleState.isAtLeast(Lifecycle.State.RESUMED),
+                )) {
+                    // No trusted report provider or physical owner receipt is
+                    // available here. Keep explanation/practice local; no payload.
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.diagnostic_reporting_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.game_done))

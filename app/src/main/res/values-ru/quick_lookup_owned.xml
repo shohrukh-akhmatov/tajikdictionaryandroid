@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_lookup_unavailable_owned">Быстрый поиск сейчас недоступен.</string>
+    <string name="quick_lookup_qualified_actions_unavailable">Сохранение для изучения и открытие полной статьи здесь недоступны.</string>
+    <string name="quick_lookup_offline_audio_unavailable">Для этого слова нет доступного офлайн-аудио.</string>
+    <string name="quick_lookup_translation_unavailable">Перевод на выбранный язык недоступен.</string>
+    <string name="quick_lookup_matched_entry">Найденная словарная статья</string>
+</resources>

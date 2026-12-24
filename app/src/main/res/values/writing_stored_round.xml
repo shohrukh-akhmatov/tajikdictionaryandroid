@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_choose_english">Choose an English study language pair to use Writing Studio.</string>
+    <string name="writing_advisory_stored_targets">Stored English review words. Highlights show exact word matches, not correct usage.</string>
+    <string name="writing_advisory_no_stored_targets">Fewer than two eligible stored English words are due. This is a general local writing prompt.</string>
+    <string name="writing_advisory_refresh_round">The writing session changed. Refresh the prompt to continue. Your current draft is kept while you refresh.</string>
+</resources>

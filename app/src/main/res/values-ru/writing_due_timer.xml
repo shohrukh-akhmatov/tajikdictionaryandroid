@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_due_timer_start">Начать 60 с</string>
+    <string name="writing_due_timer_pause">Пауза · %1$d с</string>
+    <string name="writing_due_timer_resume">Продолжить %1$d с</string>
+    <string name="writing_due_timer_done">Время вышло. Закончите, когда будете готовы.</string>
+    <string name="writing_due_topic_daily">Повседневная жизнь</string>
+</resources>

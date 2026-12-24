@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_setup_unavailable">Танзимот ҳоло дастнорас аст. Барномаро пӯшед ва аз нав кушоед.</string>
+    <string name="onboarding_save_unconfirmed">Танзимоти шуморо тасдиқ карда натавонистем. Пеш аз кӯшиши нав барномаро пӯшед ва аз нав кушоед.</string>
+</resources>

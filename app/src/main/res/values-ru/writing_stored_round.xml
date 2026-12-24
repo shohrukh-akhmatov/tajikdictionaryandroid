@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="writing_advisory_choose_english">Выберите языковую пару с английским в разделе изучения, чтобы открыть практику письма.</string>
+    <string name="writing_advisory_stored_targets">Сохранённые английские слова для повторения. Выделение показывает точные совпадения слов, а не правильность употребления.</string>
+    <string name="writing_advisory_no_stored_targets">К повторению готово меньше двух подходящих сохранённых английских слов. Это обычное локальное задание по письму.</string>
+    <string name="writing_advisory_refresh_round">Сеанс письма изменился. Обновите задание, чтобы продолжить. Ваш текущий черновик будет сохранён на время обновления.</string>
+</resources>

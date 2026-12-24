@@ -46,15 +46,90 @@ import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.RoutineAnchor
+import com.shohlabs.langlearn.domain.model.NotificationCadence
+import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.domain.model.PlacementResult
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import java.io.IOException
 import java.io.StringReader
 import java.security.SecureRandom
 import java.util.UUID
+import java.time.Instant
+import java.time.ZoneId
+
+/** Device-local neutral reminder preference; no learner records or content. */
+internal data class AmbientReminderChoice(
+    val generation: String?,
+    val enabled: Boolean,
+    val anchor: RoutineAnchor,
+    val cadence: NotificationCadence,
+    val lockScreenPrivate: Boolean,
+)
+
+/** Exact one-shot alarm receipt, not a delivery or engagement acknowledgement. */
+internal data class AmbientReminderOccurrence(
+    val generation: String,
+    val occurrence: String,
+    val atMs: Long,
+    val zoneId: String,
+)
+
+internal data class AmbientReminderSchedule(
+    val previous: AmbientReminderOccurrence?,
+    val next: AmbientReminderOccurrence?,
+    val deliver: Boolean,
+    val retireDelivered: Boolean,
+    val lockScreenPrivate: Boolean,
+)
+
+internal fun nextAmbientReminderAt(
+    nowMs: Long,
+    zone: ZoneId,
+    anchor: RoutineAnchor,
+    cadence: NotificationCadence,
+    previousAtMs: Long? = null,
+): Long {
+    val now = Instant.ofEpochMilli(nowMs)
+    val localDate = now.atZone(zone).toLocalDate()
+    val hour = if (ZeroWillpowerEngine.isQuietHour(anchor.defaultHour))
+        ZeroWillpowerEngine.QUIET_END_HOUR + 1 else anchor.defaultHour
+    val interval = cadence.intervalDays.toLong()
+    require(interval > 0L)
+    fun at(date: java.time.LocalDate): Instant =
+        date.atTime(hour, anchor.defaultMinute).atZone(zone).toInstant()
+
+    if (previousAtMs == null) {
+        // Fresh preference or zone: retain the existing first-slot policy.
+        val today = at(localDate)
+        val next = if (today.isAfter(now)) today else at(localDate.plusDays(interval))
+        check(next.isAfter(now))
+        return next.toEpochMilli()
+    }
+
+    // A current overdue occurrence (including an admitted delayed alarm) keeps
+    // its exact local cadence, not the delivery day's date. Skip elapsed slots
+    // with calendar arithmetic, preserving local wall time across DST.
+    require(previousAtMs in 1L..nowMs)
+    val previousDate = Instant.ofEpochMilli(previousAtMs).atZone(zone).toLocalDate()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(previousDate, localDate).coerceAtLeast(0L)
+    val periods = (days / interval).coerceAtLeast(1L)
+    var nextDate = previousDate.plusDays(Math.multiplyExact(periods, interval))
+    var next = at(nextDate)
+    if (!next.isAfter(now)) {
+        nextDate = nextDate.plusDays(interval)
+        next = at(nextDate)
+    }
+    check(next.isAfter(now))
+    return next.toEpochMilli()
+}
+
+internal fun isAmbientReminderUuid(value: String): Boolean =
+    runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
 enum class ThemeSetting { SYSTEM, LIGHT, DARK }
 
@@ -340,6 +415,11 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val notificationCadenceKey = stringPreferencesKey("notification_cadence_v2")
     private val ignoredNotificationCountKey = intPreferencesKey("ignored_notif_count_v2")
     private val lockScreenPrivateKey = booleanPreferencesKey("lock_screen_private_v2")
+    private val ambientReminderGenerationKey = stringPreferencesKey("ambient_reminder_generation_v1")
+    private val ambientReminderAlarmGenerationKey = stringPreferencesKey("ambient_reminder_alarm_generation_v1")
+    private val ambientReminderAlarmIdKey = stringPreferencesKey("ambient_reminder_alarm_id_v1")
+    private val ambientReminderAlarmAtKey = longPreferencesKey("ambient_reminder_alarm_at_v1")
+    private val ambientReminderAlarmZoneKey = stringPreferencesKey("ambient_reminder_alarm_zone_v1")
     private val autoLearnAllLookupsKey = booleanPreferencesKey("auto_learn_all_lookups_v2")
     private val aiMemoryEnabledKey = booleanPreferencesKey("ai_memory_enabled_v2")
     private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
@@ -672,12 +752,27 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         expected: PracticeOwnership,
         dictionaryOrigin: DictionaryStudyOrigin?,
         qualifiedFavoriteEntryId: Long? = null,
+        legacyEntryId: Long? = null,
+        legacyFavoriteRemoval: Boolean = false,
+        legacyDictionaryFavorite: Boolean = false,
+        legacyExpectedMarker: String? = null,
+        legacyStudyEntryId: Long? = null,
         transaction: suspend () -> T,
     ): T? = savedRowsTransitionFence.withLock {
         if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
             expected.learner.epoch == unavailableRestoreEpoch ||
+            (qualifiedFavoriteEntryId != null && legacyEntryId != null) ||
+            (legacyEntryId != null && dictionaryOrigin == null) ||
+            // Classic Study has its own direction and exact current general owner.
+            // It must not borrow a dictionary/detail/qualified operation's authority.
+            (legacyStudyEntryId != null && (dictionaryOrigin != null ||
+                qualifiedFavoriteEntryId != null || legacyEntryId != null ||
+                legacyDictionaryFavorite || legacyFavoriteRemoval || legacyExpectedMarker != null)) ||
+            (legacyDictionaryFavorite && legacyEntryId == null) ||
+            (legacyFavoriteRemoval && (!legacyDictionaryFavorite || legacyEntryId == null)) ||
+            (legacyExpectedMarker != null && (!legacyDictionaryFavorite || legacyFavoriteRemoval)) ||
             (dictionaryOrigin != null && (dictionaryOrigin.owner != expected ||
-                dictionaryOrigin.dictionaryMode != expected.mode))
+                (!legacyDictionaryFavorite && dictionaryOrigin.dictionaryMode != expected.mode)))
         ) return@withLock null
         val current = try {
             val prefs = store.data.first()
@@ -689,7 +784,17 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                         prefs[deletedFavoriteIdsKeyFor(expected.learner.profileId)], qualifiedFavoriteEntryId,
                     )
                 )) null
-            else owner
+            else if (legacyEntryId != null) {
+                val raw = prefs[deletedFavoriteIdsKeyFor(expected.learner.profileId)]
+                // Local default learners need not have a persisted registry. The exact
+                // mounted owner is still required; this exception never applies to qualified writes.
+                val markerOk = if (legacyExpectedMarker != null) raw == legacyExpectedMarker
+                    else admitsQualifiedFavoriteAgainstLegacyTombstones(raw, legacyEntryId)
+                if (!markerOk || (legacyFavoriteRemoval && !legacyFavoriteTombstoneCapacity(raw))) null else owner
+            } else if (legacyStudyEntryId != null) {
+                val raw = prefs[deletedFavoriteIdsKeyFor(expected.learner.profileId)]
+                if (admitsQualifiedFavoriteAgainstLegacyTombstones(raw, legacyStudyEntryId)) owner else null
+            } else owner
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1161,6 +1266,190 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     val notificationCadence: Flow<String> = store.data.map { prefs -> prefs[notificationCadenceKey] ?: "daily" }
     val ignoredNotificationCount: Flow<Int> = store.data.map { prefs -> prefs[ignoredNotificationCountKey] ?: 0 }
     val lockScreenPrivate: Flow<Boolean> = store.data.map { prefs -> prefs[lockScreenPrivateKey] ?: true }
+
+    private fun ambientReminderChoice(prefs: Preferences): AmbientReminderChoice? {
+        val generation = prefs[ambientReminderGenerationKey]
+        if (generation != null && !isAmbientReminderUuid(generation)) return null
+        val anchor = prefs[routineAnchorKey]?.let { raw ->
+            RoutineAnchor.entries.singleOrNull { it.code == raw } ?: return null
+        } ?: RoutineAnchor.EVENING
+        val cadence = prefs[notificationCadenceKey]?.let { raw ->
+            NotificationCadence.entries.singleOrNull { it.code == raw } ?: return null
+        } ?: NotificationCadence.DAILY
+        return AmbientReminderChoice(
+            generation, prefs[notificationsEnabledKey] == true, anchor, cadence,
+            prefs[lockScreenPrivateKey] ?: true,
+        )
+    }
+
+    internal val ambientReminderChoices: Flow<AmbientReminderChoice?> =
+        store.data.map { prefs -> runCatching { ambientReminderChoice(prefs) }.getOrNull() }
+            .catch { error -> if (error is IOException) emit(null) else throw error }
+            .distinctUntilChanged()
+
+    private fun ambientReminderOccurrence(prefs: Preferences): AmbientReminderOccurrence? {
+        val generation = prefs[ambientReminderAlarmGenerationKey] ?: return null
+        val occurrence = prefs[ambientReminderAlarmIdKey] ?: return null
+        val atMs = prefs[ambientReminderAlarmAtKey] ?: return null
+        val zone = prefs[ambientReminderAlarmZoneKey] ?: return null
+        if (!isAmbientReminderUuid(generation) || !isAmbientReminderUuid(occurrence) ||
+            atMs <= 0L || runCatching { ZoneId.of(zone) }.isFailure) return null
+        return AmbientReminderOccurrence(generation, occurrence, atMs, zone)
+    }
+
+    private fun writeAmbientReminderOccurrence(prefs: MutablePreferences, value: AmbientReminderOccurrence?) {
+        if (value == null) {
+            prefs.remove(ambientReminderAlarmGenerationKey)
+            prefs.remove(ambientReminderAlarmIdKey)
+            prefs.remove(ambientReminderAlarmAtKey)
+            prefs.remove(ambientReminderAlarmZoneKey)
+        } else {
+            prefs[ambientReminderAlarmGenerationKey] = value.generation
+            prefs[ambientReminderAlarmIdKey] = value.occurrence
+            prefs[ambientReminderAlarmAtKey] = value.atMs
+            prefs[ambientReminderAlarmZoneKey] = value.zoneId
+        }
+    }
+
+    private fun rotateAmbientReminder(prefs: MutablePreferences) {
+        // Retain the previous exact occurrence so reconciliation can cancel its
+        // PendingIntent, but its generation is no longer permitted to deliver.
+        prefs[ambientReminderGenerationKey] = UUID.randomUUID().toString()
+    }
+
+    /**
+     * Only a synchronous, local alarm/notification callback executes under the
+     * same transition fence as preference changes. No Room, learner reads, SDK
+     * permission prompt or re-entry. An occurrence is consumed durably before
+     * posting; an unknown save is not permission to retry or report delivery.
+     */
+    internal suspend fun withAmbientReminderSchedule(
+        nowMs: Long,
+        zone: ZoneId,
+        delivered: AmbientReminderOccurrence?,
+        action: (AmbientReminderSchedule) -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val observed = try { store.data.first() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock false }
+        val choice = try { ambientReminderChoice(observed) }
+        catch (_: Exception) { null }
+        val previous = try { ambientReminderOccurrence(observed) }
+        catch (_: Exception) { null }
+        if (choice == null) {
+            if (delivered == null) action(AmbientReminderSchedule(previous, null, false, true, true))
+            return@withLock false
+        }
+        if (delivered != null && (!choice.enabled || delivered != previous ||
+                    delivered.generation != choice.generation || delivered.zoneId != zone.id ||
+                    nowMs < delivered.atMs)) return@withLock false
+
+        val generation = if (choice.enabled) choice.generation ?: UUID.randomUUID().toString() else choice.generation
+        val sameSchedule = previous?.takeIf { choice.enabled &&
+            it.generation == generation && it.zoneId == zone.id }
+        val reuse = delivered == null && sameSchedule != null && sameSchedule.atMs > nowMs
+        val next = try {
+            when {
+                !choice.enabled || generation == null -> null
+                reuse -> sameSchedule
+                else -> AmbientReminderOccurrence(
+                    generation, UUID.randomUUID().toString(),
+                    nextAmbientReminderAt(nowMs, zone, choice.anchor, choice.cadence, sameSchedule?.atMs), zone.id,
+                )
+            }
+        } catch (_: Exception) {
+            // Invalid resumed slot or an unrepresentable future time is not
+            // permission to consume, cancel a different alarm or report delivery.
+            return@withLock false
+        }
+        try {
+            if (generation != choice.generation || previous != next) {
+                val caller = currentCoroutineContext()
+                val committed = store.edit { prefs ->
+                    caller.ensureActive()
+                    check(ambientReminderChoice(prefs) == choice && ambientReminderOccurrence(prefs) == previous)
+                    if (generation != null) prefs[ambientReminderGenerationKey] = generation
+                    writeAmbientReminderOccurrence(prefs, next)
+                }
+                val confirmed = store.data.first()
+                val expected = choice.copy(generation = generation)
+                if (ambientReminderChoice(committed) != expected ||
+                    ambientReminderChoice(confirmed) != expected ||
+                    ambientReminderOccurrence(committed) != next ||
+                    ambientReminderOccurrence(confirmed) != next) return@withLock false
+            }
+            currentCoroutineContext().ensureActive()
+            action(AmbientReminderSchedule(
+                previous, next, delivered != null,
+                !choice.enabled || (delivered == null && previous?.generation != generation),
+                choice.lockScreenPrivate,
+            ))
+            true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+    }
+
+    internal suspend fun admitAmbientReminderChoice(
+        expected: AmbientReminderChoice,
+        owner: PracticeOwnership,
+        frame: PracticePresentation,
+        current: () -> Boolean,
+        action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+        val prefs = try { store.data.first() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock false }
+        val admitted = runCatching {
+            ambientReminderChoice(prefs) == expected && admittedGeneralLearningOwner(prefs) == owner &&
+                mutablePracticePresentation.value === frame && frame.allows(owner) && current()
+        }.getOrDefault(false)
+        if (!admitted) return@withLock false
+        currentCoroutineContext().ensureActive()
+        action()
+        true
+    }
+
+    /** Actual mounted Settings event, including a late OS permission result. */
+    internal suspend fun applyAmbientReminderChoice(
+        expected: AmbientReminderChoice,
+        owner: PracticeOwnership,
+        frame: PracticePresentation,
+        current: () -> Boolean,
+        enabled: Boolean? = null,
+        anchor: RoutineAnchor? = null,
+        lockScreenPrivate: Boolean? = null,
+        onCommittedDisabled: (AmbientReminderOccurrence?) -> Unit = {},
+    ): Boolean = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+        fun admits(prefs: Preferences): Boolean = current() &&
+            mutablePracticePresentation.value === frame && frame.allows(owner) &&
+            admittedGeneralLearningOwner(prefs) == owner && ambientReminderChoice(prefs) == expected
+        try {
+            if (!admits(store.data.first())) return@withLock false
+            val caller = currentCoroutineContext()
+            var result: AmbientReminderChoice? = null
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                if (!admits(prefs)) return@edit
+                enabled?.let { prefs[notificationsEnabledKey] = it }
+                anchor?.let { prefs[routineAnchorKey] = it.code }
+                lockScreenPrivate?.let { prefs[lockScreenPrivateKey] = it }
+                rotateAmbientReminder(prefs)
+                check(current())
+                result = checkNotNull(ambientReminderChoice(prefs))
+            }
+            val candidate = result ?: return@withLock false
+            val confirmed = store.data.first()
+            val exact = ambientReminderChoice(committed) == candidate &&
+                ambientReminderChoice(confirmed) == candidate
+            if (exact && !candidate.enabled) onCommittedDisabled(ambientReminderOccurrence(confirmed))
+            current() && exact
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+    }
     val autoLearnAllLookups: Flow<Boolean> = store.data.map { prefs -> prefs[autoLearnAllLookupsKey] ?: false }
     val aiMemoryEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[aiMemoryEnabledKey] ?: true }
     val learnerGoalTag: Flow<String> = store.data.map { prefs ->
@@ -1250,6 +1539,71 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         true
     }
 
+    private fun resolveOpenWritingEntitlement(
+        prefs: Preferences,
+        frame: PracticePresentation,
+    ): PaidWritingEntitlement? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner)) return null
+        return PaidWritingEntitlement(owner, StudyPlan.PLUS, "open_access", frame)
+    }
+
+    /**
+     * Writing Studio admission respecting [StudyAccessPolicy]: delegates to
+     * [paidWritingEntitlement] when billing is active, or admits any valid
+     * current owner with full owner/presentation fences when billing is off.
+     */
+    internal val writingEntitlement: Flow<PaidWritingEntitlement?>
+        get() = if (StudyAccessPolicy.isBillingActive) {
+            paidWritingEntitlement
+        } else {
+            store.data
+                .combine(practicePresentation) { prefs, frame ->
+                    runCatching {
+                        resolveOpenWritingEntitlement(prefs, frame)?.takeIf {
+                            frame === practicePresentation.value
+                        }
+                    }.getOrNull()
+                }
+                .catch { error -> if (error is IOException) emit(null) else throw error }
+                .distinctUntilChanged()
+        }
+
+    internal suspend fun withCurrentWritingEntitlement(
+        expected: PaidWritingEntitlement,
+        expectedLearning: WordGameLaunchSettings? = null,
+        action: () -> Unit,
+    ): Boolean {
+        if (StudyAccessPolicy.isBillingActive) {
+            return withCurrentPaidWritingEntitlement(expected, expectedLearning, action)
+        }
+        return savedRowsTransitionFence.withLock {
+            val owner = expected.owner
+            if (practiceRestoreUnconfirmed ||
+                owner.settingsIdentity !== practiceSettingsIdentity ||
+                owner.learner.epoch == unavailableRestoreEpoch ||
+                (expectedLearning != null && expectedLearning.owner != owner)
+            ) return@withLock false
+            val current = try {
+                val prefs = store.data.first()
+                if (expectedLearning != null && resolveWordGameLaunchSettings(prefs) != expectedLearning) {
+                    return@withLock false
+                }
+                resolveOpenWritingEntitlement(prefs, mutablePracticePresentation.value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (current != expected || !mutablePracticePresentation.value.allows(owner)) {
+                return@withLock false
+            }
+            currentCoroutineContext().ensureActive()
+            action()
+            true
+        }
+    }
+
     val studyPlan = store.data.map(::plan)
     val plusActive: Flow<Boolean> = studyPlan.map { it.includesPlus }
     val adsRemoved: Flow<Boolean> = store.data.map { prefs -> prefs[adsRemovedKey] ?: false }
@@ -1316,97 +1670,219 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         owner: PracticeOwnership,
         receipt: QualifiedPracticeReceipt,
         current: () -> Boolean,
-    ) = savedRowsTransitionFence.withLock {
+    ): PracticeJournalWrite = savedRowsTransitionFence.withLock {
         val pendingKey = pendingMilestoneJournalKey(owner)
         val ownerId = owner.learner.profileId
-        store.edit { prefs ->
-            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
-            if (launch.owner != owner || practiceRestoreUnconfirmed || owner.kind != ProfileKind.ADULT ||
-                !mutablePracticePresentation.value.allows(owner) || !receipt.isValidFor(ownerId) || !current()
-            ) return@edit
-            val priorJournal = prefs[pendingKey]?.let { PendingPracticeReceiptJournal.decode(it, ownerId) }
-                ?: PendingPracticeReceiptJournal(ownerId)
-            val updated = priorJournal.enqueue(receipt)
-            if (updated != priorJournal) prefs[pendingKey] = updated.encode()
+        fun admits(prefs: Preferences): Boolean =
+            resolveWordGameLaunchSettings(prefs)?.owner == owner && !practiceRestoreUnconfirmed &&
+                owner.kind == ProfileKind.ADULT && mutablePracticePresentation.value.allows(owner) && current()
+        var outcome = PracticeJournalWrite.HELD
+        var expectedJournal: String? = null
+        try {
+            val caller = currentCoroutineContext()
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                if (!admits(prefs)) return@edit
+                val priorRaw = prefs[pendingKey]
+                val prior = if (priorRaw == null) PendingPracticeReceiptJournal(ownerId)
+                    else PendingPracticeReceiptJournal.decode(priorRaw, ownerId) ?: run {
+                        outcome = PracticeJournalWrite.MALFORMED
+                        return@edit // preserve exact malformed/foreign/over-cap bytes
+                    }
+                val admission = prior.admit(receipt)
+                outcome = when (admission.disposition) {
+                    PendingPracticeAdmission.FULL -> PracticeJournalWrite.FULL
+                    PendingPracticeAdmission.CONFLICT -> PracticeJournalWrite.CONFLICT
+                    PendingPracticeAdmission.INVALID -> PracticeJournalWrite.INVALID
+                    PendingPracticeAdmission.ADDED, PendingPracticeAdmission.EXACT_ALREADY_PENDING ->
+                        PracticeJournalWrite.CONFIRMED
+                }
+                if (outcome != PracticeJournalWrite.CONFIRMED) return@edit
+                expectedJournal = admission.journal.encode()
+                if (expectedJournal != priorRaw) prefs[pendingKey] = checkNotNull(expectedJournal)
+                check(admits(prefs))
+                caller.ensureActive()
+            }
+            if (outcome != PracticeJournalWrite.CONFIRMED) return@withLock outcome
+            val confirmed = store.data.first()
+            if (committed[pendingKey] == expectedJournal && confirmed[pendingKey] == expectedJournal &&
+                admits(confirmed)) PracticeJournalWrite.CONFIRMED else PracticeJournalWrite.UNCONFIRMED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            PracticeJournalWrite.UNCONFIRMED
         }
-        Unit
     }
 
-    /** Replays any pending durable receipts onto PracticeMilestones idempotently and clears after commit. */
+    /** Projects only positively admitted receipts, retaining all other exact rows. */
     internal suspend fun replayPendingPracticeReceipts(
         owner: PracticeOwnership,
         current: () -> Boolean,
-    ) = savedRowsTransitionFence.withLock {
+    ): PracticeJournalWrite = savedRowsTransitionFence.withLock {
         val key = milestoneKey(owner)
         val pendingKey = pendingMilestoneJournalKey(owner)
         val ownerId = owner.learner.profileId
-        store.edit { prefs ->
-            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
-            if (launch.owner != owner || practiceRestoreUnconfirmed || owner.kind != ProfileKind.ADULT ||
-                !mutablePracticePresentation.value.allows(owner) || !current()
-            ) return@edit
-            val rawJournal = prefs[pendingKey] ?: return@edit
-            val journal = PendingPracticeReceiptJournal.decode(rawJournal, ownerId) ?: return@edit
-            if (journal.pending.isEmpty()) {
-                prefs.remove(pendingKey)
-                return@edit
+        fun admits(prefs: Preferences): Boolean =
+            resolveWordGameLaunchSettings(prefs)?.owner == owner && !practiceRestoreUnconfirmed &&
+                owner.kind == ProfileKind.ADULT && mutablePracticePresentation.value.allows(owner) && current()
+        var outcome = PracticeJournalWrite.HELD
+        var expectedMilestone: String? = null
+        var expectedJournal: String? = null
+        try {
+            val caller = currentCoroutineContext()
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                if (!admits(prefs)) return@edit
+                val rawJournal = prefs[pendingKey]
+                val raw = prefs[key]
+                expectedMilestone = raw
+                expectedJournal = rawJournal
+                if (rawJournal != null) {
+                    val journal = PendingPracticeReceiptJournal.decode(rawJournal, ownerId) ?: run {
+                        outcome = PracticeJournalWrite.MALFORMED
+                        return@edit
+                    }
+                    if (journal.pending.isEmpty()) {
+                        prefs.remove(pendingKey)
+                        expectedJournal = null
+                    } else {
+                        val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
+                        val now = System.currentTimeMillis()
+                        val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                        val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
+                            else PracticeMilestones.decode(raw) ?: run {
+                                outcome = PracticeJournalWrite.MALFORMED
+                                return@edit // leave both raw values intact
+                            }
+                        val (next, retained) = journal.replayOnto(
+                            prior, launch.dailyGoal, persistConfirmed = true, observedDay = today, observedAtMs = now,
+                        )
+                        if (next != prior) {
+                            expectedMilestone = next.encode()
+                            // Never consume journal rows if the projected state
+                            // cannot be represented by the actual persisted codec.
+                            check(PracticeMilestones.decode(checkNotNull(expectedMilestone)) == next)
+                            prefs[key] = checkNotNull(expectedMilestone)
+                        }
+                        expectedJournal = retained.takeUnless { it.pending.isEmpty() }?.encode()
+                        if (expectedJournal != rawJournal) {
+                            if (expectedJournal == null) prefs.remove(pendingKey)
+                            else prefs[pendingKey] = checkNotNull(expectedJournal)
+                        }
+                    }
+                }
+                check(admits(prefs))
+                caller.ensureActive()
+                outcome = PracticeJournalWrite.CONFIRMED
             }
-            val now = System.currentTimeMillis()
-            val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-            val raw = prefs[key]
-            val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
-                else PracticeMilestones.decode(raw) ?: return@edit
-            val (next, cleared) = journal.replayOnto(prior, launch.dailyGoal, persistConfirmed = true)
-            if (next != prior) prefs[key] = next.encode()
-            if (cleared.pending.isEmpty()) prefs.remove(pendingKey) else prefs[pendingKey] = cleared.encode()
+            if (outcome != PracticeJournalWrite.CONFIRMED) return@withLock outcome
+            val confirmed = store.data.first()
+            if (committed[key] == expectedMilestone && confirmed[key] == expectedMilestone &&
+                committed[pendingKey] == expectedJournal && confirmed[pendingKey] == expectedJournal &&
+                admits(confirmed)) PracticeJournalWrite.CONFIRMED else PracticeJournalWrite.UNCONFIRMED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            PracticeJournalWrite.UNCONFIRMED
         }
-        Unit
     }
 
     // Called only after the matching mounted Room grade has committed and been read back.
-    // A benefit failure must never replay or roll back the grade.
-    // Persists a durable WordGame receipt through the pending journal and replays it idempotently.
+    // A benefit failure must never replay or roll back the grade. Confirmation here is
+    // for the exact journal/projection transaction, never another grade or grant.
     internal suspend fun recordCompletedItem(
         owner: PracticeOwnership, origin: DictionaryStudyOrigin?, id: Long,
         unaided: Boolean, dayKey: String, current: () -> Boolean,
-    ) = savedRowsTransitionFence.withLock {
+    ): PracticeJournalWrite = savedRowsTransitionFence.withLock {
         val key = milestoneKey(owner)
         val pendingKey = pendingMilestoneJournalKey(owner)
         val ownerId = owner.learner.profileId
-        store.edit { prefs ->
-            val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
-            val now = System.currentTimeMillis()
-            val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-            if (today.toString() != dayKey || launch.owner != owner || practiceRestoreUnconfirmed ||
-                owner.kind != ProfileKind.ADULT || !mutablePracticePresentation.value.allows(owner) ||
-                (origin != null && admittedDictionaryStudyOrigin(prefs) != origin) || !current()
-            ) return@edit
-            val receipt = QualifiedPracticeReceipt(
-                receiptId = "wg_${dayKey}_${id}_${if (unaided) 1 else 0}",
-                activityKind = QualifiedPracticeActivity.WORD_GAME,
-                ownerId = ownerId,
-                itemId = id,
-                unaided = unaided,
-                completedAtEpochMs = now,
-                localDayKey = dayKey,
-                isoWeekKey = QualifiedPracticeReceipt.isoWeekKeyOf(today),
-                verifiedDurable = true,
-            )
-            val priorJournal = prefs[pendingKey]?.let { PendingPracticeReceiptJournal.decode(it, ownerId) }
-                ?: PendingPracticeReceiptJournal(ownerId)
-            val journal = priorJournal.enqueue(receipt)
-            val raw = prefs[key]
-            val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
-                else PracticeMilestones.decode(raw) ?: run {
-                    // Keep receipt pending so a later recovery can replay without losing credit.
-                    prefs[pendingKey] = journal.encode()
-                    return@edit
+        fun admits(prefs: Preferences): Boolean =
+            resolveWordGameLaunchSettings(prefs)?.owner == owner && !practiceRestoreUnconfirmed &&
+                owner.kind == ProfileKind.ADULT && mutablePracticePresentation.value.allows(owner) &&
+                (origin == null || admittedDictionaryStudyOrigin(prefs) == origin) && current()
+        var outcome = PracticeJournalWrite.HELD
+        var expectedMilestone: String? = null
+        var expectedJournal: String? = null
+        try {
+            val caller = currentCoroutineContext()
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                val launch = resolveWordGameLaunchSettings(prefs) ?: return@edit
+                val now = System.currentTimeMillis()
+                val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                if (today.toString() != dayKey || !admits(prefs)) return@edit
+                val receipt = QualifiedPracticeReceipt(
+                    receiptId = "wg_${dayKey}_${id}_${if (unaided) 1 else 0}",
+                    activityKind = QualifiedPracticeActivity.WORD_GAME,
+                    ownerId = ownerId,
+                    itemId = id,
+                    unaided = unaided,
+                    completedAtEpochMs = now,
+                    localDayKey = dayKey,
+                    isoWeekKey = QualifiedPracticeReceipt.isoWeekKeyOf(today),
+                    verifiedDurable = true,
+                )
+                val priorRaw = prefs[pendingKey]
+                val priorJournal = if (priorRaw == null) PendingPracticeReceiptJournal(ownerId)
+                    else PendingPracticeReceiptJournal.decode(priorRaw, ownerId) ?: run {
+                        outcome = PracticeJournalWrite.MALFORMED
+                        return@edit
+                    }
+                val admission = priorJournal.admit(receipt)
+                outcome = when (admission.disposition) {
+                    PendingPracticeAdmission.FULL -> PracticeJournalWrite.FULL
+                    PendingPracticeAdmission.CONFLICT -> PracticeJournalWrite.CONFLICT
+                    PendingPracticeAdmission.INVALID -> PracticeJournalWrite.INVALID
+                    PendingPracticeAdmission.ADDED, PendingPracticeAdmission.EXACT_ALREADY_PENDING ->
+                        PracticeJournalWrite.CONFIRMED
                 }
-            val (next, cleared) = journal.replayOnto(prior, launch.dailyGoal, persistConfirmed = true)
-            if (next != prior) prefs[key] = next.encode()
-            if (cleared.pending.isEmpty()) prefs.remove(pendingKey) else prefs[pendingKey] = cleared.encode()
+                if (outcome != PracticeJournalWrite.CONFIRMED) return@edit
+                val journal = admission.journal
+                val raw = prefs[key]
+                expectedMilestone = raw
+                val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
+                    else PracticeMilestones.decode(raw)
+                if (prior == null) {
+                    // An exact admitted receipt can remain pending even if the
+                    // existing milestone is unreadable; never replace that value.
+                    expectedJournal = journal.encode()
+                } else {
+                    val (next, retained) = journal.replayOnto(
+                        prior, launch.dailyGoal, persistConfirmed = true, observedDay = today, observedAtMs = now,
+                    )
+                    if (next != prior) {
+                        val encoded = next.encode()
+                        if (PracticeMilestones.decode(encoded) == next) {
+                            expectedMilestone = encoded
+                            prefs[key] = encoded
+                            expectedJournal = retained.takeUnless { it.pending.isEmpty() }?.encode()
+                        } else {
+                            // No representable positive projection: keep every
+                            // admitted receipt, including the newly added one.
+                            expectedJournal = journal.encode()
+                        }
+                    } else {
+                        expectedJournal = retained.takeUnless { it.pending.isEmpty() }?.encode()
+                    }
+                }
+                if (expectedJournal != priorRaw) {
+                    if (expectedJournal == null) prefs.remove(pendingKey)
+                    else prefs[pendingKey] = checkNotNull(expectedJournal)
+                }
+                check(admits(prefs))
+                caller.ensureActive()
+            }
+            if (outcome != PracticeJournalWrite.CONFIRMED) return@withLock outcome
+            val confirmed = store.data.first()
+            if (committed[key] == expectedMilestone && confirmed[key] == expectedMilestone &&
+                committed[pendingKey] == expectedJournal && confirmed[pendingKey] == expectedJournal &&
+                admits(confirmed)) PracticeJournalWrite.CONFIRMED else PracticeJournalWrite.UNCONFIRMED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            PracticeJournalWrite.UNCONFIRMED
         }
-        Unit
     }
 
     internal suspend fun acceptPracticeGoal(
@@ -1518,6 +1994,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         visit: ReaderSentenceVisit,
         attempt: ReaderSentenceVisit.Attempt,
         todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+        enforceQuota: Boolean = true,
     ): ReaderTranslationAllowance = savedRowsTransitionFence.withLock {
         val caller = currentCoroutineContext()
         val expected = visit.origin
@@ -1534,7 +2011,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 ) return@edit
                 visit.admit(attempt) {
                     caller.ensureActive()
-                    if (plan(prefs).includesPlus) {
+                    if (!enforceQuota || plan(prefs).includesPlus) {
                         outcome = ReaderTranslationAllowance.ADMITTED
                     } else {
                         if (prefs[studyUsageDayKey] != todayEpoch) {
@@ -1695,15 +2172,24 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] = clamped
         }
     }
-    suspend fun setRoutineAnchor(anchor: String) { store.edit { it[routineAnchorKey] = anchor } }
-    suspend fun setNotificationsEnabled(enabled: Boolean) { store.edit { it[notificationsEnabledKey] = enabled } }
+    suspend fun setRoutineAnchor(anchor: String) { savedRowsTransitionFence.withLock {
+        store.edit { it[routineAnchorKey] = anchor; rotateAmbientReminder(it) }
+    } }
+    suspend fun setNotificationsEnabled(enabled: Boolean) { savedRowsTransitionFence.withLock {
+        store.edit { it[notificationsEnabledKey] = enabled; rotateAmbientReminder(it) }
+    } }
     suspend fun setNotificationCadence(cadence: String, ignoredCount: Int) {
-        store.edit {
-            it[notificationCadenceKey] = cadence
-            it[ignoredNotificationCountKey] = ignoredCount
+        savedRowsTransitionFence.withLock {
+            store.edit {
+                it[notificationCadenceKey] = cadence
+                it[ignoredNotificationCountKey] = ignoredCount
+                rotateAmbientReminder(it)
+            }
         }
     }
-    suspend fun setLockScreenPrivate(priv: Boolean) { store.edit { it[lockScreenPrivateKey] = priv } }
+    suspend fun setLockScreenPrivate(priv: Boolean) { savedRowsTransitionFence.withLock {
+        store.edit { it[lockScreenPrivateKey] = priv; rotateAmbientReminder(it) }
+    } }
     suspend fun setAutoLearnAllLookups(all: Boolean) { store.edit { it[autoLearnAllLookupsKey] = all } }
     suspend fun setAiMemoryEnabled(enabled: Boolean) { store.edit { it[aiMemoryEnabledKey] = enabled } }
     suspend fun setLearnerGoalTag(goal: String) {
@@ -1850,6 +2336,49 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (parts.size == 2 && canonicalNonnegative(parts[1]) == null) return false
         }
         return true
+    }
+
+    /** Do not drop historical markers merely to append one more legacy deletion. */
+    private fun legacyFavoriteTombstoneCapacity(raw: String?): Boolean =
+        raw == null || raw.count { it == ',' } < 499
+
+    /**
+     * Only the original still-admitted learner may append a marker after its exact
+     * Room favorite deletion. The legacy raw bytes are retained; no normalization,
+     * cap eviction or clear. This is not an atomic Room + Settings commit.
+     */
+    internal suspend fun recordOwnedLegacyFavoriteTombstone(
+        expected: PracticeOwnership, origin: DictionaryStudyOrigin, entryId: Long,
+    ): String? = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed ||
+            expected.settingsIdentity !== practiceSettingsIdentity ||
+            expected.learner.epoch == unavailableRestoreEpoch ||
+            origin.owner != expected || !mutablePracticePresentation.value.allows(expected)
+        ) return@withLock null
+        val key = deletedFavoriteIdsKeyFor(expected.learner.profileId)
+        val now = System.currentTimeMillis().takeIf { it > 0L } ?: return@withLock null
+        var exact: String? = null
+        store.edit { prefs ->
+            if (admittedGeneralLearningOwner(prefs) != expected ||
+                admittedDictionaryStudyOrigin(prefs) != origin ||
+                !mutablePracticePresentation.value.allows(expected)
+            ) return@edit
+            val raw = prefs[key]
+            if (!admitsQualifiedFavoriteAgainstLegacyTombstones(raw, entryId) ||
+                !legacyFavoriteTombstoneCapacity(raw)
+            ) return@edit
+            val updated = if (raw == null) "$entryId:$now" else "$raw,$entryId:$now"
+            prefs[key] = updated
+            exact = updated
+        }
+        currentCoroutineContext().ensureActive()
+        val appended = exact ?: return@withLock null
+        val current = store.data.first()
+        appended.takeIf {
+            current[key] == it && admittedGeneralLearningOwner(current) == expected &&
+                admittedDictionaryStudyOrigin(current) == origin &&
+                mutablePracticePresentation.value.allows(expected)
+        }
     }
 
     private fun parseTombstones(raw: String?): Map<Long, Long> {
@@ -2483,6 +3012,160 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setHasCompletedOnboarding(done: Boolean) {
         store.edit { it[hasCompletedOnboardingKey] = done }
+    }
+
+    /** Exact incomplete setup preimage. No implicit registration of the local guest. */
+    internal data class OnboardingOrigin(
+        val dictionary: DictionaryStudyOrigin,
+        val presentation: PracticePresentation,
+        val registry: String?,
+        val activeProfile: String?,
+        val modeRaw: String?,
+        val studyRaw: String?,
+        val legacyStudyRaw: String?,
+        val anchorRaw: String?,
+        val languageRaw: String?,
+        val completed: Boolean,
+    )
+
+    internal data class OnboardingDraft(
+        val mode: DictionaryMode? = null,
+        val anchor: RoutineAnchor? = null,
+        val interfaceLanguage: String? = null,
+        val startPlacement: Boolean = false,
+    )
+
+    internal sealed interface OnboardingCompletion {
+        data object Denied : OnboardingCompletion
+        data object Unconfirmed : OnboardingCompletion
+        data class Committed internal constructor(
+            val origin: OnboardingOrigin,
+            val startPlacement: Boolean,
+            val appliedLanguage: String?,
+        ) : OnboardingCompletion
+    }
+
+    private fun onboardingOrigin(prefs: Preferences): OnboardingOrigin? {
+        val completed = prefs[hasCompletedOnboardingKey] ?: return null
+        val dictionary = admittedDictionaryStudyOrigin(prefs) ?: return null
+        return OnboardingOrigin(
+            dictionary, mutablePracticePresentation.value,
+            prefs[profilesJsonKey], prefs[activeProfileIdKey], prefs[modeKey],
+            prefs[studyModeKeyFor(dictionary.owner.learner.profileId)], prefs[studyModeKey],
+            prefs[routineAnchorKey], prefs[appLanguageKey], completed,
+        )
+    }
+
+    /** Freeze only the already mounted, rendered local owner. Current is a read-only
+     * visit/physical-store witness; it must not open Room or enter another mutex. */
+    internal suspend fun captureOnboardingOrigin(
+        owner: PracticeOwnership, frame: PracticePresentation, current: () -> Boolean,
+    ): OnboardingOrigin? = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || owner.learner.epoch == unavailableRestoreEpoch ||
+            owner.settingsIdentity !== practiceSettingsIdentity ||
+            mutablePracticePresentation.value !== frame || !frame.allows(owner) || !current()
+        ) return@withLock null
+        val observed = try { onboardingOrigin(store.data.first()) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        currentCoroutineContext().ensureActive()
+        observed?.takeIf {
+            !it.completed && it.dictionary.owner == owner && it.presentation === frame &&
+                mutablePracticePresentation.value === frame && current()
+        }
+    }
+
+    /** One explicit confirmation of the original draft. Mode, study mode, chosen
+     * locale/anchor, epochs and completion are a single DataStore edit. An
+     * ambiguous save is never permission to retry or dismiss the old visit. */
+    internal suspend fun finishOwnedOnboarding(
+        expected: OnboardingOrigin, draft: OnboardingDraft, current: () -> Boolean,
+    ): OnboardingCompletion = savedRowsTransitionFence.withLock {
+        val owner = expected.dictionary.owner
+        if (expected.completed || practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch || !current()
+        ) return@withLock OnboardingCompletion.Denied
+        val requestedLanguage = draft.interfaceLanguage
+        if (requestedLanguage != null && AppLanguage.resolveSupported(requestedLanguage) != requestedLanguage)
+            return@withLock OnboardingCompletion.Denied
+        if (draft.startPlacement && (draft.mode ?: owner.mode).partner != Language.ENGLISH)
+            return@withLock OnboardingCompletion.Denied
+
+        val callerContext = currentCoroutineContext()
+        fun matches(prefs: Preferences): Boolean = current() &&
+            mutablePracticePresentation.value === expected.presentation &&
+            expected.presentation.allows(owner) && onboardingOrigin(prefs) == expected
+        try {
+            if (!matches(store.data.first())) return@withLock OnboardingCompletion.Denied
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock OnboardingCompletion.Denied }
+
+        var staged: OnboardingOrigin? = null
+        val committed = try {
+            callerContext.ensureActive()
+            store.edit { prefs ->
+                callerContext.ensureActive()
+                if (!matches(prefs)) return@edit
+                draft.mode?.let { selected ->
+                    if (expected.dictionary.dictionaryMode != selected)
+                        prefs[dictionaryModeLaunchEpochKey] = UUID.randomUUID().toString()
+                    prefs[modeKey] = selected.name
+                    writeStudyMode(prefs, owner.learner.profileId, owner.mode, selected)
+                }
+                draft.anchor?.let {
+                    prefs[routineAnchorKey] = it.code
+                    rotateAmbientReminder(prefs)
+                }
+                requestedLanguage?.let { prefs[appLanguageKey] = it }
+                prefs[hasCompletedOnboardingKey] = true
+                check(current())
+                staged = checkNotNull(onboardingOrigin(prefs))
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock OnboardingCompletion.Unconfirmed }
+
+        val candidate = staged ?: return@withLock OnboardingCompletion.Denied
+        val candidateOwner = candidate.dictionary.owner
+        val expectedMode = draft.mode ?: owner.mode
+        if (candidateOwner != owner.copy(mode = expectedMode, studyModeEpoch = candidateOwner.studyModeEpoch) ||
+            (owner.mode == expectedMode && candidateOwner.studyModeEpoch != owner.studyModeEpoch) ||
+            (owner.mode != expectedMode && candidateOwner.studyModeEpoch == owner.studyModeEpoch) ||
+            candidate.dictionary.dictionaryMode != (draft.mode ?: expected.dictionary.dictionaryMode) ||
+            candidate.anchorRaw != (draft.anchor?.code ?: expected.anchorRaw) ||
+            candidate.languageRaw != (requestedLanguage ?: expected.languageRaw) ||
+            candidate.registry != expected.registry || candidate.activeProfile != expected.activeProfile ||
+            !candidate.completed || !current() || !candidate.presentation.allows(candidateOwner)
+        ) return@withLock OnboardingCompletion.Unconfirmed
+
+        val confirmed = try {
+            onboardingOrigin(committed) == candidate && onboardingOrigin(store.data.first()) == candidate
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        callerContext.ensureActive()
+        if (!confirmed || !current() || mutablePracticePresentation.value !== candidate.presentation)
+            return@withLock OnboardingCompletion.Unconfirmed
+        OnboardingCompletion.Committed(candidate, draft.startPlacement, requestedLanguage)
+    }
+
+    /** Fresh committed read, same original physical store and still-live visit.
+     * UI acknowledgement only; no I/O or nested repository/Settings call in action. */
+    internal suspend fun withCurrentOnboardingCompletion(
+        receipt: OnboardingCompletion.Committed, current: () -> Boolean, action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val origin = receipt.origin
+        if (!origin.completed || practiceRestoreUnconfirmed || !current() ||
+            origin.dictionary.owner.settingsIdentity !== practiceSettingsIdentity ||
+            origin.dictionary.owner.learner.epoch == unavailableRestoreEpoch ||
+            mutablePracticePresentation.value !== origin.presentation
+        ) return@withLock false
+        val confirmed = try { onboardingOrigin(store.data.first()) == origin }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        currentCoroutineContext().ensureActive()
+        if (!confirmed || !current() || mutablePracticePresentation.value !== origin.presentation ||
+            !origin.presentation.allows(origin.dictionary.owner)) return@withLock false
+        action()
+        true
     }
 
     suspend fun setAskWhoIsLearning(ask: Boolean) {

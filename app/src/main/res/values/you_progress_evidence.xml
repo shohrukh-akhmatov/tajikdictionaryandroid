@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you_evidence_title">Recorded practice</string>
+    <string name="you_evidence_marked_known">Marked known</string>
+    <string name="you_evidence_reviewed">With recorded skill practice</string>
+    <string name="you_evidence_high_review_stage">Higher review stage</string>
+    <string name="you_evidence_skills">Practice by skill</string>
+    <string name="you_evidence_skills_note">Only words with stored skill activity are counted; older reviews without skill details are not included. These are not proficiency scores, and one word can appear in multiple skills. Historical activity on suspended words is still counted.</string>
+    <string name="you_evidence_form">Form and spelling</string>
+    <string name="you_evidence_recognition">Meaning recognition</string>
+    <string name="you_evidence_context">Context and recall</string>
+    <string name="you_evidence_collocation">Collocations and grammar</string>
+    <string name="you_evidence_listening">Listening</string>
+    <string name="you_evidence_production">Production</string>
+    <string name="you_evidence_word_count">%1$d words</string>
+    <string name="you_evidence_milestones">Vocabulary goals (estimates)</string>
+    <string name="you_evidence_milestones_note">Counts active higher-stage reviewed words with recorded production practice. These goals do not establish ability in a specific situation.</string>
+</resources>

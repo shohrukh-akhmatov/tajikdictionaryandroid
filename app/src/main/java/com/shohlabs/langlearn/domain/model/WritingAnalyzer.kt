@@ -3,7 +3,7 @@ package com.shohlabs.langlearn.domain.model
 import kotlinx.coroutines.withContext
 
 enum class WritingTrack(val label: String) {
-    DUE_WORDS("Due Words (60s)"),
+    DUE_WORDS("Stored words"),
     DAILY_NOTES("Daily Notes"),
     WORK_EMAILS("Work Emails"),
     IELTS_WRITING("IELTS"),
@@ -40,15 +40,27 @@ data class WritingAnalysisResult(
 )
 
 object WritingAnalyzer {
+    /** Honest local prompt when no two distinct eligible stored English words exist. */
+    val GENERAL_WRITING_PROMPT = WritingPrompt(
+        id = "general_local_writing",
+        track = WritingTrack.DUE_WORDS,
+        level = "All",
+        title = "Everyday writing",
+        prompt = "Write 2–4 connected sentences about one thing you did today and one plan for tomorrow.",
+        minWords = 15,
+        maxWords = 80,
+        suggestedConnectors = listOf("first", "then", "because", "tomorrow"),
+    )
+
     val PROMPTS: List<WritingPrompt> = listOf(
         WritingPrompt(
             id = "due_synthesis",
             track = WritingTrack.DUE_WORDS,
             level = "All",
-            title = "Use Your Due Words",
-            prompt = "Write 2–4 connected sentences using your target words naturally in everyday or work context.",
-            minWords = 15,
-            maxWords = 80,
+            title = "Writing with stored words",
+            prompt = "Write 1–2 natural sentences using the displayed words together. Reread your draft to check that each word fits your meaning.",
+            minWords = 6,
+            maxWords = 50,
             suggestedConnectors = listOf("because", "although", "however", "for example"),
         ),
         WritingPrompt(
@@ -221,13 +233,27 @@ object WritingAnalyzer {
         return pattern.containsMatchIn(textLower)
     }
 
+    // Advisory presence is exact whole-token matching, not a morphology or
+    // correctness claim. Digits/letters/marks/apostrophes stay in one token.
+    private val targetToken = Regex("[\\p{L}\\p{M}\\p{N}_'’-]+")
+    private val simpleEnglishToken = Regex("[A-Za-z]{2,40}")
+
+    fun containsExactTargetToken(text: String, target: String): Boolean {
+        if (!simpleEnglishToken.matches(target)) return false
+        val expected = target.lowercase(java.util.Locale.ROOT)
+        return targetToken.findAll(text).any { match ->
+            simpleEnglishToken.matches(match.value) && match.value.lowercase(java.util.Locale.ROOT) == expected
+        }
+    }
+
     suspend fun analyzeAsync(
         text: String,
         targetWords: List<String> = emptyList(),
         minWords: Int = 15,
         maxWords: Int = 120,
+        exactTargetTokens: Boolean = false,
     ): WritingAnalysisResult = withContext(HarperGrammarBridge.grammarDispatcher) {
-        analyze(text = text, targetWords = targetWords, minWords = minWords, maxWords = maxWords)
+        analyze(text = text, targetWords = targetWords, minWords = minWords, maxWords = maxWords, exactTargetTokens = exactTargetTokens)
     }
 
     fun analyze(
@@ -235,6 +261,7 @@ object WritingAnalyzer {
         targetWords: List<String> = emptyList(),
         minWords: Int = 15,
         maxWords: Int = 120,
+        exactTargetTokens: Boolean = false,
     ): WritingAnalysisResult {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
@@ -258,7 +285,8 @@ object WritingAnalyzer {
         val usedTargets = ArrayList<String>()
         val missingTargets = ArrayList<String>()
         for (target in targetWords) {
-            if (containsLemmaOrInflection(lower, target)) {
+            val present = if (exactTargetTokens) containsExactTargetToken(trimmed, target) else containsLemmaOrInflection(lower, target)
+            if (present) {
                 usedTargets += target
             } else {
                 missingTargets += target
@@ -317,7 +345,8 @@ object WritingAnalyzer {
         val summary = buildString {
             append("$wordCount words · $sentenceCount sentence(s). ")
             if (targetWords.isNotEmpty()) {
-                append("${usedTargets.size}/${targetWords.size} target words used. ")
+                append(if (exactTargetTokens) "${usedTargets.size}/${targetWords.size} exact word matches. "
+                    else "${usedTargets.size}/${targetWords.size} target words used. ")
             }
             if (issues.isEmpty()) {
                 append("Clean grammar checks!")

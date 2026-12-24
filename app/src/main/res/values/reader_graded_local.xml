@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_graded_stories">Graded Stories</string>
+    <string name="reader_graded_audio_unavailable">Story audio unavailable</string>
+    <string name="reader_graded_read_only">Read only. Reopen Reader to use practice and lookup.</string>
+    <string name="reader_graded_select_phrase">Select phrase (2–5 words)</string>
+    <string name="reader_graded_phrase_unsaved">Phrase selected. Saving to practice is unavailable.</string>
+    <string name="reader_graded_local_score">Local comprehension score: %1$d%%</string>
+    <string name="reader_graded_local_unsaved">Practice feedback only. No progress saved.</string>
+    <string name="reader_graded_quiz_unavailable">Comprehension check unavailable</string>
+</resources>

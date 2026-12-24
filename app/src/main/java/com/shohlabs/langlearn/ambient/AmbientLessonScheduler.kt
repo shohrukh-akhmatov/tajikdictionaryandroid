@@ -6,13 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import com.shohlabs.langlearn.MainActivity
 import com.shohlabs.langlearn.R
-import com.shohlabs.langlearn.domain.model.NotificationCadence
-import com.shohlabs.langlearn.domain.model.RoutineAnchor
-import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
-import java.util.Calendar
+import com.shohlabs.langlearn.data.settings.AmbientReminderOccurrence
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.isAmbientReminderUuid
+import java.time.ZoneId
 
 /**
  * Schedules 3-second micro-lesson notifications aligned with the user's [RoutineAnchor],
@@ -64,40 +65,87 @@ object AmbientLessonScheduler {
         }
     }
 
-    fun schedule(
-        context: Context,
-        enabled: Boolean,
-        anchor: RoutineAnchor,
-        cadence: NotificationCadence,
-    ) {
-        ensureChannel(context)
-        val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, AmbientActionReceiver::class.java).apply {
-            action = ACTION_SHOW_LESSON
-        }
-        val pi = PendingIntent.getBroadcast(
-            context,
-            NOTIFICATION_ID,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        alarm.cancel(pi)
-        if (!enabled) return
+    private const val EXTRA_ALARM_GENERATION = "ambient_alarm_generation_v1"
+    private const val EXTRA_ALARM_ID = "ambient_alarm_id_v1"
+    private const val EXTRA_ALARM_AT = "ambient_alarm_at_v1"
+    private const val EXTRA_ALARM_ZONE = "ambient_alarm_zone_v1"
 
-        var targetHour = anchor.defaultHour
-        if (ZeroWillpowerEngine.isQuietHour(targetHour)) {
-            targetHour = ZeroWillpowerEngine.QUIET_END_HOUR + 1
+    private fun alarmData(id: String): Uri = Uri.parse("zabonomuz-ambient://lesson/$id")
+
+    private fun lessonAlarmIntent(context: Context, occurrence: AmbientReminderOccurrence): Intent =
+        Intent(context, AmbientActionReceiver::class.java).apply {
+            action = ACTION_SHOW_LESSON
+            data = alarmData(occurrence.occurrence)
+            putExtra(EXTRA_ALARM_GENERATION, occurrence.generation)
+            putExtra(EXTRA_ALARM_ID, occurrence.occurrence)
+            putExtra(EXTRA_ALARM_AT, occurrence.atMs)
+            putExtra(EXTRA_ALARM_ZONE, occurrence.zoneId)
         }
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, targetHour)
-            set(Calendar.MINUTE, anchor.defaultMinute)
-            set(Calendar.SECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) {
-                add(Calendar.DAY_OF_YEAR, cadence.intervalDays)
+
+    internal fun alarmOccurrence(intent: Intent): AmbientReminderOccurrence? = runCatching {
+        if (intent.action != ACTION_SHOW_LESSON) return@runCatching null
+        val generation = intent.getStringExtra(EXTRA_ALARM_GENERATION) ?: return@runCatching null
+        val occurrence = intent.getStringExtra(EXTRA_ALARM_ID) ?: return@runCatching null
+        val atMs = intent.getLongExtra(EXTRA_ALARM_AT, -1L)
+        val zone = intent.getStringExtra(EXTRA_ALARM_ZONE) ?: return@runCatching null
+        if (!isAmbientReminderUuid(generation) || !isAmbientReminderUuid(occurrence) ||
+            atMs <= 0L || intent.data != alarmData(occurrence) || ZoneId.of(zone).id != zone)
+            return@runCatching null
+        AmbientReminderOccurrence(generation, occurrence, atMs, zone)
+    }.getOrNull()
+
+    // The previous exact alarm ID and the old generation-less lesson alarm are
+    // the only alarm identities retired here; no trial/widget PendingIntent.
+    private fun cancelLessonAlarms(context: Context, previous: AmbientReminderOccurrence?) {
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val flags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        val intents = listOfNotNull(
+            Intent(context, AmbientActionReceiver::class.java).apply { action = ACTION_SHOW_LESSON },
+            previous?.let { lessonAlarmIntent(context, it) },
+        )
+        for (intent in intents) runCatching {
+            PendingIntent.getBroadcast(context, NOTIFICATION_ID, intent, flags)?.let { pending ->
+                alarm?.cancel(pending)
+                pending.cancel()
             }
         }
-        val intervalMs = cadence.intervalDays * AlarmManager.INTERVAL_DAY
-        alarm.setInexactRepeating(AlarmManager.RTC_WAKEUP, cal.timeInMillis, intervalMs, pi)
+    }
+
+    internal fun cancelCurrentLesson(context: Context, previous: AmbientReminderOccurrence?) {
+        cancelLessonAlarms(context, previous)
+        retireLegacyLessonNotification(context)
+    }
+
+    internal suspend fun reconcile(
+        context: Context,
+        settings: SettingsRepository,
+        delivered: AmbientReminderOccurrence? = null,
+        post: (() -> Boolean)? = null,
+    ) {
+        settings.withAmbientReminderSchedule(
+            System.currentTimeMillis(), ZoneId.systemDefault(), delivered,
+        ) { plan ->
+            cancelLessonAlarms(context, plan.previous)
+            if (plan.retireDelivered) retireLegacyLessonNotification(context)
+            plan.next?.let { next ->
+                runCatching {
+                    ensureChannel(context)
+                    val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                        ?: return@runCatching
+                    val pending = PendingIntent.getBroadcast(
+                        context, NOTIFICATION_ID, lessonAlarmIntent(context, next),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    // A local-calendar one-shot, not a fixed 24-hour repetition.
+                    alarm.set(AlarmManager.RTC_WAKEUP, next.atMs, pending)
+                }
+            }
+            // Only the receiver's final synchronous OS/quiet-hour admission
+            // can post a consumed current occurrence. No cadence inference.
+            if (plan.deliver && post?.invoke() == true) {
+                postLessonNotification(context, plan.lockScreenPrivate)
+            }
+        }
     }
 
     /**

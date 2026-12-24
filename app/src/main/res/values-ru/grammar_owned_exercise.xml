@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_local_result_title">Результат упражнения</string>
+    <string name="grammar_completion_not_saved">Прогресс не сохранён. Ответы и результат показаны только здесь.</string>
+    <string name="grammar_completion_unknown">Не удалось подтвердить сохранение прогресса. Проверьте свой прогресс, прежде чем повторить попытку.</string>
+    <string name="grammar_owned_review_unavailable">Этот сеанс повторения или упражнения недоступен. Вернитесь и попробуйте снова.</string>
+    <string name="grammar_self_check_no_auto_score">Самопроверка: автоматическая оценка не выставляется.</string>
+</resources>

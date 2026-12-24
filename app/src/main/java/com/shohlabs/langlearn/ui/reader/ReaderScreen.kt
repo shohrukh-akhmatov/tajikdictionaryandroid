@@ -5,6 +5,7 @@ import android.provider.OpenableColumns
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,8 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
@@ -95,18 +94,17 @@ import com.shohlabs.langlearn.core.text.TextNormalizer
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.reader.GradedReadersRepository
 import com.shohlabs.langlearn.data.reader.GradedStory
-import com.shohlabs.langlearn.data.reader.GradedStoryCoverage
 import com.shohlabs.langlearn.data.reader.KnownCoverageCalculator
 import com.shohlabs.langlearn.data.reader.ReadingAssistance
 import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
-import com.shohlabs.langlearn.domain.model.EntryDetail
 import com.shohlabs.langlearn.domain.model.Language
-import com.shohlabs.langlearn.domain.model.SearchMatchType
+import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.LanguageTag
@@ -117,6 +115,8 @@ import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.search.SentenceExplainerSheet
 import com.shohlabs.langlearn.data.settings.ReaderSentenceVisit
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -127,6 +127,102 @@ private val SAMPLE_PASSAGES = listOf(
     "A1 Café" to "Salom! Men bugun choy va non istayman. Rahmat, bu juda mazali. Good morning, can I have tea and fresh bread please?",
     "A2 Travel" to "Imrӯz man ba bozor va ba istgoh meravam. Kitob dar xona ast. Today I take the bus to the station and meet my friend.",
     "B1 Daily News" to "Сегодня утром в городе открылась новая библиотека и современный центр обучения языкам для всех возрастов.",
+)
+
+/** Private text follows the physical store and learner incarnation, not a numeric profile ID. */
+internal fun readerPrivateSourceMatches(
+    captured: PracticeOwnership, observed: PracticeOwnership, witness: Any, actualWitness: Any?
+): Boolean = witness === actualWitness && captured.learner == observed.learner &&
+    captured.createdAtMs == observed.createdAtMs && captured.kind == observed.kind &&
+    captured.registered == observed.registered && captured.settingsIdentity === observed.settingsIdentity
+
+/** Unknown evidence masks private text; only a positively different store/owner clears it. */
+internal fun readerPrivateSourceReplaced(
+    captured: PracticeOwnership, observed: PracticeOwnership?, witness: Any, actualWitness: Any?,
+): Boolean = (actualWitness != null && witness !== actualWitness) ||
+    (observed != null && !readerPrivateSourceMatches(captured, observed, witness, witness))
+
+/** A translated word is only a read result, not a permission to save it.
+ * Keep source identity through lookup and the explicit full-entry navigation. */
+internal class ReaderLookupVisit(
+    val route: Any,
+    val origin: DictionaryStudyOrigin?,
+    val frame: PracticePresentation,
+    val witness: Any?,
+    val mountedOwner: PracticeOwnership?,
+    val text: String,
+    val readerMode: DictionaryMode,
+    val studyMode: DictionaryMode,
+    val storyId: String?,
+) {
+    fun freshTap() = ReaderLookupVisit(route, origin, frame, witness, mountedOwner, text, readerMode, studyMode, storyId)
+
+    fun matches(
+        route: Any, origin: DictionaryStudyOrigin?, frame: PracticePresentation,
+        witness: Any?, mountedOwner: PracticeOwnership?,
+        text: String, readerMode: DictionaryMode, studyMode: DictionaryMode, storyId: String?,
+    ): Boolean {
+        val owner = origin?.owner ?: return false
+        val mounted = this.mountedOwner ?: return false
+        return this.route === route && this.origin == origin && this.frame === frame &&
+            this.witness != null && this.witness === witness && mounted == mountedOwner &&
+            mounted.learner == owner.learner && mounted.createdAtMs == owner.createdAtMs &&
+            mounted.kind == owner.kind && mounted.registered == owner.registered &&
+            mounted.settingsIdentity === owner.settingsIdentity &&
+            this.text == text && this.readerMode == readerMode && this.studyMode == studyMode &&
+            this.storyId == storyId && frame.allows(owner)
+    }
+}
+
+/** Detached exact revision; no numeric dictionary remap or learner data. */
+internal fun gradedStoryRevision(story: GradedStory): GradedStory = story.copy(
+    targetWords = story.targetWords.toList(),
+    questions = story.questions.map { it.copy(options = it.options.toList()) },
+    connectedSpeechNotes = story.connectedSpeechNotes.toList(),
+    tokens = story.tokens.toList(),
+)
+
+internal fun gradedVisitMatches(
+    expectedVisit: Any, currentVisit: Any?, expectedStory: GradedStory, currentStory: GradedStory?,
+    currentOwner: Boolean,
+): Boolean = currentOwner && expectedVisit === currentVisit && expectedStory == currentStory
+
+// Ordinary explainer has no graded physical learner/story receipt.
+internal fun readerCanPresentSentenceExplainer(storyActive: Boolean): Boolean = !storyActive
+
+internal fun gradedQuestionsValid(story: GradedStory): Boolean =
+    story.questions.isNotEmpty() && story.questions.map { it.id }.distinct().size == story.questions.size &&
+        story.questions.all { q ->
+            q.id.isNotBlank() && q.prompt.isNotBlank() && q.options.size >= 2 &&
+                q.options.all { it.isNotBlank() } && q.options.distinct().size == q.options.size &&
+                q.answerIndex in q.options.indices
+        }
+
+/** Local comprehension only: all distinct questions have one valid exact choice. */
+internal fun gradedLocalScore(story: GradedStory, answers: Map<String, Int>): Int? {
+    if (!gradedQuestionsValid(story) || answers.keys != story.questions.map { it.id }.toSet() ||
+        story.questions.any { q -> answers[q.id]?.let { it in q.options.indices } != true }) return null
+    val correct = story.questions.count { answers[it.id] == it.answerIndex }
+    return ((correct.toLong() * 100L) / story.questions.size.toLong()).toInt()
+}
+
+private class ReaderGradedVisit(
+    val receipt: LearnOwnerReceipt,
+    val route: Any,
+    val frame: PracticePresentation,
+    val witness: Any,
+    val origin: DictionaryStudyOrigin,
+    val readerMode: DictionaryMode,
+    val studyMode: DictionaryMode,
+    val story: GradedStory,
+)
+
+private class ReaderLibrarySnapshot(
+    val receipt: LearnOwnerReceipt,
+    val origin: DictionaryStudyOrigin,
+    val frame: PracticePresentation,
+    val witness: Any,
+    val rows: List<ReaderDocumentEntity>,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -141,13 +237,9 @@ fun ReaderScreen(
     modifier: Modifier = Modifier,
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val savedDocs by userData.readerDocuments.collectAsStateWithLifecycle(initialValue = emptyList())
-    val storyProgressList by userData.gradedStoryProgress.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chunkCards by userData.chunkCards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
     var readerMode by rememberSaveable(mode) { mutableStateOf(mode) }
-    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
     val wordSize by settings.fontScale.collectAsStateWithLifecycle(initialValue = FontScaleSetting.MEDIUM)
     val pasteTextLabel = stringResource(R.string.reader_paste_text)
     val clipboardEmptyLabel = stringResource(R.string.reader_clipboard_empty)
@@ -165,7 +257,9 @@ fun ReaderScreen(
 
     var selectedPreset by remember { mutableIntStateOf(0) }
     var activeSavedDocId by remember { mutableStateOf<String?>(null) }
-    var text by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
+    var sourceText by remember { mutableStateOf(SAMPLE_PASSAGES.first().second) }
+    var privateTextOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
+    var privateTextWitness by remember { mutableStateOf<Any?>(null) }
     var activeLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
     var blockedLookup by remember { mutableStateOf<ReadingTranslationResult?>(null) }
     var sentenceVisit by remember(settings, dictionary) { mutableStateOf<ReaderSentenceVisit?>(null) }
@@ -180,6 +274,96 @@ fun ReaderScreen(
     val renderedSentenceStudyMode = studyMode
     val renderedSentenceReaderMode = readerMode
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val libraryWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    var sentenceMountedWitness by remember(userData, settings, dictionary) { mutableStateOf<Any?>(null) }
+
+    fun privateTextCurrent(): Boolean {
+        val held = privateTextOwner ?: return privateTextWitness == null
+        val observed = sentenceOrigin?.owner ?: return false
+        val witness = privateTextWitness ?: return false
+        return settings.practicePresentation.value.allows(observed) &&
+            readerPrivateSourceMatches(held, observed, witness, userData.currentLearnStoreWitness()) &&
+            witness === libraryWitness && witness === sentenceMountedWitness
+    }
+    // Mask the prior body in this render, not just after an asynchronous cleanup.
+    val text = if (privateTextCurrent()) sourceText else SAMPLE_PASSAGES.first().second
+
+    val renderedLookupVisit = ReaderLookupVisit(renderedSentenceRoute, renderedSentenceOrigin,
+        renderedSentenceFrame, libraryWitness, sentenceMountedOwner, text, readerMode, studyMode, activeStory?.id)
+    var lookupVisit by remember { mutableStateOf<ReaderLookupVisit?>(null) }
+    var pendingLookupVisit by remember { mutableStateOf<ReaderLookupVisit?>(null) }
+    var lookupOwnerReceipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var library by remember(userData, settings) { mutableStateOf<ReaderLibrarySnapshot?>(null) }
+    var originalLibraryWitness by remember(userData, settings) { mutableStateOf<Any?>(null) }
+    var libraryMutation by remember { mutableStateOf<Any?>(null) }
+    // A route may browse public stories without a learner. Local quiz/lookup
+    // requires a previously captured physical store receipt, never reminted
+    // after a parent owner/attachment replacement.
+    var gradedEntryReceipt by remember(userData, settings, dictionary) { mutableStateOf<LearnOwnerReceipt?>(null) }
+    var gradedEntryCaptureClosed by remember(userData, settings, dictionary) { mutableStateOf(false) }
+    var gradedVisit by remember(userData, settings, dictionary) { mutableStateOf<ReaderGradedVisit?>(null) }
+    val renderedGradedEntry = gradedEntryReceipt
+    val gradedAttachmentCurrent = if (renderedGradedEntry == null) false else
+        renderedGradedEntry.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
+
+    fun gradedMountCurrent(receipt: LearnOwnerReceipt, origin: DictionaryStudyOrigin, frame: PracticePresentation, witness: Any): Boolean =
+        gradedEntryReceipt === receipt && receipt.settingsOwner == origin.owner &&
+            sentenceOrigin == origin && settings.practicePresentation.value === frame &&
+            frame.allows(origin.owner) && libraryWitness === witness && sentenceMountedWitness === witness &&
+            userData.currentLearnStoreWitness() === witness &&
+            receipt.settingsAttachment.isCurrent.value &&
+            userData.isCurrentReaderLibraryMount(receipt, frame, witness)
+
+    fun gradedCurrent(visit: ReaderGradedVisit): Boolean =
+        gradedVisitMatches(visit, gradedVisit, visit.story, activeStory,
+            lifecycle.currentState == Lifecycle.State.RESUMED && readerTab == 0 &&
+                sentenceRoute === visit.route && readerMode == visit.readerMode && studyMode == visit.studyMode &&
+                gradedMountCurrent(visit.receipt, visit.origin, visit.frame, visit.witness) &&
+                allStories.singleOrNull { it.id == visit.story.id } == visit.story)
+
+    LaunchedEffect(sentenceMountedOwner, sentenceMountedWitness, sentenceOrigin, sentenceFrame, libraryWitness) {
+        if (gradedEntryCaptureClosed || gradedEntryReceipt != null) return@LaunchedEffect
+        val owner = sentenceMountedOwner ?: return@LaunchedEffect
+        val origin = sentenceOrigin ?: return@LaunchedEffect
+        val frame = sentenceFrame
+        val witness = sentenceMountedWitness ?: return@LaunchedEffect
+        if (!readerPrivateSourceMatches(owner, origin.owner, witness, libraryWitness) ||
+            witness !== userData.currentLearnStoreWitness() || !frame.allows(origin.owner)) return@LaunchedEffect
+        gradedEntryCaptureClosed = true
+        val receipt = userData.captureLearnOwnerReceipt(origin.owner) ?: return@LaunchedEffect
+        if (sentenceOrigin == origin && settings.practicePresentation.value === frame &&
+            sentenceMountedWitness === witness && libraryWitness === witness &&
+            userData.isCurrentReaderLibraryMount(receipt, frame, witness)) gradedEntryReceipt = receipt
+    }
+
+    fun libraryOwnerCurrent(snapshot: ReaderLibrarySnapshot): Boolean =
+        readerTab == 1 && activeStory == null && sentenceOrigin == snapshot.origin &&
+            settings.practicePresentation.value === snapshot.frame &&
+            snapshot.frame.allows(snapshot.receipt.settingsOwner) &&
+            snapshot.origin.owner == snapshot.receipt.settingsOwner &&
+            libraryWitness === snapshot.witness && originalLibraryWitness === snapshot.witness &&
+            userData.isCurrentReaderLibraryMount(snapshot.receipt, snapshot.frame, snapshot.witness)
+
+    val savedDocs = library?.takeIf(::libraryOwnerCurrent)?.rows.orEmpty()
+
+    fun lookupCurrent(visit: ReaderLookupVisit): Boolean =
+        lifecycle.currentState == Lifecycle.State.RESUMED &&
+            privateTextCurrent() &&
+            sentenceMountedWitness != null && sentenceMountedWitness === libraryWitness &&
+            sentenceMountedWitness === userData.currentLearnStoreWitness() &&
+            visit.matches(sentenceRoute, sentenceOrigin, settings.practicePresentation.value,
+                libraryWitness, sentenceMountedOwner, text, readerMode, studyMode, activeStory?.id)
+
+    fun lookupSheetCurrent(visit: ReaderLookupVisit?, receipt: LearnOwnerReceipt?, result: ReadingTranslationResult?): Boolean {
+        val expected = visit ?: return false
+        val owner = receipt ?: return false
+        val witness = expected.witness ?: return false
+        val gradedSourceCurrent = expected.storyId == null ||
+            gradedVisit?.let { it.story.id == expected.storyId && gradedCurrent(it) } == true
+        return result != null && gradedSourceCurrent && lookupVisit === expected && lookupOwnerReceipt === owner &&
+            (activeLookup ?: blockedLookup) === result && lookupCurrent(expected) &&
+            userData.isCurrentReaderLibraryMount(owner, expected.frame, witness)
+    }
 
     // Never save a picked URI or reconstruct its owner when the result arrives.
     var pendingImport by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
@@ -192,6 +376,12 @@ fun ReaderScreen(
         sentenceVisit?.revoke()
         sentenceVisit = null
         sentenceRoute = Any()
+        lookupVisit = null
+        pendingLookupVisit = null
+        lookupOwnerReceipt = null
+        activeLookup = null
+        blockedLookup = null
+        gradedVisit = null
     }
 
     fun openSentence(sentence: String, lookupMode: DictionaryMode) {
@@ -203,7 +393,7 @@ fun ReaderScreen(
             mounted.kind != origin.owner.kind || mounted.registered != origin.owner.registered ||
             mounted.settingsIdentity !== origin.owner.settingsIdentity
         ) return
-        if (sentence.isBlank() || sentenceRoute !== renderedSentenceRoute ||
+        if (!privateTextCurrent() || sentence.isBlank() || sentenceRoute !== renderedSentenceRoute ||
             lifecycle.currentState != Lifecycle.State.RESUMED ||
             sentenceOrigin != origin || settings.practicePresentation.value !== renderedSentenceFrame ||
             !renderedSentenceFrame.allows(origin.owner)
@@ -212,14 +402,119 @@ fun ReaderScreen(
         sentenceVisit = ReaderSentenceVisit(origin, renderedSentenceFrame, sentence, lookupMode)
     }
 
-    LaunchedEffect(sentenceOrigin, sentenceFrame) {
+    LaunchedEffect(sentenceOrigin, sentenceFrame, libraryWitness) {
         val origin = sentenceOrigin
-        if (!sentenceOwnerCaptureClosed && sentenceMountedOwner == null && origin != null && sentenceFrame.allows(origin.owner)) {
+        if (!sentenceOwnerCaptureClosed && sentenceMountedOwner == null && origin != null &&
+            sentenceFrame.allows(origin.owner) && libraryWitness != null) {
             sentenceMountedOwner = origin.owner
+            sentenceMountedWitness = libraryWitness
         }
         val visit = sentenceVisit
-        if (visit != null && (visit.origin != sentenceOrigin || visit.frame !== sentenceFrame)) retireSentenceRoute()
+        val lookup = lookupVisit
+        if ((visit != null && (visit.origin != sentenceOrigin || visit.frame !== sentenceFrame)) ||
+            (lookup != null && !lookupCurrent(lookup))) retireSentenceRoute()
     }
+    // The existing unscoped flow is only an invalidation signal. Never render
+    // its rows under a freshly sampled owner. Fetch the actual admitted store.
+    LaunchedEffect(userData, sentenceOrigin, sentenceFrame, sentenceMountedOwner, readerTab, libraryWitness) {
+        library = null
+        // A previously opened private document must not survive a different
+        // physical learner store or owner incarnation on this mounted Reader.
+        val heldPrivateOwner = privateTextOwner
+        val heldPrivateWitness = privateTextWitness
+        val observedPrivateOwner = sentenceOrigin?.owner
+        // A transient mode/presentation transition masks the text without
+        // deleting it; an actual replaced physical witness or learner clears it.
+        if (heldPrivateOwner != null && heldPrivateWitness != null &&
+            readerPrivateSourceReplaced(heldPrivateOwner, observedPrivateOwner,
+                heldPrivateWitness, userData.currentLearnStoreWitness())) {
+            retireSentenceRoute(privateSourceChanged = true)
+            activeSavedDocId = null
+            privateTextOwner = null
+            privateTextWitness = null
+            selectedPreset = 0
+            sourceText = SAMPLE_PASSAGES.first().second
+        }
+        if (readerTab != 1) return@LaunchedEffect
+        val expected = sentenceOrigin ?: return@LaunchedEffect
+        val mounted = sentenceMountedOwner ?: return@LaunchedEffect
+        val frame = sentenceFrame
+        val witness = libraryWitness ?: return@LaunchedEffect
+        if (originalLibraryWitness == null) originalLibraryWitness = witness
+        if (originalLibraryWitness !== witness) return@LaunchedEffect // reopen after physical replacement
+        if (mounted.learner != expected.owner.learner || mounted.createdAtMs != expected.owner.createdAtMs ||
+            mounted.kind != expected.owner.kind || mounted.registered != expected.owner.registered ||
+            mounted.settingsIdentity !== expected.owner.settingsIdentity) return@LaunchedEffect
+        fun current() = readerTab == 1 && activeStory == null && sentenceOrigin == expected &&
+            settings.practicePresentation.value === frame && frame.allows(expected.owner) &&
+            libraryWitness === witness && originalLibraryWitness === witness
+        var receipt: LearnOwnerReceipt? = null
+        userData.readerDocuments.collectLatest {
+            if (!current()) return@collectLatest
+            // Only the first genuine receipt for this rendered owner. Same-ID
+            // replacement does not adopt the earlier mount's rows.
+            val held = receipt ?: userData.captureLearnOwnerReceipt(expected.owner)?.also { receipt = it }
+                ?: return@collectLatest
+            if (!userData.isCurrentReaderLibraryMount(held, frame, witness)) {
+                library = null
+                return@collectLatest
+            }
+            val rows = userData.readerDocumentsOwned(held, ::current)
+            if (current() && userData.isCurrentReaderLibraryMount(held, frame, witness)) {
+                library = rows?.let { ReaderLibrarySnapshot(held, expected, frame, witness, it) }
+            }
+        }
+    }
+
+    fun libraryAction(snapshot: ReaderLibrarySnapshot, doc: ReaderDocumentEntity, deleting: Boolean) {
+        if (library !== snapshot || doc !in snapshot.rows || !libraryOwnerCurrent(snapshot) ||
+            lifecycle.currentState != Lifecycle.State.RESUMED || libraryMutation != null) return
+        val route = sentenceRoute
+        val token = Any()
+        libraryMutation = token
+        fun current() = libraryMutation === token && sentenceRoute === route &&
+            libraryOwnerCurrent(snapshot) && lifecycle.currentState == Lifecycle.State.RESUMED
+        scope.launch {
+            try {
+                val admitted = if (deleting) {
+                    userData.deleteReaderDocumentOwned(snapshot.receipt, doc, ::current) ==
+                        UserDataRepository.EntryDetailMutationOutcome.Committed
+                } else {
+                    userData.readerDocumentMatchesOwned(snapshot.receipt, doc, ::current)
+                }
+                if (!current()) return@launch
+                if (!admitted) {
+                    Toast.makeText(context, R.string.reader_library_unconfirmed, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                var published = false
+                userData.withCurrentLearnOwnerReceipt(snapshot.receipt) {
+                    if (current()) {
+                        // No recency write and no optimistic deletion. The
+                        // library signal supplies a separately admitted row list.
+                        if (!deleting || activeSavedDocId == doc.id) {
+                            retireSentenceRoute(privateSourceChanged = true)
+                            activeSavedDocId = if (deleting) null else doc.id
+                            privateTextOwner = if (deleting) null else snapshot.receipt.settingsOwner
+                            privateTextWitness = if (deleting) null else snapshot.witness
+                            sourceText = if (deleting) SAMPLE_PASSAGES.first().second else doc.bodyText
+                        }
+                        published = true
+                    }
+                }
+                if (!published && current()) {
+                    Toast.makeText(context, R.string.reader_library_unconfirmed, Toast.LENGTH_LONG).show()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) Toast.makeText(context, R.string.reader_library_unconfirmed, Toast.LENGTH_LONG).show()
+            } finally {
+                if (libraryMutation === token) libraryMutation = null
+            }
+        }
+    }
+
     DisposableEffect(lifecycle, settings, dictionary) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) retireSentenceRoute(pickerPause = pendingImport != null)
@@ -227,34 +522,50 @@ fun ReaderScreen(
         lifecycle.addObserver(observer)
         onDispose {
             sentenceVisit?.revoke()
+            gradedVisit = null
             lifecycle.removeObserver(observer)
         }
     }
 
-    fun openTranslatedWord(result: ReadingTranslationResult) {
+    fun beginLookup(clean: String, lookupMode: DictionaryMode, rendered: ReaderLookupVisit,
+                    gradedSourceCurrent: () -> Boolean = { true }) {
+        if (clean.isEmpty() || !lookupCurrent(rendered) || !gradedSourceCurrent()) return
+        val visit = rendered.freshTap()
+        pendingLookupVisit = visit
+        lookupVisit = null
+        lookupOwnerReceipt = null
+        activeLookup = null
+        blockedLookup = null
         scope.launch {
-            if (settings.consumeAllowance(StudyAllowance.TRANSLATIONS)) {
-                activeLookup = result
-                blockedLookup = null
-            } else {
-                blockedLookup = result
-                activeLookup = null
+            val source = visit.origin ?: return@launch
+            val witness = visit.witness ?: return@launch
+            val receipt = userData.captureLearnOwnerReceipt(source.owner) ?: return@launch
+            fun current() = pendingLookupVisit === visit && lookupCurrent(visit) && gradedSourceCurrent() &&
+                userData.isCurrentReaderLibraryMount(receipt, visit.frame, witness)
+            if (!current()) return@launch
+            val result = ReadingAssistance.translate(dictionary, clean, lookupMode)
+            if (!current()) return@launch
+            if (result == null) {
+                Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
+                return@launch
             }
+            val allowed = StudyAccessPolicy.isStudyUnlimited || settings.consumeAllowance(StudyAllowance.TRANSLATIONS)
+            if (!current()) return@launch
+            lookupOwnerReceipt = receipt
+            lookupVisit = visit
+            if (allowed) activeLookup = result else blockedLookup = result
         }
     }
 
     val knownKeys = remember(flashcards) {
         KnownCoverageCalculator.knownKeySet(flashcards)
     }
-    val rankedStories = remember(allStories, flashcards, diagnosticReport) {
-        KnownCoverageCalculator.rankStories(
-            stories = allStories,
-            flashcards = flashcards,
-            vocabFloorRank = diagnosticReport?.vocabFloorRank ?: 0,
-        )
-    }
-    val progressByStory = remember(storyProgressList) {
-        storyProgressList.associateBy { it.storyId }
+    // Public offline catalogue only. Unqualified progress/chunk/placement
+    // streams may belong to an earlier learner; no badges or ranking from them.
+    val publicStories = remember(allStories) {
+        allStories.groupBy { it.id }.values.mapNotNull { it.singleOrNull() }
+            .filter { it.id.isNotBlank() && it.title.isNotBlank() && it.text.isNotBlank() }
+            .sortedWith(compareBy<GradedStory> { it.level.uppercase(java.util.Locale.ROOT) }.thenBy { it.id })
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -272,10 +583,13 @@ fun ReaderScreen(
             mounted.createdAtMs != origin.owner.createdAtMs || mounted.kind != origin.owner.kind ||
             mounted.registered != origin.owner.registered || mounted.settingsIdentity !== origin.owner.settingsIdentity
         ) return
+        val mountedWitness = sentenceMountedWitness ?: return
+        if (mountedWitness !== libraryWitness || mountedWitness !== userData.currentLearnStoreWitness()) return
         val generation = importGeneration
         fun current() = generation === importGeneration && readerTab == 1 && readerMode == renderedSentenceReaderMode &&
             sentenceOrigin == origin && settings.practicePresentation.value === renderedSentenceFrame &&
-            renderedSentenceFrame.allows(origin.owner)
+            renderedSentenceFrame.allows(origin.owner) && sentenceMountedWitness === mountedWitness &&
+            userData.currentLearnStoreWitness() === mountedWitness
         if (!current() || lifecycle.currentState != Lifecycle.State.RESUMED) return
         importing = true
         scope.launch {
@@ -313,7 +627,9 @@ fun ReaderScreen(
                                     if (current()) {
                                         retireSentenceRoute(privateSourceChanged = true)
                                         activeSavedDocId = doc.id
-                                        text = doc.bodyText
+                                        privateTextOwner = receipt.settingsOwner
+                                        privateTextWitness = mountedWitness
+                                        sourceText = doc.bodyText
                                     }
                                 }
                             }
@@ -394,7 +710,7 @@ fun ReaderScreen(
                         Tab(
                             selected = readerTab == 0,
                             onClick = { if (readerTab != 0) { retireSentenceRoute(); readerTab = 0 } },
-                            text = { Text("Graded Stories (i+1)") },
+                            text = { Text(stringResource(R.string.reader_graded_stories)) },
                         )
                         Tab(
                             selected = readerTab == 1,
@@ -408,24 +724,24 @@ fun ReaderScreen(
     ) { padding ->
         val currentStory = activeStory
         if (currentStory != null) {
-            GradedStoryDetailView(
-                story = currentStory,
-                savedChunkCount = chunkCards.size,
-                mode = studyMode,
-                dictionary = dictionary,
-                userData = userData,
-                settings = settings,
-                speaker = speaker,
-                alreadyCompleted = progressByStory[currentStory.id]?.completed == true,
-                onOpenLookup = { openTranslatedWord(it) },
-                onExplainSentence = { openSentence(it, renderedSentenceStudyMode) },
-                padding = padding,
-                fontScale = wordSize.scale,
-            )
+            val visit = gradedVisit?.takeIf { gradedAttachmentCurrent && gradedCurrent(it) }
+            key(currentStory, visit) {
+                GradedStoryDetailView(
+                    story = currentStory,
+                    visit = visit,
+                    current = { visit != null && gradedCurrent(visit) },
+                    onLookupToken = { token ->
+                        if (visit != null && gradedCurrent(visit))
+                            beginLookup(token, renderedSentenceStudyMode, renderedLookupVisit) { gradedCurrent(visit) }
+                    },
+                    padding = padding,
+                    fontScale = wordSize.scale,
+                )
+            }
         } else if (readerTab == 0) {
-            val filteredStories = remember(rankedStories, levelFilter) {
-                if (levelFilter == "ALL") rankedStories
-                else rankedStories.filter { it.story.level.equals(levelFilter, ignoreCase = true) }
+            val filteredStories = remember(publicStories, levelFilter) {
+                if (levelFilter == "ALL") publicStories
+                else publicStories.filter { it.level.equals(levelFilter, ignoreCase = true) }
             }
             LazyColumn(
                 modifier = Modifier
@@ -443,39 +759,41 @@ fun ReaderScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf("ALL", "A1", "A2", "B1", "B2", "C1").forEach { lvl ->
+                        listOf("ALL", "A1", "A2", "B1", "B2", "C1", "C2").forEach { lvl ->
                             FilterChip(
                                 selected = levelFilter == lvl,
                                 onClick = { levelFilter = lvl },
-                                label = { Text(if (lvl == "ALL") "All (${allStories.size})" else lvl) },
+                                label = { Text(if (lvl == "ALL") "All (${publicStories.size})" else lvl) },
                             )
                         }
                     }
                 }
-                if (chunkCards.isNotEmpty()) {
-                    item(key = "chunks_summary") {
-                        AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Mined FSRS Phrase Chunks",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                PosBadge("${chunkCards.size} saved")
-                            }
-                        }
-                    }
-                }
-                items(filteredStories.size, key = { idx -> filteredStories[idx].story.id }) { idx ->
-                    val cov: GradedStoryCoverage = filteredStories[idx]
-                    val prog = progressByStory[cov.story.id]
+                items(filteredStories.size, key = { idx -> filteredStories[idx].id }) { idx ->
+                    val story = filteredStories[idx]
+                    val revision = remember(story) { gradedStoryRevision(story) }
                     AppCard(
-                        onClick = { retireSentenceRoute(); activeStory = cov.story },
-                        borderColor = if (cov.isIdealMatch) LocalExtendedColors.current.success.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                        onClick = {
+                            // A public story can open read-only even without an
+                            // admitted learner, but never from a stale route.
+                            if (activeStory == null && readerTab == 0 &&
+                                sentenceRoute === renderedSentenceRoute &&
+                                lifecycle.currentState == Lifecycle.State.RESUMED &&
+                                allStories.singleOrNull { it.id == revision.id } == revision) {
+                                val origin = renderedSentenceOrigin
+                                val witness = libraryWitness
+                                val receipt = renderedGradedEntry
+                                val admitted = receipt != null && origin != null && witness != null &&
+                                    lookupCurrent(renderedLookupVisit) &&
+                                    gradedMountCurrent(receipt, origin, renderedSentenceFrame, witness)
+                                retireSentenceRoute()
+                                activeStory = story
+                                if (admitted && receipt != null && origin != null && witness != null) {
+                                    gradedVisit = ReaderGradedVisit(receipt, sentenceRoute, renderedSentenceFrame,
+                                        witness, origin, renderedSentenceReaderMode, renderedSentenceStudyMode, revision)
+                                }
+                            }
+                        },
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -487,37 +805,17 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    PosBadge(cov.story.level)
-                                    PosBadge(cov.story.genre)
-                                    if (cov.isIdealMatch) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = LocalExtendedColors.current.successContainer,
-                                        ) {
-                                            Text(
-                                                text = "Ideal i+1 Match",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = LocalExtendedColors.current.success,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
+                                    PosBadge(story.level)
+                                    PosBadge(story.genre)
                                 }
-                                Text(
-                                    text = "${cov.knownPct}% known",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (cov.knownPct >= 95) LocalExtendedColors.current.success else MaterialTheme.colorScheme.primary,
-                                )
                             }
                             Text(
-                                text = cov.story.title,
+                                text = story.title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = cov.story.text,
+                                text = story.text,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -528,18 +826,11 @@ fun ReaderScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "${cov.story.wordCount} words · ${cov.story.questions.size} Qs",
+                                    text = "${story.wordCount} words · ${story.questions.size} Qs",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (prog?.completed == true) {
-                                    Text(
-                                        text = "✓ ${prog.comprehensionScore}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = LocalExtendedColors.current.success,
-                                    )
-                                }
+
                             }
                         }
                     }
@@ -569,18 +860,19 @@ fun ReaderScreen(
                                 retireSentenceRoute()
                                 activeSavedDocId = null
                                 selectedPreset = idx
-                                text = passage
+                                privateTextOwner = null
+                                privateTextWitness = null
+                                sourceText = passage
                             },
                             label = { Text(label) },
                         )
                     }
+                    val renderedLibrary = library
                     savedDocs.forEach { doc ->
                         FilterChip(
                             selected = activeSavedDocId == doc.id,
                             onClick = {
-                                retireSentenceRoute(privateSourceChanged = true)
-                                activeSavedDocId = doc.id
-                                text = doc.bodyText
+                                renderedLibrary?.let { libraryAction(it, doc, deleting = false) }
                             },
                             label = {
                                 Text(
@@ -592,15 +884,9 @@ fun ReaderScreen(
                             trailingIcon = {
                                 IconButton(
                                     onClick = {
-                                        scope.launch {
-                                            userData.deleteReaderDocument(doc.id)
-                                            if (activeSavedDocId == doc.id) {
-                                                retireSentenceRoute()
-                                                activeSavedDocId = null
-                                                text = SAMPLE_PASSAGES.first().second
-                                            }
-                                        }
+                                        renderedLibrary?.let { libraryAction(it, doc, deleting = true) }
                                     },
+                                    enabled = libraryMutation == null,
                                     modifier = Modifier.size(18.dp),
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Delete", modifier = Modifier.size(14.dp))
@@ -619,6 +905,12 @@ fun ReaderScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            val origin = renderedSentenceOrigin ?: return@OutlinedButton
+                            val mounted = sentenceMountedOwner ?: return@OutlinedButton
+                            val witness = sentenceMountedWitness ?: return@OutlinedButton
+                            if (!lookupCurrent(renderedLookupVisit) ||
+                                !readerPrivateSourceMatches(mounted, origin.owner, witness,
+                                    userData.currentLearnStoreWitness())) return@OutlinedButton
                             val pasted = context.getSystemService(ClipboardManager::class.java)
                                 ?.primaryClip
                                 ?.takeIf { it.itemCount > 0 }
@@ -630,7 +922,9 @@ fun ReaderScreen(
                             if (pasted.isNotEmpty()) {
                                 retireSentenceRoute(privateSourceChanged = true)
                                 activeSavedDocId = null
-                                text = pasted.take(300_000)
+                                privateTextOwner = origin.owner
+                                privateTextWitness = witness
+                                sourceText = pasted.take(300_000)
                             } else {
                                 Toast.makeText(context, clipboardEmptyLabel, Toast.LENGTH_SHORT).show()
                             }
@@ -672,7 +966,7 @@ fun ReaderScreen(
                                 ReaderAllowanceLabel(settings = settings)
                             }
                             IconButton(onClick = {
-                                if (speaker.canSpeak(mode.partner)) {
+                                if (lookupCurrent(renderedLookupVisit) && speaker.canSpeak(mode.partner)) {
                                     speaker.speak(text.take(300), mode.partner, 0.9f, "reader_full")
                                 }
                             }) {
@@ -699,15 +993,7 @@ fun ReaderScreen(
                         rawText = text,
                         onTokenTap = { _, token ->
                             val clean = TextNormalizer.searchKey(token)
-                            if (clean.isEmpty()) return@BookProseReader
-                            scope.launch {
-                                val result = ReadingAssistance.translate(dictionary, clean, readerMode)
-                                if (result != null) {
-                                    openTranslatedWord(result)
-                                } else {
-                                    Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            beginLookup(clean, renderedSentenceReaderMode, renderedLookupVisit)
                         },
                         modifier = Modifier.padding(20.dp),
                         fontScale = wordSize.scale,
@@ -720,6 +1006,9 @@ fun ReaderScreen(
 
     if (activeLookup != null || blockedLookup != null) {
         ModalBottomSheet(onDismissRequest = {
+            lookupVisit = null
+            pendingLookupVisit = null
+            lookupOwnerReceipt = null
             activeLookup = null
             blockedLookup = null
         }) {
@@ -732,7 +1021,13 @@ fun ReaderScreen(
                 val blocked = blockedLookup
                 val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
                 val current = activeLookup ?: blocked
-                if (blocked != null && !plusActive) {
+                val visit = lookupVisit
+                val readReceipt = lookupOwnerReceipt
+                // The sheet may remain mounted while an owner/frame observer
+                // retires. Mask the previous lookup before showing anything.
+                if (!lookupSheetCurrent(visit, readReceipt, current)) {
+                    TextButton(onClick = { retireSentenceRoute() }) { Text(stringResource(R.string.cancel)) }
+                } else if (blocked != null && !plusActive && !StudyAccessPolicy.isStudyUnlimited) {
                     StudyGateCard(
                         title = stringResource(R.string.reader_limit_title),
                         message = stringResource(R.string.reader_limit_body),
@@ -747,7 +1042,8 @@ fun ReaderScreen(
                     ) {
                         LanguageTag(detail.entry.language)
                         IconButton(onClick = {
-                            if (speaker.canSpeak(detail.entry.language)) {
+                            if (lookupSheetCurrent(visit, readReceipt, current) &&
+                                speaker.canSpeak(detail.entry.language)) {
                                 speaker.speak(detail.entry.headword, detail.entry.language)
                             }
                         }) {
@@ -764,32 +1060,39 @@ fun ReaderScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     ReaderAllowanceLabel(settings = settings)
+                    // Do not infer a save from a Reader hit (it may be a stem,
+                    // partner-language or ambiguous result). The explicit full
+                    // dictionary entry lets the learner decide again on the
+                    // current visible sense. No Reader writer or success Toast.
                     Button(
                         onClick = {
+                            val expected = visit ?: return@Button
+                            val receipt = readReceipt ?: return@Button
+                            fun stillHere() = lookupSheetCurrent(expected, receipt, current)
+                            if (!stillHere()) return@Button
                             scope.launch {
-                                val previewText = current.summary.substringBefore(',').trim().ifBlank { detail.entry.headword }
-                                userData.queueWordForPractice(
-                                    entryId = detail.entry.id,
-                                    language = detail.entry.language,
-                                    headword = detail.entry.headword,
-                                    preview = previewText,
-                                )
-                                Toast.makeText(context, "Added '${detail.entry.headword}' to practice", Toast.LENGTH_SHORT).show()
-                                activeLookup = null
+                                var admitted = false
+                                userData.withCurrentLearnOwnerReceipt(receipt) { admitted = stillHere() }
+                                if (admitted && stillHere()) {
+                                    retireSentenceRoute()
+                                    onOpenEntry(detail.entry.id)
+                                }
                             }
                         },
+                        enabled = lookupSheetCurrent(visit, readReceipt, current),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Default.BookmarkAdd, contentDescription = null)
+                        Icon(Icons.Default.MenuBook, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Save to Flashcards")
+                        Text(stringResource(R.string.quick_lookup_open_full))
                     }
                 }
             }
         }
     }
 
-    sentenceVisit?.takeIf { it.origin == sentenceOrigin && it.frame === sentenceFrame }?.let { visit ->
+    sentenceVisit?.takeIf { it.origin == sentenceOrigin && it.frame === sentenceFrame &&
+        readerCanPresentSentenceExplainer(activeStory != null) }?.let { visit ->
         key(visit) {
             SentenceExplainerSheet(
                 sentence = visit.sentence,
@@ -813,37 +1116,34 @@ fun ReaderScreen(
 @Composable
 private fun GradedStoryDetailView(
     story: GradedStory,
-    savedChunkCount: Int,
-    mode: DictionaryMode,
-    dictionary: DictionaryRepository,
-    userData: UserDataRepository,
-    settings: SettingsRepository,
-    speaker: com.shohlabs.langlearn.ui.components.TtsSpeaker,
-    alreadyCompleted: Boolean = false,
-    onOpenLookup: (ReadingTranslationResult) -> Unit,
-    onExplainSentence: (String) -> Unit,
+    visit: ReaderGradedVisit?,
+    current: () -> Boolean,
+    onLookupToken: (String) -> Unit,
     padding: PaddingValues = PaddingValues(0.dp),
     fontScale: Float = 1f,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val storyTokens = remember(story.id) {
+    val admitted = visit != null && current()
+    var inputGeneration by remember(visit, story) { mutableStateOf(Any()) }
+    val renderedGeneration = inputGeneration
+    fun inputCurrent() = visit != null && current() && inputGeneration === renderedGeneration
+    val storyTokens = remember(story) {
         story.text.split(Regex("\\s+")).filter { it.isNotBlank() }
     }
-    var phraseMode by remember(story.id) { mutableStateOf(false) }
-    var spanStart by remember(story.id) { mutableStateOf<Int?>(null) }
-    var spanEnd by remember(story.id) { mutableStateOf<Int?>(null) }
-    var showSpeechNotes by remember(story.id) { mutableStateOf(false) }
-    val selectedAnswers = remember(story.id) { mutableStateMapOf<String, Int>() }
-    var quizSubmitted by remember(story.id) { mutableStateOf(false) }
-    var quizScore by remember(story.id) { mutableIntStateOf(0) }
+    var phraseMode by remember(visit, story) { mutableStateOf(false) }
+    var spanStart by remember(visit, story) { mutableStateOf<Int?>(null) }
+    var spanEnd by remember(visit, story) { mutableStateOf<Int?>(null) }
+    var showSpeechNotes by remember(visit, story) { mutableStateOf(false) }
+    val selectedAnswers = remember(visit, story) { mutableStateMapOf<String, Int>() }
+    var quizSubmitted by remember(visit, story) { mutableStateOf(false) }
+    var quizScore by remember(visit, story) { mutableIntStateOf(0) }
 
     val selectedPhrase = remember(spanStart, spanEnd, storyTokens) {
         val s = spanStart
         val e = spanEnd
-        if (s != null && e != null) {
+        if (s != null && e != null && s in storyTokens.indices && e in storyTokens.indices &&
+            maxOf(s, e) - minOf(s, e) in 1..4) {
             val lo = minOf(s, e)
-            val hi = maxOf(s, e).coerceAtMost(storyTokens.lastIndex)
+            val hi = maxOf(s, e)
             storyTokens.subList(lo, hi + 1).joinToString(" ")
                 .trim(',', '.', '!', '?', ';', ':', '"', '\'')
         } else ""
@@ -872,35 +1172,43 @@ private fun GradedStoryDetailView(
                             PosBadge(story.genre)
                             PosBadge("${story.wordCount}w")
                         }
-                        IconButton(onClick = {
-                            if (speaker.canSpeak(Language.ENGLISH)) {
-                                speaker.speak(story.text.take(400), Language.ENGLISH, 0.92f, "story_${story.id}")
-                            }
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Listen")
-                        }
                     }
-                    if (!phraseMode) {
-                        ReaderAllowanceLabel(settings = settings)
+                    // The shared TTS helper cannot prove a local voice or
+                    // exact story playback. Do not silently start it here.
+                    Text(stringResource(R.string.reader_graded_audio_unavailable),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!admitted) {
+                        Text(stringResource(R.string.reader_graded_read_only),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !phraseMode,
                             onClick = {
-                                phraseMode = false
-                                spanStart = null
-                                spanEnd = null
+                                if (inputCurrent() && phraseMode) {
+                                    inputGeneration = Any()
+                                    phraseMode = false
+                                    spanStart = null
+                                    spanEnd = null
+                                }
                             },
+                            enabled = admitted,
                             label = { Text("Tap Word Lookup") },
                         )
                         FilterChip(
                             selected = phraseMode,
                             onClick = {
-                                phraseMode = true
-                                spanStart = null
-                                spanEnd = null
+                                if (inputCurrent() && !phraseMode) {
+                                    inputGeneration = Any()
+                                    phraseMode = true
+                                    spanStart = null
+                                    spanEnd = null
+                                }
                             },
-                            label = { Text("Mine Phrase (2–5w)") },
+                            enabled = admitted,
+                            label = { Text(stringResource(R.string.reader_graded_select_phrase)) },
                         )
                     }
                     if (phraseMode) {
@@ -912,33 +1220,9 @@ private fun GradedStoryDetailView(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         if (selectedPhrase.isNotBlank()) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val detail = lookupReaderToken(dictionary, selectedPhrase, mode, preferEnglish = true)
-                                        val translation = detail?.translations?.values?.flatten()?.firstOrNull()?.headword.orEmpty()
-                                        val sentence = story.text.split(Regex("(?<=[.!?])\\s+"))
-                                            .firstOrNull { it.contains(selectedPhrase, ignoreCase = true) }
-                                            .orEmpty()
-                                        userData.saveChunkCard(
-                                            phrase = selectedPhrase,
-                                            baseEntryId = detail?.entry?.id,
-                                            contextSentence = sentence,
-                                            translationL1 = translation,
-                                            sourceType = "graded_reader",
-                                            sourceId = story.id,
-                                        )
-                                        Toast.makeText(context, "Saved phrase '$selectedPhrase' to FSRS ($savedChunkCount+ chunks)", Toast.LENGTH_SHORT).show()
-                                        spanStart = null
-                                        spanEnd = null
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Save Phrase to FSRS")
-                            }
+                            Text(stringResource(R.string.reader_graded_phrase_unsaved),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -947,37 +1231,39 @@ private fun GradedStoryDetailView(
 
         item(key = "story_body") {
             AppCard(cornerRadius = 20.dp) {
-                BookProseReader(
-                    rawText = story.text,
-                    spanStart = spanStart,
-                    spanEnd = spanEnd,
-                    onTokenTap = { idx, tok ->
-                        val clean = TextNormalizer.searchKey(tok)
-                        if (phraseMode) {
-                            val s = spanStart
-                            if (s == null || spanEnd != null) {
-                                spanStart = idx
-                                spanEnd = null
-                            } else {
-                                val lo = minOf(s, idx)
-                                val hi = minOf(maxOf(s, idx), lo + 4)
-                                spanStart = lo
-                                spanEnd = hi
-                            }
-                        } else if (clean.isNotEmpty()) {
-                            scope.launch {
-                                val result = ReadingAssistance.translate(dictionary, clean, mode)
-                                if (result != null) {
-                                    onOpenLookup(result)
-                                } else {
-                                    Toast.makeText(context, "No entry found for '$clean'", Toast.LENGTH_SHORT).show()
+                key(renderedGeneration) {
+                    BookProseReader(
+                        rawText = story.text,
+                        spanStart = spanStart,
+                        spanEnd = spanEnd,
+                        onTokenTap = { idx, tok ->
+                            if (inputCurrent() && idx in storyTokens.indices && storyTokens[idx] == tok) {
+                                val clean = TextNormalizer.searchKey(tok)
+                                if (phraseMode) {
+                                    val s = spanStart
+                                    if (s == null || spanEnd != null) {
+                                        spanStart = idx
+                                        spanEnd = null
+                                    } else {
+                                        val lo = minOf(s, idx)
+                                        val hi = maxOf(s, idx)
+                                        if (hi - lo in 1..4) {
+                                            spanStart = lo
+                                            spanEnd = hi
+                                        } else {
+                                            spanStart = idx
+                                            spanEnd = null
+                                        }
+                                    }
+                                } else if (clean.isNotEmpty()) {
+                                    onLookupToken(clean)
                                 }
                             }
-                        }
-                    },
-                    modifier = Modifier.padding(20.dp),
-                    fontScale = fontScale,
-                )
+                        },
+                        modifier = Modifier.padding(20.dp),
+                        fontScale = fontScale,
+                    )
+                }
             }
         }
 
@@ -991,29 +1277,24 @@ private fun GradedStoryDetailView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Why did it sound like that?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            IconButton(onClick = { showSpeechNotes = !showSpeechNotes }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { if (inputCurrent()) showSpeechNotes = !showSpeechNotes },
+                                enabled = admitted, modifier = Modifier.size(28.dp)) {
                                 Icon(if (showSpeechNotes) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
                             }
                         }
-                        if (showSpeechNotes) {
+                        if (showSpeechNotes || !admitted) {
                             story.connectedSpeechNotes.forEach { note ->
                                 Text("• $note", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        val firstSentence = story.text.split(Regex("(?<=[.!?])\\s+")).firstOrNull().orEmpty()
-                        if (firstSentence.isNotBlank()) {
-                            TextButton(onClick = { onExplainSentence(firstSentence) }, contentPadding = PaddingValues(0.dp)) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Break down opening sentence")
-                            }
-                        }
+                        // Public notes remain available. Sentence explanation is
+                        // held until its child has a graded physical receipt.
                     }
                 }
             }
         }
 
-        if (story.questions.isNotEmpty()) {
+        if (admitted && gradedQuestionsValid(story)) {
             item(key = "quiz_header") {
                 Text("Comprehension Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
@@ -1025,8 +1306,11 @@ private fun GradedStoryDetailView(
                         q.options.forEachIndexed { optIdx, opt ->
                             val picked = selectedAnswers[q.id] == optIdx
                             OutlinedButton(
-                                onClick = { if (!quizSubmitted) selectedAnswers[q.id] = optIdx },
-                                enabled = !quizSubmitted,
+                                onClick = {
+                                    if (inputCurrent() && !quizSubmitted && optIdx in q.options.indices)
+                                        selectedAnswers[q.id] = optIdx
+                                },
+                                enabled = admitted && !quizSubmitted,
                                 modifier = Modifier.fillMaxWidth().semantics { selected = picked },
                                 shape = RoundedCornerShape(10.dp),
                             ) {
@@ -1062,75 +1346,41 @@ private fun GradedStoryDetailView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Comprehension Score: $quizScore%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = LocalExtendedColors.current.success)
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.reader_graded_local_score, quizScore),
+                                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.reader_graded_local_unsaved),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 } else {
+                    val renderedAnswers = selectedAnswers.toMap()
                     Button(
                         onClick = {
-                            val correct = story.questions.count { selectedAnswers[it.id] == it.answerIndex }
-                            val pct = ((correct * 100f) / story.questions.size.coerceAtLeast(1)).toInt()
-                            quizScore = pct
-                            quizSubmitted = true
-                            scope.launch {
-                                userData.saveGradedStoryProgress(story.id, completed = true, comprehensionScore = pct)
-                                if (!alreadyCompleted) {
-                                    userData.recordRoundCompleted(bonusXp = 10)
+                            if (inputCurrent() && !quizSubmitted && selectedAnswers.toMap() == renderedAnswers) {
+                                val score = gradedLocalScore(story, renderedAnswers)
+                                if (score != null) {
+                                    quizScore = score
+                                    quizSubmitted = true
                                 }
                             }
                         },
-                        enabled = selectedAnswers.size == story.questions.size,
+                        enabled = admitted && gradedLocalScore(story, renderedAnswers) != null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Check Answers")
                     }
                 }
             }
-        }
-    }
-}
-
-private suspend fun lookupReaderToken(
-    dictionary: DictionaryRepository,
-    query: String,
-    currentMode: DictionaryMode,
-    preferEnglish: Boolean,
-): EntryDetail? {
-    val clean = TextNormalizer.searchKey(query)
-    if (clean.isEmpty()) return null
-    val englishMode = when (currentMode) {
-        DictionaryMode.UZ_RU -> DictionaryMode.UZ_EN
-        DictionaryMode.RU_EN, DictionaryMode.UZ_EN, DictionaryMode.TJ_EN -> currentMode
-        DictionaryMode.TJ_RU -> DictionaryMode.TJ_EN
-    }
-    if (preferEnglish) {
-        val outcome = dictionary.search(clean, englishMode, limit = 5)
-        val hit = outcome.results.firstOrNull { it.language == Language.ENGLISH }
-            ?: outcome.results.firstOrNull()
-            ?: return null
-        return dictionary.detail(hit.id, englishMode)
-    }
-    if (Language.ENGLISH !in currentMode.languages && clean.any { it in 'a'..'z' }) {
-        val enOutcome = dictionary.search(clean, englishMode, limit = 5)
-        if (enOutcome.matchType == SearchMatchType.DIRECT || enOutcome.matchType == SearchMatchType.STEM) {
-            val enHit = enOutcome.results.firstOrNull { it.language == Language.ENGLISH }
-            if (enHit != null) {
-                return dictionary.detail(enHit.id, englishMode)
+        } else if (admitted && story.questions.isNotEmpty()) {
+            item(key = "quiz_unavailable") {
+                Text(stringResource(R.string.reader_graded_quiz_unavailable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
-    val initial = dictionary.search(clean, currentMode, limit = 5)
-    val effectiveMode = initial.suggestedMode ?: currentMode
-    val outcome = if (effectiveMode != currentMode) {
-        dictionary.search(clean, effectiveMode, limit = 5)
-    } else {
-        initial
-    }
-    val hit = outcome.results.firstOrNull {
-        it.language == Language.ENGLISH && TextNormalizer.searchKey(it.headword) == clean
-    } ?: outcome.results.firstOrNull() ?: return null
-    return dictionary.detail(hit.id, effectiveMode)
 }
 
 @Composable

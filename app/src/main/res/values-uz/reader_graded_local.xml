@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_graded_stories">Darajali hikoyalar</string>
+    <string name="reader_graded_audio_unavailable">Hikoya audiosi mavjud emas</string>
+    <string name="reader_graded_read_only">Faqat o‘qish. Mashq va so‘z qidirish uchun o‘qish bo‘limini qayta oching.</string>
+    <string name="reader_graded_select_phrase">Iborani tanlash (2–5 so‘z)</string>
+    <string name="reader_graded_phrase_unsaved">Ibora tanlandi. Mashq uchun saqlash mavjud emas.</string>
+    <string name="reader_graded_local_score">O‘zini tekshirish natijasi: %1$d%%</string>
+    <string name="reader_graded_local_unsaved">Faqat o‘zini tekshirish. Taraqqiyot saqlanmadi.</string>
+    <string name="reader_graded_quiz_unavailable">Tushunishni tekshirish mavjud emas</string>
+</resources>

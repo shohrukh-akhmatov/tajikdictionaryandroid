@@ -172,9 +172,11 @@ internal fun WordGameScreen(
     val observedOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = expected)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val dictionaryOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = ticket.dictionaryOrigin)
+    @Suppress("StateFlowValueCalledInComposition")
+    val liveWordGameFrame = settings.practicePresentation.value
     if (visitState != UserDataRepository.WordGameGradeVisit.State.ACTIVE ||
         gradeVisit.receipt !== ticket.snapshot.receipt || gradeVisit.dictionaryOrigin != ticket.dictionaryOrigin ||
-        observedOwner != expected || settings.practicePresentation.value !== frame || !frame.allows(expected) ||
+        observedOwner != expected || liveWordGameFrame !== frame || !frame.allows(expected) ||
         (ticket.dictionaryOrigin != null && dictionaryOrigin != ticket.dictionaryOrigin)
     ) {
         gradeVisit.revoke()
@@ -1827,6 +1829,7 @@ private fun AdmittedWordGameScreen(
                                 val renderedHintExercise = progressiveHintExercise
                                 val renderedHintProgress = progressiveHintProgress
                                 val renderedHintSnapshot = roundSnapshot
+                                @Suppress("StateFlowValueCalledInComposition")
                                 val renderedHintFrame = settings.practicePresentation.value
                                 fun isCurrentHintExercise(): Boolean =
                                     progressiveHintMounted && !launchUnavailable && !isLoading && !roundFinished && !gradePending &&

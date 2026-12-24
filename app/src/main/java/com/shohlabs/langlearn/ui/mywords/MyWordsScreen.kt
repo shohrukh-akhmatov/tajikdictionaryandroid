@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -136,6 +137,7 @@ internal fun SavedWordsPane(
     var searchQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val shareGate = rememberShareCardGate()
 
     val items = remember(filter, searchQuery, batch, history) {
         val raw: List<MyWordRowItem> = when (filter) {
@@ -223,24 +225,28 @@ internal fun SavedWordsPane(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (items.isNotEmpty()) {
+            if (items.isNotEmpty() && filter != MyWordsFilter.LOOKED_UP &&
+                verifiedPractice != null && shareGate.canPresent) {
                 IconButton(onClick = {
-                    val captured = batch?.origin
-                    scope.launch {
-                        val shareRows = {
-                            val csv = buildString {
-                                appendLine("headword\tmeaning\tlanguage\tstate")
-                                items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
+                    val captured = verifiedPractice
+                    val expected = shareGate.captureAction(captured.settings.owner)
+                    if (expected != null) scope.launch {
+                        userData.withCurrentLearnOwnerReceipt(captured.receipt) {
+                            if (shareGate.isCurrentAction(expected)) {
+                                val csv = buildString {
+                                    appendLine("headword\tmeaning\tlanguage\tstate")
+                                    items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
+                                }
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
+                                    putExtra(Intent.EXTRA_TEXT, csv)
+                                }
+                                if (shareGate.isCurrentAction(expected)) {
+                                    context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                                }
                             }
-                            val share = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "ZABONOMUZ Words (CSV/Anki)")
-                                putExtra(Intent.EXTRA_TEXT, csv)
-                            }
-                            context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
                         }
-                        if (filter == MyWordsFilter.LOOKED_UP) shareRows()
-                        else if (captured != null) userData.withAuthorizedSavedRows(captured, shareRows)
                     }
                 }) {
                     Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))

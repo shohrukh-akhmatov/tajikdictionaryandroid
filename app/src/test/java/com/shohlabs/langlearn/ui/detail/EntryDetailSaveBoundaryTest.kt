@@ -1,8 +1,20 @@
 package com.shohlabs.langlearn.ui.detail
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.user.FavoriteEntity
 import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.admitsLegacyEntryRows
+import com.shohlabs.langlearn.data.user.legacyCardAllowsOrdinaryQueue
 import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.queueCardPreservingSchedule
@@ -214,10 +226,11 @@ class EntryDetailSaveBoundaryTest {
             entryId = 42L,
             language = Language.TAJIK,
             headword = "китоб",
-            preview = "book, volume",
+            preview = "book",
             nowMs = 8_000_000L,
         )
-        assertEquals("book, volume", updated.preview)
+        assertEquals(existing, updated)
+        assertEquals("book", updated.preview)
         assertEquals(existing.repetitions, updated.repetitions)
         assertEquals(existing.intervalDays, updated.intervalDays)
         assertEquals(existing.easeFactor, updated.easeFactor, 0.0)
@@ -239,7 +252,7 @@ class EntryDetailSaveBoundaryTest {
     }
 
     @Test
-    fun requeueingKnownOrSuspendedCardClearsFlagsWithoutWipingSchedule() {
+    fun ordinaryQueuePreservesKnownAndSuspendedCardAndDeniesReactivation() {
         val knownCard = FlashcardEntity(
             entryId = 7L,
             lang = "tg",
@@ -267,14 +280,121 @@ class EntryDetailSaveBoundaryTest {
             preview = "water",
             nowMs = 8_000_000L,
         )
-        assertFalse(updated.isKnownSkipped)
-        assertEquals(0, updated.isSuspended)
-        assertEquals(VocabState.REVIEW.code, updated.vocabState)
+        assertEquals(knownCard, updated)
+        assertTrue(updated.isKnownSkipped)
+        assertEquals(1, updated.isSuspended)
+        assertEquals(VocabState.KNOWN.code, updated.vocabState)
+        assertFalse(legacyCardAllowsOrdinaryQueue(updated))
         assertEquals(5, updated.repetitions)
         assertEquals(24.0, updated.stabilityDays, 0.0)
         assertEquals(3, updated.productionReps)
         assertEquals(9_999_999L, updated.nextReviewAt)
         assertEquals(4_444_444L, updated.lastReviewedAt)
+    }
+
+    @Test
+    fun deniesReusedNumericIdentityAcrossBothLegacyTables() {
+        val favorite = FavoriteEntity(42L, "tg", "китоб", "book", 10L)
+        val card = FlashcardEntity(42L, "tg", "китоб", "book", 6, 28, 2.6, 9_999L)
+        assertTrue(admitsLegacyEntryRows(favorite, card, 42L, Language.TAJIK, "китоб", "book"))
+        assertTrue(admitsLegacyEntryRows(null, null, 43L, Language.TAJIK, "об", "water"))
+        assertTrue(legacyCardAllowsOrdinaryQueue(card))
+        for ((lang, headword, preview) in listOf(
+            Triple(Language.ENGLISH, "book", "китоб"),
+            Triple(Language.TAJIK, "об", "book"),
+            Triple(Language.TAJIK, "китоб", "book, volume"),
+        )) {
+            assertFalse(admitsLegacyEntryRows(favorite, null, 42L, lang, headword, preview))
+            assertFalse(admitsLegacyEntryRows(null, card, 42L, lang, headword, preview))
+            assertFalse(admitsLegacyEntryRows(favorite, card, 42L, lang, headword, preview))
+        }
+        assertFalse(admitsLegacyEntryRows(favorite, card, 43L, Language.TAJIK, "китоб", "book"))
+        assertFalse(admitsLegacyEntryRows(null, null, 43L, Language.TAJIK, "об", ""))
+        assertFalse(admitsLegacyEntryRows(favorite.copy(preview = "other sense"), card, 42L, Language.TAJIK, "китоб", "book"))
+        assertFalse(admitsLegacyEntryRows(favorite, card.copy(headword = "other word"), 42L, Language.TAJIK, "китоб", "book"))
+        assertFalse(legacyCardAllowsOrdinaryQueue(card.copy(isKnownSkipped = true)))
+        assertFalse(legacyCardAllowsOrdinaryQueue(card.copy(isSuspended = 1)))
+        assertFalse(legacyCardAllowsOrdinaryQueue(card.copy(vocabState = VocabState.KNOWN.code)))
+        assertFalse(legacyCardAllowsOrdinaryQueue(card.copy(vocabState = VocabState.SUSPENDED.code)))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun queueHelperRefusesDifferentPreviewAtReusedIdRatherThanRewritingSchedule() {
+        val card = FlashcardEntity(42L, "tg", "китоб", "book", 6, 28, 2.6, 9_999L)
+        queueCardPreservingSchedule(card, 42L, Language.TAJIK, "китоб", "book, volume", 10_000L)
+    }
+
+    private class MemoryStore : DataStore<Preferences> {
+        private val values = MutableStateFlow(emptyPreferences())
+        private val mutex = Mutex()
+        override val data = values
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            mutex.withLock { transform(values.value).also { values.value = it } }
+    }
+
+    @Test
+    fun defaultLocalLearnerCanSaveAcrossDictionaryModeButNotBypassStudyOrQualifiedGate() = runBlocking {
+        val settings = SettingsRepository(MemoryStore())
+        val origin = requireNotNull(settings.dictionaryStudyOrigin.first())
+        assertFalse(origin.owner.registered)
+        assertFalse(origin.dictionaryMode == origin.owner.mode)
+        assertEquals("admitted", settings.withCurrentWordGameWriterOwnership(
+            origin.owner, origin, legacyEntryId = 42L, legacyDictionaryFavorite = true,
+        ) { "admitted" })
+        assertNull(settings.withCurrentWordGameWriterOwnership(origin.owner, origin, qualifiedFavoriteEntryId = 42L) {
+            "not permitted"
+        })
+        assertNull(settings.withCurrentWordGameWriterOwnership(origin.owner, origin, legacyEntryId = 42L) {
+            "not permitted"
+        })
+        settings.setMode(origin.owner.mode)
+        val current = requireNotNull(settings.dictionaryStudyOrigin.first())
+        assertEquals("admitted", settings.withCurrentWordGameWriterOwnership(current.owner, current, legacyEntryId = 42L) {
+            "admitted"
+        })
+        assertNull(settings.withCurrentWordGameWriterOwnership(origin.owner, origin, legacyEntryId = 42L,
+            legacyDictionaryFavorite = true) { "stale" })
+    }
+
+    @Test
+    fun staleDictionaryOriginCannotPublishSuccessAfterModeAwayAndBack() = runBlocking {
+        val settings = SettingsRepository(MemoryStore())
+        val original = requireNotNull(settings.dictionaryStudyOrigin.first())
+        var publications = 0
+        assertTrue(settings.withCurrentDictionaryStudyOrigin(original) { publications++ })
+        val alternateMode = if (original.dictionaryMode == DictionaryMode.TJ_EN) {
+            DictionaryMode.TJ_RU
+        } else DictionaryMode.TJ_EN
+        settings.setMode(alternateMode)
+        settings.setMode(original.dictionaryMode)
+        val current = requireNotNull(settings.dictionaryStudyOrigin.first())
+        assertEquals(original.owner, current.owner)
+        assertEquals(original.dictionaryMode, current.dictionaryMode)
+        assertFalse(original.dictionaryModeEpoch == current.dictionaryModeEpoch)
+        // General learner ownership is insufficient for this dictionary publication.
+        assertTrue(settings.withCurrentGeneralLearningOwnership(original.owner) {})
+        assertFalse(settings.withCurrentDictionaryStudyOrigin(original) { publications++ })
+        assertEquals(1, publications)
+        assertTrue(settings.withCurrentDictionaryStudyOrigin(current) { publications++ })
+        assertEquals(2, publications)
+    }
+
+    @Test
+    fun ownedLegacyDeletionMarkerAllowsOnlyExactReadbackAndNeverClearsMarker() = runBlocking {
+        val settings = SettingsRepository(MemoryStore())
+        val origin = requireNotNull(settings.dictionaryStudyOrigin.first())
+        val marker = requireNotNull(settings.recordOwnedLegacyFavoriteTombstone(origin.owner, origin, 42L))
+        assertTrue(marker.startsWith("42:"))
+        assertNull(settings.withCurrentWordGameWriterOwnership(origin.owner, origin, legacyEntryId = 42L,
+            legacyDictionaryFavorite = true) { "unsafe recreation" })
+        assertEquals("readback", settings.withCurrentWordGameWriterOwnership(
+            origin.owner, origin, legacyEntryId = 42L, legacyDictionaryFavorite = true, legacyExpectedMarker = marker,
+        ) { "readback" })
+        requireNotNull(settings.recordOwnedLegacyFavoriteTombstone(origin.owner, origin, 43L))
+        assertNull(settings.withCurrentWordGameWriterOwnership(
+            origin.owner, origin, legacyEntryId = 42L, legacyDictionaryFavorite = true, legacyExpectedMarker = marker,
+        ) { "stale marker" })
+        assertTrue(settings.getDeletedFavoriteIds(origin.owner.learner.profileId).containsAll(listOf(42L, 43L)))
     }
 
     @Test
