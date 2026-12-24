@@ -47,7 +47,7 @@ import com.yandex.mobile.ads.banner.BannerAdView
 import com.yandex.mobile.ads.common.AdRequest
 import com.yandex.mobile.ads.common.AdRequestError
 import com.yandex.mobile.ads.common.ImpressionData
-import kotlin.math.roundToInt
+import kotlin.math.floor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,7 +102,7 @@ fun InlineBanner(
     if (!mount.current()) return
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val widthDp = maxWidth.value.roundToInt()
+        val widthDp = floor(maxWidth.value).toInt()
         if (widthDp < MIN_BANNER_WIDTH_DP) return@BoxWithConstraints
 
         var waterfall by remember(authority, mount, placement, widthDp, hasYandexUnit, hasGoogleUnit) {
@@ -375,7 +375,9 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private const val TAG = "BannerWaterfall"
-private const val MIN_BANNER_WIDTH_DP = 240
-private const val MAX_INLINE_BANNER_HEIGHT_DP = 150
+// Yandex video creatives require at least 300x160 dp (or 160x300 dp).
+// Use the landscape-compatible width and a variable inline height up to 250 dp.
+private const val MIN_BANNER_WIDTH_DP = 300
+private const val MAX_INLINE_BANNER_HEIGHT_DP = 250
 private const val YANDEX_BANNER_TIMEOUT_MILLIS = 8_000L
 private const val GOOGLE_BANNER_TIMEOUT_MILLIS = 15_000L
