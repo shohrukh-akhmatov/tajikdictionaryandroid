@@ -88,9 +88,9 @@ data class FirebaseProjectConfig(
 }
 
 /**
- * Lazy, zero-PII Firebase Anonymous Auth session.
- * Performs ZERO startup or offline network calls; signs in silently only when an online
- * Firebase Cloud Function is called, persisting the single device UID (`one phone = one account`).
+ * Credential refresh plumbing. No automatic guest creation, including after a
+ * refresh failure. Online access requires a current trusted mounted owner receipt
+ * bound to a previously established Firebase UID. Existing stored bytes are kept.
  */
 object FirebaseAuthSession {
     private const val PREFS_NAME = "firebase_auth_session_v1"
@@ -114,72 +114,39 @@ object FirebaseAuthSession {
         return FirebaseProjectConfig.fromContext(ctx)?.also { cachedConfig = it }
     }
 
+    // No production trusted mounted learner/account binding exists. Keep this
+    // admission unavailable until one can be verified against current scope.
+    internal fun trustedMountedUid(): String? = null
+
     fun validIdToken(): String? {
+        val expectedUid = trustedMountedUid()?.takeIf { it.isNotBlank() } ?: return null
         val config = projectConfig() ?: return null
-        val now = System.currentTimeMillis()
-        cachedIdToken?.takeIf { it.isNotBlank() && now + 300_000L < tokenExpiresAtMs }?.let { return it }
         synchronized(lock) {
-            val nowLocked = System.currentTimeMillis()
-            cachedIdToken?.takeIf { it.isNotBlank() && nowLocked + 300_000L < tokenExpiresAtMs }?.let { return it }
-            val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val savedRefresh = prefs?.getString(KEY_REFRESH_TOKEN, null)?.trim()
-            if (!savedRefresh.isNullOrEmpty()) {
-                refreshIdToken(savedRefresh, config, prefs)?.let { return it }
-            }
-            return signInAnonymously(config, prefs)
+            val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
+            if (prefs.getString(KEY_UID, null) != expectedUid) return null
+            val now = System.currentTimeMillis()
+            cachedIdToken?.takeIf {
+                cachedUid == expectedUid && it.isNotBlank() && now + 300_000L < tokenExpiresAtMs
+            }?.let { return it }
+            val savedRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+            if (savedRefresh.isNullOrEmpty()) return null
+            // No fallback to new anonymous identity on any error.
+            return refreshIdToken(savedRefresh, config, prefs, expectedUid)
         }
     }
 
-    private fun signInAnonymously(
-        config: FirebaseProjectConfig,
-        prefs: android.content.SharedPreferences?,
-    ): String? {
-        val conn = (URL("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${config.apiKey}")
-            .openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 6000
-            readTimeout = 8000
-            setRequestProperty("Content-Type", "application/json")
-            if (config.packageName.isNotBlank()) {
-                setRequestProperty("X-Android-Package", config.packageName)
-            }
-        }
-        return try {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
-                it.write("""{"returnSecureToken":true}""")
-            }
-            if (conn.responseCode !in 200..299) return null
-            val obj = JSONObject(conn.inputStream.bufferedReader().readText())
-            val idToken = obj.optString("idToken").trim()
-            val refreshToken = obj.optString("refreshToken").trim()
-            if (idToken.isBlank() || refreshToken.isBlank()) return null
-            val uid = obj.optString("localId").trim()
-            val expiresSec = obj.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
-            cachedUid = uid
-            cachedIdToken = idToken
-            tokenExpiresAtMs = System.currentTimeMillis() + expiresSec * 1000L
-            prefs?.edit()?.apply {
-                if (uid.isNotBlank()) putString(KEY_UID, uid)
-                putString(KEY_REFRESH_TOKEN, refreshToken)
-                apply()
-            }
-            idToken
-        } catch (_: Throwable) {
-            null
-        } finally {
-            conn.disconnect()
-        }
-    }
-
+    // Explicit account establishment is intentionally not implemented here;
+    // a refresh path must never be able to create a new account.
     private fun refreshIdToken(
         refreshToken: String,
         config: FirebaseProjectConfig,
-        prefs: android.content.SharedPreferences?,
+        prefs: android.content.SharedPreferences,
+        expectedUid: String,
     ): String? {
         val conn = (URL("https://securetoken.googleapis.com/v1/token?key=${config.apiKey}")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
+            instanceFollowRedirects = false
             doOutput = true
             connectTimeout = 6000
             readTimeout = 8000
@@ -198,13 +165,15 @@ object FirebaseAuthSession {
             val idToken = obj.optString("id_token").trim()
             if (idToken.isBlank()) return null
             val nextRefresh = obj.optString("refresh_token").trim().ifBlank { refreshToken }
-            val uid = obj.optString("user_id").trim().ifBlank { cachedUid.orEmpty() }
-            val expiresSec = obj.optString("expires_in", "3600").toLongOrNull() ?: 3600L
+            val uid = obj.optString("user_id").trim()
+            if (uid != expectedUid || trustedMountedUid() != expectedUid ||
+                prefs.getString(KEY_UID, null) != expectedUid) return null
+            val expiresSec = obj.optString("expires_in").toLongOrNull()
+                ?.takeIf { it in 1L..86_400L } ?: return null
             cachedUid = uid
             cachedIdToken = idToken
             tokenExpiresAtMs = System.currentTimeMillis() + expiresSec * 1000L
-            prefs?.edit()?.apply {
-                if (uid.isNotBlank()) putString(KEY_UID, uid)
+            prefs.edit().apply {
                 putString(KEY_REFRESH_TOKEN, nextRefresh)
                 apply()
             }

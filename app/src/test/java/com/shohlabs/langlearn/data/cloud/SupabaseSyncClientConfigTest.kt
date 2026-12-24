@@ -10,6 +10,27 @@ import org.junit.Test
 
 class SupabaseSyncClientConfigTest {
     @Test
+    fun callableUrlRequiresExactApprovedOriginAndExport() {
+        val base = "https://europe-west1-zabonomuz.cloudfunctions.net"
+        assertEquals("$base/duelMatchmake", SupabaseSyncClient.approvedCallableUrl(base, "duelMatchmake"))
+        for (bad in listOf("", "http://europe-west1-zabonomuz.cloudfunctions.net", "$base/",
+            "$base:443", "$base?x=1", "$base#x", "$base/path", "$base.evil.example",
+            "https://evil.example", "https://europe-west1-zabonomuz.cloudfunctions.net@evil.example")) {
+            assertNull(bad, SupabaseSyncClient.approvedCallableUrl(bad, "duelMatchmake"))
+        }
+        for (bad in listOf("duelReportContent", "unknown", "../duelMatchmake",
+            "duelMatchmake?x=1", "duelMatchmake#x", "%64uelMatchmake", "duelMatchmake/")) {
+            assertNull(bad, SupabaseSyncClient.approvedCallableUrl(base, bad))
+        }
+    }
+
+    @Test
+    fun noMountedAuthorityMeansNoCredentialRefreshOrCallableAdmission() {
+        assertNull(FirebaseAuthSession.trustedMountedUid())
+        assertNull(FirebaseAuthSession.validIdToken())
+    }
+
+    @Test
     fun parsesFirebaseHostingFlatRemoteConfigObject() {
         val raw = """
             {

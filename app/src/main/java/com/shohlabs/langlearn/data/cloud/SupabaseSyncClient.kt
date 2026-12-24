@@ -89,9 +89,40 @@ object SupabaseSyncClient {
     private val isLegacySupabaseActive: Boolean
         get() = LEGACY_SUPABASE_ENABLED && cachedConfig.duelsBackend == "supabase"
 
+    private const val APPROVED_FUNCTIONS_BASE = "https://europe-west1-zabonomuz.cloudfunctions.net"
+    private val approvedFunctions = setOf(
+        "submitContentFeedback",
+        "pushSyncSnapshot",
+        "pullSyncSnapshot",
+        "upsertStudyBuddyProfile",
+        "linkStudyBuddy",
+        "sendBuddyNudge",
+        "duelMatchmake",
+        "duelSubmitMove",
+        "duelFinishOrClaim",
+        "duelSendReaction",
+        "duelRematchPropose",
+        "duelRematchAccept",
+        "duelBlockOrReport",
+        "duelSetLeagueOptOut",
+        "duelGetLeagueCohort",
+        "duelGetActiveMatches",
+        "duelFetchMatchState",
+        "duelChampionshipEnroll",
+        "duelChampionshipWithdraw",
+        "duelChampionshipStatus",
+        "duelCallForChallenge",
+        "upsertFcmToken",
+    )
+
+    internal fun approvedCallableUrl(base: String, functionName: String): String? =
+        if (base == APPROVED_FUNCTIONS_BASE && functionName in approvedFunctions)
+            "$APPROVED_FUNCTIONS_BASE/$functionName" else null
+
     private val isFirebaseFunctionsActive: Boolean
         get() = cachedConfig.duelsBackend == "firebase" &&
-            cachedConfig.functionsBaseUrl.startsWith("https://")
+            cachedConfig.functionsBaseUrl == APPROVED_FUNCTIONS_BASE &&
+            FirebaseAuthSession.trustedMountedUid() != null
 
     @Volatile
     var cachedConfig: RemoteEconomyConfig = RemoteEconomyConfig()
@@ -1426,17 +1457,18 @@ object SupabaseSyncClient {
 
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
-        val base = cachedConfig.functionsBaseUrl.trimEnd('/')
-        val idToken = FirebaseAuthSession.validIdToken()
-        val conn = (URL("$base/$functionName").openConnection() as HttpURLConnection).apply {
+        val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
+        val endpoint = approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) ?: return null
+        val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
+        if (FirebaseAuthSession.trustedMountedUid() != uid) return null
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
+            instanceFollowRedirects = false
             doOutput = true
             connectTimeout = 6000
             readTimeout = 10000
             setRequestProperty("Content-Type", "application/json")
-            if (!idToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $idToken")
-            }
+            setRequestProperty("Authorization", "Bearer $idToken")
         }
         return try {
             val envelope = JSONObject().put("data", data).toString()
