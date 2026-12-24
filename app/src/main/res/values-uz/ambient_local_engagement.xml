@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ambient_local_word_practice">So‘zlarni mashq qilishga bir daqiqa ajrating.</string>
+    <string name="ambient_local_bot_duel">Bot bilan duel mashq qiling.</string>
+    <string name="ambient_local_lesson">Qisqa dars yoki uy vazifasini mashq qilib ko‘ring.</string>
+</resources>

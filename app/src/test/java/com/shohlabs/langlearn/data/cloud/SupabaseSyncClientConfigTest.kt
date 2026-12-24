@@ -1,6 +1,11 @@
 package com.shohlabs.langlearn.data.cloud
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,6 +14,91 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SupabaseSyncClientConfigTest {
+    @Test
+    fun configGateSharesFreshSuccessAndBoundsFailedAttemptCooldown() = runBlocking {
+        var now = 1L
+        val gate = RemoteConfigRequestGate { now }
+        val config = RemoteEconomyConfig(dailyDueCap = 17)
+        var current: RemoteEconomyConfig? = null
+        var calls = 0
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        suspend fun attempt(): RemoteEconomyConfig {
+            calls++
+            started.complete(Unit)
+            release.await()
+            current = config
+            return config
+        }
+        val first = async(start = CoroutineStart.UNDISPATCHED) { gate.refresh({ current }, ::attempt) }
+        started.await()
+        val second = async(start = CoroutineStart.UNDISPATCHED) { gate.refresh({ current }, ::attempt) }
+        release.complete(Unit)
+        assertEquals(config, first.await())
+        assertEquals(config, second.await())
+        assertEquals(1, calls)
+
+        current = null
+        suspend fun failure(): RemoteEconomyConfig? { calls++; return null }
+        assertNull(gate.refresh({ current }, ::failure))
+        repeat(4) { assertNull(gate.refresh({ current }, ::failure)) }
+        assertEquals(2, calls)
+        now += 29_999_999_999L
+        assertNull(gate.refresh({ current }, ::failure))
+        assertEquals(2, calls)
+        now++
+        assertNull(gate.refresh({ current }, ::failure))
+        assertEquals(3, calls)
+        // A separately available fresh cache must win even during cooldown.
+        current = config
+        assertEquals(config, gate.refresh({ current }, ::failure))
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun configGateTreatsRejectedPostPersistenceFreshnessAsFailure() = runBlocking {
+        var monotonic = 100L
+        var wallClock = 1_000L
+        val gate = RemoteConfigRequestGate { monotonic }
+        var calls = 0
+        val config = RemoteEconomyConfig(duelLeaguesEnabled = true)
+        val fetchedAt = wallClock
+        val result = gate.refresh({ null }) {
+            calls++
+            // Simulate a wall-clock rollback while a persistence operation suspends.
+            wallClock--
+            config.takeIf { SupabaseSyncClient.isRemoteConfigFresh(wallClock, fetchedAt) }
+        }
+        assertNull(result)
+        assertNull(gate.refresh({ null }) { calls++; config })
+        assertEquals(1, calls)
+        monotonic += 30_000_000_000L
+        assertEquals(config, gate.refresh({ null }) { calls++; config })
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun configGateCancelledAttemptReleasesLockAndCoolsDown() = runBlocking {
+        var now = 100L
+        val gate = RemoteConfigRequestGate { now }
+        var calls = 0
+        val started = CompletableDeferred<Unit>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.refresh({ null }) {
+                calls++
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        started.await()
+        pending.cancelAndJoin()
+        assertNull(gate.refresh({ null }) { calls++; null })
+        assertEquals(1, calls)
+        now += 30_000_000_000L
+        assertNotNull(gate.refresh({ null }) { calls++; RemoteEconomyConfig() })
+        assertEquals(2, calls)
+    }
+
     @Test
     fun configCacheFreshnessRequiresARealNonfutureTimestampAndStrictTtl() {
         val day = 24L * 60L * 60L * 1000L

@@ -85,7 +85,26 @@ internal data class AmbientReminderSchedule(
     val deliver: Boolean,
     val retireDelivered: Boolean,
     val lockScreenPrivate: Boolean,
+    val suggestionIndex: Int = 0,
 )
+
+// Gregorian civil date, shared with iOS: 2001-01-01 is word practice.
+// No learner details, actual assignment, progress or online availability are inferred.
+internal fun ambientReminderSuggestionIndex(epochDay: Long): Int =
+    Math.floorMod(epochDay - java.time.LocalDate.of(2001, 1, 1).toEpochDay(), 3L).toInt()
+
+/** A durable attempt reservation, not proof of OS delivery or user engagement. */
+internal fun permitsAmbientReminderDate(
+    lastAtMs: Long?, lastEpochDay: Long?, nowMs: Long, zone: ZoneId,
+): Boolean = runCatching {
+    if (lastAtMs == null && lastEpochDay == null) return@runCatching true
+    if (lastAtMs == null || lastEpochDay == null || lastAtMs <= 0L || nowMs <= lastAtMs)
+        return@runCatching false
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    val originalDay = java.time.LocalDate.ofEpochDay(lastEpochDay)
+    val reprojectedDay = Instant.ofEpochMilli(lastAtMs).atZone(zone).toLocalDate()
+    today.isAfter(originalDay) && today.isAfter(reprojectedDay)
+}.getOrDefault(false)
 
 internal fun nextAmbientReminderAt(
     nowMs: Long,
@@ -430,6 +449,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     private val ambientReminderAlarmIdKey = stringPreferencesKey("ambient_reminder_alarm_id_v1")
     private val ambientReminderAlarmAtKey = longPreferencesKey("ambient_reminder_alarm_at_v1")
     private val ambientReminderAlarmZoneKey = stringPreferencesKey("ambient_reminder_alarm_zone_v1")
+    private val ambientReminderAttemptAtKey = longPreferencesKey("ambient_reminder_attempt_at_v1")
+    private val ambientReminderAttemptDayKey = longPreferencesKey("ambient_reminder_attempt_day_v1")
     private val autoLearnAllLookupsKey = booleanPreferencesKey("auto_learn_all_lookups_v2")
     private val aiMemoryEnabledKey = booleanPreferencesKey("ai_memory_enabled_v2")
     private val learnerGoalTagKey = stringPreferencesKey("learner_goal_tag_v2")
@@ -1421,6 +1442,17 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                     delivered.generation != choice.generation || delivered.zoneId != zone.id ||
                     nowMs < delivered.atMs)) return@withLock false
 
+        val nowLocal = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val today = nowLocal.toLocalDate()
+        val lastAttemptAt = observed[ambientReminderAttemptAtKey]
+        val lastAttemptDay = observed[ambientReminderAttemptDayKey]
+        val dateAdmitted = permitsAmbientReminderDate(lastAttemptAt, lastAttemptDay, nowMs, zone)
+        val deliver = delivered != null &&
+            Instant.ofEpochMilli(delivered.atMs).atZone(zone).toLocalDate() == today &&
+            !ZeroWillpowerEngine.isQuietHour(nowLocal.hour) && dateAdmitted
+        val suggestionIndex = if (resolvePracticeProfile(observed)?.kind == ProfileKind.ADULT)
+            ambientReminderSuggestionIndex(today.toEpochDay()) else 0
+
         val generation = if (choice.enabled) choice.generation ?: UUID.randomUUID().toString() else choice.generation
         val sameSchedule = previous?.takeIf { choice.enabled &&
             it.generation == generation && it.zoneId == zone.id }
@@ -1429,10 +1461,15 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             when {
                 !choice.enabled || generation == null -> null
                 reuse -> sameSchedule
-                else -> AmbientReminderOccurrence(
-                    generation, UUID.randomUUID().toString(),
-                    nextAmbientReminderAt(nowMs, zone, choice.anchor, choice.cadence, sameSchedule?.atMs), zone.id,
-                )
+                else -> {
+                    var at = nextAmbientReminderAt(nowMs, zone, choice.anchor, choice.cadence, sameSchedule?.atMs)
+                    // A changed preference or time zone must not cue a second
+                    // reminder today; keep the user-selected calendar cadence.
+                    if ((!dateAdmitted || deliver) && Instant.ofEpochMilli(at).atZone(zone).toLocalDate() == today) {
+                        at = nextAmbientReminderAt(at, zone, choice.anchor, choice.cadence)
+                    }
+                    AmbientReminderOccurrence(generation, UUID.randomUUID().toString(), at, zone.id)
+                }
             }
         } catch (_: Exception) {
             // Invalid resumed slot or an unrepresentable future time is not
@@ -1444,22 +1481,33 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 val caller = currentCoroutineContext()
                 val committed = store.edit { prefs ->
                     caller.ensureActive()
-                    check(ambientReminderChoice(prefs) == choice && ambientReminderOccurrence(prefs) == previous)
+                    check(ambientReminderChoice(prefs) == choice && ambientReminderOccurrence(prefs) == previous &&
+                        prefs[ambientReminderAttemptAtKey] == lastAttemptAt &&
+                        prefs[ambientReminderAttemptDayKey] == lastAttemptDay)
                     if (generation != null) prefs[ambientReminderGenerationKey] = generation
                     writeAmbientReminderOccurrence(prefs, next)
+                    if (deliver) {
+                        prefs[ambientReminderAttemptAtKey] = nowMs
+                        prefs[ambientReminderAttemptDayKey] = today.toEpochDay()
+                    }
                 }
                 val confirmed = store.data.first()
                 val expected = choice.copy(generation = generation)
                 if (ambientReminderChoice(committed) != expected ||
                     ambientReminderChoice(confirmed) != expected ||
                     ambientReminderOccurrence(committed) != next ||
-                    ambientReminderOccurrence(confirmed) != next) return@withLock false
+                    ambientReminderOccurrence(confirmed) != next ||
+                    committed[ambientReminderAttemptAtKey] != (if (deliver) nowMs else lastAttemptAt) ||
+                    confirmed[ambientReminderAttemptAtKey] != (if (deliver) nowMs else lastAttemptAt) ||
+                    committed[ambientReminderAttemptDayKey] != (if (deliver) today.toEpochDay() else lastAttemptDay) ||
+                    confirmed[ambientReminderAttemptDayKey] != (if (deliver) today.toEpochDay() else lastAttemptDay)
+                ) return@withLock false
             }
             currentCoroutineContext().ensureActive()
             action(AmbientReminderSchedule(
-                previous, next, delivered != null,
+                previous, next, deliver,
                 !choice.enabled || (delivered == null && previous?.generation != generation),
-                choice.lockScreenPrivate,
+                choice.lockScreenPrivate, suggestionIndex,
             ))
             true
         } catch (cancelled: CancellationException) { throw cancelled }

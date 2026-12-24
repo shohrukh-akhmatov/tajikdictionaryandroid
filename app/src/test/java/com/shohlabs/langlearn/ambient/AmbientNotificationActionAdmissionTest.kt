@@ -20,6 +20,7 @@ class AmbientNotificationActionAdmissionTest {
             null, "", "unknown",
             AmbientLessonScheduler.ACTION_KNOW, AmbientLessonScheduler.ACTION_REVEAL,
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
         )) {
             assertFalse(AmbientActionReceiver.acceptsCustomAction(action))
         }
@@ -45,9 +46,10 @@ class AmbientNotificationActionAdmissionTest {
     }
 
     @Test
-    fun systemReceiverKeepsOnlyBootPackageReplacementAndTimezoneTriggers() {
+    fun systemReceiverKeepsOnlyBootPackageReplacementTimezoneAndClockTriggers() {
         assertEquals(
-            setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED),
+            setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED,
+                Intent.ACTION_TIME_CHANGED),
             NotificationLessonReceiver.SYSTEM_ACTIONS,
         )
         assertFalse(AmbientLessonScheduler.ACTION_KNOW in NotificationLessonReceiver.SYSTEM_ACTIONS)

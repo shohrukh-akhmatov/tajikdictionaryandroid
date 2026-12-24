@@ -143,7 +143,7 @@ object AmbientLessonScheduler {
             // Only the receiver's final synchronous OS/quiet-hour admission
             // can post a consumed current occurrence. No cadence inference.
             if (plan.deliver && post?.invoke() == true) {
-                postLessonNotification(context, plan.lockScreenPrivate)
+                postLessonNotification(context, plan.lockScreenPrivate, plan.suggestionIndex)
             }
         }
     }
@@ -171,7 +171,7 @@ object AmbientLessonScheduler {
 
     // Personalized words and inline grading require an admitted, durable
     // occurrence receipt. Until then, issue neutral reminders only.
-    fun postLessonNotification(context: Context, lockScreenPrivate: Boolean) {
+    fun postLessonNotification(context: Context, lockScreenPrivate: Boolean, suggestionIndex: Int = 0) {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -193,7 +193,11 @@ object AmbientLessonScheduler {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.ambient_notif_open_app))
+            .setContentText(context.getString(when (suggestionIndex) {
+                1 -> R.string.ambient_local_lesson
+                2 -> R.string.ambient_local_bot_duel
+                else -> R.string.ambient_local_word_practice
+            }))
             .setContentIntent(openPi)
             .setAutoCancel(true)
             .setVisibility(visibility)

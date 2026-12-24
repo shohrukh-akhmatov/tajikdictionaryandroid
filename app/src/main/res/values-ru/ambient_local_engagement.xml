@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ambient_local_word_practice">Уделите минуту тренировке слов.</string>
+    <string name="ambient_local_bot_duel">Потренируйтесь в дуэли с ботом.</string>
+    <string name="ambient_local_lesson">Попробуйте короткий урок или домашнее задание.</string>
+</resources>

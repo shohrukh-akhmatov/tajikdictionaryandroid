@@ -110,7 +110,7 @@ class AmbientReminderSettingsTest {
     }
 
     @Test
-    fun delayedWeeklyDeliveryKeepsOriginalSundayCadenceAndConsumesOnlyOnce() = runBlocking {
+    fun delayedWeeklyDeliverySkipsStalePromptButKeepsOriginalSundayCadence() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
         settings.setNotificationCadence(NotificationCadence.WEEKLY_SUMMARY.code, 7)
         settings.setNotificationsEnabled(true)
@@ -120,7 +120,7 @@ class AmbientReminderSettingsTest {
         var plan: AmbientReminderSchedule? = null
         assertTrue(settings.withAmbientReminderSchedule(ms(21, 10), zone, original) { plan = it })
         val delayed = requireNotNull(plan)
-        assertTrue(delayed.deliver)
+        assertFalse(delayed.deliver)
         assertEquals(original, delayed.previous)
         val next = requireNotNull(delayed.next)
         assertEquals(ms(27, 20), next.atMs) // not Monday evening
@@ -170,6 +170,46 @@ class AmbientReminderSettingsTest {
         val exactSlot = nextAmbientReminderAt(ms(fall.plusDays(4)), ny,
             RoutineAnchor.MORNING_TEA, NotificationCadence.EVERY_TWO_DAYS, ms(fall))
         assertEquals(ms(fall.plusDays(6)), exactSlot)
+    }
+
+    @Test
+    fun sameCivilDayCannotPostAgainAfterPreferenceRotationOrClockRollback() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        settings.setRoutineAnchor(RoutineAnchor.MORNING_TEA.code)
+        settings.setNotificationsEnabled(true)
+        val first = requireNotNull(reconcile(settings).next)
+        var delivered: AmbientReminderSchedule? = null
+        assertTrue(settings.withAmbientReminderSchedule(first.atMs, zone, first) { delivered = it })
+        assertTrue(requireNotNull(delivered).deliver)
+        settings.setRoutineAnchor(RoutineAnchor.EVENING.code)
+        settings.setNotificationsEnabled(false)
+        settings.setNotificationsEnabled(true)
+        val next = requireNotNull(reconcile(settings, first.atMs + 1000).next)
+        assertTrue(java.time.Instant.ofEpochMilli(next.atMs).atZone(zone).toLocalDate().isAfter(
+            java.time.Instant.ofEpochMilli(first.atMs).atZone(zone).toLocalDate()))
+        assertFalse(settings.withAmbientReminderSchedule(first.atMs + 1000, zone, first) { error("old receipt") })
+        val day = java.time.Instant.ofEpochMilli(first.atMs).atZone(zone).toLocalDate().toEpochDay()
+        assertFalse(permitsAmbientReminderDate(first.atMs, day, first.atMs - 1000, zone))
+        assertFalse(permitsAmbientReminderDate(first.atMs, day, first.atMs + 1000, ZoneId.of("UTC")))
+        assertTrue(permitsAmbientReminderDate(first.atMs, day, next.atMs, zone))
+    }
+
+    @Test
+    fun rotationMatchesGregorianLocalDayAndQuietLateAlarmNeverPosts() = runBlocking {
+        val epoch = java.time.LocalDate.of(2001, 1, 1).toEpochDay()
+        assertEquals(0, ambientReminderSuggestionIndex(epoch))
+        assertEquals(1, ambientReminderSuggestionIndex(epoch + 1))
+        assertEquals(2, ambientReminderSuggestionIndex(epoch + 2))
+        assertEquals(0, ambientReminderSuggestionIndex(epoch + 3))
+        assertEquals(2, ambientReminderSuggestionIndex(epoch - 1))
+        val settings = SettingsRepository(InMemoryPreferences())
+        settings.setNotificationsEnabled(true)
+        val first = requireNotNull(reconcile(settings).next)
+        val quiet = LocalDateTime.of(2026, 12, 23, 22, 30).atZone(zone).toInstant().toEpochMilli()
+        var plan: AmbientReminderSchedule? = null
+        assertTrue(settings.withAmbientReminderSchedule(quiet, zone, first) { plan = it })
+        assertFalse(requireNotNull(plan).deliver)
+        assertTrue(requireNotNull(plan?.next).atMs > quiet)
     }
 
     @Test

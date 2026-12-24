@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ambient_local_word_practice">Take a minute to practice words.</string>
+    <string name="ambient_local_bot_duel">Practice a duel with the bot.</string>
+    <string name="ambient_local_lesson">Try a short lesson or homework practice.</string>
+</resources>

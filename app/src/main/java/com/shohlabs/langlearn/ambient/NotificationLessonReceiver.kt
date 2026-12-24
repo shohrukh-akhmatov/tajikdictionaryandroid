@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.TajikDictionaryApp
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
-import java.util.Calendar
 import java.time.ZoneId
 
 /**
@@ -33,6 +32,7 @@ open class NotificationLessonReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
         )
     }
 }
@@ -92,11 +92,15 @@ private fun handleAmbientIntent(
             when (intent.action) {
                 Intent.ACTION_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED,
-                Intent.ACTION_TIMEZONE_CHANGED -> {
+                Intent.ACTION_TIMEZONE_CHANGED,
+                Intent.ACTION_TIME_CHANGED -> {
                     if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
                         AmbientLessonScheduler.retireLegacyLessonNotification(context)
                     }
                     AmbientLessonScheduler.reconcile(context, settings)
+                    // Clock changes only re-arm the local engagement alarm; do not
+                    // expand the existing trial-reminder behavior.
+                    if (intent.action == Intent.ACTION_TIME_CHANGED) return@launch
                     val trialStart = settings.trialStartEpochMs.first()
                     if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED && trialStart > 0L && !settings.plusActive.first()) {
                         AmbientLessonScheduler.scheduleTrialReminder(
@@ -120,11 +124,14 @@ private fun handleAmbientIntent(
                                 Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                                     PackageManager.PERMISSION_GRANTED
-                            ZoneId.systemDefault().id == occurrence.zoneId &&
-                                System.currentTimeMillis() >= occurrence.atMs &&
+                            val zone = ZoneId.systemDefault()
+                            val now = System.currentTimeMillis()
+                            zone.id == occurrence.zoneId && now >= occurrence.atMs &&
+                                java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate() ==
+                                java.time.Instant.ofEpochMilli(occurrence.atMs).atZone(zone).toLocalDate() &&
                                 canPostNeutralLesson(
                                     enabled = true,
-                                    hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+                                    hour = java.time.Instant.ofEpochMilli(now).atZone(zone).hour,
                                     appNotificationsEnabled = manager.areNotificationsEnabled(),
                                     runtimePermissionGranted = runtimePermissionGranted,
                                     channelImportance = manager.getNotificationChannel(

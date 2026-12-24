@@ -77,6 +77,29 @@ data class StudyBuddyStatus(
     val canNudgeToday: Boolean = true,
 )
 
+/** One process-local public config attempt at a time; failures cool down,
+ * without scheduling any retry or keeping a worker alive. */
+internal class RemoteConfigRequestGate(private val monotonicNanos: () -> Long = System::nanoTime) {
+    private val mutex = Mutex()
+    private var failedAt: Long? = null
+
+    suspend fun refresh(
+        fresh: suspend () -> RemoteEconomyConfig?,
+        attempt: suspend () -> RemoteEconomyConfig?,
+    ): RemoteEconomyConfig? = mutex.withLock {
+        fresh()?.let { return@withLock it }
+        if (failedAt?.let { monotonicNanos() - it < 30_000_000_000L } == true) return@withLock null
+        var succeeded = false
+        try {
+            attempt()?.also { succeeded = true }
+        } finally {
+            // Cancellation after admission is a failed attempt too. A waiting
+            // caller cancelled before obtaining the lock never reaches here.
+            failedAt = if (succeeded) null else monotonicNanos()
+        }
+    }
+}
+
 /**
  * Zero-PII HTTP client. Legacy Supabase calls are retired behind [LEGACY_SUPABASE_ENABLED]
  * while static configuration is loaded from Firebase Hosting CDN.
@@ -129,7 +152,7 @@ object SupabaseSyncClient {
 
     private const val REMOTE_CONFIG_MAX_BYTES = 16 * 1024
     private const val REMOTE_CONFIG_TTL_MS = 24L * 60L * 60L * 1000L
-    private val remoteConfigMutex = Mutex()
+    private val remoteConfigRequestGate = RemoteConfigRequestGate()
     private data class RemoteConfigSnapshot(val config: RemoteEconomyConfig, val fetchedAt: Long)
     @Volatile private var remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
 
@@ -164,25 +187,33 @@ object SupabaseSyncClient {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    private fun freshRemoteConfig(): RemoteEconomyConfig? {
+        val snapshot = remoteConfigSnapshot
+        return snapshot.config.takeIf { isRemoteConfigFresh(System.currentTimeMillis(), snapshot.fetchedAt) }
+    }
+
     suspend fun fetchRemoteConfigCached(settings: com.shohlabs.langlearn.data.settings.SettingsRepository): RemoteEconomyConfig =
-        remoteConfigMutex.withLock {
-            remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
-            val (cachedRaw, fetchedAt) = settings.getCachedRemoteConfig()
-            val parsed = parseRemoteConfig(cachedRaw, RemoteEconomyConfig())
-            if (parsed != null && isRemoteConfigFresh(System.currentTimeMillis(), fetchedAt)) {
-                remoteConfigSnapshot = RemoteConfigSnapshot(parsed, fetchedAt)
-                return@withLock cachedConfig
-            }
-            val fresh = fetchRemoteConfigRaw()
-            if (fresh != null) {
-                parseRemoteConfig(fresh, RemoteEconomyConfig())?.let {
-                    val now = System.currentTimeMillis()
-                    settings.saveCachedRemoteConfig(fresh, now)
-                    remoteConfigSnapshot = RemoteConfigSnapshot(it, now)
+        remoteConfigRequestGate.refresh(
+            fresh = {
+                freshRemoteConfig() ?: run {
+                    remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
+                    val (cachedRaw, fetchedAt) = settings.getCachedRemoteConfig()
+                    val parsed = parseRemoteConfig(cachedRaw, RemoteEconomyConfig())
+                    if (parsed != null && isRemoteConfigFresh(System.currentTimeMillis(), fetchedAt)) {
+                        remoteConfigSnapshot = RemoteConfigSnapshot(parsed, fetchedAt)
+                    }
+                    freshRemoteConfig()
                 }
-            }
-            cachedConfig
-        }
+            },
+            attempt = attempt@{
+                val raw = fetchRemoteConfigRaw() ?: return@attempt null
+                val parsed = parseRemoteConfig(raw, RemoteEconomyConfig()) ?: return@attempt null
+                val now = System.currentTimeMillis()
+                settings.saveCachedRemoteConfig(raw, now)
+                remoteConfigSnapshot = RemoteConfigSnapshot(parsed, now)
+                freshRemoteConfig()
+            },
+        ) ?: RemoteEconomyConfig()
 
     internal fun parseRemoteConfig(raw: String, base: RemoteEconomyConfig = cachedConfig): RemoteEconomyConfig? {
         if (raw.length > REMOTE_CONFIG_MAX_BYTES ||
@@ -318,16 +349,18 @@ object SupabaseSyncClient {
         }
     }
 
-    suspend fun fetchRemoteConfig(): RemoteEconomyConfig = remoteConfigMutex.withLock {
-        remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
-        val raw = fetchRemoteConfigRaw()
-        if (raw != null) {
-            parseRemoteConfig(raw, RemoteEconomyConfig())?.let {
-                remoteConfigSnapshot = RemoteConfigSnapshot(it, System.currentTimeMillis())
-            }
-        }
-        cachedConfig
-    }
+    suspend fun fetchRemoteConfig(): RemoteEconomyConfig =
+        remoteConfigRequestGate.refresh(
+            fresh = {
+                freshRemoteConfig().also { if (it == null) remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L) }
+            },
+            attempt = attempt@{
+                val raw = fetchRemoteConfigRaw() ?: return@attempt null
+                val parsed = parseRemoteConfig(raw, RemoteEconomyConfig()) ?: return@attempt null
+                remoteConfigSnapshot = RemoteConfigSnapshot(parsed, System.currentTimeMillis())
+                freshRemoteConfig()
+            },
+        ) ?: RemoteEconomyConfig()
 
     suspend fun getOrCreateReferralCode(installId: String): ReferralSummary? = withContext(Dispatchers.IO) {
         runCatching {
