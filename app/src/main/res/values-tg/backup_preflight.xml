@@ -4,4 +4,6 @@
     <string name="backup_held">Файли аслиро нигоҳ доред. То мутобиқсозии боэътимоди калимаҳо барқароркунӣ дастрас нест. Маълумот тағйир наёфт.</string>
     <string name="backup_json_saved">Файли JSON содир шуд</string>
     <string name="backup_export_json">Содир кардани профилҳо ба JSON</string>
+    <string name="backup_picker_retry">Равзанаи интихоби файл кушода нашуд. Бори дигар кӯшиш кунед.</string>
+    <string name="backup_picker_reopen">Равзанаи интихоби файл кушода нашуд. Танзимотро пӯшед ва барои кӯшиши нав дубора кушоед.</string>
 </resources>

@@ -4,4 +4,6 @@
     <string name="backup_held">Asl faylni saqlang. Soʻzlar ishonchli moslashtirilmaguncha tiklash mumkin emas. Maʼlumotlar oʻzgarmadi.</string>
     <string name="backup_json_saved">JSON fayli eksport qilindi</string>
     <string name="backup_export_json">Profillarni JSON formatida eksport qilish</string>
+    <string name="backup_picker_retry">Fayl tanlash oynasini ochib bo‘lmadi. Qayta urinib ko‘ring.</string>
+    <string name="backup_picker_reopen">Fayl tanlash oynasini ochib bo‘lmadi. Qayta urinish uchun sozlamalarni yoping va yana oching.</string>
 </resources>

@@ -4,4 +4,6 @@
     <string name="backup_held">Keep the original file. Restore is unavailable until saved words can be matched safely. No data was changed.</string>
     <string name="backup_json_saved">JSON file exported</string>
     <string name="backup_export_json">Export profiles as JSON</string>
+    <string name="backup_picker_retry">Could not open the file picker. Try again.</string>
+    <string name="backup_picker_reopen">Could not open the file picker. Close Settings and open it again to retry.</string>
 </resources>

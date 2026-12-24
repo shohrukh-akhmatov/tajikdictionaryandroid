@@ -566,6 +566,8 @@ fun SettingsScreen(
     val backupMount = remember(settings, userData, externalLifecycle, externalActivity, backupRegistry) { Any() }
     var backupRequest by remember(backupMount) { mutableStateOf<SettingsBackupPickerRequest?>(null) }
     var backupResult by remember(backupMount) { mutableStateOf<Pair<SettingsBackupPickerRequest, Uri>?>(null) }
+    // null: normal; false: retry locally; true: unknown picker dispatch, reopen Settings.
+    var backupPickerRecovery by remember(backupMount) { mutableStateOf<Boolean?>(null) }
     var backupScreenResumed by remember(backupMount) {
         mutableStateOf(externalLifecycle.currentState == Lifecycle.State.RESUMED)
     }
@@ -595,6 +597,7 @@ fun SettingsScreen(
         request.lease.finish()
         request.unregister()
         if (backupRequest === request) {
+            if (backupPickerRecovery == true) backupPickerRecovery = null
             backupRequest = null
             if (backupResult?.first === request) backupResult = null
         }
@@ -747,6 +750,7 @@ fun SettingsScreen(
             !userData.isCurrentReaderLibraryMount(binding.receipt, binding.frame, binding.witness)) return
         val request = SettingsBackupPickerRequest(SettingsBackupPickerLease(kind), owner,
             binding.frame, binding.witness, activity, registry, backupMount, binding.receipt)
+        backupPickerRecovery = null
         backupRequest = request // Reserve before the first suspension.
         scope.launch {
             var dispatchAttempted = false
@@ -784,6 +788,7 @@ fun SettingsScreen(
                 // An ambiguous platform launch must not permit another result
                 // to be adopted under a new same-kind generation. Reopen the
                 // Settings route if no callback is delivered.
+                if (backupRequest === request) backupPickerRecovery = dispatchAttempted
                 request.lease.revoke()
             } finally {
                 if (!dispatchAttempted) finishBackup(request)
@@ -1227,6 +1232,16 @@ fun SettingsScreen(
                     headlineContent = { Text(stringResource(R.string.backup_check)) },
                     supportingContent = { Text(stringResource(R.string.backup_held)) },
                 )
+                if (renderedExternalOwner?.kind == ProfileKind.ADULT) {
+                    backupPickerRecovery?.let { uncertainDispatch ->
+                        Text(
+                            stringResource(if (uncertainDispatch) R.string.backup_picker_reopen else R.string.backup_picker_retry),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             SectionHeader(title = stringResource(R.string.settings_about))

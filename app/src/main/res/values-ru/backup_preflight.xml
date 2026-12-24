@@ -4,4 +4,6 @@
     <string name="backup_held">Сохраните исходный файл. Восстановление недоступно до безопасного сопоставления слов. Данные не изменены.</string>
     <string name="backup_json_saved">JSON-файл экспортирован</string>
     <string name="backup_export_json">Экспорт профилей в JSON</string>
+    <string name="backup_picker_retry">Не удалось открыть окно выбора файла. Повторите попытку.</string>
+    <string name="backup_picker_reopen">Не удалось открыть окно выбора файла. Закройте настройки и откройте их снова, чтобы повторить попытку.</string>
 </resources>
