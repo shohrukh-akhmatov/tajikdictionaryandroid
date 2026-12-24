@@ -20,13 +20,13 @@ import java.security.MessageDigest
 
 data class RemoteEconomyConfig(
     val duelsBackend: String = "firebase",
-    val inviterRewardCoins: Int = 30,
-    val inviteeRewardCoins: Int = 30,
+    val inviterRewardCoins: Int = 0,
+    val inviteeRewardCoins: Int = 0,
     val monthlyReferralCap: Int = 5,
     val attributionWindowDays: Int = 14,
     val dailyCoinCap: Int = 50,
     val hintCostCoins: Int = 5,
-    val referralEnabled: Boolean = true,
+    val referralEnabled: Boolean = false,
     val dailyDueCap: Int = 25,
     val newUserAdGraceDays: Int = 3,
     val newUserAdGraceSessions: Int = 5,
@@ -229,7 +229,10 @@ object SupabaseSyncClient {
                 is List<*> -> parseRemoteConfigArray(raw, base)
                 else -> null
             }
-        }.getOrNull()
+        }.getOrNull()?.copy(
+            referralEnabled = false, referralsEnabled = false,
+            inviterRewardCoins = 0, inviteeRewardCoins = 0,
+        )
     }
 
     // Bound recursion before the existing strict MiniJson scanner. Actual JSON
@@ -362,44 +365,16 @@ object SupabaseSyncClient {
             },
         ) ?: RemoteEconomyConfig()
 
-    suspend fun getOrCreateReferralCode(installId: String): ReferralSummary? = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = JSONObject().put("p_install_id", installId)
-            val raw = post("/rest/v1/rpc/get_or_create_referral_code", body.toString()) ?: return@runCatching null
-            val arr = JSONArray(raw)
-            if (arr.length() == 0) return@runCatching null
-            val o = arr.getJSONObject(0)
-            ReferralSummary(
-                code = o.optString("code"),
-                balance = o.optInt("balance"),
-                qualifiedCount = o.optInt("qualified_count"),
-                pendingCount = o.optInt("pending_count"),
-            )
-        }.getOrNull()
-    }
+    // Referral incentives are retired. Retain legacy method signatures only so
+    // an old call site cannot accidentally resurrect a backend request.
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun getOrCreateReferralCode(installId: String): ReferralSummary? = null
 
-    suspend fun trackReferralEvent(code: String, actorInstallId: String?, eventType: String): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val body = JSONObject()
-                    .put("p_code", code)
-                    .put("p_actor_install_id", actorInstallId ?: JSONObject.NULL)
-                    .put("p_event_type", eventType)
-                post("/rest/v1/rpc/track_referral_event", body.toString()) != null
-            }.getOrDefault(false)
-        }
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun trackReferralEvent(code: String, actorInstallId: String?, eventType: String): Boolean = false
 
-    suspend fun activateQualifiedReferral(inviteeInstallId: String, code: String, promptsCompleted: Int): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val body = JSONObject()
-                    .put("p_invitee_install_id", inviteeInstallId)
-                    .put("p_code", code)
-                    .put("p_prompts_completed", promptsCompleted)
-                val raw = post("/rest/v1/rpc/activate_qualified_referral", body.toString()) ?: return@runCatching false
-                JSONObject(raw).optBoolean("credited", false)
-            }.getOrDefault(false)
-        }
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun activateQualifiedReferral(inviteeInstallId: String, code: String, promptsCompleted: Int): Boolean = false
 
     data class CoinRpcResult(
         val reachable: Boolean,

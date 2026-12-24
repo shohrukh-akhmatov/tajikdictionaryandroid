@@ -403,9 +403,15 @@ internal sealed interface FreshQualifiedStartupCandidateDisposition {
 }
 
 /** App preferences and multi-learner profile registry backed by Jetpack DataStore. */
-class SettingsRepository(private val store: DataStore<Preferences>) {
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>,
+    // The injected DataStore constructor supports legacy fixture/migration tests.
+    // The actual application constructor always binds the installed platform policy.
+    private val profileLimitForPlan: (StudyPlan) -> Int = { it.profileLimit },
+) {
+    constructor(context: Context) : this(context.settingsStore, StudyAccessPolicy::effectiveProfileLimit)
 
-    constructor(context: Context) : this(context.settingsStore)
+    internal fun effectiveProfileLimit(plan: StudyPlan): Int = profileLimitForPlan(plan)
 
     private val modeKey = stringPreferencesKey("dictionary_mode")
     private val dictionaryModeLaunchEpochKey = stringPreferencesKey("dictionary_mode_launch_epoch_v1")
@@ -3421,6 +3427,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         internal val epoch: String,
         internal val planEpoch: String?,
         internal val plan: StudyPlan,
+        internal val profileLimit: Int,
         internal val repository: Any,
     )
 
@@ -3453,7 +3460,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         return ProfileManagementFrame(
             active, FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]),
             prefs[profilesJsonKey], prefs[profileEditorRevisionKey], epoch,
-            prefs[paidWritingPlanEpochKey], plan(prefs), practiceSettingsIdentity,
+            prefs[paidWritingPlanEpochKey], plan(prefs), effectiveProfileLimit(plan(prefs)), practiceSettingsIdentity,
         )
     }
 
@@ -3465,10 +3472,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val active = frame.active
         val rows = frame.profiles
         if (target == null) {
-            if (active.isChild || rows.size >= frame.plan.profileLimit) return null
+            if (active.isChild || rows.size >= frame.profileLimit) return null
         } else {
             if (rows.singleOrNull { it.id == target.id } != target ||
-                (target.id != active.id && (active.isChild || frame.plan != StudyPlan.PRO)) ||
+                (target.id != active.id && (active.isChild || frame.profileLimit <= 1)) ||
                 prefs[ownedPracticeIdentityUncertainKey(target.id)] == true) return null
         }
         return ProfileEditorReceipt(target, target != null && !active.isChild && rows.size > 1, frame)
@@ -3478,7 +3485,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val frame = profileManagementFrame(prefs) ?: return null
         val active = frame.active
         if (frame.profiles.singleOrNull { it.id == target.id } != target ||
-            (target.id != active.id && frame.plan != StudyPlan.PRO && !(active.isChild && !target.isChild))) return null
+            (target.id != active.id && frame.profileLimit <= 1 && !(active.isChild && !target.isChild))) return null
         return ProfileSwitchReceipt(target, frame)
     }
 
@@ -3619,7 +3626,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             if (editorReceipt != null && (editorReceipt.target != null || kind != ProfileKind.ADULT ||
                     !isCurrentProfileEditor(prefs, editorReceipt))) return@edit
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
-            if (current.size >= plan(prefs).profileLimit) return@edit
+            if (current.size >= effectiveProfileLimit(plan(prefs))) return@edit
             var uniqueName = cleanName
             var suffix = 2
             while (current.any { it.name.equals(uniqueName, ignoreCase = true) }) {
@@ -3690,7 +3697,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             val active = resolveActiveProfile(prefs)
             val target = current.firstOrNull { it.id == id }
             val childToAdult = active.isChild && target?.kind == ProfileKind.ADULT
-            if (exists && (plan(prefs) == StudyPlan.PRO || active.id == id || childToAdult)) {
+            if (exists && (effectiveProfileLimit(plan(prefs)) > 1 || active.id == id || childToAdult)) {
                 prefs[activeProfileIdKey] = id
                 prefs[lastProfileSwitchMsKey] = nowMs
                 renewSavedRowsEpoch(prefs)
@@ -3819,7 +3826,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         var resolved: LearnerProfile? = null
         store.edit { prefs ->
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]).toMutableList()
-            val singleSlot = plan(prefs) != StudyPlan.PRO
+            val singleSlot = effectiveProfileLimit(plan(prefs)) <= 1
             val matchIndex = if (singleSlot && current.size == 1) 0 else current.indexOfFirst { it.id == incoming.id }
             if (singleSlot && current.getOrNull(matchIndex)?.id != resolveActiveProfile(prefs).id) return@edit
             val target: LearnerProfile = if (matchIndex >= 0) {
@@ -3839,7 +3846,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 )
                 current[matchIndex] = merged
                 merged
-            } else if (current.size < plan(prefs).profileLimit) {
+            } else if (current.size < effectiveProfileLimit(plan(prefs))) {
                 current += incoming
                 prefs[ownedPracticeRegistrationKey(incoming.id)] = UUID.randomUUID().toString()
                 prefs.remove(ownedPracticeIdentityUncertainKey(incoming.id))
@@ -3889,7 +3896,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 prefs[diagWeakGrammarKeyFor(target.id, m)] = settingsBackup.diagnosticWeakGrammarUnitIds.joinToString(",")
                 prefs[diagVocabFloorKeyFor(target.id, m)] = settingsBackup.diagnosticVocabFloorRank.coerceAtLeast(0)
             }
-            if (makeActive && plan(prefs) == StudyPlan.PRO) {
+            if (makeActive && effectiveProfileLimit(plan(prefs)) > 1) {
                 prefs[activeProfileIdKey] = target.id
             }
             resolved = target

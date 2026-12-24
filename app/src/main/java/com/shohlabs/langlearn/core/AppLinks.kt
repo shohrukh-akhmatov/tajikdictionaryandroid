@@ -34,7 +34,8 @@ object AppLinks {
 
     fun challengeDeepLink(code: String): String = "${BrandConfig.DEEP_LINK_SCHEME}://c/$code"
 
-    fun referralUrl(code: String): String = "$WEB_BASE/r/$code"
+    /** Historic referral links remain readable, but new shares are plain downloads. */
+    fun referralUrl(@Suppress("UNUSED_PARAMETER") code: String): String = downloadUrl()
 
     fun isValidReferralCode(code: String): Boolean =
         code.matches(Regex("[A-Za-z0-9-]{4,24}"))
@@ -64,17 +65,17 @@ object AppLinks {
     internal fun canonicalDuelInviteUrl(code: String, format: String, isAdult: Boolean, adultReferralCode: String? = null): String? {
         if (!isAdult || format !in duelFormats) return null
         val normalized = normalizeDuelCode(code) ?: return null
-        val referral = adultReferralCode?.let { normalizedReferral(it) ?: return null }
-        return "${BrandConfig.CANONICAL_WEB_BASE}/duel/$normalized?lang=en&fmt=$format" +
-            (referral?.let { "&ref=$it" } ?: "")
+        if (adultReferralCode != null && normalizedReferral(adultReferralCode) == null) return null
+        // Never emit a reward-bearing query. Old links still parse as deferred input.
+        return "${BrandConfig.CANONICAL_WEB_BASE}/duel/$normalized?lang=en&fmt=$format"
     }
 
     /** Dormant formatting only. The capability must originate at the trusted service. */
     internal fun canonicalPrivateChallengeUrl(capability: PrivateChallengeCapability, isAdult: Boolean): String? =
         if (!isAdult) null else "${BrandConfig.CANONICAL_WEB_BASE}/duel/private?lang=en&fmt=classic#p-${capability.wireValue()}"
 
-    internal fun canonicalReferralUrl(code: String, isAdult: Boolean): String? =
-        if (!isAdult) null else normalizedReferral(code)?.let { "${BrandConfig.CANONICAL_WEB_BASE}/r/$it" }
+    @Suppress("UNUSED_PARAMETER")
+    internal fun canonicalReferralUrl(code: String, isAdult: Boolean): String? = null
 
     internal fun canonicalChallengeUrl(code: String): String? =
         code.takeIf(::validWeekly)?.let { "${BrandConfig.CANONICAL_WEB_BASE}/c/$it" }

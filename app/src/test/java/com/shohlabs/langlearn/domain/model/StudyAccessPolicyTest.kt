@@ -56,4 +56,23 @@ class StudyAccessPolicyTest {
             settings.consumeReaderTranslationForOrigin(visit, first, day, enforceQuota = false),
         )
     }
+    @Test
+    fun installedProfilePolicyPreservesLegacyRowsButCannotUnlockMultipleLearners() = runBlocking {
+        val prefs = InMemoryPreferences()
+        val legacy = SettingsRepository(prefs)
+        legacy.setMode(DictionaryMode.TJ_EN)
+        legacy.updatePurchases(StudyPlan.PRO, true)
+        val first = requireNotNull(legacy.addProfile("First", "", ""))
+        val second = requireNotNull(legacy.addProfile("Second", "", ""))
+        val installed = SettingsRepository(prefs, StudyAccessPolicy::effectiveProfileLimit)
+        val registry = installed.profiles.first()
+        assertEquals(3, registry.size)
+        assertEquals(StudyPlan.PRO, installed.studyPlan.first())
+        assertEquals(second.id, installed.activeProfile.first().id)
+        assertEquals(null, installed.addProfile("Third", "", ""))
+        assertEquals(null, installed.captureProfileEditor(null))
+        installed.switchProfile(first.id)
+        assertEquals(second.id, installed.activeProfile.first().id)
+        assertEquals(registry, installed.profiles.first())
+    }
 }

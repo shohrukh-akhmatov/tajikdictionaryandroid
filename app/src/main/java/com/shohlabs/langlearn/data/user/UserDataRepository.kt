@@ -2957,7 +2957,7 @@ class UserDataRepository(
         }
 
         val multi = FavoritesBackup.decodeProfiles(json)
-        if (multi.profiles.size > settings.studyPlan.first().profileLimit) throw ProfileLimitException()
+        if (multi.profiles.size > settings.effectiveProfileLimit(settings.studyPlan.first())) throw ProfileLimitException()
         var totalImported = 0
         for (entry in multi.profiles) {
             val shouldMakeActive = entry.profile.id == multi.activeProfileId

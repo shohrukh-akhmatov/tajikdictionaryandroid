@@ -226,7 +226,10 @@ class SupabaseSyncClientConfigTest {
         val parsed = SupabaseSyncClient.parseRemoteConfig(raw, RemoteEconomyConfig())
         assertNotNull(parsed)
         assertTrue(parsed!!.championshipEnabled)
-        assertTrue(parsed.referralsEnabled)
+        assertFalse(parsed.referralsEnabled)
+        assertFalse(parsed.referralEnabled)
+        assertEquals(0, parsed.inviterRewardCoins)
+        assertEquals(0, parsed.inviteeRewardCoins)
         assertTrue(parsed.cloudSyncEnabled)
         assertFalse(parsed.studyBuddyEnabled)
         assertTrue(parsed.interstitialsEnabled)
@@ -291,5 +294,11 @@ class SupabaseSyncClientConfigTest {
         assertEquals("https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app", parsed.databaseUrl)
         assertTrue(parsed.apiKey.startsWith("AIza"))
         assertEquals("1:422201806143:android:637e40dcda4bec30c3978a", parsed.appId)
+    }
+    @Test
+    fun retiredReferralRequestsNeverCreateCodesOrCreditRewards() = kotlinx.coroutines.runBlocking {
+        assertNull(SupabaseSyncClient.getOrCreateReferralCode("legacy-install"))
+        assertFalse(SupabaseSyncClient.trackReferralEvent("ZB-ABC123", "legacy-install", "qualified"))
+        assertFalse(SupabaseSyncClient.activateQualifiedReferral("legacy-install", "ZB-ABC123", 5))
     }
 }

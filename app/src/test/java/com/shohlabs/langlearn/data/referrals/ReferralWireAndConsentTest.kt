@@ -86,8 +86,8 @@ class ReferralWireAndConsentTest {
         )
     }
 
-    @Test fun consentGateExcludesChildMissingProviderAndUndisclosedTerms() {
-        assertTrue(
+    @Test fun retiredRewardsStayDisabledEvenWithVerifiedConsentAndProvider() {
+        assertFalse(
             ReferralConsentGate.canShareOrAccept(
                 serviceAvailable = true, ownerRegistered = true, profileKind = ProfileKind.ADULT,
                 termsShownBeforeAction = true, explicitConsentConfirmed = true,

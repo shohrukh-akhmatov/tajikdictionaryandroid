@@ -227,12 +227,10 @@ internal object ReferralWire {
     }
 }
 
-/**
- * Explicit consent & eligibility gate required BEFORE any Share or Accept action.
- * Child profiles are strictly excluded. Both parties must have clear 7+7 terms
- * disclosed beforehand. Clicks/installs alone earn nothing.
- */
+/** Legacy reward attribution is retired, even if an old service is injected.
+ * Historical codecs remain available for reading the retained records. */
 internal object ReferralConsentGate {
+    @Suppress("UNUSED_PARAMETER")
     fun canShareOrAccept(
         serviceAvailable: Boolean,
         ownerRegistered: Boolean,
@@ -240,13 +238,7 @@ internal object ReferralConsentGate {
         termsShownBeforeAction: Boolean,
         explicitConsentConfirmed: Boolean,
         termsVersion: String,
-    ): Boolean =
-        serviceAvailable &&
-            ownerRegistered &&
-            profileKind == ProfileKind.ADULT &&
-            termsShownBeforeAction &&
-            explicitConsentConfirmed &&
-            termsVersion == ReferralWire.TERMS_VERSION
+    ): Boolean = false
 }
 
 /**
