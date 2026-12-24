@@ -22,9 +22,11 @@
     <string name="loc_learning_tap_order">So‘zlarni tartib bilan bosing:</string>
     <string name="loc_learning_tap_tiles">Pastdagi kataklarni bosing…</string>
     <string name="loc_learning_check_transcript">Matn bilan tekshiring</string>
-    <string name="loc_learning_hands_free">Qo‘lsiz</string>
+    <string name="loc_learning_manual_listening">Tinglash</string>
     <string name="loc_learning_fill_blank">Bo‘sh joyni to‘ldiring</string>
-    <string name="loc_learning_think_3">3 soniya o‘ylang…</string>
+    <string name="loc_learning_show_meaning">Ma’noni ko‘rsatish</string>
+    <string name="loc_learning_play_meaning">Ma’noni tinglash</string>
+    <string name="loc_learning_stop_audio">Audioni to‘xtatish</string>
     <string name="loc_learning_switch_choice">Javob tanlashga o‘tish</string>
     <string name="loc_learning_why_wrong">Nega bu noto‘g‘ri?</string>
     <string name="loc_learning_confidence">Qanchalik ishonchingiz komil?</string>

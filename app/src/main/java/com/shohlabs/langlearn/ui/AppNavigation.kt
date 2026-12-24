@@ -114,6 +114,7 @@ import com.shohlabs.langlearn.ui.detail.EntryDetailViewModel
 import com.shohlabs.langlearn.ui.duels.DuelsHubScreen
 import com.shohlabs.langlearn.ui.favorites.FavoritesScreen
 import com.shohlabs.langlearn.ui.grammar.GrammarExercisePlayerScreen
+import com.shohlabs.langlearn.ui.grammar.grammarPracticeMayNavigateToMastery
 import com.shohlabs.langlearn.ui.grammar.GrammarRoadmapScreen
 import com.shohlabs.langlearn.ui.grammar.GrammarTopicLessonScreen
 import com.shohlabs.langlearn.ui.history.HistoryScreen
@@ -1205,6 +1206,27 @@ internal fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                     onOpenRemediationTopic = { topicId, step ->
                         navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=$step")
+                    },
+                    onOpenMasteryTest = { topicId ->
+                        // Only the exact current practice entry may replace itself.
+                        // The new test is a fresh route with its own owner and attempt.
+                        if (navController.currentBackStackEntry !== entry ||
+                            !entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                            !grammarPracticeMayNavigateToMastery(scopeType, targetId, topicId)) {
+                            false
+                        } else {
+                            try {
+                                navController.navigate("grammar_test/topic_test/${Uri.encode(topicId)}") {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                }
+                                navController.currentBackStackEntry?.let { next ->
+                                    next !== entry && next.arguments?.getString("scopeType") == "topic_test" &&
+                                        next.arguments?.getString("targetId") == topicId
+                                } == true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
                     },
                 )
             }

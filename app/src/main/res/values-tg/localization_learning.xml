@@ -22,9 +22,11 @@
     <string name="loc_learning_tap_order">Калимаҳоро бо тартиб пахш кунед:</string>
     <string name="loc_learning_tap_tiles">Унсурҳои поёнро пахш кунед…</string>
     <string name="loc_learning_check_transcript">Матнро санҷед</string>
-    <string name="loc_learning_hands_free">Бе истифодаи даст</string>
+    <string name="loc_learning_manual_listening">Гӯш кардан</string>
     <string name="loc_learning_fill_blank">Ҷойи холиро пур кунед</string>
-    <string name="loc_learning_think_3">3 сония фикр кунед…</string>
+    <string name="loc_learning_show_meaning">Маъноро нишон диҳед</string>
+    <string name="loc_learning_play_meaning">Маъноро гӯш кунед</string>
+    <string name="loc_learning_stop_audio">Садоро қатъ кунед</string>
     <string name="loc_learning_switch_choice">Гузаштан ба интихоби ҷавоб</string>
     <string name="loc_learning_why_wrong">Чаро ин нодуруст аст?</string>
     <string name="loc_learning_confidence">То чӣ андоза боварӣ доред?</string>

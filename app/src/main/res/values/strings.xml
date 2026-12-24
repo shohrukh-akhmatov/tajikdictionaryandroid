@@ -493,8 +493,8 @@
     <string name="hint_tier_2">Context clue</string>
     <string name="hint_tier_3">First letter</string>
     <string name="summary_competence_title">What improved today</string>
-    <string name="listening_mode_title">Hands-free Listening</string>
-    <string name="listening_mode_sub">Spaced audio review while walking or commuting</string>
+    <string name="listening_mode_title">Listening</string>
+    <string name="listening_mode_sub">Listen to each word at your own pace</string>
     <string name="listening_previous_card">Previous card</string>
     <string name="listening_play_audio">Play audio</string>
     <string name="listening_pause_audio">Pause audio</string>
@@ -764,7 +764,7 @@
     <string name="gate_exam_packs_msg">Unlock curated exam packs and sprint plans for IELTS, TOEFL, and Russian TORFL / Work-Patent.</string>
     <string name="gate_writing_studio_msg">Unlock Writing Studio, timed prompts, and offline grammar feedback.</string>
     <string name="gate_dictation_title">Dictation &amp; Word Tiles</string>
-    <string name="gate_dictation_msg">Unlock fill-in-the-blank dictation practice. Hands-free listening stays open.</string>
+    <string name="gate_dictation_msg">Unlock fill-in-the-blank dictation practice. Manual listening stays open.</string>
     <string name="gate_grammar_advanced_msg">Unlock free-writing exercises, unit tests, and level exit tests. Topic tests stay open.</string>
     <string name="gate_roleplay_title">Written Role-Play</string>
     <string name="gate_roleplay_msg">Unlock contextual written role-play scenarios for this word.</string>

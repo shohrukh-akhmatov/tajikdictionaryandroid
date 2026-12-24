@@ -22,9 +22,11 @@
     <string name="loc_learning_tap_order">Нажимайте на слова по порядку:</string>
     <string name="loc_learning_tap_tiles">Нажмите на элементы внизу…</string>
     <string name="loc_learning_check_transcript">Сверьтесь с текстом</string>
-    <string name="loc_learning_hands_free">Без рук</string>
+    <string name="loc_learning_manual_listening">Слушать</string>
     <string name="loc_learning_fill_blank">Заполните пропуск</string>
-    <string name="loc_learning_think_3">Подумайте 3 секунды…</string>
+    <string name="loc_learning_show_meaning">Показать значение</string>
+    <string name="loc_learning_play_meaning">Прослушать значение</string>
+    <string name="loc_learning_stop_audio">Остановить аудио</string>
     <string name="loc_learning_switch_choice">Перейти к выбору ответа</string>
     <string name="loc_learning_why_wrong">Почему это неверно?</string>
     <string name="loc_learning_confidence">Насколько вы уверены?</string>

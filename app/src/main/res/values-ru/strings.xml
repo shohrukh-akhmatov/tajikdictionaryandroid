@@ -493,8 +493,8 @@
     <string name="hint_tier_2">Контекст</string>
     <string name="hint_tier_3">Первая буква</string>
     <string name="summary_competence_title">Что улучшилось сегодня</string>
-    <string name="listening_mode_title">Аудиорежим без рук</string>
-    <string name="listening_mode_sub">Повторение на слух в дороге или на прогулке</string>
+    <string name="listening_mode_title">Аудирование</string>
+    <string name="listening_mode_sub">Слушайте каждое слово в своём темпе</string>
     <string name="listening_previous_card">Предыдущая карточка</string>
     <string name="listening_play_audio">Воспроизвести аудио</string>
     <string name="listening_pause_audio">Приостановить аудио</string>
@@ -764,7 +764,7 @@
     <string name="gate_exam_packs_msg">Откройте наборы слов и планы подготовки к IELTS, TOEFL и ТРКИ.</string>
     <string name="gate_writing_studio_msg">Откройте студию письма, задания и офлайн-проверку грамматики.</string>
     <string name="gate_dictation_title">Диктант и карточки слов</string>
-    <string name="gate_dictation_msg">Откройте упражнения на диктант. Режим прослушивания остаётся открытым.</string>
+    <string name="gate_dictation_msg">Откройте упражнения на диктант. Обычное прослушивание остаётся доступным.</string>
     <string name="gate_grammar_advanced_msg">Откройте свободное письмо, тесты по разделам и итоговые тесты уровня. Тесты тем остаются открытыми.</string>
     <string name="gate_roleplay_title">Письменная ролевая игра</string>
     <string name="gate_roleplay_msg">Откройте письменные сценарии диалогов для этого слова.</string>

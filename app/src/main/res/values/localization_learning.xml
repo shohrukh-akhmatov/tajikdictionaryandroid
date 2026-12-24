@@ -22,9 +22,11 @@
     <string name="loc_learning_tap_order">Tap the words in order:</string>
     <string name="loc_learning_tap_tiles">Tap tiles below…</string>
     <string name="loc_learning_check_transcript">Check the transcript</string>
-    <string name="loc_learning_hands_free">Hands-free</string>
+    <string name="loc_learning_manual_listening">Listen</string>
     <string name="loc_learning_fill_blank">Fill in the blank</string>
-    <string name="loc_learning_think_3">Think for 3 seconds…</string>
+    <string name="loc_learning_show_meaning">Show meaning</string>
+    <string name="loc_learning_play_meaning">Play meaning</string>
+    <string name="loc_learning_stop_audio">Stop audio</string>
     <string name="loc_learning_switch_choice">Switch to multiple choice</string>
     <string name="loc_learning_why_wrong">Why was this wrong?</string>
     <string name="loc_learning_confidence">How confident are you?</string>

@@ -493,8 +493,8 @@
     <string name="hint_tier_2">Kontekst ishorasi</string>
     <string name="hint_tier_3">Birinchi harf</string>
     <string name="summary_competence_title">Bugun nima yaxshilandi</string>
-    <string name="listening_mode_title">Qoʻlsiz tinglash rejimi</string>
-    <string name="listening_mode_sub">Yoʻlda yoki sayrda ovozli takrorlash</string>
+    <string name="listening_mode_title">Tinglash</string>
+    <string name="listening_mode_sub">Har bir so‘zni o‘z tezligingizda tinglang</string>
     <string name="listening_previous_card">Oldingi karta</string>
     <string name="listening_play_audio">Audioni ijro etish</string>
     <string name="listening_pause_audio">Audioni vaqtincha toʻxtatish</string>
@@ -764,7 +764,7 @@
     <string name="gate_exam_packs_msg">IELTS, TOEFL va rus tili TORFL / Patent uchun to\'plamlar va sprint rejalarini oching.</string>
     <string name="gate_writing_studio_msg">Yozish studiyasi, topshiriqlar va oflayn grammatika tekshiruvini oching.</string>
     <string name="gate_dictation_title">Diktant va so\'z kartalari</string>
-    <string name="gate_dictation_msg">Bo\'sh joyni to\'ldirish diktant mashqlarini oching. Erkin tinglash ochiq qoladi.</string>
+    <string name="gate_dictation_msg">Bo‘sh joyni to‘ldirish diktant mashqlarini oching. Oddiy tinglash ochiq qoladi.</string>
     <string name="gate_grammar_advanced_msg">Erkin yozish, bo\'lim testlari va daraja testlarini oching. Mavzu testlari ochiq qoladi.</string>
     <string name="gate_roleplay_title">Yozma rol o\'yini</string>
     <string name="gate_roleplay_msg">Ushbu so\'z uchun yozma muloqot ssenariylarini oching.</string>

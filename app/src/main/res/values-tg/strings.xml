@@ -493,8 +493,8 @@
     <string name="hint_tier_2">Ишораи матн</string>
     <string name="hint_tier_3">Ҳарфи аввал</string>
     <string name="summary_competence_title">Имрӯз чӣ беҳтар шуд</string>
-    <string name="listening_mode_title">Гӯшкунии бедаст</string>
-    <string name="listening_mode_sub">Такрори овозӣ дар роҳ ё сайр</string>
+    <string name="listening_mode_title">Гӯшкунӣ</string>
+    <string name="listening_mode_sub">Ҳар калимаро бо суръати худ гӯш кунед</string>
     <string name="listening_previous_card">Корти қаблӣ</string>
     <string name="listening_play_audio">Пахши аудио</string>
     <string name="listening_pause_audio">Таваққуфи аудио</string>
@@ -764,7 +764,7 @@
     <string name="gate_exam_packs_msg">Бастаҳои калимаҳо ва нақшаҳои омодагиро барои IELTS, TOEFL ва ТРКИ кушоед.</string>
     <string name="gate_writing_studio_msg">Студияи навиштан, супоришҳо ва санҷиши офлайни грамматикаро кушоед.</string>
     <string name="gate_dictation_title">Имло ва кортҳои калима</string>
-    <string name="gate_dictation_msg">Машқҳои имлоро кушоед. Гӯш кардани озод кушода мемонад.</string>
+    <string name="gate_dictation_msg">Машқҳои имлоро кушоед. Гӯшкунии одӣ дастрас мемонад.</string>
     <string name="gate_grammar_advanced_msg">Навиштани озод, тестҳои бахшҳо ва тестҳои сатҳро кушоед. Тестҳои мавзӯъ кушода мемонанд.</string>
     <string name="gate_roleplay_title">Муколамаи хаттӣ</string>
     <string name="gate_roleplay_msg">Сенарияҳои хаттии муколамаро барои ин калима кушоед.</string>

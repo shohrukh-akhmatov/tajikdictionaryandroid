@@ -76,6 +76,7 @@ import com.shohlabs.langlearn.domain.model.GrammarGradeResult
 import com.shohlabs.langlearn.domain.model.GrammarGrader
 import com.shohlabs.langlearn.domain.model.GrammarItem
 import com.shohlabs.langlearn.domain.model.GrammarItemType
+import com.shohlabs.langlearn.domain.model.GrammarTopicDetail
 import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAccessRules
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -111,6 +112,54 @@ internal data class GrammarExerciseLoadResult<T>(val generation: Any, val value:
     fun matches(expected: Any): Boolean = generation === expected
 }
 
+/** Exact public topic test metadata, not a mastery claim or a write permission. */
+internal fun grammarMasteryTarget(topic: GrammarTopicDetail, requestedTopic: String): String? {
+    val test = topic.test ?: return null
+    if (requestedTopic.isBlank() || topic.index.id != requestedTopic || topic.index.unitId.isBlank() ||
+        topic.index.level.isBlank() || test.scope != "topic" || test.targetId != requestedTopic ||
+        test.id != "$requestedTopic-TEST" || test.passMark != 0.8 || test.items.size < 6 ||
+        test.items.map { it.type }.distinct().size < 3 ||
+        test.items.map { it.id }.distinct().size != test.items.size) return null
+    fun validText(text: String) = GrammarGrader.normalize(text).isNotBlank()
+    val valid = test.items.all { item ->
+        item.id.startsWith("${test.id}-") && item.id.length > test.id.length + 1 &&
+            item.prompt.isNotBlank() && when (item.type) {
+                GrammarItemType.MCQ -> item.options.size >= 2 && item.options.all(::validText) &&
+                    item.options.map(GrammarGrader::normalize).distinct().size == item.options.size &&
+                    item.answer?.let { answer ->
+                        validText(answer) && item.options.count { GrammarGrader.normalize(it) == GrammarGrader.normalize(answer) } == 1
+                    } == true
+                GrammarItemType.TRUE_FALSE -> item.boolAnswer != null
+                GrammarItemType.MATCH -> item.pairs.isNotEmpty() &&
+                    item.pairs.all { validText(it.first) && validText(it.second) } &&
+                    item.pairs.map { GrammarGrader.normalize(it.first) }.distinct().size == item.pairs.size &&
+                    item.pairs.map { GrammarGrader.normalize(it.second) }.distinct().size == item.pairs.size
+                GrammarItemType.GAP_FILL -> item.blanks.isNotEmpty() &&
+                    item.blanks.all { it.isNotEmpty() && it.all(::validText) }
+                GrammarItemType.TRANSFORM, GrammarItemType.ERROR_CORRECTION ->
+                    item.answers.isNotEmpty() && item.answers.all(::validText)
+                GrammarItemType.ORDER_WORDS -> item.tokens.isNotEmpty() && item.tokens.all { it.isNotBlank() } &&
+                    item.answers.isNotEmpty() && item.answers.all(::validText)
+                GrammarItemType.FREE_WRITE -> false
+            }
+    }
+    return requestedTopic.takeIf { valid }
+}
+
+/** Exact existing practice ID to its own topic mastery route, never a guessed other topic. */
+internal fun grammarPracticeMayNavigateToMastery(scope: String, practiceId: String, topicId: String): Boolean =
+    scope == "practice" && topicId.isNotBlank() && (1..4).any { practiceId == "$topicId-P$it" }
+
+internal fun grammarMasteryResultMatches(
+    scope: String, practiceId: String, topicId: String?, expectedAttemptId: String?,
+    committed: UserDataRepository.GrammarExerciseOutcome?,
+): Boolean {
+    val result = committed as? UserDataRepository.GrammarExerciseOutcome.Committed ?: return false
+    return topicId != null && expectedAttemptId != null && expectedAttemptId.isNotBlank() &&
+        result.attemptId == expectedAttemptId && result.passed == null &&
+        grammarPracticeMayNavigateToMastery(scope, practiceId, topicId)
+}
+
 private data class LoadedGrammarSession(
     val title: String,
     val instruction: String,
@@ -123,6 +172,7 @@ private data class LoadedGrammarSession(
     val keyPointsMd: String = "",
     val remediationMd: String = "",
     val practiceStageIndex: Int = -1,
+    val masteryTarget: String? = null,
     val itemTopicIds: Map<Int, String> = emptyMap(),
     val itemKeyPointsByTopic: Map<String, String> = emptyMap(),
     val fsrsMode: String = "",
@@ -150,6 +200,7 @@ fun GrammarExercisePlayerScreen(
     settings: SettingsRepository,
     onBack: () -> Unit,
     onOpenRemediationTopic: (topicId: String, step: Int) -> Unit,
+    onOpenMasteryTest: (topicId: String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
@@ -293,6 +344,8 @@ fun GrammarExercisePlayerScreen(
     val submittedByIndex = remember(loadGeneration) { mutableStateMapOf<Int, String>() }
     var finished by remember(loadGeneration) { mutableStateOf(false) }
     var completionPending by remember(loadGeneration) { mutableStateOf(false) }
+    var masteryOpening by remember(loadGeneration) { mutableStateOf(false) }
+    var masteryFailed by remember(loadGeneration) { mutableStateOf(false) }
     var completionOutcome by remember(loadGeneration) {
         mutableStateOf<UserDataRepository.GrammarExerciseOutcome?>(null)
     }
@@ -307,6 +360,43 @@ fun GrammarExercisePlayerScreen(
                     captured.revoke()
                     retired = true
                     onOpenRemediationTopic(topic, step)
+                }
+            }
+        }
+    }
+
+    fun openMastery(loaded: LoadedGrammarSession) {
+        val captured = attempt ?: return
+        val topic = loaded.masteryTarget ?: return
+        val result = completionOutcome
+        fun resultCurrent(): Boolean = finished && !completionPending && currentGeneration() &&
+            captured.isActive() && completionOutcome === result && session === loaded &&
+            grammarMasteryResultMatches(scopeType, targetId, topic, captured.id, result)
+        if (masteryOpening || !resultCurrent()) return
+        masteryOpening = true
+        masteryFailed = false
+        scope.launch {
+            var opened = false
+            try {
+                // Receipt read/validation only. A new destination gets a fresh
+                // attempt; the committed practice is never reused or re-written.
+                userData.withCurrentLearnOwnerReceipt(captured.receipt) {
+                    if (resultCurrent() && masteryOpening && onOpenMasteryTest(topic)) {
+                        opened = true
+                        routeGate.retire(routeToken)
+                        generationGate.retire(loadGeneration)
+                        captured.revoke()
+                        retired = true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A failed replacement must leave the original current result usable.
+            } finally {
+                if (!opened && resultCurrent()) {
+                    masteryOpening = false
+                    masteryFailed = true
                 }
             }
         }
@@ -464,6 +554,24 @@ fun GrammarExercisePlayerScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (grammarMasteryResultMatches(scopeType, targetId, loaded.masteryTarget,
+                        attempt?.id, committed) && attempt?.isActive() == true && currentGeneration()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = { openMastery(loaded) },
+                                enabled = !masteryOpening,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.grammar_take_mastery_test)) }
+                            if (masteryFailed) Text(
+                                stringResource(R.string.grammar_owned_review_unavailable),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }
@@ -1239,6 +1347,10 @@ private suspend fun loadSession(
             val idx = topic.practice.indexOfFirst { it.id == targetId }
             if (idx !in 0..3) return null
             val ex = topic.practice.getOrNull(idx) ?: return null
+            val mastery = grammarMasteryTarget(topic, topicId)?.takeIf {
+                ex.topicId == it && grammarPracticeMayNavigateToMastery(scopeType, targetId, it) &&
+                    topic.practice.count { practice -> practice.id == targetId } == 1
+            }
             LoadedGrammarSession(
                 title = "${topic.index.title} · ${ex.stage.uppercase()}",
                 instruction = ex.instruction,
@@ -1250,12 +1362,14 @@ private suspend fun loadSession(
                 passMark = 0.75,
                 keyPointsMd = topic.sections["Key Points"].orEmpty(),
                 practiceStageIndex = idx,
+                masteryTarget = mastery,
                 items = maybeShuffle(ex.items),
             )
         }
         "topic_test" -> {
             val topic = grammar.loadTopic(targetId) ?: return null
             val test = topic.test ?: return null
+            if (grammarMasteryTarget(topic, targetId) != targetId) return null
             LoadedGrammarSession(
                 title = "${topic.index.title} · Topic Test",
                 instruction = test.instruction,
