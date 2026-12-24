@@ -395,6 +395,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     // Multi-user profile registry keys
     private val profilesJsonKey = stringPreferencesKey("profiles_json")
+    private val profileEditorRevisionKey = stringPreferencesKey("profile_editor_revision_v1")
     private val activeProfileIdKey = stringPreferencesKey("active_profile_id")
     private val profileStatsJsonKey = stringPreferencesKey("profile_stats_json")
     private val askWhoIsLearningKey = booleanPreferencesKey("ask_who_is_learning")
@@ -3285,23 +3286,214 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
+    /** Receipt for one rendered editor only. Role is not an editable input.
+     * The registry revision covers other learners (including inactive role ABA),
+     * and the saved-row epoch covers active owner switches and restores. */
+    internal data class ProfileManagementFrame internal constructor(
+        val active: LearnerProfile,
+        val profiles: List<LearnerProfile>,
+        internal val registry: String?,
+        internal val revision: String?,
+        internal val epoch: String,
+        internal val planEpoch: String?,
+        internal val plan: StudyPlan,
+        internal val repository: Any,
+    )
+
+    internal data class ProfileEditorReceipt internal constructor(
+        val target: LearnerProfile?,
+        val mayDelete: Boolean,
+        internal val frame: ProfileManagementFrame,
+    )
+
+    internal data class ProfileSwitchReceipt internal constructor(
+        val target: LearnerProfile,
+        internal val frame: ProfileManagementFrame,
+    ) {
+        val needsParent get() = frame.active.isChild && frame.active.id != target.id
+    }
+
+    internal data class ProfileManagementOptions internal constructor(
+        val active: LearnerProfile,
+        val profiles: List<LearnerProfile>,
+        val add: ProfileEditorReceipt?,
+        val edit: Map<LearnerProfile, ProfileEditorReceipt>,
+        val select: Map<String, ProfileSwitchReceipt>,
+    )
+
+    private fun profileManagementFrame(prefs: Preferences): ProfileManagementFrame? {
+        val active = resolvePracticeProfile(prefs) ?: return null
+        val epoch = prefs[savedRowsEpochKey].orEmpty()
+        if (practiceRestoreUnconfirmed || epoch == unavailableRestoreEpoch ||
+            prefs[ownedPracticeRestorePendingKey] == true || paidWritingPlanUnconfirmed.value) return null
+        return ProfileManagementFrame(
+            active, FavoritesBackup.decodeProfileList(prefs[profilesJsonKey]),
+            prefs[profilesJsonKey], prefs[profileEditorRevisionKey], epoch,
+            prefs[paidWritingPlanEpochKey], plan(prefs), practiceSettingsIdentity,
+        )
+    }
+
+    private fun profileEditorReceipt(
+        prefs: Preferences,
+        target: LearnerProfile?,
+    ): ProfileEditorReceipt? {
+        val frame = profileManagementFrame(prefs) ?: return null
+        val active = frame.active
+        val rows = frame.profiles
+        if (target == null) {
+            if (active.isChild || rows.size >= frame.plan.profileLimit) return null
+        } else {
+            if (rows.singleOrNull { it.id == target.id } != target ||
+                (target.id != active.id && (active.isChild || frame.plan != StudyPlan.PRO)) ||
+                prefs[ownedPracticeIdentityUncertainKey(target.id)] == true) return null
+        }
+        return ProfileEditorReceipt(target, target != null && !active.isChild && rows.size > 1, frame)
+    }
+
+    private fun profileSwitchReceipt(prefs: Preferences, target: LearnerProfile): ProfileSwitchReceipt? {
+        val frame = profileManagementFrame(prefs) ?: return null
+        val active = frame.active
+        if (frame.profiles.singleOrNull { it.id == target.id } != target ||
+            (target.id != active.id && frame.plan != StudyPlan.PRO && !(active.isChild && !target.isChild))) return null
+        return ProfileSwitchReceipt(target, frame)
+    }
+
+    // Render the original receipts from one committed registry. A tap must
+    // carry the same object and re-admit it under the transition fence; never
+    // capture a fresh successor owner from a stale dialog or parent prompt.
+    internal val profileManagementOptions: Flow<ProfileManagementOptions?> = store.data
+        .combine(paidWritingPlanUnconfirmed) { prefs, unconfirmed -> prefs to unconfirmed }
+        .combine(practicePresentation) { (prefs, unconfirmed), _ ->
+            if (unconfirmed) return@combine null
+            val frame = profileManagementFrame(prefs) ?: return@combine null
+            ProfileManagementOptions(
+                frame.active, frame.profiles, profileEditorReceipt(prefs, null),
+                frame.profiles.mapNotNull { target ->
+                    profileEditorReceipt(prefs, target)?.let { target to it }
+                }.toMap(),
+                frame.profiles.mapNotNull { target ->
+                    profileSwitchReceipt(prefs, target)?.let { target.id to it }
+                }.toMap(),
+            )
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    // The capture helper remains useful for fixture setup. UI uses only
+    // rendered options above and revalidates the exact receipt, never this.
+    internal suspend fun captureProfileEditor(target: LearnerProfile?): ProfileEditorReceipt? =
+        savedRowsTransitionFence.withLock {
+            try {
+                profileEditorReceipt(store.data.first(), target)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+    private fun isCurrentProfileEditor(prefs: Preferences, receipt: ProfileEditorReceipt): Boolean =
+        receipt == profileEditorReceipt(prefs, receipt.target)
+
+    internal suspend fun confirmProfileEditor(receipt: ProfileEditorReceipt): Boolean =
+        savedRowsTransitionFence.withLock {
+            try {
+                isCurrentProfileEditor(store.data.first(), receipt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                false
+            }
+        }
+
+    internal suspend fun confirmProfileSwitch(receipt: ProfileSwitchReceipt): Boolean =
+        savedRowsTransitionFence.withLock {
+            try {
+                receipt == profileSwitchReceipt(store.data.first(), receipt.target)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                false
+            }
+        }
+
+    internal suspend fun switchProfileFromSheet(
+        receipt: ProfileSwitchReceipt,
+        parentConfirmed: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = savedRowsTransitionFence.withLock {
+        var switched = false
+        store.edit { prefs ->
+            if (receipt != profileSwitchReceipt(prefs, receipt.target) ||
+                (receipt.needsParent && !parentConfirmed)) return@edit
+            prefs[activeProfileIdKey] = receipt.target.id
+            prefs[lastProfileSwitchMsKey] = nowMs
+            renewSavedRowsEpoch(prefs)
+            switched = true
+        }
+        switched
+    }
+
+    private fun renewProfileEditorRevision(prefs: MutablePreferences) {
+        prefs[profileEditorRevisionKey] = UUID.randomUUID().toString()
+    }
+
+    /** New profiles are general profiles; the role is never taken from an editor.
+     * Cosmetic edits retain the exact current stored role under the same write fence. */
+    internal suspend fun saveProfileEditor(
+        receipt: ProfileEditorReceipt,
+        name: String,
+        avatar: String,
+        colorHex: String,
+    ): Boolean {
+        if (receipt.target == null) {
+            return addProfile(name, avatar, colorHex, editorReceipt = receipt) != null
+        }
+        return savedRowsTransitionFence.withLock {
+            val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
+            var saved = false
+            store.edit { prefs ->
+                if (!isCurrentProfileEditor(prefs, receipt)) return@edit
+                val rows = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
+                val target = rows.singleOrNull { it.id == receipt.target.id } ?: return@edit
+                val updated = target.copy(
+                    name = cleanName,
+                    avatar = avatar.ifBlank { target.avatar },
+                    colorHex = colorHex.ifBlank { target.colorHex },
+                )
+                prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(
+                    rows.map { if (it.id == target.id) updated else it },
+                )
+                renewProfileEditorRevision(prefs)
+                saved = true
+            }
+            saved
+        }
+    }
+
+    internal suspend fun deleteProfileFromEditor(receipt: ProfileEditorReceipt): Boolean =
+        receipt.target?.id?.let { deleteProfile(it, editorReceipt = receipt) } ?: false
+
     /**
      * Adds a new local learner profile if the device has fewer than [LearnerProfile.MAX_PROFILES] (3).
      * Returns the created [LearnerProfile], or `null` when the 3-profile limit is already reached.
      */
-    suspend fun addProfile(
+    internal suspend fun addProfile(
         name: String,
         avatar: String,
         colorHex: String,
         kind: ProfileKind = ProfileKind.ADULT,
         switchToNew: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
+        editorReceipt: ProfileEditorReceipt? = null,
     ): LearnerProfile? = savedRowsTransitionFence.withLock {
         val cleanName = name.trim().take(24).ifEmpty { LearnerProfile.DEFAULT_NAME }
         val cleanAvatar = avatar.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_AVATAR
         val cleanColor = colorHex.takeIf { it.isNotBlank() } ?: LearnerProfile.DEFAULT_COLOR
         var created: LearnerProfile? = null
         store.edit { prefs ->
+            if (editorReceipt != null && (editorReceipt.target != null || kind != ProfileKind.ADULT ||
+                    !isCurrentProfileEditor(prefs, editorReceipt))) return@edit
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             if (current.size >= plan(prefs).profileLimit) return@edit
             var uniqueName = cleanName
@@ -3321,6 +3513,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             )
             val updated = current + profile
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+            renewProfileEditorRevision(prefs)
             prefs[ownedPracticeRegistrationKey(newId)] = UUID.randomUUID().toString()
             prefs.remove(ownedPracticeIdentityUncertainKey(newId))
             prefs[dailyGoalKeyFor(newId)] = kind.defaultDailyGoal
@@ -3336,7 +3529,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         created
     }
 
-    suspend fun updateProfile(
+    internal suspend fun updateProfile(
         id: String,
         name: String,
         avatar: String,
@@ -3362,6 +3555,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 renewSavedRowsEpoch(prefs)
             }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(updated)
+            renewProfileEditorRevision(prefs)
         }
     }
 
@@ -3384,13 +3578,20 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
      * Deletes the profile with [id] if at least one other profile remains.
      * Returns `true` if deleted, `false` if it was the only profile or was not found.
      */
-    suspend fun deleteProfile(id: String, nowMs: Long = System.currentTimeMillis()): Boolean = savedRowsTransitionFence.withLock {
+    internal suspend fun deleteProfile(
+        id: String,
+        nowMs: Long = System.currentTimeMillis(),
+        editorReceipt: ProfileEditorReceipt? = null,
+    ): Boolean = savedRowsTransitionFence.withLock {
         var deleted = false
         store.edit { prefs ->
+            if (editorReceipt != null && (editorReceipt.target?.id != id || !editorReceipt.mayDelete ||
+                    !isCurrentProfileEditor(prefs, editorReceipt))) return@edit
             val current = FavoritesBackup.decodeProfileList(prefs[profilesJsonKey])
             if (current.size <= 1 || current.none { it.id == id }) return@edit
             val remaining = current.filterNot { it.id == id }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(remaining)
+            renewProfileEditorRevision(prefs)
             clearScopedKeys(prefs, id)
             if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
                 if (prefs[modeKey] != null) {
@@ -3509,7 +3710,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                     name = incoming.name.ifBlank { existing.name },
                     avatar = incoming.avatar.ifBlank { existing.avatar },
                     colorHex = incoming.colorHex.ifBlank { existing.colorHex },
-                    kind = incoming.kind,
+                    // A backup cannot silently remove an existing legacy restriction.
+                    kind = if (existing.isChild) ProfileKind.CHILD else incoming.kind,
                 )
                 current[matchIndex] = merged
                 merged
@@ -3522,6 +3724,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 return@edit
             }
             prefs[profilesJsonKey] = FavoritesBackup.encodeProfileList(current)
+            renewProfileEditorRevision(prefs)
             val studyMode = parseMode(settingsBackup.studyMode) ?: DictionaryMode.TJ_EN
             prefs[studyModeKeyFor(target.id)] = studyMode.name
             if (target.id == LearnerProfile.DEFAULT_PROFILE_ID) {

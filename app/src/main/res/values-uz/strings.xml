@@ -383,6 +383,7 @@
     <string name="profile_kind_child">Bolalar rejimi</string>
     <string name="profile_kind_child_sub">6 soʻzli davrlar · faqat tanlash · reklamasiz</string>
     <string name="profile_save">Saqlash</string>
+    <string name="profile_editor_changed">Profil o‘zgargan yoki mavjud emas. Tahrir oynasini yoping va qayta oching.</string>
     <string name="profile_delete">Profilni oʻchirish</string>
     <string name="profile_delete_confirm_title">%1$s profili oʻchirilsinmi?</string>
     <string name="profile_delete_confirm_msg">Bu qurilmada %1$s uchun barcha natijalar va saqlangan soʻzlar oʻchiriladi.</string>
@@ -802,7 +803,7 @@
     <string name="duels_call_for_challenge">Chaqiruv yuborish</string>
     <string name="duels_call_for_challenge_desc">Jonli raqib qidirish (%1$ds/yurish). 10 soniyadan keyin qidiruv paytida bot bilan mashq qilish mumkin.</string>
     <string name="duels_online_unavailable_try_bot">Firebase duellari ulanayotgani sababli onlayn qidiruv vaqtincha mavjud emas. Bot bilan mashqni sinab ko‘ring!</string>
-    <string name="profile_single_device_note">Bir qurilmaga bitta hisob. Yuqorida ism, avatar va Katta/Bolalar rejimini o‘zgartirishingiz mumkin.</string>
+    <string name="profile_single_device_note">Bir qurilmaga bitta hisob. Yuqorida ism va avatarni o‘zgartirishingiz mumkin.</string>
     <string name="duels_searching_opponent">Raqib qidirilmoqda (%1$ds)…</string>
     <string name="duels_practice_with_bot">Bot bilan mashq</string>
     <string name="duels_practice_bot_desc">Oflayn mashq (%1$ds/yurish). Natija reytingga ta’sir qilmaydi.</string>

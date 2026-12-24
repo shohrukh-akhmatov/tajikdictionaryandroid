@@ -383,6 +383,7 @@
     <string name="profile_kind_child">Реҷаи кӯдакона</string>
     <string name="profile_kind_child_sub">Даврҳои 6-калимагӣ · бе клавиатура ва реклама</string>
     <string name="profile_save">Захира кардан</string>
+    <string name="profile_editor_changed">Профил тағйир ёфт ё дастнорас аст. Равзанаи таҳрирро пӯшед ва аз нав кушоед.</string>
     <string name="profile_delete">Ҳазфи профил</string>
     <string name="profile_delete_confirm_title">Профили «%1$s» ҳазф шавад?</string>
     <string name="profile_delete_confirm_msg">Ҳамаи пешрафт ва калимаҳои захирашудаи «%1$s» аз ин дастгоҳ пок мешаванд.</string>
@@ -802,7 +803,7 @@
     <string name="duels_call_for_challenge">Ба рақобат даъват</string>
     <string name="duels_call_for_challenge_desc">Ҷустуҷӯи ҳарифи зинда (%1$dс/навбат). Пас аз 10 сония метавонед бо бот машқ кунед.</string>
     <string name="duels_online_unavailable_try_bot">Ҷустуҷӯи онлайн муваққатан дастрас нест, то дуэлҳои Firebase пайваст шаванд. Машқ бо ботро санҷед!</string>
-    <string name="profile_single_device_note">Як ҳисоб барои як телефон. Шумо метавонед ном, аватар ва реҷаи Калонсол/Кӯдакро дар боло иваз кунед.</string>
+    <string name="profile_single_device_note">Як ҳисоб барои як телефон. Шумо метавонед ном ва аватарро дар боло иваз кунед.</string>
     <string name="duels_searching_opponent">Ҷустуҷӯи ҳариф (%1$dс)…</string>
     <string name="duels_practice_with_bot">Машқ бо бот</string>
     <string name="duels_practice_bot_desc">Машқи офлайн (%1$dс/навбат). Ғалаба ва бохт ба рейтинг таъсир намерасонад.</string>

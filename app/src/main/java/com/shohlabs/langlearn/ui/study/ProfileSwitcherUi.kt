@@ -50,6 +50,8 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +70,8 @@ import androidx.compose.ui.unit.sp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.domain.model.GamificationSummary
 import com.shohlabs.langlearn.domain.model.LearnerProfile
-import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -246,6 +249,7 @@ fun FamilyLearnersCard(
                 }
                 FilledTonalButton(
                     onClick = onAddProfile,
+                    enabled = !activeProfile.isChild,
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -428,7 +432,7 @@ fun FamilyLearnersCard(
                 }
             }
 
-            if (profiles.size < LearnerProfile.MAX_PROFILES) {
+            if (profiles.size < LearnerProfile.MAX_PROFILES && !activeProfile.isChild) {
                 OutlinedButton(
                     onClick = onAddProfile,
                     modifier = Modifier.fillMaxWidth(),
@@ -600,7 +604,7 @@ fun ProfileSwitcherSheet(
                         )
                     }
                 }
-            } else if (profiles.size < profileLimit) {
+            } else if (profiles.size < profileLimit && !activeProfile.isChild) {
                 Button(
                     onClick = onAddProfileClick,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -610,7 +614,7 @@ fun ProfileSwitcherSheet(
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.profile_add_learner))
                 }
-            } else {
+            } else if (profiles.size >= profileLimit) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -651,32 +655,42 @@ fun ProfileSwitcherSheet(
 /** Dialog to create a new learner profile or edit/delete an existing profile. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileEditorDialog(
-    initialProfile: LearnerProfile?,
+internal fun ProfileEditorDialog(
+    settings: SettingsRepository,
+    launchReceipt: SettingsRepository.ProfileEditorReceipt,
     existingCount: Int,
     canDelete: Boolean,
-    onSave: (name: String, avatar: String, colorHex: String, kind: ProfileKind) -> Unit,
-    onDelete: (() -> Unit)? = null,
+    onSaved: () -> Unit,
+    onDelete: ((SettingsRepository.ProfileEditorReceipt) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val initialProfile = launchReceipt.target
     val defaultName = if (initialProfile != null) initialProfile.localizedDisplayName() else ""
-    var name by remember(initialProfile) { mutableStateOf(defaultName) }
-    var avatar by remember(initialProfile) {
+    var name by remember(launchReceipt) { mutableStateOf(defaultName) }
+    var avatar by remember(launchReceipt) {
         mutableStateOf(
             initialProfile?.avatar
                 ?: LearnerProfile.AVATARS.getOrElse(existingCount % LearnerProfile.AVATARS.size) { LearnerProfile.DEFAULT_AVATAR },
         )
     }
-    var colorHex by remember(initialProfile) {
+    var colorHex by remember(launchReceipt) {
         mutableStateOf(
             initialProfile?.colorHex
                 ?: LearnerProfile.COLORS.getOrElse(existingCount % LearnerProfile.COLORS.size) { LearnerProfile.DEFAULT_COLOR },
         )
     }
-    var kind by remember(initialProfile) { mutableStateOf(initialProfile?.kind ?: ProfileKind.ADULT) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var receipt by remember(settings, launchReceipt) { mutableStateOf<SettingsRepository.ProfileEditorReceipt?>(null) }
+    var saving by remember(settings, launchReceipt) { mutableStateOf(false) }
+    var admissionLoaded by remember(settings, launchReceipt) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(settings, launchReceipt) {
+        receipt = launchReceipt.takeIf { settings.confirmProfileEditor(it) }
+        admissionLoaded = true
+    }
+    val canRemove = canDelete && receipt?.mayDelete == true
+    var confirmDelete by remember(launchReceipt) { mutableStateOf(false) }
 
-    if (confirmDelete && initialProfile != null && onDelete != null) {
+    if (confirmDelete && initialProfile != null && onDelete != null && canRemove) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.profile_delete_confirm_title, initialProfile.localizedDisplayName())) },
@@ -685,7 +699,7 @@ fun ProfileEditorDialog(
                 TextButton(
                     onClick = {
                         confirmDelete = false
-                        onDelete()
+                        receipt?.let(onDelete)
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) {
@@ -799,54 +813,15 @@ fun ProfileEditorDialog(
                     }
                 }
 
-                Text(
-                    stringResource(R.string.profile_kind_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        Triple(ProfileKind.ADULT, R.string.profile_kind_adult, R.string.profile_kind_adult_sub),
-                        Triple(ProfileKind.CHILD, R.string.profile_kind_child, R.string.profile_kind_child_sub),
-                    ).forEach { (option, titleRes, subRes) ->
-                        val selected = kind == option
-                        val accent = parseProfileColor(colorHex)
-                        Surface(
-                            onClick = { kind = option },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) accent else Color.Transparent,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        stringResource(titleRes),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        stringResource(subRes),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (selected) {
-                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = accent)
-                                }
-                            }
-                        }
-                    }
+                if (admissionLoaded && receipt == null) {
+                    Text(
+                        stringResource(R.string.profile_editor_changed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
-                if (initialProfile != null && canDelete && onDelete != null) {
+                if (initialProfile != null && canRemove && onDelete != null) {
                     TextButton(
                         onClick = { confirmDelete = true },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -861,9 +836,23 @@ fun ProfileEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = receipt != null && !saving,
                 onClick = {
+                    val original = receipt ?: return@Button
                     val finalName = name.trim().ifEmpty { LearnerProfile.DEFAULT_NAME }
-                    onSave(finalName, avatar, colorHex, kind)
+                    val storedName = if (initialProfile != null && name.trim() == defaultName) initialProfile.name else finalName
+                    saving = true
+                    scope.launch {
+                        val saved = try {
+                            settings.saveProfileEditor(original, storedName, avatar, colorHex)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: java.io.IOException) {
+                            false
+                        }
+                        saving = false
+                        if (saved) onSaved() else receipt = null
+                    }
                 },
             ) {
                 Text(stringResource(R.string.profile_save))

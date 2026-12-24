@@ -383,6 +383,7 @@
     <string name="profile_kind_child">Kid mode</string>
     <string name="profile_kind_child_sub">6-word rounds · choice &amp; tiles only · no ads</string>
     <string name="profile_save">Save</string>
+    <string name="profile_editor_changed">Profile changed or is unavailable. Close and reopen the editor.</string>
     <string name="profile_delete">Delete profile</string>
     <string name="profile_delete_confirm_title">Delete %1$s?</string>
     <string name="profile_delete_confirm_msg">This removes all learning progress and saved words for %1$s on this device.</string>
@@ -802,7 +803,7 @@
     <string name="duels_call_for_challenge">Call for Challenge</string>
     <string name="duels_call_for_challenge_desc">Find a live opponent (%1$ds/turn). After 10 seconds you can practice with a bot while searching.</string>
     <string name="duels_online_unavailable_try_bot">Online matchmaking is temporarily unavailable while Firebase duels are being connected. Try Practice with Bot!</string>
-    <string name="profile_single_device_note">One account per device. You can edit your name, avatar, and Adult/Child mode above.</string>
+    <string name="profile_single_device_note">One account per device. You can edit your name and avatar above.</string>
     <string name="duels_searching_opponent">Looking for opponent (%1$ds)…</string>
     <string name="duels_practice_with_bot">Practice with Bot</string>
     <string name="duels_practice_bot_desc">Offline practice (%1$ds/turn). Wins and losses do not affect your ranking.</string>

@@ -307,6 +307,24 @@ internal fun LearnScreen(
     var showProfileSwitcher by rememberSaveable { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<LearnerProfile?>(null) }
+    var profileEditorLaunch by remember { mutableStateOf<SettingsRepository.ProfileEditorReceipt?>(null) }
+    val observedProfileOptions by settings.profileManagementOptions.collectAsStateWithLifecycle(initialValue = null)
+    val renderedProfileOptions = observedProfileOptions?.takeIf {
+        it.active == activeProfile && it.profiles == profiles
+    }
+
+    fun openProfileEditor(original: SettingsRepository.ProfileEditorReceipt?, closeSwitcher: Boolean) {
+        val receipt = original ?: return
+        if (profileEditorLaunch != null) return
+        scope.launch {
+            if (!settings.confirmProfileEditor(receipt) || profileEditorLaunch != null) return@launch
+            profileEditorLaunch = receipt
+            if (closeSwitcher) showProfileSwitcher = false
+            editingProfile = receipt.target
+            showAddProfileDialog = receipt.target == null
+        }
+    }
+
     var whoIsLearningChecked by rememberSaveable { mutableStateOf(false) }
     var trainingPlacementPrompt by remember { mutableStateOf<LearnPracticeOffer?>(null) }
     var skippedPlacementOwner by remember { mutableStateOf<PracticeOwnership?>(null) }
@@ -324,6 +342,24 @@ internal fun LearnScreen(
             action()
         }
     }
+
+    fun requestProfileSwitch(original: SettingsRepository.ProfileSwitchReceipt?, closeSwitcher: Boolean) {
+        val receipt = original ?: return
+        scope.launch {
+            if (!settings.confirmProfileSwitch(receipt)) return@launch
+            val action: () -> Unit = {
+                scope.launch {
+                    if (settings.switchProfileFromSheet(receipt, parentConfirmed = receipt.needsParent) && closeSwitcher)
+                        showProfileSwitcher = false
+                }
+                Unit
+            }
+            if (receipt.needsParent) {
+                if (pendingAdultAction == null) pendingAdultAction = action
+            } else action()
+        }
+    }
+
 
     fun requiresProfileConfirmation(): Boolean {
         if (profileLimit <= 1 || whoIsLearningChecked || profiles.size < 2 || activeProfile.isChild) return false
@@ -933,17 +969,11 @@ internal fun LearnScreen(
                 activeSummary = fullSummary,
                 statsByProfile = profileStats,
                 onSelectProfile = { targetId ->
-                    guardAdultAction { scope.launch { settings.switchProfile(targetId) } }
+                    requestProfileSwitch(renderedProfileOptions?.select?.get(targetId), closeSwitcher = false)
                 },
                 onOpenSwitcher = { guardAdultAction { showProfileSwitcher = true } },
                 onAddProfile = {
-                    guardAdultAction {
-                        if (profiles.size < LearnerProfile.MAX_PROFILES) {
-                            showAddProfileDialog = true
-                        } else {
-                            showProfileSwitcher = true
-                        }
-                    }
+                    openProfileEditor(renderedProfileOptions?.add, closeSwitcher = false)
                 },
             )
 
@@ -1025,18 +1055,13 @@ internal fun LearnScreen(
             activeProfile = activeProfile,
             statsByProfile = profileStats,
             onSelectProfile = { targetId ->
-                guardAdultAction {
-                    showProfileSwitcher = false
-                    scope.launch { settings.switchProfile(targetId) }
-                }
+                requestProfileSwitch(renderedProfileOptions?.select?.get(targetId), closeSwitcher = true)
             },
             onAddProfileClick = {
-                showProfileSwitcher = false
-                showAddProfileDialog = true
+                openProfileEditor(renderedProfileOptions?.add, closeSwitcher = true)
             },
             onEditProfileClick = { target ->
-                showProfileSwitcher = false
-                editingProfile = target
+                openProfileEditor(renderedProfileOptions?.edit?.get(target), closeSwitcher = true)
             },
             onDismiss = {
                 showProfileSwitcher = false
@@ -1046,54 +1071,39 @@ internal fun LearnScreen(
     }
 
     if (showAddProfileDialog && profileLimit > 1) {
-        ProfileEditorDialog(
-            initialProfile = null,
-            existingCount = profiles.size,
-            canDelete = false,
-            onSave = { name, avatar, colorHex, kind ->
-                showAddProfileDialog = false
-                scope.launch {
-                    settings.addProfile(
-                        name = name,
-                        avatar = avatar,
-                        colorHex = colorHex,
-                        kind = kind,
-                        switchToNew = true,
-                    )
-                }
-            },
-            onDismiss = { showAddProfileDialog = false },
-        )
+        profileEditorLaunch?.takeIf { it.target == null }?.let { original ->
+            ProfileEditorDialog(
+                settings = settings,
+                launchReceipt = original,
+                existingCount = profiles.size,
+                canDelete = false,
+                onSaved = { showAddProfileDialog = false; profileEditorLaunch = null },
+                onDismiss = { showAddProfileDialog = false; profileEditorLaunch = null },
+            )
+        }
     }
 
     editingProfile?.let { target ->
-        ProfileEditorDialog(
-            initialProfile = target,
-            existingCount = profiles.size,
-            canDelete = profiles.size > 1,
-            onSave = { name, avatar, colorHex, kind ->
-                editingProfile = null
-                scope.launch {
-                    settings.updateProfile(
-                        id = target.id,
-                        name = name,
-                        avatar = avatar,
-                        colorHex = colorHex,
-                        kind = kind,
-                    )
-                }
-            },
-            onDelete = {
-                editingProfile = null
-                scope.launch {
-                    val deleted = settings.deleteProfile(target.id)
-                    if (deleted) {
-                        userData.deleteProfileData(context, target.id)
+        profileEditorLaunch?.takeIf { it.target == target }?.let { original ->
+            ProfileEditorDialog(
+                settings = settings,
+                launchReceipt = original,
+                existingCount = profiles.size,
+                canDelete = profiles.size > 1,
+                onSaved = { editingProfile = null; profileEditorLaunch = null },
+                onDelete = { receipt ->
+                    scope.launch {
+                        val deleted = settings.deleteProfileFromEditor(receipt)
+                        if (deleted) {
+                            editingProfile = null
+                            profileEditorLaunch = null
+                            userData.deleteProfileData(context, target.id)
+                        }
                     }
-                }
-            },
-            onDismiss = { editingProfile = null },
-        )
+                },
+                onDismiss = { editingProfile = null; profileEditorLaunch = null },
+            )
+        }
     }
 
     if (showSentenceCheck) {
@@ -1104,13 +1114,17 @@ internal fun LearnScreen(
     }
 
     pendingAdultAction?.let { action ->
-        ParentGateDialog(
-            onSuccess = {
-                pendingAdultAction = null
-                action()
-            },
-            onDismiss = { pendingAdultAction = null },
-        )
+        androidx.compose.runtime.key(action) {
+            ParentGateDialog(
+                onSuccess = {
+                    if (pendingAdultAction === action) {
+                        pendingAdultAction = null
+                        action()
+                    }
+                },
+                onDismiss = { if (pendingAdultAction === action) pendingAdultAction = null },
+            )
+        }
     }
 }
 

@@ -30,6 +30,79 @@ class LearnerProfilesSettingsTest {
     }
 
     @Test
+    fun profileEditorCreatesOnlyGeneralProfilesAndPreservesLegacyRestriction() = runBlocking {
+        val create = requireNotNull(settings.profileManagementOptions.first()?.add)
+        assertTrue(settings.confirmProfileEditor(create))
+        assertTrue(settings.saveProfileEditor(create, "New learner", "", ""))
+        assertFalse(settings.saveProfileEditor(create, "Duplicate", "", ""))
+        val general = settings.activeProfile.first()
+        assertEquals(ProfileKind.ADULT, general.kind)
+        val editGeneral = requireNotNull(settings.captureProfileEditor(general))
+        assertTrue(settings.saveProfileEditor(editGeneral, "Renamed learner", "", ""))
+        assertEquals(ProfileKind.ADULT, settings.activeProfile.first().kind)
+
+        // This is an existing legacy learner fixture, not a creation option in the UI.
+        val child = settings.addProfile("Legacy learner", "", "", ProfileKind.CHILD)!!
+        assertNull(settings.captureProfileEditor(null))
+        val editChild = requireNotNull(settings.captureProfileEditor(child))
+        assertFalse(editChild.mayDelete)
+        assertFalse(settings.deleteProfileFromEditor(editChild))
+        assertTrue(settings.saveProfileEditor(editChild, "Renamed restricted learner", "", ""))
+        val renamed = settings.activeProfile.first()
+        assertEquals(child.id, renamed.id)
+        assertEquals(child.createdAtMs, renamed.createdAtMs)
+        assertEquals(ProfileKind.CHILD, renamed.kind)
+        assertFalse(settings.showNameOnShareCards.first())
+        val backup = settings.getProfileSettingsBackup(child.id)
+        val merged = requireNotNull(settings.upsertImportedProfile(renamed.copy(kind = ProfileKind.ADULT), backup))
+        assertEquals(ProfileKind.CHILD, merged.kind)
+        assertTrue(settings.activeProfile.first().isChild)
+        assertEquals(3, settings.profiles.first().size)
+    }
+
+    @Test
+    fun profileEditorRejectsInactiveRoleAbaAndSameIdentityRestore() = runBlocking {
+        val active = settings.activeProfile.first()
+        val child = settings.addProfile("Legacy learner", "", "", ProfileKind.CHILD, switchToNew = false)!!
+        val beforeRoleAba = requireNotNull(settings.profileManagementOptions.first()?.edit?.get(child))
+        assertTrue(settings.confirmProfileEditor(beforeRoleAba))
+        settings.updateProfile(child.id, child.name, child.avatar, child.colorHex, ProfileKind.ADULT)
+        settings.updateProfile(child.id, child.name, child.avatar, child.colorHex, ProfileKind.CHILD)
+        assertEquals(active.id, settings.activeProfile.first().id)
+        assertFalse(settings.confirmProfileEditor(beforeRoleAba))
+        assertFalse(settings.saveProfileEditor(beforeRoleAba, "Stale", "", ""))
+        assertFalse(settings.deleteProfileFromEditor(beforeRoleAba))
+        val beforeRestore = requireNotNull(settings.captureProfileEditor(child))
+        settings.upsertImportedProfile(child, settings.getProfileSettingsBackup(child.id))
+        assertFalse(settings.confirmProfileEditor(beforeRestore))
+        assertFalse(settings.saveProfileEditor(beforeRestore, "Stale restore", "", ""))
+        val beforeSwitch = requireNotNull(settings.captureProfileEditor(child))
+        settings.switchProfile(child.id, nowMs = 42)
+        settings.switchProfile(active.id, nowMs = 42)
+        assertFalse(settings.saveProfileEditor(beforeSwitch, "Stale switch", "", ""))
+        assertEquals(child, settings.profiles.first().single { it.id == child.id })
+        val beforePlanAba = requireNotNull(settings.profileManagementOptions.first()?.add)
+        settings.updatePurchases(com.shohlabs.langlearn.domain.model.StudyPlan.FREE, false)
+        settings.updatePurchases(com.shohlabs.langlearn.domain.model.StudyPlan.PRO, false)
+        assertFalse(settings.confirmProfileEditor(beforePlanAba))
+        assertFalse(settings.saveProfileEditor(beforePlanAba, "Stale plan", "", ""))
+
+        settings.switchProfile(child.id)
+        val switchRequest = requireNotNull(settings.profileManagementOptions.first()?.select?.get(active.id))
+        assertTrue(switchRequest.needsParent)
+        assertFalse(settings.switchProfileFromSheet(switchRequest))
+        assertTrue(settings.activeProfile.first().isChild)
+        settings.switchProfile(active.id)
+        settings.switchProfile(child.id)
+        assertFalse(settings.confirmProfileSwitch(switchRequest))
+        assertFalse(settings.switchProfileFromSheet(switchRequest, parentConfirmed = true))
+        val current = requireNotNull(settings.profileManagementOptions.first()?.select?.get(active.id))
+        assertTrue(settings.switchProfileFromSheet(current, parentConfirmed = true))
+        assertFalse(settings.switchProfileFromSheet(current, parentConfirmed = true))
+        assertEquals(active.id, settings.activeProfile.first().id)
+    }
+
+    @Test
     fun startsWithSingleDefaultProfile() = runBlocking {
         val profiles = settings.profiles.first()
         assertEquals(1, profiles.size)
