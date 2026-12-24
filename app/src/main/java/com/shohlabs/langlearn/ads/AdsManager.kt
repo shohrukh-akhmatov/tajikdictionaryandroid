@@ -85,7 +85,17 @@ object AdsManager {
     }
     private val googleInit = SdkInitLeg()
     private val yandexInit = SdkInitLeg()
-    private val sdkInitComplete get() = googleInit.ready && yandexInit.ready
+    private val sdkInitComplete get() = googleInit.acknowledged || yandexInit.acknowledged
+
+    @MainThread internal fun providerReady(provider: BannerProvider): Boolean {
+        val proof = confirmedConsent ?: return false
+        if (!consentAllowsSdk(proof)) return false
+        return when (provider) {
+            BannerProvider.GOOGLE -> googleInit.acknowledged
+            BannerProvider.YANDEX -> yandexInit.acknowledged && currentSignalsAllowYandex()
+            BannerProvider.EXHAUSTED -> false
+        }
+    }
 
     private enum class ConsentPhase { UPDATE, FORM, PRIVACY }
     private class ConsentAttempt(val authority: AdultAuthority, var phase: ConsentPhase) {
@@ -109,6 +119,7 @@ object AdsManager {
         internal var retired = false
     }
     private var adultAuthority: AdultAuthority? = null
+    private var startupAdmission: (() -> Boolean)? = null
 
     @MainThread
     internal fun bindAdultAuthority(authority: AdultAuthority) {
@@ -143,6 +154,10 @@ object AdsManager {
     internal fun admitsAdSdkStart(authority: AdultAuthority): Boolean =
         current(authority) && runCatching(authority.mayDispatch).getOrDefault(false)
 
+    /** A mounted eligible slot may initiate consent even before SDK readiness. */
+    @MainThread internal fun captureAdStartTicket(): AdultAuthority? =
+        adultAuthority?.takeIf { BuildConfig.ADS_ENABLED && !isAdsSuppressed && admitsAdSdkStart(it) }
+
     /** Banner factories use the exact captured adult ticket, not a cached Boolean. */
     @MainThread
     internal fun captureAdLoadTicket(): AdultAuthority? =
@@ -160,6 +175,7 @@ object AdsManager {
     private fun revokeAdultWork() {
         adultAuthority?.retired = true
         adultAuthority = null
+        startupAdmission = null
         consentUpdateStarted = false
         confirmedConsent = null
         privacyFormShowing = false
@@ -169,7 +185,7 @@ object AdsManager {
     }
 
     private val _canShowAds = MutableStateFlow(false)
-    /** True once consent allows ad requests and both SDKs are initialised. */
+    /** True once consent permits ads and at least one SDK acknowledged initialization. */
     val canShowAds: StateFlow<Boolean> = _canShowAds.asStateFlow()
 
     private val _isPrivacyOptionsRequired = MutableStateFlow(false)
@@ -185,16 +201,29 @@ object AdsManager {
         }
 
     /** Default deny until the mounted root confirms that neither entitlement suppresses ads. */
-    @Volatile
-    var isAdsSuppressed: Boolean = true
+    private val _suppressed = MutableStateFlow(true)
+    internal val suppression = _suppressed.asStateFlow()
+    var isAdsSuppressed: Boolean
+        get() = _suppressed.value
+        set(value) { _suppressed.value = value }
 
     // ---- Consent -------------------------------------------------------------------------------
 
+    @MainThread
+    internal fun releaseStartupAdmission(admitsSlot: () -> Boolean) {
+        if (startupAdmission === admitsSlot) startupAdmission = null
+    }
+
+    private fun admittedStartupSlot(): Boolean =
+        runCatching { startupAdmission?.invoke() == true }.getOrDefault(false)
+
     /** Requests fresh consent information once per process. Safe to call on every recomposition. */
     @MainThread
-    internal fun start(activity: Activity, authority: AdultAuthority? = null) {
-        authority ?: return
-        if (!BuildConfig.ADS_ENABLED || isAdsSuppressed || !admitsAdSdkStart(authority) || consentAttempt != null) return
+    internal fun start(activity: Activity, authority: AdultAuthority, admitsSlot: () -> Boolean) {
+        if (!BuildConfig.ADS_ENABLED || isAdsSuppressed || !admitsAdSdkStart(authority) ||
+            !runCatching(admitsSlot).getOrDefault(false)) return
+        startupAdmission = admitsSlot
+        if (consentAttempt != null) return
         val proof = confirmedConsent
         if (proof != null && proof.authority === authority) {
             if (!_canShowAds.value) finishConsentFlow(proof)
@@ -231,14 +260,35 @@ object AdsManager {
             {
                 if (consentAttempt !== attempt || attempt.phase != ConsentPhase.UPDATE) return@requestConsentInfoUpdate
                 val presenter = activityRef.get()?.takeUnless { it.isDestroyed || it.isFinishing }
-                if (!admitsAdSdkStart(authority) || presenter == null || !presenter.hasWindowFocus()) {
+                if (!admitsAdSdkStart(authority) || !admittedStartupSlot() ||
+                    presenter == null || !presenter.hasWindowFocus()) {
                     completeConsentAttempt(attempt, ConsentPhase.UPDATE, false)
+                } else if (consentInfo.consentStatus != ConsentInformation.ConsentStatus.REQUIRED) {
+                    completeConsentAttempt(attempt, ConsentPhase.UPDATE, true)
                 } else {
                     attempt.phase = ConsentPhase.FORM
-                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(presenter) { error ->
-                        if (error != null) Log.w(TAG, "Consent form could not complete: ${error.message}")
-                        completeConsentAttempt(attempt, ConsentPhase.FORM, error == null)
-                    }
+                    // Separate physical loading from presenting. The convenience API could
+                    // show a modal after the learner moved into an ad-excluded activity.
+                    UserMessagingPlatform.loadConsentForm(presenter,
+                        { form ->
+                            val currentPresenter = activityRef.get()?.takeUnless { it.isDestroyed || it.isFinishing }
+                            if (consentAttempt === attempt && attempt.phase == ConsentPhase.FORM) {
+                                if (!admitsAdSdkStart(authority) || !admittedStartupSlot() ||
+                                    currentPresenter == null || !currentPresenter.hasWindowFocus()) {
+                                    completeConsentAttempt(attempt, ConsentPhase.FORM, false)
+                                } else {
+                                    form.show(currentPresenter) { error ->
+                                        if (error != null) Log.w(TAG, "Consent form could not complete: ${error.message}")
+                                        completeConsentAttempt(attempt, ConsentPhase.FORM, error == null)
+                                    }
+                                }
+                            }
+                        },
+                        { error ->
+                            Log.w(TAG, "Consent form could not load: ${error.message}")
+                            completeConsentAttempt(attempt, ConsentPhase.FORM, false)
+                        },
+                    )
                 }
             },
             { error ->
@@ -305,7 +355,7 @@ object AdsManager {
     private fun finishConsentFlow(proof: ConsentAttempt) {
         if (!current(proof.authority) || confirmedConsent !== proof) return
         updatePrivacyRequirement()
-        if (consentAllowsSdk(proof)) initializeSdksOnce(proof)
+        if (consentAllowsStartup(proof)) initializeSdksOnce(proof)
     }
 
     @MainThread
@@ -325,9 +375,18 @@ object AdsManager {
         val config = requestConfigurationFor(signals.allowsPersonalization(consentNotRequired))
         googleRequestConfig = config
         // Before initialisation the config goes in through InitializationConfig instead.
-        if (sdkInitComplete) MobileAds.setRequestConfiguration(config)
-        YandexAds.setUserConsent(signals.allowsYandex(consentNotRequired))
+        if (googleInit.acknowledged) MobileAds.setRequestConfiguration(config)
+        YandexAds.setUserConsent(signals.allowsYandex(consentNotRequired) && signals.allowsPersonalization(consentNotRequired))
         YandexAds.setLocationTracking(false)
+    }
+
+    private fun currentSignalsAllowYandex(): Boolean {
+        val signals = TcfConsentSignals(
+            gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
+            purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
+            additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
+        )
+        return signals.allowsYandex(consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED)
     }
 
     // ---- SDK initialisation ---------------------------------------------------------------------
@@ -346,28 +405,41 @@ object AdsManager {
     }
 
     @MainThread
+    private fun consentAllowsStartup(proof: ConsentAttempt): Boolean =
+        consentAllowsSdk(proof) && admittedStartupSlot()
+
+    @MainThread
     private fun initializeSdksOnce(proof: ConsentAttempt) {
-        if (!consentAllowsSdk(proof) || activeSdkFlow === proof) return
+        if (!consentAllowsStartup(proof) || activeSdkFlow === proof) return
         activeSdkFlow = proof
         scope.launch {
             try {
-                if (!consentAllowsSdk(proof)) return@launch
+                if (!consentAllowsStartup(proof)) return@launch
                 applyPrivacySignals()
                 // Await process-wide actual acknowledgements; only fresh current consent can
                 // launch an as-yet undispatched leg or publish readiness.
-                if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000")) {
+                if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000") ||
+                    AdPlacement.entries.none { it.ids()?.google?.isNotBlank() == true }) {
                     googleInit.skipIfUndispatched() // intentionally configured out, no SDK dispatch
                 }
-                if (!awaitSdkLeg(googleInit, proof) {
+                awaitSdkLeg(googleInit, proof) {
                     val builder = InitializationConfig.Builder(BuildConfig.ADMOB_APP_ID)
                     googleRequestConfig?.let { builder.setRequestConfiguration(it) }
                     MobileAds.initialize(appContext, builder.build()) {
                         scope.launch { googleInit.finish(true) }
                     }
-                }) return@launch
-                if (!awaitSdkLeg(yandexInit, proof) {
-                    YandexAds.initialize(appContext) { scope.launch { yandexInit.finish(true) } }
-                }) return@launch
+                }
+                // An unavailable Google SDK must not suppress an independently healthy
+                // Yandex SDK, and vice versa. Never retry ambiguous initialization.
+                if (!consentAllowsStartup(proof)) return@launch
+                if (AdPlacement.entries.none { it.ids()?.yandex?.isNotBlank() == true }) yandexInit.skipIfUndispatched()
+                // A missing TCF vendor consent is not a provider failure. Do not
+                // initialize or request Yandex until a genuine fresh consent grants it.
+                if (currentSignalsAllowYandex()) {
+                    awaitSdkLeg(yandexInit, proof) {
+                        YandexAds.initialize(appContext) { scope.launch { yandexInit.finish(true) } }
+                    }
+                }
                 publishAdsAvailable(proof)
             } finally {
                 if (activeSdkFlow === proof) activeSdkFlow = null
@@ -377,7 +449,7 @@ object AdsManager {
 
     @MainThread
     private suspend fun awaitSdkLeg(leg: SdkInitLeg, proof: ConsentAttempt, dispatch: () -> Unit): Boolean {
-        if (!consentAllowsSdk(proof)) return false
+        if (!consentAllowsStartup(proof)) return false
         val pending = leg.result ?: leg.begin().also {
             try {
                 dispatch()
@@ -390,12 +462,13 @@ object AdsManager {
         // This is not a retry timer: timeout irreversibly retires the ambiguous leg.
         val acknowledged = withTimeoutOrNull(SDK_INIT_TIMEOUT_MILLIS) { pending.await() }
         if (acknowledged == null) leg.finish(false)
-        return acknowledged == true && leg.ready && consentAllowsSdk(proof)
+        return acknowledged == true && leg.ready && consentAllowsStartup(proof)
     }
 
     @MainThread
     private fun publishAdsAvailable(proof: ConsentAttempt) {
-        if (!sdkInitComplete || !consentAllowsSdk(proof)) return
+        if (!sdkInitComplete || !consentAllowsStartup(proof)) return
+        if (!providerReady(BannerProvider.GOOGLE) && !providerReady(BannerProvider.YANDEX)) return
         // Consent was freshly confirmed for this mounted owner. A stale owner's callback
         // can only complete the process-wide leg, never publish or start another leg.
         _canShowAds.value = true

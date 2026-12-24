@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ads
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -136,4 +137,35 @@ class AdsAvailabilityTest {
         assertTrue(AdsAvailability.shouldTryYandex())
         assertTrue(AdsAvailability.shouldTryAds())
     }
+    @Test fun providersUseIndependentCooldownsAndLastLoadedPreference() {
+        assertEquals(BannerProvider.YANDEX, AdsAvailability.preferredProvider())
+        AdsAvailability.recordFailure(BannerProvider.GOOGLE)
+        assertFalse(AdsAvailability.shouldTryGoogle())
+        assertTrue(AdsAvailability.shouldTryYandex())
+        AdsAvailability.recordSuccess(BannerProvider.YANDEX)
+        assertFalse(AdsAvailability.shouldTryGoogle())
+        now += AdsAvailability.YANDEX_BACKOFF_RETRY_MILLIS
+        assertTrue(AdsAvailability.shouldTryGoogle())
+        AdsAvailability.recordFailure(BannerProvider.GOOGLE, isOnline = false)
+        assertTrue(AdsAvailability.shouldTryGoogle())
+        AdsAvailability.recordFailure(BannerProvider.GOOGLE)
+        AdsAvailability.recordFailure(BannerProvider.YANDEX)
+        now += AdsAvailability.YANDEX_BACKOFF_RETRY_MILLIS
+        assertTrue(AdsAvailability.shouldTryYandex())
+        assertFalse(AdsAvailability.shouldTryGoogle())
+        now += AdsAvailability.YANDEX_BACKOFF_FIRST_MILLIS
+        AdsAvailability.recordSuccess(BannerProvider.GOOGLE)
+        assertEquals(BannerProvider.GOOGLE, AdsAvailability.preferredProvider())
+        assertTrue(AdsAvailability.shouldTryGoogle())
+    }
+
+    @Test fun alreadyOpenGlobalBreakerDoesNotExtendOnConcurrentFailure() {
+        repeat(3) { AdsAvailability.recordAdsFailure() }
+        now += AdsAvailability.ADS_COOLDOWN_MILLIS - 1
+        repeat(4) { AdsAvailability.recordAdsFailure() }
+        assertFalse(AdsAvailability.shouldTryAds())
+        now += 1L
+        assertTrue(AdsAvailability.shouldTryAds())
+    }
+
 }

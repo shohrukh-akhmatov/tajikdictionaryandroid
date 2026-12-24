@@ -21,7 +21,7 @@ class BannerWaterfallReducerTest {
         assertEquals(1, skipped.attemptId)
 
         val exhausted = reduceBannerWaterfall(
-            skipped,
+            skipped.copy(dispatched = true),
             BannerWaterfallEvent.GoogleFailed(attemptId = 1),
         )
         assertEquals(BannerProvider.EXHAUSTED, exhausted.provider)
@@ -38,7 +38,7 @@ class BannerWaterfallReducerTest {
     @Test
     fun `Yandex failure advances to one Google attempt`() {
         val next = reduceBannerWaterfall(
-            BannerWaterfallState(),
+            BannerWaterfallState(dispatched = true),
             BannerWaterfallEvent.YandexFailed(attemptId = 0),
         )
 
@@ -49,7 +49,7 @@ class BannerWaterfallReducerTest {
     @Test
     fun `Yandex timeout follows the same fallback path`() {
         val next = reduceBannerWaterfall(
-            BannerWaterfallState(),
+            BannerWaterfallState(dispatched = true),
             BannerWaterfallEvent.YandexTimedOut(attemptId = 0),
         )
 
@@ -62,6 +62,7 @@ class BannerWaterfallReducerTest {
         val google = BannerWaterfallState(
             provider = BannerProvider.GOOGLE,
             attemptId = 1,
+            dispatched = true,
         )
 
         val afterLateLoad = reduceBannerWaterfall(
@@ -79,7 +80,7 @@ class BannerWaterfallReducerTest {
     @Test
     fun `a loaded Yandex creative survives later failure callbacks`() {
         val loaded = reduceBannerWaterfall(
-            BannerWaterfallState(),
+            BannerWaterfallState(dispatched = true),
             BannerWaterfallEvent.YandexLoaded(attemptId = 0),
         )
         val afterFailure = reduceBannerWaterfall(
@@ -96,6 +97,7 @@ class BannerWaterfallReducerTest {
         val google = BannerWaterfallState(
             provider = BannerProvider.GOOGLE,
             attemptId = 1,
+            dispatched = true,
         )
         val exhausted = reduceBannerWaterfall(
             google,
@@ -111,6 +113,7 @@ class BannerWaterfallReducerTest {
         val google = BannerWaterfallState(
             provider = BannerProvider.GOOGLE,
             attemptId = 1,
+            dispatched = true,
         )
         val exhausted = reduceBannerWaterfall(
             google,
@@ -126,6 +129,7 @@ class BannerWaterfallReducerTest {
         val google = BannerWaterfallState(
             provider = BannerProvider.GOOGLE,
             attemptId = 1,
+            dispatched = true,
         )
         val loaded = reduceBannerWaterfall(
             google,
@@ -162,4 +166,44 @@ class BannerWaterfallReducerTest {
 
         assertEquals(BannerProvider.EXHAUSTED, initial.provider)
     }
+    @Test fun preferredGoogleCanFallBackToYandexExactlyOnce() {
+        val google = initialBannerWaterfallState(true, preferred = BannerProvider.GOOGLE)
+        assertEquals(BannerProvider.GOOGLE, google.provider)
+        val yandex = reduceBannerWaterfall(google.copy(dispatched = true), BannerWaterfallEvent.GoogleFailed(google.attemptId), hasYandexUnit = true)
+        assertEquals(BannerProvider.YANDEX, yandex.provider)
+        assertEquals(yandex, reduceBannerWaterfall(yandex, BannerWaterfallEvent.GoogleLoaded(google.attemptId), hasYandexUnit = true))
+        val done = reduceBannerWaterfall(yandex.copy(dispatched = true), BannerWaterfallEvent.YandexTimedOut(yandex.attemptId), hasYandexUnit = true)
+        assertEquals(BannerProvider.EXHAUSTED, done.provider)
+        assertEquals(done, reduceBannerWaterfall(done, BannerWaterfallEvent.YandexLoaded(yandex.attemptId)))
+    }
+
+    @Test fun cooldownOrAbsentLegIsSkippedWithoutRetry() {
+        assertEquals(BannerProvider.YANDEX, initialBannerWaterfallState(true, tryGoogle = false,
+            preferred = BannerProvider.GOOGLE).provider)
+        assertEquals(BannerProvider.EXHAUSTED, initialBannerWaterfallState(false, tryGoogle = false).provider)
+        val skip = BannerWaterfallEvent.YandexSkipped(0)
+        assertTrue(!skip.isFailure)
+        val done = reduceBannerWaterfall(BannerWaterfallState(), skip, hasGoogleUnit = false)
+        assertEquals(BannerProvider.EXHAUSTED, done.provider)
+        val google = reduceBannerWaterfall(BannerWaterfallState(dispatched = true), BannerWaterfallEvent.YandexFailed(0))
+        assertEquals(BannerProvider.EXHAUSTED, reduceBannerWaterfall(google,
+            BannerWaterfallEvent.GoogleSkipped(google.attemptId), hasYandexUnit = true).provider)
+    }
+
+    @Test fun onlyDispatchedFailuresCountTowardBothProviderExhaustion() {
+        val initial = BannerWaterfallState()
+        assertEquals(initial, reduceBannerWaterfall(initial, BannerWaterfallEvent.YandexTimedOut(0)))
+        assertEquals(initial, reduceBannerWaterfall(initial, BannerWaterfallEvent.YandexFailed(0)))
+        val started = reduceBannerWaterfall(initial, BannerWaterfallEvent.YandexDispatched(0))
+        assertTrue(started.dispatched)
+        val g = reduceBannerWaterfall(started, BannerWaterfallEvent.YandexFailed(0))
+        assertEquals(setOf(BannerProvider.YANDEX), g.failedProviders)
+        assertTrue(!g.dispatched)
+        val skipped = reduceBannerWaterfall(g, BannerWaterfallEvent.GoogleSkipped(g.attemptId))
+        assertEquals(setOf(BannerProvider.YANDEX), skipped.failedProviders)
+        val gStarted = reduceBannerWaterfall(g, BannerWaterfallEvent.GoogleDispatched(g.attemptId))
+        val both = reduceBannerWaterfall(gStarted, BannerWaterfallEvent.GoogleTimedOut(g.attemptId))
+        assertEquals(setOf(BannerProvider.YANDEX, BannerProvider.GOOGLE), both.failedProviders)
+    }
+
 }

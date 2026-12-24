@@ -1,84 +1,69 @@
 package com.shohlabs.langlearn.ads
 
-import java.util.concurrent.atomic.AtomicLong
-
-/**
- * App-wide circuit breaker for the banner waterfall (Yandex -> Google).
- *
- * Every screen change remounts the pinned banner. Without a back-off, each remount re-opens a doomed request on a network whose answer the
- * app already knows, and each one pays its own full-length timeout before
- * moving on. Two independent, escalating cooldowns stop that:
- *
- *  - Yandex leg: the first Yandex failure retries shortly
- *    ([YANDEX_BACKOFF_RETRY_MILLIS]), a second consecutive failure backs off
- *    for [YANDEX_BACKOFF_FIRST_MILLIS], and anything beyond backs off for
- *    [YANDEX_BACKOFF_MAX_MILLIS] and stays there, so the fallback (Google)
- *    still runs in the meantime. A Yandex success resets the escalation.
- *  - Whole waterfall: after [ADS_FAILURE_THRESHOLD] consecutive placements
- *    where both providers failed, ads are skipped entirely for
- *    [ADS_COOLDOWN_MILLIS]. A success from either provider resets it.
+/** Process-wide, independent provider breakers and bounded full-slot cooldown.
+ * The provider that most recently actually loaded starts subsequent eligible slots.
+ * No automatic restart is scheduled: cooldown is inspected only on a new eligible mount.
  */
 object AdsAvailability {
+    private data class Health(var failures: Long = 0, var until: Long = 0)
+    private val yandex = Health()
+    private val google = Health()
+    private var preferred = BannerProvider.YANDEX
+    private var adsFailures = 0L
+    private var adsCooldownUntil = 0L
 
-    private val yandexFailures = AtomicLong(0)
-    private val yandexCooldownUntil = AtomicLong(0)
+    /** Monotonic device uptime, injectable for deterministic tests. */
+    @Volatile internal var uptimeMillis: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 
-    private val adsFailures = AtomicLong(0)
-    private val adsCooldownUntil = AtomicLong(0)
+    @Synchronized internal fun shouldTry(provider: BannerProvider): Boolean =
+        provider != BannerProvider.EXHAUSTED && uptimeMillis() >= health(provider).until
 
-    /** Clock is injectable so tests do not have to sleep through a cooldown. */
-    @Volatile
-    internal var uptimeMillis: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+    @Synchronized fun shouldTryYandex(): Boolean = shouldTry(BannerProvider.YANDEX)
+    @Synchronized internal fun shouldTryGoogle(): Boolean = shouldTry(BannerProvider.GOOGLE)
+    @Synchronized fun shouldTryAds(): Boolean = uptimeMillis() >= adsCooldownUntil
+    @Synchronized internal fun preferredProvider(): BannerProvider = preferred
 
-    /** False while the Yandex breaker is open -- callers should start at Google. */
-    fun shouldTryYandex(): Boolean = uptimeMillis() >= yandexCooldownUntil.get()
-
-    /** False while the ads breaker is open -- callers should skip the slot entirely. */
-    fun shouldTryAds(): Boolean = uptimeMillis() >= adsCooldownUntil.get()
-
-    fun recordYandexSuccess() {
-        yandexFailures.set(0)
-        yandexCooldownUntil.set(0)
+    @Synchronized internal fun recordSuccess(provider: BannerProvider) {
+        if (provider == BannerProvider.EXHAUSTED) return
+        health(provider).apply { failures = 0; until = 0 }
+        preferred = provider
         recordAdsSuccess()
     }
+    fun recordYandexSuccess() = recordSuccess(BannerProvider.YANDEX)
+    @Synchronized fun recordAdsSuccess() { adsFailures = 0; adsCooldownUntil = 0 }
 
-    fun recordAdsSuccess() {
-        adsFailures.set(0)
-        adsCooldownUntil.set(0)
+    @Synchronized internal fun recordFailure(provider: BannerProvider, isOnline: Boolean = true) {
+        if (!isOnline || provider == BannerProvider.EXHAUSTED) return
+        health(provider).apply {
+            failures = (failures + 1).coerceAtMost(3)
+            until = deadline(when (failures) {
+                1L -> YANDEX_BACKOFF_RETRY_MILLIS
+                2L -> YANDEX_BACKOFF_FIRST_MILLIS
+                else -> YANDEX_BACKOFF_MAX_MILLIS
+            })
+        }
     }
+    fun recordYandexFailure(isOnline: Boolean = true) = recordFailure(BannerProvider.YANDEX, isOnline)
 
-    fun recordYandexFailure(isOnline: Boolean = true) {
-        if (!isOnline) return
-        val failures = yandexFailures.incrementAndGet()
-        yandexCooldownUntil.set(uptimeMillis() + yandexBackoffFor(failures))
-    }
-
-    fun recordAdsFailure(isOnline: Boolean = true) {
-        if (!isOnline) return
-        if (adsFailures.incrementAndGet() >= ADS_FAILURE_THRESHOLD) {
-            adsFailures.set(0)
-            adsCooldownUntil.set(uptimeMillis() + ADS_COOLDOWN_MILLIS)
+    @Synchronized fun recordAdsFailure(isOnline: Boolean = true) {
+        if (!isOnline || !shouldTryAds()) return
+        if (++adsFailures >= ADS_FAILURE_THRESHOLD) {
+            adsFailures = 0
+            adsCooldownUntil = deadline(ADS_COOLDOWN_MILLIS)
         }
     }
 
-    internal fun resetForTest() {
-        yandexFailures.set(0)
-        yandexCooldownUntil.set(0)
-        adsFailures.set(0)
-        adsCooldownUntil.set(0)
-    }
+    private fun health(provider: BannerProvider): Health =
+        if (provider == BannerProvider.YANDEX) yandex else google
+    private fun deadline(duration: Long): Long = uptimeMillis().coerceAtMost(Long.MAX_VALUE - duration) + duration
 
-    /**
-     * Escalating back-off for the Yandex leg: the first no-fill retries
-     * shortly, a second consecutive one backs off for a few minutes, and
-     * anything beyond stays at the longest.
-     */
-    private fun yandexBackoffFor(consecutiveFailures: Long): Long =
-        when (consecutiveFailures) {
-            1L -> YANDEX_BACKOFF_RETRY_MILLIS
-            2L -> YANDEX_BACKOFF_FIRST_MILLIS
-            else -> YANDEX_BACKOFF_MAX_MILLIS
-        }
+    @Synchronized internal fun resetForTest() {
+        yandex.apply { failures = 0; until = 0 }
+        google.apply { failures = 0; until = 0 }
+        preferred = BannerProvider.YANDEX
+        adsFailures = 0
+        adsCooldownUntil = 0
+    }
 
     internal const val YANDEX_BACKOFF_RETRY_MILLIS = 10 * 1000L
     internal const val YANDEX_BACKOFF_FIRST_MILLIS = 5 * 60 * 1000L

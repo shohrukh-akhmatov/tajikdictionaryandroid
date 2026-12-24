@@ -52,4 +52,27 @@ class AdPlacementPolicyTest {
         assertFalse(next.current())
         assertFalse(InlineBannerMount { error("stale route") }.current())
     }
+    @Test fun eachDebugSlotUsesOfficialDemoUnitsAndReleaseIsDisabled() {
+        val debug = com.shohlabs.langlearn.BuildConfig.DEBUG
+        assertEquals(debug, com.shohlabs.langlearn.BuildConfig.ADS_ENABLED)
+        for (placement in AdPlacement.entries) {
+            val ids = placement.ids()
+            if (debug) {
+                assertTrue(ids?.google == "ca-app-pub-3940256099942544/9214589741")
+                assertTrue(ids?.yandex == "demo-banner-yandex")
+            } else {
+                assertTrue(ids == null)
+            }
+        }
+    }
+
+    @Test fun changedWidthRetiresPreviouslyAdmittedSlotWithoutAnotherRequest() {
+        val mount = InlineBannerMount { true }
+        assertFalse(mount.admitWidth(299))
+        assertTrue(mount.admitWidth(320))
+        assertTrue(mount.admitWidth(320))
+        assertFalse(mount.admitWidth(299))
+        assertFalse(mount.admitWidth(320))
+    }
+
 }

@@ -23,8 +23,18 @@ fun adSetting(name: String): String {
 
 fun quoted(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-// Banner-only slots. Ads stay disabled in both builds until separately authorized.
-val googleTestAppId = "ca-app-pub-3940256099942544~3347511713"
+// Official demo IDs in debug only. Production IDs never enter a debug request.
+val centralAdUnits = Properties().apply {
+    rootProject.file("Config/AdUnits.properties").inputStream().use { load(it) }
+}
+fun debugAdSetting(name: String) = requireNotNull(centralAdUnits.getProperty(name)?.trim())
+val googleTestAppId = debugAdSetting("DEBUG_ADMOB_APP_ID")
+val googleTestInlineId = debugAdSetting("DEBUG_ADMOB_INLINE_ID")
+val yandexTestInlineId = debugAdSetting("DEBUG_YANDEX_INLINE_ID")
+// Fail closed if the tracked debug file is accidentally changed to any real ad unit.
+require(googleTestAppId == "ca-app-pub-3940256099942544~3347511713" &&
+    googleTestInlineId == "ca-app-pub-3940256099942544/9214589741" &&
+    yandexTestInlineId == "demo-banner-yandex") { "Debug must use official sample ads only." }
 val adUnitKinds = listOf(
     "DICTIONARY_HOME_WORD",
     "DICTIONARY_HOME_WEEKLY_GOAL",
@@ -89,19 +99,26 @@ android {
     buildTypes {
         debug {
             manifestPlaceholders["admobAppId"] = googleTestAppId
-            buildConfigField("boolean", "ADS_ENABLED", "false")
+            buildConfigField("boolean", "ADS_ENABLED", "true")
             buildConfigField("String", "ADMOB_APP_ID", quoted(googleTestAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(admobTestDeviceIds))
             for (kind in adUnitKinds) {
-                buildConfigField("String", "ADMOB_${kind}_ID", quoted(""))
-                buildConfigField("String", "YANDEX_${kind}_ID", quoted(""))
+                buildConfigField("String", "ADMOB_${kind}_ID", quoted(googleTestInlineId))
+                buildConfigField("String", "YANDEX_${kind}_ID", quoted(yandexTestInlineId))
             }
         }
         release {
             if (hasAnyAdmobUnit && admobAppId.isBlank()) {
                 throw GradleException("Release build has AdMob configured but ADMOB_APP_ID is blank. Please configure it in AdUnits.properties.")
             }
-            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { googleTestAppId }
+            require(!admobAppId.startsWith("ca-app-pub-3940256099942544") &&
+                admobUnits.values.none { it.startsWith("ca-app-pub-3940256099942544") } &&
+                yandexUnits.values.none { it.startsWith("demo-", ignoreCase = true) }) {
+                "Release config must not contain provider sample IDs."
+            }
+            // Ads disabled. The SDK manifest receives an inert, correctly shaped placeholder,
+            // not a live/test app ID. No explicit SDK initialization occurs for this build.
+            manifestPlaceholders["admobAppId"] = admobAppId.ifBlank { "ca-app-pub-0000000000000000~0000000000" }
             buildConfigField("boolean", "ADS_ENABLED", "false")
             buildConfigField("String", "ADMOB_APP_ID", quoted(admobAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(""))

@@ -405,7 +405,6 @@ internal fun TajikDictionaryRoot(
     val adsOwner by container.settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val adsFrame by container.settings.practicePresentation.collectAsStateWithLifecycle()
     val adsMountWitness by container.userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
-    val adsDrainGeneration by AdsManager.consentDrainGeneration.collectAsStateWithLifecycle()
     val adsWindowFocused = LocalWindowInfo.current.isWindowFocused
     val adsActivityOwner = activity as? LifecycleOwner
     var adsActivityResumed by remember(activity) {
@@ -465,14 +464,8 @@ internal fun TajikDictionaryRoot(
     val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = true)
     val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = true)
     LaunchedEffect(plusActive, adsRemoved) { AdsManager.isAdsSuppressed = plusActive || adsRemoved }
-    LaunchedEffect(adsAuthority, adsActivityResumed, adsWindowFocused, onboardingChecked,
-        showOnboarding, adsWaitForPlacement, adsDrainGeneration, plusActive, adsRemoved, currentRoute == "placement") {
-        val authority = adsAuthority ?: return@LaunchedEffect
-        val host = activity ?: return@LaunchedEffect
-        // Manager also checks exact dispatch admission and drains pending UMP/SDK work;
-        // do not loop or retry a physically unresolved operation.
-        if (AdsManager.admitsAdSdkStart(authority)) AdsManager.start(host, authority)
-    }
+    // Automatic UMP/SDK startup belongs to the exact admitted InlineBanner surface,
+    // not this route-wide root (active exercises/matchmaking must never trigger it).
     val activeProfile by container.settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     // Private links never use LaunchRequest or saved navigation arguments.
     // The prior genuinely mounted owner must have been observed before paused
@@ -622,7 +615,7 @@ internal fun TajikDictionaryRoot(
     }
     val imeVisible = isImeVisible()
     val rootAdEntry = backStackEntry
-    val rootAllowsInlineAds = BuildConfig.ADS_ENABLED && onboardingChecked && !showOnboarding &&
+    val rootAllowsInlineAds = BuildConfig.ADS_ENABLED && adsAuthority != null && onboardingChecked && !showOnboarding &&
         !adsWaitForPlacement && !activeProfile.isChild && !plusActive && !adsRemoved &&
         !imeVisible && adsActivityResumed && adsWindowFocused && visiblePrivateOffer == null
     val inlineAdmission: (AdPlacement) -> Boolean = remember(navController, rootAdEntry, rootAllowsInlineAds) {
