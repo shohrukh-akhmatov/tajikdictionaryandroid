@@ -39,6 +39,22 @@ object GrammarGrader {
         return WHITESPACE_RE.replace(trimmed, " ").lowercase()
     }
 
+    // ORDER_WORDS has immutable authored tiles: spacing before comma or semicolon
+    // is a presentation artefact, not a grammar error. Do not use this for typed answers.
+    private fun attachOrderPunctuation(text: String): String =
+        Regex("\\s+([,;])(?=\\s|$)").replace(text, "$1")
+
+    fun renderOrderedTokens(tokens: List<String>, indices: List<Int>): String? {
+        if (indices.any { it !in tokens.indices } || indices.distinct().size != indices.size) return null
+        return attachOrderPunctuation(indices.joinToString(" ") { tokens[it] })
+    }
+
+    fun isCompleteOrder(item: GrammarItem, indices: List<Int>): Boolean =
+        item.type == GrammarItemType.ORDER_WORDS && item.tokens.isNotEmpty() &&
+            indices.size == item.tokens.size && renderOrderedTokens(item.tokens, indices) != null
+
+    private fun normalizeOrderWords(text: String) = attachOrderPunctuation(normalize(text))
+
     fun grade(
         item: GrammarItem,
         textInput: String = "",
@@ -105,8 +121,19 @@ object GrammarGrader {
             )
         }
 
+        GrammarItemType.ORDER_WORDS -> {
+            val actual = normalizeOrderWords(textInput)
+            val commaUnavailable = item.tokens.isNotEmpty() && item.tokens.none { ',' in it }
+            val ok = actual.isNotEmpty() && item.answers.any { answer ->
+                val expected = normalizeOrderWords(answer)
+                actual == expected || (commaUnavailable && ',' !in actual &&
+                    actual == expected.replace(", ", " "))
+            }
+            GrammarGradeResult(isCorrect = ok, feedback = item.feedback,
+                expectedDisplay = item.answers.firstOrNull().orEmpty())
+        }
+
         GrammarItemType.TRANSFORM,
-        GrammarItemType.ORDER_WORDS,
         GrammarItemType.ERROR_CORRECTION -> {
             val norm = normalize(textInput)
             val ok = norm.isNotEmpty() && item.answers.any { normalize(it) == norm }

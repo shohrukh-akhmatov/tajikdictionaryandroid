@@ -267,7 +267,12 @@ fun GrammarExercisePlayerScreen(
     val scope = rememberCoroutineScope()
 
     var currentIndex by remember(loadGeneration) { mutableIntStateOf(0) }
-    var textAnswer by remember(loadGeneration, currentIndex) { mutableStateOf("") }
+    val responseItem = session?.items?.getOrNull(currentIndex)
+    var textAnswer by remember(loadGeneration, currentIndex, responseItem) {
+        // Productive error correction edits the whole original sentence. Do not
+        // render keyboard helper chips as if they were selectable answers.
+        mutableStateOf(responseItem?.takeIf { it.type == GrammarItemType.ERROR_CORRECTION }?.prompt.orEmpty())
+    }
     val blankAnswers = remember(loadGeneration, currentIndex) { mutableStateListOf<String>() }
     var activeBlankIndex by remember(loadGeneration, currentIndex) { mutableIntStateOf(0) }
     val orderedTokens = remember(loadGeneration, currentIndex) { mutableStateListOf<Int>() }
@@ -775,9 +780,13 @@ fun GrammarExercisePlayerScreen(
 
                             GrammarItemType.TRANSFORM,
                             GrammarItemType.ERROR_CORRECTION -> {
+                                if (item.type == GrammarItemType.ERROR_CORRECTION) {
+                                    Text(stringResource(R.string.grammar_error_full_sentence_instruction),
+                                        style = MaterialTheme.typography.bodyMedium)
+                                }
                                 OutlinedTextField(
                                     value = textAnswer,
-                                    onValueChange = { if (lastGrade == null) textAnswer = it },
+                                    onValueChange = { if (currentQuestion() && lastGrade == null) textAnswer = it },
                                     label = {
                                         Text(
                                             text = stringResource(R.string.grammar_your_corrected_sentence),
@@ -786,12 +795,15 @@ fun GrammarExercisePlayerScreen(
                                         )
                                     },
                                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                    minLines = if (item.type == GrammarItemType.ERROR_CORRECTION) 2 else 1,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                ApostropheHelperBar(
-                                    enabled = lastGrade == null,
-                                    onInsert = { ch -> textAnswer += ch },
-                                )
+                                if (item.type == GrammarItemType.TRANSFORM) {
+                                    ApostropheHelperBar(
+                                        enabled = lastGrade == null,
+                                        onInsert = { ch -> if (currentQuestion() && lastGrade == null) textAnswer += ch },
+                                    )
+                                }
                             }
 
                             GrammarItemType.ORDER_WORDS -> {
@@ -800,7 +812,7 @@ fun GrammarExercisePlayerScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    val built = orderedTokens.map { item.tokens[it] }.joinToString(" ")
+                                    val built = GrammarGrader.renderOrderedTokens(item.tokens, orderedTokens).orEmpty()
                                     Text(
                                         text = built.ifBlank { stringResource(R.string.grammar_order_words_hint) },
                                         modifier = Modifier.padding(12.dp),
@@ -816,9 +828,9 @@ fun GrammarExercisePlayerScreen(
                                         FilterChip(
                                             selected = used,
                                             onClick = {
-                                                if (lastGrade != null) return@FilterChip
-                                                if (used) orderedTokens.remove(tIdx) else orderedTokens.add(tIdx)
-                                                textAnswer = orderedTokens.map { item.tokens[it] }.joinToString(" ")
+                                                if (!currentQuestion() || lastGrade != null) return@FilterChip
+                                                if (tIdx in orderedTokens) orderedTokens.remove(tIdx) else orderedTokens.add(tIdx)
+                                                textAnswer = GrammarGrader.renderOrderedTokens(item.tokens, orderedTokens).orEmpty()
                                             },
                                             label = { Text(token) },
                                         )
@@ -1056,18 +1068,25 @@ fun GrammarExercisePlayerScreen(
                                         textAnswer.trim().split(Regex("\\s+")).size >= item.minWords.coerceAtLeast(1)
                                     GrammarItemType.GAP_FILL -> blankAnswers.any { it.isNotBlank() }
                                     GrammarItemType.MATCH -> item.pairs.isNotEmpty() && matchedPairs.size == item.pairs.size
-                                    GrammarItemType.ORDER_WORDS -> orderedTokens.isNotEmpty()
+                                    GrammarItemType.ORDER_WORDS -> GrammarGrader.isCompleteOrder(item, orderedTokens)
+                                    GrammarItemType.ERROR_CORRECTION -> textAnswer.isNotBlank() && textAnswer.trim() != item.prompt.trim()
                                     else -> textAnswer.isNotBlank()
                                 }
                                 Button(
                                     enabled = canCheck,
                                     onClick = {
                                         if (!currentQuestion() || lastGrade != null || !canCheck) return@Button
-                                        val submitted = buildSubmittedAnswer(item, textAnswer, blankAnswers, matchedPairs)
+                                        val exactText = if (item.type == GrammarItemType.ORDER_WORDS) {
+                                            if (!GrammarGrader.isCompleteOrder(item, orderedTokens)) return@Button
+                                            GrammarGrader.renderOrderedTokens(item.tokens, orderedTokens) ?: return@Button
+                                        } else textAnswer
+                                        if (item.type == GrammarItemType.ERROR_CORRECTION &&
+                                            (exactText.isBlank() || exactText.trim() == item.prompt.trim())) return@Button
+                                        val submitted = buildSubmittedAnswer(item, exactText, blankAnswers, matchedPairs)
                                         submittedByIndex[currentIndex] = submitted
                                         val res = GrammarGrader.grade(
                                             item = item,
-                                            textInput = textAnswer,
+                                            textInput = exactText,
                                             blankInputs = blankAnswers.toList(),
                                             pairInputs = matchedPairs.entries.map { it.key to it.value },
                                         )

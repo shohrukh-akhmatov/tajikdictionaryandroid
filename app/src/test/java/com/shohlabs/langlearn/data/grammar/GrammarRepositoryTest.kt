@@ -5,6 +5,7 @@ import com.shohlabs.langlearn.domain.model.GrammarItemType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,5 +66,16 @@ class GrammarRepositoryTest {
         val c2LevelTest = repo.loadLevelTest("C2")
         assertNotNull(c2LevelTest)
         assertTrue(c2LevelTest!!.items.isNotEmpty())
+    }
+    @Test
+    fun actualA0UnitErrorCorrectionRequiresFullSentence() = runBlocking {
+        val repo = GrammarRepository(openCourseStream = { courseFile().inputStream() }, io = Dispatchers.IO)
+        val item = requireNotNull(repo.loadUnit("A0-U02")?.unitTest).items.single { it.id == "A0-U02-UNIT-TEST-02" }
+        assertEquals(GrammarItemType.ERROR_CORRECTION, item.type)
+        assertTrue(item.options.isEmpty())
+        assertTrue(GrammarGrader.grade(item, textInput = "Dilnoza is an engineer in Tashkent.").isCorrect)
+        assertFalse(GrammarGrader.grade(item, textInput = item.prompt).isCorrect)
+        assertFalse(GrammarGrader.grade(item, textInput = "is an engineer").isCorrect)
+        assertFalse(GrammarGrader.grade(item, textInput = "is a engineer").isCorrect)
     }
 }
