@@ -1070,7 +1070,9 @@ internal fun LearnScreen(
         )
     }
 
-    if (showAddProfileDialog && profileLimit > 1) {
+    // Keep a stale add dialog dismissible when a plan changes. Its original
+    // receipt still cannot write under the changed entitlement.
+    if (showAddProfileDialog) {
         profileEditorLaunch?.takeIf { it.target == null }?.let { original ->
             ProfileEditorDialog(
                 settings = settings,
