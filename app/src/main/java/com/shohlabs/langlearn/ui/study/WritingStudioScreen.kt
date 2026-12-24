@@ -628,7 +628,12 @@ private fun AdmittedWritingStudio(
                         onClick = {
                             if (selectedTrack != track && currentInput() != null) requestRound(track, 0)
                         },
-                        label = { Text(track.label) },
+                        label = { Text(stringResource(when (track) {
+                            WritingTrack.DUE_WORDS -> R.string.domain_writing_track_due
+                            WritingTrack.DAILY_NOTES -> R.string.domain_writing_track_daily
+                            WritingTrack.WORK_EMAILS -> R.string.domain_writing_track_work
+                            WritingTrack.IELTS_WRITING -> R.string.domain_writing_track_ielts
+                        })) },
                     )
                 }
             }
@@ -640,13 +645,29 @@ private fun AdmittedWritingStudio(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(activePrompt.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            when (activePrompt.id) {
+                                "general_local_writing" -> stringResource(R.string.domain_writing_title_general)
+                                "due_synthesis" -> stringResource(R.string.domain_writing_title_due)
+                                "daily_routine_a2" -> stringResource(R.string.domain_writing_title_routine)
+                                "daily_opinion_b1" -> stringResource(R.string.domain_writing_title_habit)
+                                "work_email_schedule" -> stringResource(R.string.domain_writing_title_schedule)
+                                "work_email_report" -> stringResource(R.string.domain_writing_title_report)
+                                "ielts_task2_cities" -> stringResource(R.string.domain_writing_title_ielts2)
+                                "ielts_task1_trend" -> stringResource(R.string.domain_writing_title_ielts1)
+                                else -> activePrompt.title
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
                         ) {
                             Text(
-                                text = stringResource(R.string.writing_studio_level_meta, activePrompt.level, activePrompt.minWords, activePrompt.maxWords),
+                                text = stringResource(R.string.writing_studio_level_meta,
+                                    if (activePrompt.level == "All") stringResource(R.string.domain_writing_all_levels) else activePrompt.level,
+                                    activePrompt.minWords, activePrompt.maxWords),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )

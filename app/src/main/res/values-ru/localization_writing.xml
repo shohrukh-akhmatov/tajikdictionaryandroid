@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_writing_track_due">Сохранённые слова</string>
+    <string name="domain_writing_track_daily">Ежедневные заметки</string>
+    <string name="domain_writing_track_work">Рабочие письма</string>
+    <string name="domain_writing_track_ielts">IELTS</string>
+    <string name="domain_writing_title_general">Повседневное письмо</string>
+    <string name="domain_writing_title_due">Письмо с сохранёнными словами</string>
+    <string name="domain_writing_title_routine">Вечерняя заметка об итогах дня</string>
+    <string name="domain_writing_title_habit">Размышление об учебной привычке</string>
+    <string name="domain_writing_title_schedule">Перенос встречи</string>
+    <string name="domain_writing_title_report">Отчёт о состоянии проекта</string>
+    <string name="domain_writing_title_ielts2">IELTS, задание 2: общественный транспорт</string>
+    <string name="domain_writing_title_ielts1">IELTS, задание 1: описание изменений</string>
+    <string name="domain_writing_all_levels">Все уровни</string>
+</resources>

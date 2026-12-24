@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_writing_track_due">Калимаҳои захирашуда</string>
+    <string name="domain_writing_track_daily">Қайдҳои рӯзона</string>
+    <string name="domain_writing_track_work">Номаҳои корӣ</string>
+    <string name="domain_writing_track_ielts">IELTS</string>
+    <string name="domain_writing_title_general">Навиштори ҳаррӯза</string>
+    <string name="domain_writing_title_due">Навиштор бо калимаҳои захирашуда</string>
+    <string name="domain_writing_title_routine">Қайди шомгоҳии натиҷаи рӯз</string>
+    <string name="domain_writing_title_habit">Андеша дар бораи одати омӯзиш</string>
+    <string name="domain_writing_title_schedule">Дигар кардани вақти вохӯрӣ</string>
+    <string name="domain_writing_title_report">Гузориш дар бораи вазъи лоиҳа</string>
+    <string name="domain_writing_title_ielts2">IELTS, вазифаи 2: нақлиёти ҷамъиятӣ</string>
+    <string name="domain_writing_title_ielts1">IELTS, вазифаи 1: тавсифи тағйирот</string>
+    <string name="domain_writing_all_levels">Ҳамаи сатҳҳо</string>
+</resources>

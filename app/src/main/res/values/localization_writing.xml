@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_writing_track_due">Stored words</string>
+    <string name="domain_writing_track_daily">Daily notes</string>
+    <string name="domain_writing_track_work">Work emails</string>
+    <string name="domain_writing_track_ielts">IELTS</string>
+    <string name="domain_writing_title_general">Everyday writing</string>
+    <string name="domain_writing_title_due">Writing with stored words</string>
+    <string name="domain_writing_title_routine">Evening recap note</string>
+    <string name="domain_writing_title_habit">Learning habit reflection</string>
+    <string name="domain_writing_title_schedule">Rescheduling a meeting</string>
+    <string name="domain_writing_title_report">Project status update</string>
+    <string name="domain_writing_title_ielts2">IELTS Task 2: Public transport</string>
+    <string name="domain_writing_title_ielts1">IELTS Task 1: Describing change</string>
+    <string name="domain_writing_all_levels">All levels</string>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="domain_writing_track_due">Saqlangan so‘zlar</string>
+    <string name="domain_writing_track_daily">Kundalik qaydlar</string>
+    <string name="domain_writing_track_work">Ish xatlari</string>
+    <string name="domain_writing_track_ielts">IELTS</string>
+    <string name="domain_writing_title_general">Kundalik yozuv</string>
+    <string name="domain_writing_title_due">Saqlangan so‘zlar bilan yozish</string>
+    <string name="domain_writing_title_routine">Kechki kun yakuni qaydi</string>
+    <string name="domain_writing_title_habit">O‘rganish odati haqida mulohaza</string>
+    <string name="domain_writing_title_schedule">Uchrashuv vaqtini o‘zgartirish</string>
+    <string name="domain_writing_title_report">Loyiha holati haqida hisobot</string>
+    <string name="domain_writing_title_ielts2">IELTS, 2-topshiriq: jamoat transporti</string>
+    <string name="domain_writing_title_ielts1">IELTS, 1-topshiriq: o‘zgarishlarni tasvirlash</string>
+    <string name="domain_writing_all_levels">Barcha darajalar</string>
+</resources>
