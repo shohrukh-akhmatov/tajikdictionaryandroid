@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_direct_save_unavailable">Сохранение слов прямо из дуэли пока недоступно. Чтобы сохранить слова, откройте словарь.</string>
+</resources>

@@ -152,6 +152,15 @@ internal data class PracticeOwnership(
     internal val settingsIdentity: Any,
 )
 
+/** All profile-summary settings from one committed preferences snapshot. */
+internal data class ProfileStatsInputs(
+    val owner: PracticeOwnership,
+    val statsMode: DictionaryMode,
+    val dailyGoal: Int,
+    val placementLevel: CefrLevel?,
+    val placementBaselineWords: Int,
+)
+
 /**
  * Exact local committed Plus-capable plan for this learner, not a remote billing proof.
  * Retain this receipt before asynchronous work; never mint its replacement on return.
@@ -1230,6 +1239,73 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
 
     val profileStats: Flow<Map<String, ProfileStatsSnapshot>> = store.data.map { prefs ->
         FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey])
+    }
+
+    // Preserve the existing summary's goal and placement semantics, but never
+    // sample its profile ID, mode, goal and placement in separate emissions.
+    private fun resolveProfileStatsInputs(prefs: Preferences): ProfileStatsInputs? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        val profile = resolvePracticeProfile(prefs) ?: return null
+        val id = profile.id
+        val mode = resolveStudyMode(prefs, profile)
+        val goal = prefs[dailyGoalKeyFor(id)]
+            ?: (if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[dailyGoalKey] else null)
+            ?: profile.kind.defaultDailyGoal
+        val levelScoped = prefs[placementLevelKeyFor(id, mode)]
+        val baselineScoped = prefs[placementBaselineWordsKeyFor(id, mode)]
+        val diagnosed = hasLegacyDiagnostic(prefs, id, mode)
+        val levelRaw = when {
+            diagnosed -> null
+            levelScoped != null -> levelScoped
+            hasAnyModeScopedPlacement(prefs, id) -> null
+            else -> prefs[placementLevelKeyFor(id)]
+                ?: if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[placementLevelKey] else null
+        }
+        val baseline = when {
+            diagnosed -> 0
+            baselineScoped != null -> baselineScoped
+            hasAnyModeScopedPlacement(prefs, id) -> 0
+            else -> prefs[placementBaselineWordsKeyFor(id)]
+                ?: (if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[placementBaselineWordsKey] else null)
+                ?: 0
+        }
+        return ProfileStatsInputs(
+            owner, mode, if (goal > 0) goal else profile.kind.defaultDailyGoal,
+            levelRaw?.let { runCatching { CefrLevel.valueOf(it) }.getOrNull() }, baseline,
+        )
+    }
+
+    internal val profileStatsInputs: Flow<ProfileStatsInputs?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            resolveProfileStatsInputs(prefs)?.takeIf {
+                frame === practicePresentation.value && frame.allows(it.owner)
+            }
+        }.catch { failure -> if (failure is IOException) emit(null) else throw failure }
+        .distinctUntilChanged()
+
+    /**
+     * Called from the mounted Room writer's existing lock order. The comparison
+     * and write are in one Preferences edit; no stale/removed learner is recreated.
+     */
+    internal suspend fun updateMountedProfileStats(
+        expected: ProfileStatsInputs,
+        snapshot: ProfileStatsSnapshot,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || expected.owner.learner.epoch == unavailableRestoreEpoch ||
+            expected.owner.learner.profileId != snapshot.profileId ||
+            !mutablePracticePresentation.value.allows(expected.owner)
+        ) return@withLock false
+        var written = false
+        store.edit { prefs ->
+            if (resolveProfileStatsInputs(prefs) != expected ||
+                !mutablePracticePresentation.value.allows(expected.owner)) return@edit
+            val stats = FavoritesBackup.decodeProfileStats(prefs[profileStatsJsonKey]).toMutableMap()
+            stats[snapshot.profileId] = snapshot
+            prefs[profileStatsJsonKey] = FavoritesBackup.encodeProfileStats(stats)
+            written = true
+        }
+        currentCoroutineContext().ensureActive()
+        written
     }
 
     val askWhoIsLearning: Flow<Boolean> = store.data.map { prefs ->

@@ -10,6 +10,49 @@ import org.junit.Test
 
 class SupabaseSyncClientConfigTest {
     @Test
+    fun configCacheFreshnessRequiresARealNonfutureTimestampAndStrictTtl() {
+        val day = 24L * 60L * 60L * 1000L
+        assertTrue(SupabaseSyncClient.isRemoteConfigFresh(100, 100))
+        assertTrue(SupabaseSyncClient.isRemoteConfigFresh(day + 99, 100))
+        assertFalse(SupabaseSyncClient.isRemoteConfigFresh(day + 100, 100))
+        assertFalse(SupabaseSyncClient.isRemoteConfigFresh(99, 100))
+        assertFalse(SupabaseSyncClient.isRemoteConfigFresh(1, 0))
+        assertFalse(SupabaseSyncClient.isRemoteConfigFresh(Long.MAX_VALUE, Long.MIN_VALUE))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand": }"""))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand":"Jahon"}garbage"""))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand":"Jahon"}""" + '\u0000' + "garbage"))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand":"Jahon","brand":"other"}"""))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand":"Jahon","br\u0061nd":"other"}"""))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("{brand:'Jahon'}"))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("""{"brand":"Jahon"/*bad*/}"""))
+        assertNull(SupabaseSyncClient.parseRemoteConfig("[".repeat(33) + "0" + "]".repeat(33)))
+        val custom = RemoteEconomyConfig(duelLeaguesEnabled = true, functionsBaseUrl = "https://example.invalid")
+        assertEquals(custom, SupabaseSyncClient.visibleRemoteConfig(custom, 100, 101))
+        assertEquals(RemoteEconomyConfig(), SupabaseSyncClient.visibleRemoteConfig(custom, 100, 99))
+        assertEquals(RemoteEconomyConfig(), SupabaseSyncClient.visibleRemoteConfig(custom, 100, day + 100))
+        assertEquals(17, SupabaseSyncClient.parseRemoteConfig(
+            """[{"key":"learning","value_json":{"daily_due_cap":17}}]""", RemoteEconomyConfig()
+        )!!.dailyDueCap)
+        assertNull(SupabaseSyncClient.parseRemoteConfig(" ".repeat(16385)))
+    }
+
+    @Test
+    fun configResponseRequiresExactEndpointStatusAndBoundedUtf8Body() {
+        val url = SupabaseSyncClient.FIREBASE_REMOTE_CONFIG_URL
+        assertTrue(SupabaseSyncClient.acceptsRemoteConfigResponse(200, url, -1))
+        assertTrue(SupabaseSyncClient.acceptsRemoteConfigResponse(200, url, 16384))
+        assertFalse(SupabaseSyncClient.acceptsRemoteConfigResponse(302, url, 0))
+        assertFalse(SupabaseSyncClient.acceptsRemoteConfigResponse(200, "$url?x=1", 0))
+        assertFalse(SupabaseSyncClient.acceptsRemoteConfigResponse(200, url, 16385))
+        assertFalse(SupabaseSyncClient.acceptsRemoteConfigResponse(200, url, -2))
+        fun input(bytes: ByteArray) = java.io.ByteArrayInputStream(bytes)
+        assertEquals("a".repeat(16384),
+            SupabaseSyncClient.readBoundedRemoteConfig(input(ByteArray(16384) { 97 })))
+        assertNull(SupabaseSyncClient.readBoundedRemoteConfig(input(ByteArray(16385) { 97 })))
+        assertNull(SupabaseSyncClient.readBoundedRemoteConfig(input(byteArrayOf(0xc3.toByte(), 0x28))))
+    }
+
+    @Test
     fun callableUrlRequiresExactApprovedOriginAndExport() {
         val base = "https://europe-west1-zabonomuz.cloudfunctions.net"
         assertEquals("$base/duelMatchmake", SupabaseSyncClient.approvedCallableUrl(base, "duelMatchmake"))

@@ -21,13 +21,11 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.PreOpenStorageInventory
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.UserDatabase
-import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.LexiconStats
-import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
-import com.shohlabs.langlearn.domain.model.WordGameEngine
 import java.io.File
+import java.io.IOException
 
 /** Manual dependency container — manages shared dictionary + multi-learner profile session. */
 class AppContainer(context: Context) {
@@ -84,37 +82,23 @@ class AppContainer(context: Context) {
         }
         appScope.launch {
             val lexicon = runCatching { dictionary.lexiconStats() }.getOrDefault(LexiconStats.FALLBACK)
+            // DAO emissions only invalidate the summary. Never combine unqualified
+            // row values from separately switching flows with a Settings profile ID.
             combine(
-                settings.activeProfileId,
+                settings.profileStatsInputs,
+                userData.mountedLearnStoreWitness,
                 userData.flashcards,
                 userData.dailyStats,
-                settings.dailyGoal,
-                combine(settings.placementLevel, settings.placementBaselineWords, ::Pair),
-            ) { profileId, cards, logs, goal, (placementLvl, baseline) ->
-                val summary = WordGameEngine.computeSummary(
-                    progress = cards.map { it.toSnapshot() },
-                    logs = logs.map { it.toSnapshot() },
-                    dailyGoal = goal,
-                    lexiconStats = lexicon,
-                    placementLevel = placementLvl,
-                    placementBaselineWords = baseline,
-                )
-                val latestDateKey = logs.filter { it.wordsReviewed > 0 }.maxByOrNull { it.dateKey }?.dateKey
-                ProfileStatsSnapshot(
-                    profileId = profileId,
-                    currentStreakDays = summary.currentStreakDays,
-                    longestStreakDays = summary.longestStreakDays,
-                    totalXp = summary.totalXp,
-                    masteredCount = summary.masteredCount,
-                    knownWordsCount = summary.estimatedKnownWords,
-                    todayReviewed = summary.todayReviewed,
-                    dailyGoal = summary.dailyGoal,
-                    cefrCode = summary.cefrLevel.code,
-                    lastActiveDateKey = latestDateKey,
-                )
-            }.collectLatest { snapshot ->
-                runCatching { settings.updateProfileStats(snapshot) }
-            }
+                userData.weeklyRecords,
+            ) { inputs, witness, _, _, _ -> inputs to witness }
+                .collectLatest { (inputs, witness) ->
+                    if (inputs == null || witness == null) return@collectLatest
+                    try {
+                        userData.refreshMountedProfileStats(inputs, witness, lexicon)
+                    } catch (_: IOException) {
+                        // Keep the previous confirmed summary; never persist a mixed one.
+                    }
+                }
         }
     }
 

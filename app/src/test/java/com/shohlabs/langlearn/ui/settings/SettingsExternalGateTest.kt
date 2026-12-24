@@ -30,38 +30,51 @@ class SettingsExternalGateTest {
 
     @Test
     fun onlyPreviouslyDisplayedFixedDestinationsAreAvailable() {
+        val languages = listOf(AppLanguage.ENGLISH, AppLanguage.RUSSIAN, AppLanguage.TAJIK, AppLanguage.UZBEK)
         val expected = mapOf(
             SettingsExternalTarget.WEBSITE to listOf(
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/",
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru",
+                "https://jahon.web.app/en/",
+                "https://jahon.web.app/ru/",
+                "https://jahon.web.app/tg/",
+                "https://jahon.web.app/uz/",
             ),
             SettingsExternalTarget.SUPPORT to listOf(
                 "https://shohrukh-akhmatov.github.io/support/",
                 "https://shohrukh-akhmatov.github.io/support/?lang=ru",
+                "https://shohrukh-akhmatov.github.io/support/?lang=ru",
+                "https://shohrukh-akhmatov.github.io/support/?lang=ru",
             ),
             SettingsExternalTarget.PRIVACY_POLICY to listOf(
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html",
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html",
+                "https://jahon.web.app/en/privacy.html",
+                "https://jahon.web.app/ru/privacy.html",
+                "https://jahon.web.app/ru/privacy.html",
+                "https://jahon.web.app/ru/privacy.html",
             ),
             SettingsExternalTarget.TERMS to listOf(
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html",
-                "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html",
+                "https://jahon.web.app/en/terms.html",
+                "https://jahon.web.app/ru/terms.html",
+                "https://jahon.web.app/ru/terms.html",
+                "https://jahon.web.app/ru/terms.html",
             ),
         )
         for ((target, urls) in expected) {
             for ((index, address) in urls.withIndex()) {
-                assertEquals(address, target.url(index == 1))
+                assertEquals(address, target.url(languages[index]))
                 val uri = URI(address)
                 assertEquals("https", uri.scheme)
-                assertEquals("shohrukh-akhmatov.github.io", uri.host)
-                assertTrue(uri.rawQuery == null || uri.rawQuery == "lang=ru")
+                assertEquals(if (target == SettingsExternalTarget.SUPPORT) "shohrukh-akhmatov.github.io" else "jahon.web.app", uri.host)
+                assertEquals(if (target == SettingsExternalTarget.SUPPORT && index > 0) "lang=ru" else null, uri.rawQuery)
                 assertNull(uri.userInfo)
                 assertNull(uri.fragment)
                 assertEquals(-1, uri.port)
             }
         }
-        assertNull(SettingsExternalTarget.AD_PRIVACY.url(false))
-        assertNull(SettingsExternalTarget.AD_PRIVACY.url(true))
+        for (language in languages) assertNull(SettingsExternalTarget.AD_PRIVACY.url(language))
+        for (target in SettingsExternalTarget.entries) {
+            for (language in listOf("", "EN", "unknown", "ru/../en", "en?x=1", "tg#fragment")) {
+                assertNull(target.url(language))
+            }
+        }
     }
 
     @Test
@@ -174,7 +187,7 @@ class SettingsExternalGateTest {
         assertFalse(gate.awaitParent(request, child, frame, AppLanguage.RUSSIAN, true))
         assertTrue(gate.awaitParent(request, child, frame, AppLanguage.TAJIK, true))
         assertTrue(gate.confirmParent(request))
-        // Both Tajik and Russian map to the same website URI, but not the same tap.
+        // Both Tajik and Russian map to the same legal URI, but not the same tap.
         assertFalse(gate.consume(request, child, frame, AppLanguage.RUSSIAN, true))
         assertFalse(gate.consume(request, child, frame, null, true))
         val originalVisit = gate.visit

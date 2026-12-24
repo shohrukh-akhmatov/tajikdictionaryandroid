@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_direct_save_unavailable">Saving words directly from a duel is unavailable. Open the dictionary to save words.</string>
+</resources>

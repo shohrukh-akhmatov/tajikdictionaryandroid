@@ -139,12 +139,22 @@ private data class ReminderPermissionRequest(
 internal enum class SettingsExternalTarget {
     WEBSITE, SUPPORT, PRIVACY_POLICY, TERMS, AD_PRIVACY;
 
-    fun url(useRuLinks: Boolean): String? = when (this) {
-        WEBSITE -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/?lang=ru" else "https://shohrukh-akhmatov.github.io/tajikdictionary/"
-        SUPPORT -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/"
-        PRIVACY_POLICY -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/privacy.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/privacy.html"
-        TERMS -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/tajikdictionary/ru/terms.html" else "https://shohrukh-akhmatov.github.io/tajikdictionary/en/terms.html"
-        AD_PRIVACY -> null
+    fun url(language: String): String? {
+        if (language !in AppLanguage.supportedCodes) return null
+        val useRuLinks = language != AppLanguage.ENGLISH
+        return when (this) {
+            WEBSITE -> when (language) {
+                AppLanguage.ENGLISH -> "https://jahon.web.app/en/"
+                AppLanguage.RUSSIAN -> "https://jahon.web.app/ru/"
+                AppLanguage.TAJIK -> "https://jahon.web.app/tg/"
+                AppLanguage.UZBEK -> "https://jahon.web.app/uz/"
+                else -> null
+            }
+            SUPPORT -> if (useRuLinks) "https://shohrukh-akhmatov.github.io/support/?lang=ru" else "https://shohrukh-akhmatov.github.io/support/"
+            PRIVACY_POLICY -> if (useRuLinks) "https://jahon.web.app/ru/privacy.html" else "https://jahon.web.app/en/privacy.html"
+            TERMS -> if (useRuLinks) "https://jahon.web.app/ru/terms.html" else "https://jahon.web.app/en/terms.html"
+            AD_PRIVACY -> null
+        }
     }
 }
 
@@ -465,7 +475,7 @@ fun SettingsScreen(
                                 !activity.isFinishing && !activity.isDestroyed && AdsManager.isPrivacyOptionsRequired.value
                             ) runCatching { AdsManager.presentPrivacyOptions(activity) }
                         } else {
-                            request.target.url(request.language != AppLanguage.ENGLISH)?.let { url ->
+                            request.target.url(request.language)?.let { url ->
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                             }
                         }

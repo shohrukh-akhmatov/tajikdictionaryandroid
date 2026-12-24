@@ -1,7 +1,6 @@
 package com.shohlabs.langlearn.ui.duels
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,9 +34,7 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.outlined.StarBorder
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -221,8 +218,6 @@ internal fun DuelMatchScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
-    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val favIds = remember(favorites) { favorites.map { it.entryId }.toSet() }
 
     val bot = remember(engine) { OfflinePracticeBotEngine(engine) }
     val chainMoves = remember { mutableStateListOf<BoardChainMove>() }
@@ -679,35 +674,6 @@ internal fun DuelMatchScreen(
         }
     }
 
-    fun toggleSaveWord(move: BoardChainMove) {
-        val entryId = move.lemmaEntryId ?: return
-        if (entryId <= 0L) return
-        scope.launch {
-            val shouldSave = entryId !in favIds
-            val gloss = glossCache[entryId].orEmpty()
-            userData.setFavorite(
-                entryId = entryId,
-                language = targetLanguageObj,
-                headword = move.displayWord,
-                preview = gloss,
-                favorite = shouldSave,
-            )
-            if (shouldSave) {
-                userData.queueWordForPractice(
-                    entryId = entryId,
-                    language = targetLanguageObj,
-                    headword = move.displayWord,
-                    preview = gloss,
-                )
-            }
-            Toast.makeText(
-                context,
-                if (shouldSave) context.getString(R.string.duel_word_saved, move.displayWord) else context.getString(R.string.duel_word_removed),
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
-    }
-
     val deadlineMs = if (config.isOnline) activeMatch?.turnDeadlineEpochMs ?: 0L
         else localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
     val totalWindowSec = if (timerPolicy.startsWith("async_")) {
@@ -925,6 +891,15 @@ internal fun DuelMatchScreen(
                 }
             }
 
+            // Duel words are public dictionary entries, but the retained match does not
+            // have qualified learner/sense authority for direct save or remove.
+            Text(
+                text = stringResource(R.string.duel_direct_save_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
             // Word-Chain Board
             LazyColumn(
                 state = listState,
@@ -933,7 +908,6 @@ internal fun DuelMatchScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(chainMoves, key = { "${it.turnSeq}_${it.normWord}" }) { move ->
-                    val saved = move.lemmaEntryId != null && move.lemmaEntryId in favIds
                     val gloss = move.lemmaEntryId?.let { glossCache[it] }.orEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -971,19 +945,6 @@ internal fun DuelMatchScreen(
                                                 tint = LocalExtendedColors.current.success,
                                                 modifier = Modifier.size(14.dp),
                                             )
-                                        }
-                                        if ((move.lemmaEntryId ?: -1L) > 0L) {
-                                            IconButton(
-                                                onClick = { toggleSaveWord(move) },
-                                                modifier = Modifier.size(28.dp),
-                                            ) {
-                                                Icon(
-                                                    if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                                    contentDescription = stringResource(if (saved) R.string.entry_remove_saved_word_action else R.string.entry_save_word_action),
-                                                    tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1120,13 +1081,11 @@ internal fun DuelMatchScreen(
         }
     }
 
-    // Used Words Board / Sheet (with letter filter pills, search & 1-tap Save)
+    // Used Words Board / Sheet (with letter filter pills and search)
     if (showUsedWordsSheet) {
         UsedWordsBottomSheet(
             moves = chainMoves,
-            favIds = favIds,
             glossCache = glossCache,
-            onToggleSave = ::toggleSaveWord,
             onDismiss = { showUsedWordsSheet = false },
         )
     }
@@ -1137,10 +1096,8 @@ internal fun DuelMatchScreen(
             won = matchWon,
             endReason = matchEndedReason.orEmpty(),
             moves = chainMoves,
-            favIds = favIds,
             glossCache = glossCache,
             isOnline = config.isOnline,
-            onToggleSave = ::toggleSaveWord,
             // No participant/owner-bound feedback acknowledgment is available.
             // The sheet exposes local draft only, with external actions held.
             onRematch = {
@@ -1201,9 +1158,7 @@ internal fun DuelMatchScreen(
 @Composable
 private fun UsedWordsBottomSheet(
     moves: List<BoardChainMove>,
-    favIds: Set<Long>,
     glossCache: Map<Long, String>,
-    onToggleSave: (BoardChainMove) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
@@ -1230,6 +1185,11 @@ private fun UsedWordsBottomSheet(
                 text = stringResource(R.string.duel_used_board, moves.size),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+            )
+            Text(
+                stringResource(R.string.duel_direct_save_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = search,
@@ -1266,7 +1226,6 @@ private fun UsedWordsBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filtered, key = { "${it.turnSeq}_${it.normWord}" }) { mv ->
-                    val saved = mv.lemmaEntryId != null && mv.lemmaEntryId in favIds
                     val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
                     AppCard {
                         Row(
@@ -1292,15 +1251,6 @@ private fun UsedWordsBottomSheet(
                                     Text(gloss, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            if ((mv.lemmaEntryId ?: -1L) > 0L) {
-                                IconButton(onClick = { onToggleSave(mv) }) {
-                                    Icon(
-                                        if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                        contentDescription = stringResource(R.string.duel_save_words),
-                                        tint = if (saved) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -1316,10 +1266,8 @@ private fun DuelPostMatchSheet(
     won: Boolean?,
     endReason: String,
     moves: List<BoardChainMove>,
-    favIds: Set<Long>,
     glossCache: Map<Long, String>,
     isOnline: Boolean,
-    onToggleSave: (BoardChainMove) -> Unit,
     onRematch: () -> Unit,
     canShareSummary: Boolean,
     onShareSummary: () -> Unit,
@@ -1371,7 +1319,9 @@ private fun DuelPostMatchSheet(
                 }
             }
 
-            Text(stringResource(R.string.duel_save_words), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.duel_used_board, moves.size), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (!isOnline) Text(stringResource(R.string.duel_direct_save_unavailable),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val oppWords = moves.filter { !it.isMine }
             val myWords = moves.filter { it.isMine }
             val ordered = oppWords + myWords
@@ -1380,7 +1330,6 @@ private fun DuelPostMatchSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(ordered, key = { "rev_${it.turnSeq}_${it.normWord}" }) { mv ->
-                    val saved = mv.lemmaEntryId != null && mv.lemmaEntryId in favIds
                     val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1395,11 +1344,6 @@ private fun DuelPostMatchSheet(
                             )
                             if (gloss.isNotBlank()) {
                                 Text(gloss, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if ((mv.lemmaEntryId ?: -1L) > 0L) {
-                            TextButton(onClick = { onToggleSave(mv) }) {
-                                Text(if (saved) stringResource(R.string.entry_word_saved_status) else stringResource(R.string.save))
                             }
                         }
                     }

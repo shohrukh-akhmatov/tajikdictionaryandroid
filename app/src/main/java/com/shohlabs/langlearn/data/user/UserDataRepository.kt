@@ -25,6 +25,7 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.QualifiedDictionaryEntryProof
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.ProfileStatsInputs
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.PaidWritingEntitlement
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -3011,9 +3012,64 @@ class UserDataRepository(
         return totalImported
     }
 
-    suspend fun computeAndSaveActiveProfileStats(settings: SettingsRepository) = writeMutex.withLock {
-        val activeId = settings.activeProfileId.first()
-        refreshProfileStatsLocked(activeId, databaseForProfileLocked(activeId), settings)
+    /** Re-read both row sets from the exact currently mounted database, then
+     * persist only while the original Settings owner/input snapshot still holds. */
+    internal suspend fun refreshMountedProfileStats(
+        expected: ProfileStatsInputs,
+        expectedWitness: Any,
+        lexicon: LexiconStats,
+    ): Boolean = writeMutex.withLock {
+        val attachment = settingsAttachments.current()
+        val settings = attachment.settings ?: return@withLock false
+        val mounted = currentLearnStoreLocked() ?: return@withLock false
+        if (mounted.witness !== expectedWitness ||
+            mounted.profileId != expected.owner.learner.profileId) return@withLock false
+        val week = WeeklyChallengeEngine.weekForLocalDate(Date())
+        val (cards, logs, weekly) = try {
+            mounted.database.withTransaction {
+                Triple(mounted.database.flashcards().getAll(), mounted.database.dailyStats().getAll(),
+                    mounted.database.weeklyChallenges().get(week.key))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock false
+        }
+        currentCoroutineContext().ensureActive()
+        if (settingsAttachments.current() !== attachment || currentLearnStoreLocked() !== mounted)
+            return@withLock false
+        val summary = WordGameEngine.computeSummary(
+            progress = cards.map { it.toSnapshot() },
+            logs = logs.map { it.toSnapshot() },
+            dailyGoal = expected.dailyGoal,
+            lexiconStats = lexicon,
+            placementLevel = expected.placementLevel,
+            placementBaselineWords = expected.placementBaselineWords,
+        )
+        val snapshot = ProfileStatsSnapshot(
+            profileId = mounted.profileId,
+            currentStreakDays = summary.currentStreakDays,
+            longestStreakDays = summary.longestStreakDays,
+            totalXp = summary.totalXp,
+            masteredCount = summary.masteredCount,
+            knownWordsCount = summary.estimatedKnownWords,
+            todayReviewed = summary.todayReviewed,
+            dailyGoal = summary.dailyGoal,
+            cefrCode = summary.cefrLevel.code,
+            lastActiveDateKey = logs.filter { it.wordsReviewed > 0 }.maxByOrNull { it.dateKey }?.dateKey,
+            weeklyWeekKey = week.key,
+            weeklyScore = weekly?.bestScore ?: 0,
+            weeklyAccuracy = weekly?.bestAccuracy ?: 0,
+            weeklyXp = weekly?.bestWeeklyXp ?: 0,
+        )
+        settings.updateMountedProfileStats(expected, snapshot)
+    }
+
+    suspend fun computeAndSaveActiveProfileStats(settings: SettingsRepository) {
+        val expected = settings.profileStatsInputs.first() ?: return
+        val witness = currentLearnStoreWitness() ?: return
+        val lexicon = runCatching { dictionaryRef?.lexiconStats() }.getOrNull() ?: LexiconStats.FALLBACK
+        refreshMountedProfileStats(expected, witness, lexicon)
     }
 
     private suspend fun refreshProfileStatsLocked(

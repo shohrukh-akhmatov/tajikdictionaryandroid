@@ -2,9 +2,17 @@ package com.shohlabs.langlearn.data.cloud
 
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.shohlabs.langlearn.core.json.MiniJson
+import java.io.StringReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -119,14 +127,32 @@ object SupabaseSyncClient {
         if (base == APPROVED_FUNCTIONS_BASE && functionName in approvedFunctions)
             "$APPROVED_FUNCTIONS_BASE/$functionName" else null
 
-    private val isFirebaseFunctionsActive: Boolean
-        get() = cachedConfig.duelsBackend == "firebase" &&
-            cachedConfig.functionsBaseUrl == APPROVED_FUNCTIONS_BASE &&
-            FirebaseAuthSession.trustedMountedUid() != null
+    private const val REMOTE_CONFIG_MAX_BYTES = 16 * 1024
+    private const val REMOTE_CONFIG_TTL_MS = 24L * 60L * 60L * 1000L
+    private val remoteConfigMutex = Mutex()
+    private data class RemoteConfigSnapshot(val config: RemoteEconomyConfig, val fetchedAt: Long)
+    @Volatile private var remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
 
-    @Volatile
-    var cachedConfig: RemoteEconomyConfig = RemoteEconomyConfig()
-        private set
+    internal fun visibleRemoteConfig(config: RemoteEconomyConfig, fetchedAt: Long, now: Long): RemoteEconomyConfig =
+        if (isRemoteConfigFresh(now, fetchedAt)) config else RemoteEconomyConfig()
+
+    internal fun isRemoteConfigFresh(now: Long, fetchedAt: Long): Boolean =
+        fetchedAt > 0 && now >= fetchedAt && now - fetchedAt < REMOTE_CONFIG_TTL_MS
+
+    private val isFirebaseFunctionsActive: Boolean
+        get() {
+            val snapshot = remoteConfigSnapshot
+            return isRemoteConfigFresh(System.currentTimeMillis(), snapshot.fetchedAt) &&
+                snapshot.config.duelsBackend == "firebase" &&
+                snapshot.config.functionsBaseUrl == APPROVED_FUNCTIONS_BASE &&
+                FirebaseAuthSession.trustedMountedUid() != null
+        }
+
+    val cachedConfig: RemoteEconomyConfig
+        get() {
+            val snapshot = remoteConfigSnapshot
+            return visibleRemoteConfig(snapshot.config, snapshot.fetchedAt, System.currentTimeMillis())
+        }
 
     fun sha256Hex(raw: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.trim().uppercase().toByteArray(Charsets.UTF_8))
@@ -138,50 +164,69 @@ object SupabaseSyncClient {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun fetchRemoteConfigCached(settings: com.shohlabs.langlearn.data.settings.SettingsRepository): RemoteEconomyConfig {
-        val (cachedRaw, fetchedAt) = settings.getCachedRemoteConfig()
-        val now = System.currentTimeMillis()
-        if (cachedRaw.isNotBlank()) {
-            parseRemoteConfig(cachedRaw, cachedConfig)?.let { cachedConfig = it }
-            if (now - fetchedAt < 24L * 60L * 60L * 1000L) {
-                return cachedConfig
+    suspend fun fetchRemoteConfigCached(settings: com.shohlabs.langlearn.data.settings.SettingsRepository): RemoteEconomyConfig =
+        remoteConfigMutex.withLock {
+            remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
+            val (cachedRaw, fetchedAt) = settings.getCachedRemoteConfig()
+            val parsed = parseRemoteConfig(cachedRaw, RemoteEconomyConfig())
+            if (parsed != null && isRemoteConfigFresh(System.currentTimeMillis(), fetchedAt)) {
+                remoteConfigSnapshot = RemoteConfigSnapshot(parsed, fetchedAt)
+                return@withLock cachedConfig
             }
-        }
-        val fresh = fetchRemoteConfigRaw()
-        if (fresh != null) {
-            parseRemoteConfig(fresh, cachedConfig)?.let {
-                cachedConfig = it
-                settings.saveCachedRemoteConfig(fresh, now)
+            val fresh = fetchRemoteConfigRaw()
+            if (fresh != null) {
+                parseRemoteConfig(fresh, RemoteEconomyConfig())?.let {
+                    val now = System.currentTimeMillis()
+                    settings.saveCachedRemoteConfig(fresh, now)
+                    remoteConfigSnapshot = RemoteConfigSnapshot(it, now)
+                }
             }
+            cachedConfig
         }
-        return cachedConfig
-    }
 
     internal fun parseRemoteConfig(raw: String, base: RemoteEconomyConfig = cachedConfig): RemoteEconomyConfig? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        return if (trimmed.startsWith("{")) {
-            parseFirebaseRemoteConfigObject(trimmed, base)
-        } else {
-            parseRemoteConfigArray(trimmed, base)
-        }
+        if (raw.length > REMOTE_CONFIG_MAX_BYTES ||
+            raw.toByteArray(Charsets.UTF_8).size > REMOTE_CONFIG_MAX_BYTES ||
+            raw.indexOf('\u0000') >= 0 || !withinRemoteConfigDepth(raw)) return null
+        return runCatching {
+            val scanner = MiniJson.Scanner(StringReader(raw), strict = true)
+            val value = scanner.parseValue()
+            scanner.skipWhitespace()
+            if (scanner.peek() != -1) null
+            else when (value) {
+                is Map<*, *> -> parseFirebaseRemoteConfigObject(MiniJson.asObj(value), base)
+                is List<*> -> parseRemoteConfigArray(raw, base)
+                else -> null
+            }
+        }.getOrNull()
     }
 
-    private fun parseFirebaseRemoteConfigObject(raw: String, base: RemoteEconomyConfig): RemoteEconomyConfig? {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
-        fun boolField(key: String, fallback: Boolean): Boolean =
-            Regex(""""$key"\s*:\s*(true|false)""")
-                .find(trimmed)?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: fallback
-        fun stringField(key: String, fallback: String): String =
-            Regex(""""$key"\s*:\s*"([^"]*)"""")
-                .find(trimmed)?.groupValues?.get(1)?.trim() ?: fallback
-        val backend = Regex(""""duelsBackend"\s*:\s*"([^"]+)"""")
-            .find(trimmed)?.groupValues?.get(1)
-            ?.trim()?.lowercase()?.ifBlank { base.duelsBackend }
-            ?: base.duelsBackend
-        val maxInterstitials = Regex(""""maxInterstitialsPerDay"\s*:\s*(-?\d+)""")
-            .find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+    // Bound recursion before the existing strict MiniJson scanner. Actual JSON
+    // grammar, object-key uniqueness and full EOF are checked by that scanner.
+    private fun withinRemoteConfigDepth(raw: String): Boolean {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (c in raw) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') quoted = false
+            } else when (c) {
+                '"' -> quoted = true
+                '{', '[' -> if (++depth > 32) return false
+                '}', ']' -> if (--depth < 0) return false
+            }
+        }
+        return depth == 0 && !quoted
+    }
+
+    private fun parseFirebaseRemoteConfigObject(obj: Map<String, Any?>, base: RemoteEconomyConfig): RemoteEconomyConfig {
+        fun boolField(key: String, fallback: Boolean): Boolean = obj[key] as? Boolean ?: fallback
+        fun stringField(key: String, fallback: String): String = (obj[key] as? String)?.trim() ?: fallback
+        val backend = stringField("duelsBackend", base.duelsBackend).lowercase().ifBlank { base.duelsBackend }
+        val maxInterstitials = (obj["maxInterstitialsPerDay"] as? Long)
+            ?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
             ?: base.interstitialMaxPerDay
         return base.copy(
             duelsBackend = backend,
@@ -233,26 +278,55 @@ object SupabaseSyncClient {
         cfg
     }.getOrNull()
 
+    internal fun acceptsRemoteConfigResponse(status: Int, responseUrl: String, expectedLength: Long): Boolean =
+        status in 200..299 && responseUrl == FIREBASE_REMOTE_CONFIG_URL &&
+            (expectedLength == -1L || expectedLength in 0L..REMOTE_CONFIG_MAX_BYTES.toLong())
+
+    internal fun readBoundedRemoteConfig(input: InputStream): String? = runCatching {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(1024)
+        val deadline = System.nanoTime() + 12_000_000_000L
+        while (true) {
+            if (System.nanoTime() - deadline >= 0) return null
+            val count = input.read(buffer, 0, minOf(buffer.size, REMOTE_CONFIG_MAX_BYTES + 1 - output.size()))
+            if (count < 0) break
+            if (count == 0 || output.size() + count > REMOTE_CONFIG_MAX_BYTES) return null
+            output.write(buffer, 0, count)
+        }
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString()
+    }.getOrNull()
+
     private suspend fun fetchRemoteConfigRaw(): String? = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val conn = (URL(FIREBASE_REMOTE_CONFIG_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 7000
+                instanceFollowRedirects = false
+                useCaches = false
             }
             try {
-                if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().readText() else null
+                if (!acceptsRemoteConfigResponse(conn.responseCode, conn.url.toExternalForm(), conn.contentLengthLong)) null
+                else conn.inputStream.use(::readBoundedRemoteConfig)
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    suspend fun fetchRemoteConfig(): RemoteEconomyConfig = withContext(Dispatchers.IO) {
-        runCatching {
-            val raw = fetchRemoteConfigRaw() ?: return@runCatching cachedConfig
-            parseRemoteConfig(raw, cachedConfig)?.also { cachedConfig = it } ?: cachedConfig
-        }.getOrDefault(cachedConfig)
+    suspend fun fetchRemoteConfig(): RemoteEconomyConfig = remoteConfigMutex.withLock {
+        remoteConfigSnapshot = RemoteConfigSnapshot(RemoteEconomyConfig(), 0L)
+        val raw = fetchRemoteConfigRaw()
+        if (raw != null) {
+            parseRemoteConfig(raw, RemoteEconomyConfig())?.let {
+                remoteConfigSnapshot = RemoteConfigSnapshot(it, System.currentTimeMillis())
+            }
+        }
+        cachedConfig
     }
 
     suspend fun getOrCreateReferralCode(installId: String): ReferralSummary? = withContext(Dispatchers.IO) {
