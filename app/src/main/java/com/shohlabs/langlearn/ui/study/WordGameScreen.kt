@@ -1,6 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
-import android.speech.tts.TextToSpeech
+import android.util.Log
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +94,7 @@ import com.shohlabs.langlearn.domain.model.ProgressiveHintTier
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.components.insertAtCaret
+import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -295,16 +296,7 @@ private fun AdmittedWordGameScreen(
         keyboard?.hide()
     }
 
-    var ttsReady by remember { mutableStateOf(false) }
-    val tts = remember(context) {
-        TextToSpeech(context) { status -> ttsReady = status == TextToSpeech.SUCCESS }
-    }
-    DisposableEffect(tts) {
-        onDispose {
-            tts.stop()
-            tts.shutdown()
-        }
-    }
+    val speaker = rememberTtsSpeaker()
 
     var isLoading by remember { mutableStateOf(true) }
     var queue by remember { mutableStateOf<List<GameRoundItem>>(emptyList()) }
@@ -431,7 +423,8 @@ private fun AdmittedWordGameScreen(
 
     LaunchedEffect(ticket, roundVersion) {
         if (launchUnavailable || gradeVisit.state.value != UserDataRepository.WordGameGradeVisit.State.ACTIVE) return@LaunchedEffect
-        fun denyLaunch() {
+        fun denyLaunch(reason: String) {
+            Log.w("WordGameLaunch", "Round launch denied: reason=$reason")
             gradeVisit.revoke()
             launchUnavailable = true
             queue = emptyList()
@@ -441,12 +434,12 @@ private fun AdmittedWordGameScreen(
         }
         // Weekly requires the unimplemented owned round/quest/bonus transaction.
         if (source == GameDeckSource.WeeklySprint) {
-            denyLaunch()
+            denyLaunch("weekly_unsupported")
             return@LaunchedEffect
         }
         val direction = ticket.dictionaryOrigin
         if (direction != null && !settings.withCurrentDictionaryStudyOrigin(direction) {}) {
-            denyLaunch()
+            denyLaunch("origin_stale")
             return@LaunchedEffect
         }
         val fresh = userData.readWordGameLaunchSnapshot(
@@ -460,7 +453,7 @@ private fun AdmittedWordGameScreen(
                 (comparableRows != ticket.snapshot.rows || fresh.settings != ticket.snapshot.settings ||
                     !ticket.acceptsPriorityIn(fresh)))
         ) {
-            denyLaunch()
+            denyLaunch("snapshot_mismatch")
             return@LaunchedEffect
         }
         val priorityCardIds = if (roundVersion == 0) ticket.priorityCardIds else emptyList()
@@ -493,23 +486,21 @@ private fun AdmittedWordGameScreen(
         val focusHeadwords = fresh.settings.focusHeadwords
         val startOffset = fresh.settings.placementStartOffset
         val storedById = progressEntities.associateBy { it.entryId }
+        val rejectionReasons = linkedSetOf<WordGameCandidateRejection>()
         fun candidateHasSafeIdentity(candidate: WordCardCandidate): Boolean {
-            if (candidate.entryId <= 0L) return false
-            val stored = storedById[candidate.entryId] ?: return true
-            // An existing ID with a different language/headword is unresolved, not new.
-            return stored.lang == candidate.language.code && stored.headword == candidate.headword &&
-                (source != GameDeckSource.Saved ||
-                    (stored.preview.isNotBlank() && stored.preview.trim() == candidate.preview.trim()))
+            val reason = wordGameCandidateRejection(candidate, mode, storedById)
+            if (reason != null) {
+                rejectionReasons += reason
+                return false
+            }
+            return true
         }
         val rawPool: List<WordCardCandidate> = if (priorityCardIds.isNotEmpty()) {
             dictionary.learningCandidates(forEntryIds = priorityCardIds, mode = mode)
         } else {
             when (source) {
                 GameDeckSource.SmartMix, GameDeckSource.WeeklySprint -> {
-                val studiedOrSkippedIds = progressEntities
-                    .filter { it.isKnownSkipped || it.lastReviewedAt != null }
-                    .map { it.entryId }
-                    .toSet()
+                val studiedOrSkippedIds = wordGameStudiedOrSkippedIds(progressEntities)
                 val frontierPool = dictionary.learningCandidates(
                     topic = null,
                     mode = mode,
@@ -518,9 +509,7 @@ private fun AdmittedWordGameScreen(
                     preferCloze = true,
                     limit = 100,
                 )
-                val activeIds = progressEntities
-                    .filter { !it.isKnownSkipped && it.lastReviewedAt != null }
-                    .map { it.entryId }
+                val activeIds = wordGameActiveIds(progressEntities, mode)
                 val activeCandidates = dictionary.learningCandidates(forEntryIds = activeIds, mode = mode)
                 val seen = HashSet<Long>()
                 val merged = ArrayList<WordCardCandidate>(activeCandidates.size + frontierPool.size)
@@ -548,7 +537,7 @@ private fun AdmittedWordGameScreen(
             GameDeckSource.Saved -> {
                 val favorites = fresh.rows.savedFavorites
                 if (favorites == null) {
-                    denyLaunch()
+                    denyLaunch("saved_missing")
                     return@LaunchedEffect
                 }
                 val canonicalIds = linkedSetOf<Long>()
@@ -561,13 +550,13 @@ private fun AdmittedWordGameScreen(
                         favorite.preview.isBlank() || detail.homographs.isNotEmpty() ||
                         dictionary.preview(favorite.entryId, mode).trim() != favorite.preview.trim()
                     ) {
-                        denyLaunch()
+                        denyLaunch("saved_detail_mismatch")
                         return@LaunchedEffect
                     }
                     val canonical = if (detail.entry.language == mode.base) favorite.entryId else
                         detail.translations[mode.base].orEmpty().map { it.entryId }.distinct().singleOrNull()
                     if (canonical == null || canonical <= 0L) {
-                        denyLaunch()
+                        denyLaunch("saved_canonical_mismatch")
                         return@LaunchedEffect
                     }
                     canonicalIds.add(canonical)
@@ -576,26 +565,49 @@ private fun AdmittedWordGameScreen(
                     forEntryIds = favorites.map { it.entryId }, mode = mode, canonicalizeToTajik = true,
                 )
                 if (savedCandidates.map { it.entryId }.toSet() != canonicalIds) {
-                    denyLaunch()
+                    denyLaunch("saved_candidates_mismatch")
                     return@LaunchedEffect
                 }
                 savedCandidates
             }
 
                 GameDeckSource.DueReviews, GameDeckSource.WeakWords -> {
-                    val studiedIds = progressEntities
-                        .filter { !it.isKnownSkipped }
-                        .map { it.entryId }
+                    val studiedIds = wordGameDueOrWeakIds(progressEntities, mode)
                     dictionary.learningCandidates(forEntryIds = studiedIds, mode = mode)
                 }
             }
         }
-        val pool = rawPool.filter(::candidateHasSafeIdentity)
+        var pool = rawPool.filter(::candidateHasSafeIdentity)
+        if (source == GameDeckSource.SmartMix && priorityCardIds.isEmpty() &&
+            rejectionReasons.isNotEmpty() && pool.size < resolvedRoundSize
+        ) {
+            val excludedIds = storedById.keys + rawPool.map { it.entryId }
+            val replacement = dictionary.learningCandidates(
+                topic = null,
+                mode = mode,
+                startOffset = startOffset,
+                excludingIds = excludedIds,
+                preferCloze = true,
+                limit = 100,
+            ).filter { !excludedIds.contains(it.entryId) && candidateHasSafeIdentity(it) }
+            if (replacement.isNotEmpty()) {
+                pool = (pool + replacement).distinctBy { it.entryId }
+            }
+        }
         if ((rawPool.isNotEmpty() && pool.isEmpty()) ||
             (source == GameDeckSource.Saved && pool.size != rawPool.size)
         ) {
-            denyLaunch()
+            val detail = rejectionReasons.joinToString(",") { it.name }
+            val reason = if (source == GameDeckSource.Saved && pool.size != rawPool.size) {
+                "saved_pool_filtered:$detail"
+            } else {
+                "pool_empty_after_filter:$detail"
+            }
+            denyLaunch(reason)
             return@LaunchedEffect
+        }
+        if (rejectionReasons.isNotEmpty() && pool.isNotEmpty()) {
+            Log.i("WordGameLaunch", "Filtered incompatible candidates: ${rejectionReasons.joinToString(",") { it.name }}")
         }
         val distractorPool = if (pool.size >= 8) {
             pool
@@ -639,7 +651,7 @@ private fun AdmittedWordGameScreen(
             )
         }
         if (priorityCardIds.isNotEmpty() && selected.map { it.entryId } != priorityCardIds) {
-            denyLaunch()
+            denyLaunch("priority_mismatch")
             return@LaunchedEffect
         }
         val rawItems = WordGameEngine.makeRoundItems(
@@ -661,15 +673,15 @@ private fun AdmittedWordGameScreen(
                 if (item.card.language != mode.base || row.lang != item.card.language.code ||
                     row.headword != item.card.headword || row.preview != item.card.preview ||
                     row.isSuspended != 0 || row.isKnownSkipped || row.vocabState == "SUSPENDED") {
-                    denyLaunch(); return@LaunchedEffect
+                    denyLaunch("row_identity_mismatch"); return@LaunchedEffect
                 }
             } else {
                 if (!gradeVisit.allowsFreshCards || source != GameDeckSource.SmartMix || priorityCardIds.isNotEmpty()) {
-                    denyLaunch(); return@LaunchedEffect
+                    denyLaunch("fresh_card_disallowed"); return@LaunchedEffect
                 }
                 val proof = dictionary.qualifyCurrentEntry(item.card.entryId, mode.partner)
                 val preimage = proof?.let { UserDataRepository.FreshWordGamePreimage.capture(fresh, item.card, it) }
-                if (preimage == null) { denyLaunch(); return@LaunchedEffect }
+                if (preimage == null) { denyLaunch("fresh_preimage_unavailable"); return@LaunchedEffect }
                 newPreimages[item.card.entryId] = preimage
             }
         }
@@ -685,10 +697,10 @@ private fun AdmittedWordGameScreen(
                 isLoading = false
                 showNextGradeExercise()
             } else {
-                denyLaunch()
+                denyLaunch("visit_inactive")
             }
         }
-        if (!published) denyLaunch()
+        if (!published) denyLaunch("publish_snapshot_changed")
     }
 
     fun speechTextFor(item: GameRoundItem): String =
@@ -696,15 +708,10 @@ private fun AdmittedWordGameScreen(
 
     fun speakSentence(item: GameRoundItem) {
         val text = speechTextFor(item)
-        if (!ttsReady || text.isBlank()) return
-        val locale = if (mode.partner == Language.RUSSIAN) {
-            Locale.forLanguageTag("ru")
-        } else {
-            Locale.US
+        if (text.isBlank()) return
+        if (speaker.canSpeak(mode.partner, text)) {
+            speaker.speak(text, mode.partner, speechRate, "game_${item.card.entryId}")
         }
-        tts.language = locale
-        tts.setSpeechRate(speechRate)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "game_${item.card.entryId}")
     }
 
     fun finishRoundIfQueueEmpty(remaining: List<GameRoundItem>) {
@@ -1529,7 +1536,8 @@ private fun AdmittedWordGameScreen(
                                     }
                                 }
 
-                                if (ttsReady && (cardPhase == CardPhase.Revealed || cardPhase.isFinished) && speechTextFor(item).isNotBlank()) {
+                                val currentSpeechText = speechTextFor(item)
+                                if (currentSpeechText.isNotBlank() && speaker.canSpeak(mode.partner, currentSpeechText) && (cardPhase == CardPhase.Revealed || cardPhase.isFinished)) {
                                     IconButton(
                                         onClick = { speakSentence(item) },
                                         modifier = Modifier.size(34.dp),

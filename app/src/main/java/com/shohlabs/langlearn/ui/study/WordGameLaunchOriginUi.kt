@@ -9,10 +9,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.ComebackPlan
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,6 +69,49 @@ internal fun rememberWordGameSourceSnapshot(
             renderedFrame.allows(it.settings.owner)
     }
 }
+
+internal enum class WordGameCandidateRejection {
+    INVALID_ID, WRONG_BASE_LANGUAGE, SUSPENDED, KNOWN_SKIPPED,
+    LANG_MISMATCH, HEADWORD_MISMATCH, PREVIEW_MISMATCH,
+}
+
+internal fun wordGameCandidateRejection(
+    candidate: WordCardCandidate,
+    mode: DictionaryMode,
+    storedById: Map<Long, FlashcardEntity>,
+): WordGameCandidateRejection? {
+    if (candidate.entryId <= 0L) return WordGameCandidateRejection.INVALID_ID
+    if (candidate.language != mode.base) return WordGameCandidateRejection.WRONG_BASE_LANGUAGE
+    val stored = storedById[candidate.entryId] ?: return null
+    if (stored.isSuspended != 0 || stored.vocabState == "SUSPENDED") return WordGameCandidateRejection.SUSPENDED
+    if (stored.isKnownSkipped) return WordGameCandidateRejection.KNOWN_SKIPPED
+    if (stored.lang != candidate.language.code) return WordGameCandidateRejection.LANG_MISMATCH
+    if (stored.headword != candidate.headword) return WordGameCandidateRejection.HEADWORD_MISMATCH
+    if (stored.preview != candidate.preview) return WordGameCandidateRejection.PREVIEW_MISMATCH
+    return null
+}
+
+internal fun wordGameStudiedOrSkippedIds(progressEntities: List<FlashcardEntity>): Set<Long> =
+    progressEntities
+        .filter { it.isKnownSkipped || it.isSuspended != 0 || it.vocabState == "SUSPENDED" || it.lastReviewedAt != null }
+        .map { it.entryId }
+        .toSet()
+
+internal fun wordGameActiveIds(progressEntities: List<FlashcardEntity>, mode: DictionaryMode): List<Long> =
+    progressEntities
+        .filter {
+            it.lang == mode.base.code && it.isSuspended == 0 && it.vocabState != "SUSPENDED" &&
+                !it.isKnownSkipped && it.lastReviewedAt != null
+        }
+        .map { it.entryId }
+
+internal fun wordGameDueOrWeakIds(progressEntities: List<FlashcardEntity>, mode: DictionaryMode): List<Long> =
+    progressEntities
+        .filter {
+            it.lang == mode.base.code && it.isSuspended == 0 && it.vocabState != "SUSPENDED" &&
+                !it.isKnownSkipped
+        }
+        .map { it.entryId }
 
 /** Only a plan derived from the frozen source's reviewed and eligible persisted rows. */
 internal fun sourceComebackPlan(snapshot: WordGameLaunchSnapshot, nowMs: Long): ComebackPlan? {
