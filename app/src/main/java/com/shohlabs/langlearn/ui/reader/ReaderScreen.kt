@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -299,8 +300,13 @@ fun ReaderScreen(
     val text = if (privateBodyCurrent) sourceText else preset?.text.orEmpty()
     val contextualSourceLanguage = if (privateBodyCurrent) null else preset?.language
 
-    val renderedLookupVisit = ReaderLookupVisit(renderedSentenceRoute, renderedSentenceOrigin,
-        renderedSentenceFrame, libraryWitness, sentenceMountedOwner, text, readerMode, studyMode, activeStory?.id)
+    // The text can remain identical while its route/owner proof settles or
+    // changes. A pointer-input generation must follow that exact proof.
+    val renderedLookupVisit = remember(renderedSentenceRoute, renderedSentenceOrigin,
+        renderedSentenceFrame, libraryWitness, sentenceMountedOwner, text, readerMode, studyMode, activeStory?.id) {
+        ReaderLookupVisit(renderedSentenceRoute, renderedSentenceOrigin, renderedSentenceFrame,
+            libraryWitness, sentenceMountedOwner, text, readerMode, studyMode, activeStory?.id)
+    }
     var lookupVisit by remember { mutableStateOf<ReaderLookupVisit?>(null) }
     var pendingLookupVisit by remember { mutableStateOf<ReaderLookupVisit?>(null) }
     var lookupOwnerReceipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
@@ -732,6 +738,7 @@ fun ReaderScreen(
                 GradedStoryDetailView(
                     story = currentStory,
                     visit = visit,
+                    lookupGeneration = renderedLookupVisit,
                     current = { visit != null && gradedCurrent(visit) },
                     onLookupToken = { token ->
                         if (visit != null && gradedCurrent(visit))
@@ -1020,6 +1027,7 @@ fun ReaderScreen(
                 AppCard(cornerRadius = 20.dp) {
                     BookProseReader(
                         rawText = text,
+                        tapGeneration = renderedLookupVisit,
                         onTokenTap = { _, token ->
                             val clean = TextNormalizer.searchKey(token)
                             beginLookup(clean, renderedSentenceReaderMode, renderedLookupVisit, contextualSourceLanguage)
@@ -1148,6 +1156,7 @@ fun ReaderScreen(
 private fun GradedStoryDetailView(
     story: GradedStory,
     visit: ReaderGradedVisit?,
+    lookupGeneration: ReaderLookupVisit,
     current: () -> Boolean,
     onLookupToken: (String) -> Unit,
     padding: PaddingValues = PaddingValues(0.dp),
@@ -1156,6 +1165,7 @@ private fun GradedStoryDetailView(
     val admitted = visit != null && current()
     var inputGeneration by remember(visit, story) { mutableStateOf(Any()) }
     val renderedGeneration = inputGeneration
+    val proseTapGeneration = remember(renderedGeneration, lookupGeneration, visit) { Any() }
     fun inputCurrent() = visit != null && current() && inputGeneration === renderedGeneration
     val storyTokens = remember(story) {
         story.text.split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -1265,6 +1275,7 @@ private fun GradedStoryDetailView(
                 key(renderedGeneration) {
                     BookProseReader(
                         rawText = story.text,
+                        tapGeneration = proseTapGeneration,
                         spanStart = spanStart,
                         spanEnd = spanEnd,
                         onTokenTap = { idx, tok ->
@@ -1414,9 +1425,28 @@ private fun GradedStoryDetailView(
     }
 }
 
+/** Resolve a tap against the exact displayed UTF-16 text and current owner/route
+ * generation. A cursor at the end of a word may be reported as end-exclusive. */
+internal fun readerProseTapTokenIndex(
+    renderedGeneration: Any,
+    currentGeneration: Any,
+    renderedText: String,
+    currentText: String,
+    layoutText: String,
+    offset: Int,
+    tokenRanges: List<IntRange>,
+): Int? {
+    if (renderedGeneration !== currentGeneration || renderedText != currentText ||
+        renderedText != layoutText || offset !in 0..renderedText.length) return null
+    val direct = tokenRanges.indexOfFirst { offset in it }
+    if (direct >= 0) return direct
+    return if (offset > 0) tokenRanges.indexOfFirst { it.last == offset - 1 }.takeIf { it >= 0 } else null
+}
+
 @Composable
 private fun BookProseReader(
     rawText: String,
+    tapGeneration: Any,
     onTokenTap: (tokenIndex: Int, rawToken: String) -> Unit,
     modifier: Modifier = Modifier,
     spanStart: Int? = null,
@@ -1456,19 +1486,22 @@ private fun BookProseReader(
     }
 
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val latestTap = rememberUpdatedState(onTokenTap)
+    val latestGeneration = rememberUpdatedState(tapGeneration)
+    val latestText = rememberUpdatedState(rawText)
+    val tokenRanges = remember(tokenMatches) { tokenMatches.map { it.range } }
 
     fun handleTapAt(pos: androidx.compose.ui.geometry.Offset) {
         val layout = textLayout ?: return
         val offset = layout.getOffsetForPosition(pos)
-        val hit = annotated.getStringAnnotations(tag = "TOKEN", start = offset, end = offset).firstOrNull()
-            ?: if (offset > 0) {
-                annotated.getStringAnnotations(tag = "TOKEN", start = offset - 1, end = offset - 1).firstOrNull()
-            } else {
-                null
-            }
-        val idx = hit?.item?.toIntOrNull() ?: return
+        val idx = readerProseTapTokenIndex(
+            tapGeneration, latestGeneration.value, rawText, latestText.value,
+            layout.layoutInput.text.text, offset, tokenRanges,
+        ) ?: return
         val tok = tokenMatches.getOrNull(idx)?.value ?: return
-        onTokenTap(idx, tok)
+        // Compose keeps pointerInput coroutines alive for unchanged prose.
+        // Use the latest callback only within the same exact tap generation.
+        latestTap.value(idx, tok)
     }
 
     Text(
@@ -1482,7 +1515,7 @@ private fun BookProseReader(
         onTextLayout = { textLayout = it },
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(annotated, tokenMatches) {
+            .pointerInput(annotated, tokenMatches, tapGeneration) {
                 detectTapGestures(
                     onTap = { pos -> handleTapAt(pos) },
                     onDoubleTap = { pos -> handleTapAt(pos) },
