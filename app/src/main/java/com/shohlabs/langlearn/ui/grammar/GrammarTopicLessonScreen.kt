@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -331,6 +332,30 @@ fun GrammarTopicLessonScreen(
                     }
                 },
             )
+        },
+        bottomBar = {
+            val detail = topic
+            if (stepIndex == lessonSteps.lastIndex && detail != null &&
+                grammarMasteryTarget(detail, topicId) == topicId
+            ) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(
+                            enabled = canNavigate,
+                            onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
+                                else R.string.grammar_take_mastery_test))
+                        }
+                        if (!canNavigate) Text(stringResource(R.string.grammar_owned_review_unavailable),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         },
     ) { padding ->
         val detail = topic
@@ -694,7 +719,7 @@ fun GrammarTopicLessonScreen(
                             }
                         }
 
-                        if (detail.test != null) {
+                        if (detail.test != null && grammarMasteryTarget(detail, topicId) == topicId) {
                             HorizontalDivider()
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -722,19 +747,21 @@ fun GrammarTopicLessonScreen(
                                         )
                                     }
                                 }
-                                Button(
-                                    enabled = canNavigate,
-                                    onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.height(0.dp))
-                                    Text(
-                                        " " + stringResource(
-                                            if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
-                                            else R.string.grammar_take_mastery_test,
-                                        ),
-                                    )
+                                if (stepIndex != lessonSteps.lastIndex) {
+                                    Button(
+                                        enabled = canNavigate,
+                                        onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.height(0.dp))
+                                        Text(
+                                            " " + stringResource(
+                                                if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
+                                                else R.string.grammar_take_mastery_test,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -760,10 +787,6 @@ fun GrammarTopicLessonScreen(
                     } else if (nextPractice != null && (mask and ((1 shl detail.practice.size) - 1 shl 4)) != ((1 shl detail.practice.size) - 1 shl 4)) {
                         Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, nextPractice.id) }) {
                             Text(stringResource(R.string.grammar_continue_practice))
-                        }
-                    } else if (detail.test != null) {
-                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) }) {
-                            Text(stringResource(R.string.grammar_take_mastery_test))
                         }
                     }
                 }
