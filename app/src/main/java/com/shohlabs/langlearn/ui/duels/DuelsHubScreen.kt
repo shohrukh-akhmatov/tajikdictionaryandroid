@@ -392,7 +392,7 @@ internal class ExplicitHubVisit {
 }
 
 internal fun allowsAdultHubOwner(owner: PracticeOwnership?, childUi: Boolean, registeredOnly: Boolean): Boolean =
-    !childUi && owner != null && owner.kind == ProfileKind.ADULT && (!registeredOnly || owner.registered)
+    !childUi && owner != null && owner.kind == ProfileKind.ADULT && (!registeredOnly || owner.admitsAdultFeature)
 
 internal fun permitsExplicitHubAction(
     segment: DuelsSegment,

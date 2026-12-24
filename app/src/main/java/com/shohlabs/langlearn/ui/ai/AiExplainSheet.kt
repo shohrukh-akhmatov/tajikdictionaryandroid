@@ -65,7 +65,7 @@ internal fun admitsAiReportUnavailableNotice(
     originalFrame: PracticePresentation?, renderedFrame: PracticePresentation, currentFrame: PracticePresentation,
     sameDetail: Boolean, hasLocalResponse: Boolean, resumed: Boolean,
 ): Boolean = originalOrigin != null && originalOrigin == observedOrigin &&
-    originalOrigin.owner.registered && originalOrigin.owner.kind == ProfileKind.ADULT &&
+    originalOrigin.owner.admitsAdultFeature &&
     originalFrame === renderedFrame && renderedFrame === currentFrame &&
     currentFrame.allows(originalOrigin.owner) && sameDetail && hasLocalResponse && resumed
 

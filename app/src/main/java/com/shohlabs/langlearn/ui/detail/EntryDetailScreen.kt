@@ -118,7 +118,7 @@ internal fun admitsEntrySuggestionNotice(
     originalOwner: PracticeOwnership?, origin: DictionaryStudyOrigin?, renderedFrame: PracticePresentation,
     currentFrame: PracticePresentation, mode: DictionaryMode, sameDetail: Boolean, resumed: Boolean,
 ): Boolean = originalOwner != null && origin != null && origin.owner == originalOwner &&
-    originalOwner.registered && originalOwner.kind == ProfileKind.ADULT &&
+    originalOwner.admitsAdultFeature &&
     renderedFrame === currentFrame && currentFrame.allows(originalOwner) &&
     origin.dictionaryMode == mode && sameDetail && resumed
 

@@ -68,8 +68,8 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
     val renderedFrame = frame
     @Suppress("StateFlowValueCalledInComposition")
     val liveFrame = settings.practicePresentation.value
-    if (renderedOwner == null || renderedOwner.kind != com.shohlabs.langlearn.domain.model.ProfileKind.ADULT ||
-        !renderedOwner.registered || liveFrame !== renderedFrame ||
+    if (renderedOwner == null || !renderedOwner.admitsAdultFeature ||
+        liveFrame !== renderedFrame ||
         !renderedFrame.allows(renderedOwner)
     ) {
         Text(stringResource(R.string.plans_parent))

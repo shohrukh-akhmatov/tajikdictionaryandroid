@@ -695,8 +695,8 @@ class UserDataRepository(
         val attachment = settingsAttachments.current()
         val settings = attachment.settings ?: return false
         val owner = receipt.settingsOwner
-        if (attachment !== receipt.settingsAttachment || !owner.registered ||
-            owner.kind != ProfileKind.ADULT || receipt.mountedStore.witness !== witness ||
+        if (attachment !== receipt.settingsAttachment || !owner.admitsAdultFeature ||
+            receipt.mountedStore.witness !== witness ||
             settings.practicePresentation.value !== frame || !frame.allows(owner)) return false
         // Registry lookup is synchronized; the activation itself is now an
         // atomic StateFlow reference. Repeat after attachment/frame reads to

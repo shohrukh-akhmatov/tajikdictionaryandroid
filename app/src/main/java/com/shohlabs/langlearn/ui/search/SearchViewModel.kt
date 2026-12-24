@@ -64,7 +64,7 @@ class SearchViewModel(
     internal val voicePracticeFrame = settings.practicePresentation
 
     internal fun voiceFrameCurrent(frame: LocalVoiceSearchFrame): Boolean =
-        frame.origin.owner.registered && frame.origin == voiceDictionaryOrigin.value &&
+        (frame.origin.owner.registered || frame.origin.owner.admitsAdultFeature) && frame.origin == voiceDictionaryOrigin.value &&
             frame.practiceFrame === voicePracticeFrame.value && frame.practiceFrame.allows(frame.origin.owner) &&
             frame.revision === _voiceRevision.value && optimisticMode.value == null &&
             mode.value == frame.origin.dictionaryMode && localVoiceLanguage(mode.value) == frame.locale &&

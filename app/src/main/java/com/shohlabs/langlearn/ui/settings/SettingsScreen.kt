@@ -207,7 +207,7 @@ internal class SettingsExternalGate {
         owner: PracticeOwnership?, renderedVisit: Any, frame: Any,
         target: SettingsExternalTarget, language: String, resumed: Boolean,
     ): SettingsExternalRequest? {
-        if (owner == null || !owner.registered || busy || visit !== renderedVisit || !resumed ||
+        if (owner == null || !(owner.registered || owner.admitsAdultFeature) || busy || visit !== renderedVisit || !resumed ||
             language !in AppLanguage.supportedCodes ||
             (owner.kind != ProfileKind.ADULT && owner.kind != ProfileKind.CHILD) ||
             (target == SettingsExternalTarget.AD_PRIVACY && owner.kind != ProfileKind.ADULT)
@@ -223,7 +223,7 @@ internal class SettingsExternalGate {
         currentLanguage: String?, resumed: Boolean,
     ): Boolean = active === request && visit === request.visit && request.frame === currentFrame &&
         resumed && !changingLocale && currentLanguage == request.language &&
-        current != null && current.registered && request.owner == current
+        current != null && (current.registered || current.admitsAdultFeature) && request.owner == current
 
     fun awaitParent(
         request: SettingsExternalRequest, current: PracticeOwnership?, currentFrame: Any,
@@ -418,7 +418,7 @@ fun SettingsScreen(
     val observedExternalOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val externalFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     val renderedExternalOwner = observedExternalOwner?.takeIf {
-        it.registered && settings.practicePresentation.value === externalFrame && externalFrame.allows(it)
+        (it.registered || it.admitsAdultFeature) && settings.practicePresentation.value === externalFrame && externalFrame.allows(it)
     }
     val renderedExternalVisit = externalGate.visit
 

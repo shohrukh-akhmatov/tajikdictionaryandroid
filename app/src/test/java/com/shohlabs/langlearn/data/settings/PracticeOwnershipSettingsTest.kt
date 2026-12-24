@@ -43,6 +43,29 @@ class PracticeOwnershipSettingsTest {
     }
 
     @Test
+    fun untouchedDefaultAdultAdmitsAdultFeaturesWithoutForgingSyntheticOrChild() = runBlocking {
+        val store = InMemoryPreferences()
+        val settings = SettingsRepository(store)
+        val fresh = settings.practiceOwnership.first()!!
+        assertFalse(fresh.registered)
+        assertTrue(fresh.untouchedDefaultAdult)
+        assertTrue(fresh.admitsAdultFeature)
+
+        val synthetic = fresh.copy(untouchedDefaultAdult = false)
+        assertFalse(synthetic.admitsAdultFeature)
+
+        val child = fresh.copy(kind = ProfileKind.CHILD, registered = true, untouchedDefaultAdult = false)
+        assertFalse(child.admitsAdultFeature)
+
+        // Setting activeProfileId without profiles_json is not untouched.
+        store.edit { it[stringPreferencesKey("active_profile_id")] = LearnerProfile.DEFAULT_PROFILE_ID }
+        val partial = settings.practiceOwnership.first()!!
+        assertFalse(partial.registered)
+        assertFalse(partial.untouchedDefaultAdult)
+        assertFalse(partial.admitsAdultFeature)
+    }
+
+    @Test
     fun practiceModeAbaRetiresOldReceiptWithoutChangingSavedRowsEpoch() = runBlocking {
         val settings = SettingsRepository(InMemoryPreferences())
         val first = settings.practiceOwnership.first()!!

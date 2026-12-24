@@ -103,7 +103,7 @@ internal fun showUnavailableOnlineProfileFeatures(
     renderedFrame: PracticePresentation,
     currentFrame: PracticePresentation,
 ): Boolean = observedOwner != null &&
-    observedOwner.registered && observedOwner.kind == ProfileKind.ADULT &&
+    observedOwner.admitsAdultFeature &&
     activeProfile.kind == ProfileKind.ADULT &&
     observedOwner.learner.profileId == activeProfile.id &&
     observedOwner.createdAtMs == activeProfile.createdAtMs &&
@@ -112,7 +112,7 @@ internal fun showUnavailableOnlineProfileFeatures(
 /** The unverified metrics provider cannot be enabled from You. OFF is monotonic. */
 internal fun admitsYouMetricsDisable(
     requestedEnabled: Boolean, preference: Boolean?, owner: PracticeOwnership?, exactCurrent: Boolean,
-): Boolean = !requestedEnabled && preference == true && owner?.registered == true &&
+): Boolean = !requestedEnabled && preference == true && (owner?.registered == true || owner?.admitsAdultFeature == true) &&
     owner?.kind == ProfileKind.ADULT && exactCurrent
 
 /** Only a coherent mounted learner snapshot may supply personal progress. */

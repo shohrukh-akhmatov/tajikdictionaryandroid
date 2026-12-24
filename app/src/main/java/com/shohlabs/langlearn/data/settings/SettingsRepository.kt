@@ -169,7 +169,14 @@ internal data class PracticeOwnership(
     val createdAtMs: Long,
     val registered: Boolean,
     internal val settingsIdentity: Any,
-)
+    val untouchedDefaultAdult: Boolean = false,
+) {
+    /** Admits either an explicitly registered adult or an untouched fresh-install default adult. */
+    val admitsAdultFeature: Boolean
+        get() = kind == ProfileKind.ADULT &&
+            (registered || (untouchedDefaultAdult &&
+                learner.profileId == LearnerProfile.DEFAULT_PROFILE_ID && createdAtMs == 0L))
+}
 
 /** All profile-summary settings from one committed preferences snapshot. */
 internal data class ProfileStatsInputs(
@@ -630,6 +637,11 @@ class SettingsRepository internal constructor(
     private fun resolvePracticeOwnership(prefs: Preferences): PracticeOwnership? {
         val profile = resolvePracticeProfile(prefs) ?: return null
         val mode = resolvePracticeMode(prefs, profile) ?: return null
+        val untouchedDefaultAdult = prefs[profilesJsonKey] == null &&
+            prefs[activeProfileIdKey] == null &&
+            profile.id == LearnerProfile.DEFAULT_PROFILE_ID &&
+            profile.kind == ProfileKind.ADULT &&
+            profile.createdAtMs == 0L
         return PracticeOwnership(
             learner = SavedRowsOrigin(profile.id, prefs[savedRowsEpochKey].orEmpty()),
             mode = mode,
@@ -638,6 +650,7 @@ class SettingsRepository internal constructor(
             createdAtMs = profile.createdAtMs,
             registered = prefs[profilesJsonKey] != null,
             settingsIdentity = practiceSettingsIdentity,
+            untouchedDefaultAdult = untouchedDefaultAdult,
         )
     }
 

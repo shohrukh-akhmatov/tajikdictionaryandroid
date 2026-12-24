@@ -216,7 +216,7 @@ fun FluencySprintScreen(
     // physical witness; today's parent passes owner/epoch hints, not an
     // original pre-navigation receipt. Never read private rows on arrival.
     fun canOffer(owner: PracticeOwnership?, frame: PracticePresentation, witness: Any?): Boolean {
-        return owner != null && owner.registered && witness != null && !captureAttempted &&
+        return owner != null && (owner.registered || owner.admitsAdultFeature) && witness != null && !captureAttempted &&
             !disposed && !retired && foreground && lifecycle.currentState == Lifecycle.State.RESUMED &&
             settings.practicePresentation.value === frame && frame.allows(owner) && latestOwner == owner &&
             latestOwnerId == owner.learner.profileId && latestIncarnation == owner.learner.epoch &&

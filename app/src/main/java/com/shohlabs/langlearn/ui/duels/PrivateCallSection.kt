@@ -83,7 +83,7 @@ internal class PrivateCallLease(
 internal fun privateCallLease(owner: PracticeOwnership?, frame: PracticePresentation, currentFrame: PracticePresentation,
                               hubVisit: Any, lexiconVersion: String, service: PrivateCallService?,
                               creatorEpoch: Any = hubVisit): PrivateCallLease? {
-    if (owner == null || !owner.registered || owner.kind != ProfileKind.ADULT || frame !== currentFrame ||
+    if (owner == null || !owner.admitsAdultFeature || frame !== currentFrame ||
         !frame.allows(owner) || service == null || !PrivateCallWire.validId(lexiconVersion)) return null
     return PrivateCallLease(owner, frame, hubVisit, lexiconVersion, service, creatorEpoch)
 }

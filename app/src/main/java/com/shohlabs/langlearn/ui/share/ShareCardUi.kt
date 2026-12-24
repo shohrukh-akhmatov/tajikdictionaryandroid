@@ -390,7 +390,7 @@ internal data class ShareCardLease(
     val frame: PracticePresentation,
 ) {
     fun admits(observed: PracticeOwnership?, currentFrame: PracticePresentation): Boolean =
-        owner.registered && owner.kind == ProfileKind.ADULT && observed == owner &&
+        owner.admitsAdultFeature && observed == owner &&
             currentFrame === frame && frame.allows(owner)
 }
 

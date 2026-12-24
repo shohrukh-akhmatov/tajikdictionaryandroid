@@ -71,7 +71,7 @@ internal class AdultBillingVisit(
 
     fun permits(current: PracticeOwnership?, currentFrame: PracticePresentation): Boolean =
         !retired && mounted() && current != null && current == owner &&
-            current.kind == ProfileKind.ADULT && current.registered &&
+            current.admitsAdultFeature &&
             currentFrame === frame && frame.allows(current)
 
     fun dispatchIfPermitted(

@@ -248,7 +248,7 @@ internal fun PublicDuelMatchObservationScreen(
         val origin = launch.origin
         val expected = origin.receipt.settingsOwner
         return currentLaunch === launch && launch.config === config && currentLaunchCheck(launch) &&
-            expected.registered && expected.kind == ProfileKind.ADULT && observedOwner == expected &&
+            expected.admitsAdultFeature && observedOwner == expected &&
             frame === origin.frame && settings.practicePresentation.value === origin.frame &&
             origin.frame.allows(expected) && observedWitness === origin.mountedWitness &&
             origin.receipt.mountedStore.witness === origin.mountedWitness &&

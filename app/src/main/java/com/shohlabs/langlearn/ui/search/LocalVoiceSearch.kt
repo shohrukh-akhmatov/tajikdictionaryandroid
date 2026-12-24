@@ -177,7 +177,7 @@ internal fun rememberLocalVoiceSearchAction(
     val practiceFrame by viewModel.voicePracticeFrame.collectAsStateWithLifecycle()
     val revision by viewModel.voiceRevision.collectAsStateWithLifecycle()
     val frame = origin?.takeIf { exploreVisible && it.dictionaryMode == renderedMode &&
-        it.owner.registered && practiceFrame.allows(it.owner) }?.let { current ->
+        (it.owner.registered || it.owner.admitsAdultFeature) && practiceFrame.allows(it.owner) }?.let { current ->
         localVoiceLanguage(renderedMode)?.let { LocalVoiceSearchFrame(current, practiceFrame, revision, renderedQuery, it) }
     }
     val liveFrame by rememberUpdatedState(frame)

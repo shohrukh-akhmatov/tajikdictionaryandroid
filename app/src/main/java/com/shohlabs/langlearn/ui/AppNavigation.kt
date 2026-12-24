@@ -424,7 +424,7 @@ internal fun TajikDictionaryRoot(
         val expected = adsOwner
         val frame = adsFrame
         val witness = adsMountWitness
-        if (expected == null || !expected.registered || expected.kind != ProfileKind.ADULT ||
+        if (expected == null || !expected.admitsAdultFeature ||
             witness == null || activity == null || adsActivityOwner == null || !frame.allows(expected)) {
             // No registered adult proof: no authority is bound. Do not let an
             // unknown/stale root revoke another valid root's lease merely by
@@ -479,7 +479,7 @@ internal fun TajikDictionaryRoot(
     LaunchedEffect(privateCallIngress, privateOwner, privateFrame, rootVisit) {
         val expected = privateOwner ?: return@LaunchedEffect
         val frame = privateFrame
-        if (privateCallIngress == null || !expected.registered || expected.kind != ProfileKind.ADULT || !frame.allows(expected)) return@LaunchedEffect
+        if (privateCallIngress == null || !expected.admitsAdultFeature || !frame.allows(expected)) return@LaunchedEffect
         val receipt = container.userData.captureLearnOwnerReceipt(expected) ?: return@LaunchedEffect
         if (container.settings.practicePresentation.value === frame && frame.allows(receipt.settingsOwner) &&
             receipt.settingsOwner == expected && privateOwner == expected) {
@@ -504,8 +504,7 @@ internal fun TajikDictionaryRoot(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     fun mountedPrivateCurrent(mounted: PrivateCallMountedOwner): Boolean =
         privateMounted === mounted && mounted.rootVisit === rootVisit &&
-            mounted.receipt.settingsOwner == privateOwner && mounted.receipt.settingsOwner.registered &&
-            mounted.receipt.settingsOwner.kind == ProfileKind.ADULT &&
+            mounted.receipt.settingsOwner == privateOwner && mounted.receipt.settingsOwner.admitsAdultFeature &&
             mounted.receipt.profileId == activeProfile.id && !activeProfile.isChild &&
             container.settings.practicePresentation.value === mounted.frame &&
             mounted.frame.allows(mounted.receipt.settingsOwner)
@@ -554,7 +553,7 @@ internal fun TajikDictionaryRoot(
         ) {
             if (privateColdOffer == null) return@LaunchedEffect
             val startupResolved = onboardingChecked && (showOnboarding || privateProfileResolved)
-            val adultRegistered = privateOwner?.let { it.registered && it.kind == ProfileKind.ADULT } == true &&
+            val adultRegistered = privateOwner?.admitsAdultFeature == true &&
                 !activeProfile.isChild
             val noCompetingModal = !showOnboarding && !adsWaitForPlacement && currentRoute != "placement" &&
                 TopTab.entries.any { it.route == currentRoute }
