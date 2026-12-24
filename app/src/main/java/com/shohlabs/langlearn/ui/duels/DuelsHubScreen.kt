@@ -624,8 +624,15 @@ internal fun DuelsHubScreen(
 
     val privateCallService = LocalPrivateCallService.current
     val privateMatchService = LocalPrivateMatchService.current
+    val creatorEpoch = if (privateIngress != null) privateIngress.creatorEpoch.collectAsStateWithLifecycle().value else null
     val privateCallPanel = PrivateCallHubState(settings, hallOwner, hubPresentation, renderedVisit,
-        duelEngine.lexiconVersion, ::currentHubVisit,
+        duelEngine.lexiconVersion, ::currentHubVisit, creatorEpoch,
+        creatorCurrent = { epoch ->
+            val owner = privateOwner
+            owner != null && owner.receipt.settingsOwner == hallOwner && privateCurrent(owner) &&
+                userData.isCurrentReaderLibraryMount(owner.receipt, owner.frame, owner.receipt.mountedStore.witness) &&
+                privateIngress?.canCreatorAct(epoch, owner, privateRoute) == true
+        },
         onOpenPrivateMatch = { launch ->
             if (privateMatchService != null && launch.visit === renderedVisit && hallOwner != null) {
                 activePrivateMatch = launch
@@ -644,7 +651,7 @@ internal fun DuelsHubScreen(
             }
         },
     ) { owner ->
-        privateCurrent(owner) && currentHubVisit(renderedVisit) &&
+        privateCallPanel.idleNow() && privateCurrent(owner) && currentHubVisit(renderedVisit) &&
             owner.frame === settings.practicePresentation.value && owner.receipt.settingsOwner == hallOwner
     }
 

@@ -44,11 +44,28 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     }
 
     private var observed: Observation<O>? = null
+    // A creator callback is valid only for the exact surface epoch that it rendered.
+    private val _creatorEpoch = MutableStateFlow<Any>(Any())
+    val creatorEpoch: StateFlow<Any> = _creatorEpoch
+    private fun retireCreator() { _creatorEpoch.value = Any() }
+    private var creatorObservationActive = false
+    private fun setCreatorObservation(active: Boolean) {
+        if (creatorObservationActive != active) retireCreator()
+        creatorObservationActive = active
+    }
+
+    fun canCreatorAct(expected: Any, owner: O, route: Any): Boolean =
+        _creatorEpoch.value === expected && _foreground.value && creatorObservationActive && observed?.owner === owner && observed?.route === route &&
+            _coldOffer.value == null && _offer.value == null && preview == null && claimed == null && heldCapability == null
+
     private val incoming = MutableStateFlow<Preview<O>?>(null)
     val destinationPreview: StateFlow<Preview<O>?> = incoming
     private var preview: Preview<O>?
         get() = incoming.value
-        set(value) { incoming.value = value }
+        set(value) {
+            if (incoming.value !== value) retireCreator()
+            incoming.value = value
+        }
     private var heldCapability: PrivateChallengeCapability? = null
     private val _coldOffer = MutableStateFlow<ColdOffer?>(null)
     val coldOffer: StateFlow<ColdOffer?> = _coldOffer
@@ -59,9 +76,13 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground
 
-    fun resume() { _foreground.value = true }
+    fun resume() {
+        if (!_foreground.value) retireCreator()
+        _foreground.value = true
+    }
 
     fun pause() {
+        setCreatorObservation(false)
         _foreground.value = false
         // A subsequent onNewIntent may be delivered while merely paused. Keep
         // only the prior exact owner observation, not an earlier bearer.
@@ -76,11 +97,13 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     fun competingIntent() { clearIncoming() }
 
     private fun clearColdOffer() {
+        if (_coldOffer.value != null || coldCapability != null) retireCreator()
         _coldOffer.value = null
         coldCapability = null
     }
 
     private fun clearIncoming() {
+        retireCreator()
         clearColdOffer()
         _offer.value = null
         preview = null
@@ -91,6 +114,7 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     fun observe(owner: O?, route: Any?, canObserve: Boolean) {
         val old = observed
         if (owner == null || route == null) {
+            setCreatorObservation(false)
             if (old != null) {
                 observed = null
                 clearIncoming()
@@ -114,7 +138,11 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
             }
             observed = null
         }
-        if (_foreground.value && canObserve) observed = Observation(owner, route)
+        if (_foreground.value && canObserve) {
+            if (observed?.owner !== owner || observed?.route !== route) retireCreator()
+            observed = Observation(owner, route)
+            setCreatorObservation(true)
+        } else setCreatorObservation(false)
     }
 
     /** Process-only single-slot unbound cold offer captured before startup/owner
@@ -127,6 +155,7 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
         val deadline = if (now <= Long.MAX_VALUE - OFFER_LIFETIME_MS) now + OFFER_LIFETIME_MS else Long.MAX_VALUE
         coldBound = false
         coldCapability = capability
+        retireCreator()
         return ColdOffer(Any(), deadline).also { _coldOffer.value = it }
     }
 
@@ -160,6 +189,7 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     }
 
     fun retireObservation() {
+        setCreatorObservation(false)
         observed = null
         clearIncoming()
     }
@@ -208,6 +238,8 @@ internal class PrivateCallIngress<O : Any>(private val nowMs: () -> Long) {
     fun routeChanged(route: Any?, isPlainDuels: Boolean) {
         val old = observed
         if (old?.route !== route) {
+            setCreatorObservation(false)
+            if (old != null) retireCreator()
             observed = null
             _offer.value = null
         }

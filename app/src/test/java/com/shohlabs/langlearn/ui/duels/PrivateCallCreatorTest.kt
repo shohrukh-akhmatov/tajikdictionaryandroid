@@ -567,6 +567,22 @@ class PrivateCallCreatorTest {
         assertEquals(1, called)
     }
 
+    @Test fun creatorSurfaceEpochChangeRetiresOldLeaseAndPreservesUnknownRequest() = runBlocking {
+        val first = lease()
+        val controller = PrivateCallController { "request-1" }
+        val pending = requireNotNull(controller.begin(first, PrivateCallAction.CREATE, controller.revision))
+        val replacement = PrivateCallLease(first.owner, first.frame, first.hubVisit, first.lexiconVersion, first.service, Any())
+        controller.synchronize(replacement)
+        assertFalse(controller.ownsVisit(first))
+        assertTrue(controller.ownsVisit(replacement))
+        assertFalse(controller.isCurrent(pending))
+        controller.finish(pending, receipt()) { error("stale creator shared") }
+        assertTrue(controller.phase is PrivateCallPhase.CreateUnknown)
+        assertNull(controller.begin(replacement, PrivateCallAction.CREATE, controller.revision))
+        val recovery = requireNotNull(controller.begin(replacement, PrivateCallAction.LOOKUP_CREATE, controller.revision))
+        assertEquals(pending.request, recovery.request)
+    }
+
     private class MemoryStore : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
         private val mutex = Mutex()

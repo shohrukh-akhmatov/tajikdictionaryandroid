@@ -205,4 +205,59 @@ class PrivateCallIngressTest {
         // Closing modal later cannot revive it.
         assertNull(receiver.bindColdOffer(owner, route, startupResolved = true, adultRegistered = true, noCompetingModal = true))
     }
+
+    @Test fun creatorEpochCannotReviveAcrossSameRouteIncomingPreviewOrOwnerABA() {
+        val ingress = PrivateCallIngress<Any> { 200L }
+        val owner = Any()
+        val route = Any()
+        ingress.resume()
+        ingress.observe(owner, route, true)
+        val before = ingress.creatorEpoch.value
+        assertTrue(ingress.canCreatorAct(before, owner, route))
+        ingress.observe(owner, route, true)
+        assertSame(before, ingress.creatorEpoch.value)
+        ingress.observe(owner, route, false)
+        assertFalse(ingress.canCreatorAct(before, owner, route))
+        assertFalse(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+        val suspendedEpoch = ingress.creatorEpoch.value
+        ingress.observe(owner, route, false)
+        assertSame(suspendedEpoch, ingress.creatorEpoch.value)
+        ingress.observe(owner, route, true)
+        assertFalse(ingress.canCreatorAct(before, owner, route))
+        assertTrue(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+
+        ingress.pause()
+        val offer = requireNotNull(ingress.receive(capability))
+        ingress.resume()
+        ingress.observe(owner, route, true)
+        assertFalse(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+        val first = requireNotNull(ingress.consume(offer, owner, route))
+        assertTrue(ingress.beginDestination(first, owner, route))
+        ingress.routeChanged(route, true)
+        assertTrue(ingress.finishDestination(first, route, true))
+        ingress.observe(owner, route, true)
+        assertFalse(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+        assertEquals(capability, ingress.claimForAcceptance(first, owner, route))
+        assertFalse(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+        ingress.discardPreview(first)
+        val after = ingress.creatorEpoch.value
+        assertNotSame(before, after)
+        assertFalse(ingress.canCreatorAct(before, owner, route))
+        assertTrue(ingress.canCreatorAct(after, owner, route))
+
+        ingress.pause()
+        val newOffer = requireNotNull(ingress.receive(capability))
+        ingress.resume()
+        ingress.observe(owner, route, true)
+        val second = requireNotNull(ingress.consume(newOffer, owner, route))
+        ingress.discardPreview(first)
+        assertSame(second, ingress.destinationPreview.value)
+        assertFalse(ingress.canCreatorAct(after, owner, route))
+        ingress.discardPreview(second)
+        val beforeOwnerChange = ingress.creatorEpoch.value
+        ingress.observe(Any(), route, true)
+        ingress.observe(owner, route, true)
+        assertFalse(ingress.canCreatorAct(beforeOwnerChange, owner, route))
+        assertTrue(ingress.canCreatorAct(ingress.creatorEpoch.value, owner, route))
+    }
 }

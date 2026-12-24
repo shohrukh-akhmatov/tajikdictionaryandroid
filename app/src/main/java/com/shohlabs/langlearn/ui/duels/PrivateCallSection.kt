@@ -77,13 +77,15 @@ internal class PrivateCallLease(
     val hubVisit: Any,
     val lexiconVersion: String,
     val service: PrivateCallService,
+    val creatorEpoch: Any = hubVisit,
 )
 
 internal fun privateCallLease(owner: PracticeOwnership?, frame: PracticePresentation, currentFrame: PracticePresentation,
-                              hubVisit: Any, lexiconVersion: String, service: PrivateCallService?): PrivateCallLease? {
+                              hubVisit: Any, lexiconVersion: String, service: PrivateCallService?,
+                              creatorEpoch: Any = hubVisit): PrivateCallLease? {
     if (owner == null || !owner.registered || owner.kind != ProfileKind.ADULT || frame !== currentFrame ||
         !frame.allows(owner) || service == null || !PrivateCallWire.validId(lexiconVersion)) return null
-    return PrivateCallLease(owner, frame, hubVisit, lexiconVersion, service)
+    return PrivateCallLease(owner, frame, hubVisit, lexiconVersion, service, creatorEpoch)
 }
 
 /**
@@ -99,7 +101,7 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
     var revision by mutableStateOf(Any())
         private set
     private var active: Pending? = null
-    private var lease: PrivateCallLease? = null
+    private var lease by mutableStateOf<PrivateCallLease?>(null)
     private var original: PrivateCallLease? = null
     private var authorityBroken = false
 
@@ -115,7 +117,8 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
         a.owner == b.owner && a.service === b.service && a.lexiconVersion == b.lexiconVersion
 
     private fun sameVisit(a: PrivateCallLease, b: PrivateCallLease): Boolean =
-        sameAuthority(a, b) && a.frame === b.frame && a.hubVisit === b.hubVisit
+        sameAuthority(a, b) && a.frame === b.frame && a.hubVisit === b.hubVisit &&
+            a.creatorEpoch === b.creatorEpoch
 
     fun fits(next: PrivateCallLease): Boolean =
         !authorityBroken && (original?.let { sameAuthority(it, next) } ?: true)
@@ -220,6 +223,9 @@ internal class PrivateCallController(private val newRequestId: () -> String = { 
             revision = Any()
         }
     }
+
+    fun ownsVisit(expected: PrivateCallLease): Boolean =
+        lease?.let { sameVisit(it, expected) } == true
 
     fun isCurrent(pending: Pending): Boolean =
         !authorityBroken && active === pending && lease?.let { sameVisit(it, pending.lease) } == true
@@ -327,20 +333,25 @@ internal fun PrivateCallHubState(
     hubVisit: Any,
     lexiconVersion: String,
     hubCurrent: (Any) -> Boolean,
+    creatorEpoch: Any?,
+    creatorCurrent: (Any) -> Boolean,
     onOpenPrivateMatch: (PrivateMatchLaunch) -> Unit = {},
 ): PrivateCallPanel {
     val service = LocalPrivateCallService.current
     val activeService by rememberUpdatedState(service)
     val currentHub by rememberUpdatedState(hubCurrent)
+    val currentCreator by rememberUpdatedState(creatorCurrent)
     val controller = remember(settings) { PrivateCallController() }
     @Suppress("StateFlowValueCalledInComposition")
     val livePrivateCallFrame = settings.practicePresentation.value
-    val rendered = privateCallLease(owner, frame, livePrivateCallFrame, hubVisit, lexiconVersion, service)
+    val rendered = creatorEpoch?.takeIf { currentCreator(it) }?.let {
+        privateCallLease(owner, frame, livePrivateCallFrame, hubVisit, lexiconVersion, service, it)
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     fun current(expected: PrivateCallLease): Boolean =
-        activeService === expected.service && currentHub(expected.hubVisit) &&
+        activeService === expected.service && currentHub(expected.hubVisit) && currentCreator(expected.creatorEpoch) &&
             settings.practicePresentation.value === expected.frame && expected.frame.allows(expected.owner)
 
     suspend fun admit(expected: PrivateCallLease, action: () -> Unit): Boolean {
@@ -354,7 +365,7 @@ internal fun PrivateCallHubState(
         return admitted
     }
 
-    LaunchedEffect(owner, frame, hubVisit, service, lexiconVersion) {
+    LaunchedEffect(owner, frame, hubVisit, service, lexiconVersion, creatorEpoch) {
         controller.synchronize(rendered?.takeIf { current(it) })
     }
     DisposableEffect(controller, hubVisit) { onDispose { controller.retire() } }
@@ -403,12 +414,13 @@ internal fun PrivateCallHubState(
         }
     }
 
-    val available = rendered != null && controller.fits(rendered) && current(rendered)
+    val available = rendered != null && controller.fits(rendered) && current(rendered) &&
+        (controller.ownsVisit(rendered) || controller.phase == PrivateCallPhase.Idle)
     val phase = controller.phase as? PrivateCallPhase.Reserved
     val participant = if (available && rendered != null && phase?.confirmed == true) {
         rememberParticipant(phase.receipt, "creator", hubVisit, lexiconVersion, rendered.service, onOpenPrivateMatch) { action ->
             admit(rendered) {
-                if (controller.phase === phase && !controller.busy) action()
+                if (controller.ownsVisit(rendered) && controller.phase === phase && !controller.busy) action()
             }
         }
     } else null
@@ -619,7 +631,8 @@ internal class Invitation(val version: String) {
 }
 
 internal class InvitationPanel(val reply: PrivateCallReply?, val busy: Boolean,
-                               val participant: ParticipantPanel? = null, val click: () -> Unit)
+                               val participant: ParticipantPanel? = null, val dismiss: (() -> Unit)? = null,
+                               val click: () -> Unit)
 
 @Composable
 internal fun rememberInvitation(
@@ -643,7 +656,11 @@ internal fun rememberInvitation(
         }
     }
     if (service == null || !current(owner) || !PrivateCallWire.validId(version)) {
-        return InvitationPanel(PrivateCallReply.Unavailable, false) {}
+        // Only an unsubmitted preview may be dismissed; never hide an unknown acceptance.
+        val dismiss: (() -> Unit)? = if (state.result == null && !state.busy) {
+            { if (state.result == null && !state.busy) ingress.discardPreview(preview) }
+        } else null
+        return InvitationPanel(PrivateCallReply.Unavailable, false, dismiss = dismiss) {}
     }
     val revision = state.revision
     val reservation = state.result as? PrivateCallReply.Reserved
@@ -684,7 +701,12 @@ internal fun InvitationSection(panel: InvitationPanel) {
                 }
                 PrivateCallReply.Taken -> Text(stringResource(R.string.invitation_taken))
                 is PrivateCallReply.Reserved -> panel.participant?.let { ParticipantControls(it) }
-                else -> Text(stringResource(R.string.private_call_unavailable))
+                else -> {
+                    Text(stringResource(R.string.private_call_unavailable))
+                    panel.dismiss?.let { dismiss ->
+                        Button(onClick = dismiss) { Text(stringResource(R.string.cancel)) }
+                    }
+                }
             }
         }
     }
