@@ -16,8 +16,11 @@ enum class StudyAllowance(
 }
 
 object StudyAccessRules {
-    fun requiresGate(scope: String, hasWriting: Boolean): Boolean =
-        hasWriting || scope == "unit_test" || scope == "level_test"
+    /** Unit, level and placement tests remain free, including required writing. */
+    fun requiresGate(scope: String, hasWriting: Boolean): Boolean = when (scope) {
+        "unit_test", "level_test", "placement" -> false
+        else -> hasWriting
+    }
 }
 
 /**

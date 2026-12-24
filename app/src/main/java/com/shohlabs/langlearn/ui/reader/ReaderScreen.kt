@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.reader
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import android.content.ClipboardManager
 import android.provider.OpenableColumns
 import android.net.Uri
@@ -235,6 +238,8 @@ fun ReaderScreen(
     onOpenEntry: (Long) -> Unit = {},
     onOpenGrammarTopic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    tabRoot: Boolean = false,
+    headerActions: @Composable () -> Unit = {},
 ) {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.mode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
@@ -690,11 +695,13 @@ fun ReaderScreen(
                         )
                     },
                     navigationIcon = {
-                        IconButton(onClick = {
-                            retireSentenceRoute()
-                            if (activeStory != null) activeStory = null else onBack()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        if (!tabRoot || activeStory != null) {
+                            IconButton(onClick = {
+                                retireSentenceRoute()
+                                if (activeStory != null) activeStory = null else onBack()
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                            }
                         }
                     },
                     actions = {
@@ -703,6 +710,7 @@ fun ReaderScreen(
                             onModeChange = { if (readerMode != it) { retireSentenceRoute(); readerMode = it } },
                             modifier = Modifier.padding(end = 8.dp),
                         )
+                        if (activeStory == null && tabRoot) headerActions()
                     },
                 )
                 if (activeStory == null) {
@@ -833,6 +841,16 @@ fun ReaderScreen(
 
                             }
                         }
+                    }
+                }
+                // Only the public graded-story catalog; never active text, lookup sheets,
+                // private documents/pasted text or any story assessment.
+                if (filteredStories.isNotEmpty() && activeLookup == null && blockedLookup == null) {
+                    item(key = "ad_read_library") {
+                        InlineBanner(AdPlacement.READ_LIBRARY, admits = {
+                            activeStory == null && readerTab == 0 && activeLookup == null &&
+                                blockedLookup == null && lifecycle.currentState == Lifecycle.State.RESUMED
+                        })
                     }
                 }
             }

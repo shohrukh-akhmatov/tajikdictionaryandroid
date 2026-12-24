@@ -109,15 +109,40 @@ class DuelsPublicHallPolicyTest {
     }
 
     @Test
-    fun hallOnlyCurrentRegisteredAdultChampionshipOutsideMatchesOrQueue() {
+    fun hallOnlyCurrentRegisteredAdultIdleLobbyOutsideMatchesOrQueue() {
         val adult = owner(ProfileKind.ADULT, true)
-        assertTrue(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, false, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, owner(ProfileKind.CHILD, true), false, false, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, owner(ProfileKind.ADULT, false), false, false, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, true, false, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, true, false, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, true, true))
-        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, false, false))
+        assertTrue(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAMPIONSHIP, adult, false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, owner(ProfileKind.CHILD, true), false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, owner(ProfileKind.ADULT, false), false, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, true, false, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, true, false, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, false, true, true))
+        assertFalse(permitsPublicHallAction(DuelsSegment.CHAIN, adult, false, false, false, false))
+    }
+
+    @Test
+    fun idleBannerAndHallDenyEveryPendingQueuePrivateAndLifecycleCombination() {
+        for (match in listOf(false, true))
+            for (queue in listOf(false, true))
+                for (recovery in listOf(false, true))
+                    for (privateIdle in listOf(false, true))
+                        for (invite in listOf(false, true))
+                            for (resumed in listOf(false, true)) {
+                                assertEquals(!match && !queue && !recovery && privateIdle && !invite && resumed,
+                                    permitsIdleDuelLobby(match, queue, recovery, privateIdle, invite, resumed))
+                            }
+    }
+
+    @Test
+    fun publicHallCacheTtlIsBoundedAndNeverAcceptsClockRegression() {
+        assertFalse(publicHallCacheFresh(null, 0L))
+        assertFalse(publicHallCacheFresh(-1L, 0L))
+        assertFalse(publicHallCacheFresh(100L, 99L))
+        assertTrue(publicHallCacheFresh(100L, 100L))
+        assertTrue(publicHallCacheFresh(100L, 600_099L))
+        assertFalse(publicHallCacheFresh(100L, 600_100L))
+        assertFalse(publicHallCacheFresh(100L, Long.MAX_VALUE))
+        assertTrue(publicHallCacheFresh(Long.MAX_VALUE - 1L, Long.MAX_VALUE))
     }
 }

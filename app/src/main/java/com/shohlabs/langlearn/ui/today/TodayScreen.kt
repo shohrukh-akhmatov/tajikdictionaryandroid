@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.today
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -138,6 +141,7 @@ internal fun admitsTodayComebackCards(
 
 @Composable
 internal fun TodayDashboardSection(
+    showWordFallbackBanner: Boolean = false,
     userData: UserDataRepository,
     settings: SettingsRepository,
     onContinuePractice: (WordGameLaunchSnapshot, Int, Boolean) -> Unit,
@@ -414,6 +418,10 @@ internal fun TodayDashboardSection(
             }
         }
 
+        if (showWordFallbackBanner && sourceSnapshot != null && pendingLaunch == null) {
+            InlineBanner(AdPlacement.DICTIONARY_HOME_WORD, admits = { pendingLaunch == null })
+        }
+
         if (habit != null && evidence != null) AppCard {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -463,6 +471,10 @@ internal fun TodayDashboardSection(
                     )
                 }
             }
+        }
+
+        if (habit != null && evidence != null && pendingLaunch == null) {
+            InlineBanner(AdPlacement.DICTIONARY_HOME_WEEKLY_GOAL, admits = { pendingLaunch == null })
         }
 
         // Personalized grammar recommendations, private plan/sprinter text and

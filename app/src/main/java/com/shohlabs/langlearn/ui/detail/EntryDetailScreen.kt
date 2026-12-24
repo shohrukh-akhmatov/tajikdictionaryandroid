@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.detail
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -377,6 +380,8 @@ fun EntryDetailScreen(
                     onEntryClick = onEntryClick,
                     onTopicClick = onTopicClick,
                     modifier = Modifier.padding(padding),
+                    admitsBanner = { !showAiSheet && shareGate.presentation == null && suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        viewModel.uiState.value.detail === detail },
                 )
             }
         }
@@ -424,6 +429,7 @@ private fun DetailContent(
     onEntryClick: (Long) -> Unit,
     onTopicClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    admitsBanner: () -> Boolean = { false },
 ) {
     val senseGroups = remember(detail, preferredLanguage) {
         val excludedLanguage = when (detail.entry.language) {
@@ -571,6 +577,10 @@ private fun DetailContent(
                     }
                 }
             }
+        }
+
+        item(key = "ad_word_detail_card") {
+            InlineBanner(AdPlacement.WORD_DETAIL_CARD, admits = admitsBanner)
         }
 
         // Other meanings / parts of speech (Homographs, e.g. соҳибӣ n. vs adj.)
@@ -892,6 +902,12 @@ private fun DetailContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        if (detail.examples.isNotEmpty() || onSuggestExample != null) {
+            item(key = "ad_word_detail_examples") {
+                InlineBanner(AdPlacement.WORD_DETAIL_EXAMPLES, admits = admitsBanner)
             }
         }
 

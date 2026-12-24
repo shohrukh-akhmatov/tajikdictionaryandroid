@@ -1,6 +1,9 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
+import com.shohlabs.langlearn.data.user.toSavedWordSnapshot
+import com.shohlabs.langlearn.ui.mywords.SavedWordSnapshotDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -187,6 +190,8 @@ internal fun VocabularyListScreen(
     var search by remember(receipt, frame, witness) { mutableStateOf("") }
     var busy by remember(visit) { mutableStateOf(emptySet<Long>()) }
     var uncertain by remember(visit) { mutableStateOf(emptySet<Long>()) }
+    var selectedDetail by remember(visit, receipt) { mutableStateOf<FlashcardEntity?>(null) }
+    var detailRequest by remember(visit, receipt) { mutableStateOf<Any?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val now = System.currentTimeMillis()
@@ -253,6 +258,40 @@ internal fun VocabularyListScreen(
             } finally {
                 busy = busy - card.entryId
             }
+        }
+    }
+
+    // A row opens only the stored word/meaning, never a reused numeric dictionary ID.
+    // Confirm the exact physical owner and row at the tap, then repeat before display.
+    fun openStoredDetail(card: FlashcardEntity, snapshot: WordGameLaunchSnapshot,
+                         expectedVisit: WordGameLaunchOperation) {
+        if (!sourceCurrent(snapshot, expectedVisit) ||
+            snapshot.rows.flashcards.singleOrNull { it.entryId == card.entryId } != card ||
+            card.headword.isBlank() || card.lang.isBlank() ||
+            !vocabularyRowsMatch(snapshot.rows.flashcards, signalRows.orEmpty())) return
+        val request = Any()
+        detailRequest = request
+        scope.launch {
+            try {
+                val matches = userData.withOwnedWordGameTransaction(snapshot.receipt) { db ->
+                    expectedVisit.isActive() && db.flashcards().get(card.entryId) == card &&
+                        expectedVisit.isActive()
+                } == true
+                if (matches && sourceCurrent(snapshot, expectedVisit) && detailRequest === request &&
+                    vocabularyRowsMatch(snapshot.rows.flashcards, signalRows.orEmpty())) {
+                    selectedDetail = card
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* unavailable data never opens a detail */ }
+            finally { if (detailRequest === request) detailRequest = null }
+        }
+    }
+
+    selectedDetail?.let { card ->
+        val current = renderedPractice
+        if (current != null && visit != null && sourceCurrent(current, visit) &&
+            current.rows.flashcards.singleOrNull { it.entryId == card.entryId } == card) {
+            SavedWordSnapshotDialog(card.toSavedWordSnapshot(), onDismiss = { selectedDetail = null })
         }
     }
 
@@ -414,9 +453,16 @@ internal fun VocabularyListScreen(
                             else -> stringResource(R.string.vocab_stage, card.masteryStage) to MaterialTheme.colorScheme.primary
                         }
                         ListItem(
-                            // Legacy route carries a numeric ID only. A saved
-                            // sense cannot be safely recovered that way; preserve
-                            // its stored text and hold the unqualified detail route.
+                            modifier = Modifier.fillMaxWidth().clickable(
+                                enabled = renderedPractice != null && visit != null && card.headword.isNotBlank(),
+                                onClick = {
+                                    val snapshot = renderedPractice
+                                    val currentVisit = visit
+                                    if (snapshot != null && currentVisit != null)
+                                        openStoredDetail(card, snapshot, currentVisit)
+                                },
+                            ),
+                            // Preserve the stored meaning; never navigate on unqualified numeric identity.
                             headlineContent = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

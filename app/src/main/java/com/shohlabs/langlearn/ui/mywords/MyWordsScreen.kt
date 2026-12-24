@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.mywords
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import android.content.Intent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -361,6 +364,16 @@ internal fun SavedWordsPane(
                                 )
                             }
                         }
+                    }
+                }
+                if (batch != null && selectedWord == null && shareGate.presentation == null &&
+                    filter != MyWordsFilter.LOOKED_UP) {
+                    item(key = "ad_saved_list") {
+                        InlineBanner(AdPlacement.SAVED_LIST, admits = {
+                            selectedWord == null && shareGate.presentation == null &&
+                                loaded === batch && origin == batch.origin &&
+                                filter != MyWordsFilter.LOOKED_UP
+                        })
                     }
                 }
             }

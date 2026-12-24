@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.grammar
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -499,6 +502,11 @@ fun GrammarRoadmapScreen(
                     }
                 }
             }
+            if (levelUnits.isNotEmpty()) {
+                item(key = "ad_grammar_library") {
+                    InlineBanner(AdPlacement.GRAMMAR_LIBRARY)
+                }
+            }
         }
     }
 }
@@ -557,7 +565,7 @@ private fun TopicRow(
         (progress?.lessonStageMask ?: 0) > 0 -> stringResource(R.string.grammar_badge_in_progress)
         else -> "~${minutes}m"
     }
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surface) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,

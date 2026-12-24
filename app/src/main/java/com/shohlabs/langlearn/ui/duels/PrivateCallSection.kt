@@ -412,7 +412,9 @@ internal fun PrivateCallHubState(
             }
         }
     } else null
-    return PrivateCallPanel(available, controller.phase.display(), controller.busy, participant, ::perform)
+    return PrivateCallPanel(available, controller.phase.display(), controller.busy, participant, ::perform) {
+        !controller.busy && (controller.phase == PrivateCallPhase.Idle || controller.phase == PrivateCallPhase.Closed)
+    }
 }
 
 internal suspend fun <T> withMainImmediateOrCurrent(block: suspend () -> T): T {
@@ -455,12 +457,19 @@ internal class PrivateCallPanel(
     val busy: Boolean,
     val participant: ParticipantPanel?,
     val perform: (PrivateCallAction) -> Unit,
+    val idleNow: () -> Boolean,
 )
 
 @Composable
-internal fun PrivateCallSection(panel: PrivateCallPanel) {
+internal fun PrivateCallSection(panel: PrivateCallPanel, compactIdle: Boolean = false) {
     AppCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (compactIdle && panel.idleNow() && panel.available) {
+                Button(onClick = { panel.perform(PrivateCallAction.CREATE) }) {
+                    Text(stringResource(R.string.duels_challenge_friend))
+                }
+                return@Column
+            }
             Text(stringResource(R.string.private_call_title), style = MaterialTheme.typography.titleMedium)
             if (!panel.available) {
                 Text(stringResource(R.string.private_call_unavailable), style = MaterialTheme.typography.bodySmall)

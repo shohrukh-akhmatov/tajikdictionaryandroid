@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.grammar
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -763,6 +766,14 @@ fun GrammarTopicLessonScreen(
                             Text(stringResource(R.string.grammar_take_mastery_test))
                         }
                     }
+                }
+            }
+            // After the final explanatory stage and practice entry controls.
+            // Active assessment mounts are separate routes with no ad admission.
+            if (stepIndex == lessonSteps.lastIndex && lookupWord == null && resumed) {
+                item(key = "ad_grammar_lesson_end") {
+                    InlineBanner(AdPlacement.GRAMMAR_LESSON_END,
+                        admits = { stepIndex == lessonSteps.lastIndex && lookupWord == null && resumed })
                 }
             }
         }

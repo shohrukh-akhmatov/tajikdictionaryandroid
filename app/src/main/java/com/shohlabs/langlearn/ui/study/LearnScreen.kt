@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.study
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -465,6 +468,8 @@ internal fun LearnScreen(
                 showUnavailable = !startPending && (!ready || sourceSnapshot == null),
                 weeklyDays = landingHabit?.let { it.completedDaysThisWeek to it.goalDays },
                 recordedCounts = landingEvidence?.let { it.markedKnown to it.reviewed },
+                admitsBanner = { renderedLandingVisit != null && !startPending && !showProfileSwitcher &&
+                    trainingPlacementPrompt == null && pendingAdultAction == null },
                 onLanguageOptions = { openLandingOptions() },
                 onStart = { startLearning(GameDeckSource.SmartMix) },
                 modifier = Modifier.padding(padding),
@@ -1117,6 +1122,7 @@ private fun LearnLandingContent(
     showUnavailable: Boolean,
     weeklyDays: Pair<Int, Int>?,
     recordedCounts: Pair<Int, Int>?,
+    admitsBanner: () -> Boolean,
     onLanguageOptions: () -> Unit,
     onStart: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1169,6 +1175,10 @@ private fun LearnLandingContent(
             shape = RoundedCornerShape(14.dp),
         ) {
             Text(stringResource(R.string.learn_start_learning), textAlign = TextAlign.Center)
+        }
+        if (!showUnavailable && (recordedCounts != null || weeklyDays != null) && admitsBanner()) {
+            // Keep the learning CTA intact and visibly separated from the ad.
+            InlineBanner(AdPlacement.LEARN_PROGRESS, admits = admitsBanner)
         }
         if (showUnavailable) {
             Text(stringResource(R.string.wordgame_session_unavailable),

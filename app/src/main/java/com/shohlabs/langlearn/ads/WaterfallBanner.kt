@@ -19,6 +19,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,8 +52,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** The root supplies an exact current route admission. Missing root means denied. */
+internal val LocalInlineAdAdmission = staticCompositionLocalOf<(AdPlacement) -> Boolean> { { false } }
+
+/** Process-local slot generation: disposal cannot be reversed by a late SDK callback. */
+internal class InlineBannerMount(private val admits: () -> Boolean) {
+    private var retired = false
+    fun current(): Boolean {
+        if (!retired && !runCatching(admits).getOrDefault(false)) retire()
+        return !retired
+    }
+    fun retire() { retired = true }
+}
+
 /**
- * A banner pinned to the bottom of the screen, with Somoni's app-side Yandex -> Google waterfall.
+ * Inline adaptive banner in content, with app-side Yandex -> Google fallback.
  *
  * - One provider view at a time: Yandex is destroyed before Google enters composition.
  * - The slot takes no height until a creative has loaded, so an offline user (this is an
@@ -59,9 +74,16 @@ import kotlinx.coroutines.launch
  * - A terminal failure (both networks) collapses the slot for the rest of this screen visit.
  */
 @Composable
-fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
+fun InlineBanner(
+    placement: AdPlacement,
+    modifier: Modifier = Modifier,
+    admits: () -> Boolean = { true },
+) {
+    val rootAdmits = LocalInlineAdAdmission.current
+    val surfaceAdmits by rememberUpdatedState(admits)
     val canShowAds by AdsManager.canShowAds.collectAsState()
-    if (!canShowAds || AdsManager.isAdsSuppressed || !AdsAvailability.shouldTryAds()) return
+    if (!runCatching { rootAdmits(placement) && surfaceAdmits() }.getOrDefault(false) ||
+        !canShowAds || AdsManager.isAdsSuppressed || !AdsAvailability.shouldTryAds()) return
     val authority = AdsManager.captureAdLoadTicket() ?: return
     val context = LocalContext.current
     if (!context.isCurrentlyOnline()) return
@@ -69,12 +91,21 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
     val hasYandexUnit = ids.yandex.isNotBlank()
     val hasGoogleUnit = ids.google.isNotBlank()
     if (!hasYandexUnit && !hasGoogleUnit) return
+    // Only mint after eligibility is established. Any subsequently observed denial
+    // permanently retires this generation, even if the surface goes idle again.
+    val mount = remember(rootAdmits, placement, authority) {
+        InlineBannerMount {
+            rootAdmits(placement) && surfaceAdmits() && AdsManager.mayDispatchAdLoad(authority)
+        }
+    }
+    DisposableEffect(mount) { onDispose { mount.retire() } }
+    if (!mount.current()) return
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val widthDp = maxWidth.value.roundToInt()
         if (widthDp < MIN_BANNER_WIDTH_DP) return@BoxWithConstraints
 
-        var waterfall by remember(authority, placement, widthDp, hasYandexUnit, hasGoogleUnit) {
+        var waterfall by remember(authority, mount, placement, widthDp, hasYandexUnit, hasGoogleUnit) {
             // Skip Yandex while its breaker is open or its unit ID is empty.
             mutableStateOf(
                 initialBannerWaterfallState(
@@ -105,17 +136,17 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
             waterfall = next
         }
         // Next-Gen Google SDK callbacks arrive on a background thread.
-        val dispatchEvent = remember(scope, eventReducer, authority) {
+        val dispatchEvent = remember(scope, eventReducer, authority, mount) {
             { event: BannerWaterfallEvent ->
                 scope.launch(Dispatchers.Main.immediate) {
-                    if (AdsManager.isAdLoadCurrent(authority)) eventReducer.value(event)
+                    if (mount.current() && AdsManager.mayDispatchAdLoad(authority)) eventReducer.value(event)
                 }
                 Unit
             }
         }
 
         val attemptId = waterfall.attemptId
-        LaunchedEffect(placement, widthDp, waterfall.provider, attemptId, waterfall.loaded) {
+        LaunchedEffect(mount, placement, widthDp, waterfall.provider, attemptId, waterfall.loaded) {
             if (waterfall.loaded) return@LaunchedEffect
             when (waterfall.provider) {
                 BannerProvider.YANDEX -> {
@@ -144,8 +175,8 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
                 layout(placeable.width, height) { placeable.place(0, 0) }
             }
 
-        key(authority, placement, waterfall.provider, attemptId, widthDp) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        key(authority, mount, placement, waterfall.provider, attemptId, widthDp) {
+            Column(modifier = Modifier.fillMaxWidth().then(if (loaded) Modifier.padding(vertical = 16.dp) else Modifier)) {
                 if (loaded) {
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     Text(
@@ -156,8 +187,9 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
                     )
                 }
                 when (waterfall.provider) {
-                    BannerProvider.GOOGLE -> GoogleAnchoredBanner(
+                    BannerProvider.GOOGLE -> GoogleInlineAdaptiveBanner(
                         authority = authority,
+                        mount = mount,
                         adUnitId = ids.google,
                         widthDp = widthDp,
                         modifier = bannerModifier,
@@ -167,8 +199,9 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
                             dispatchEvent(BannerWaterfallEvent.GoogleFailed(attemptId))
                         },
                     )
-                    BannerProvider.YANDEX -> YandexStickyBanner(
+                    BannerProvider.YANDEX -> YandexInlineAdaptiveBanner(
                         authority = authority,
+                        mount = mount,
                         adUnitId = ids.yandex,
                         widthDp = widthDp,
                         modifier = bannerModifier,
@@ -186,8 +219,9 @@ fun PinnedBanner(placement: AdPlacement, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GoogleAnchoredBanner(
+private fun GoogleInlineAdaptiveBanner(
     authority: AdsManager.AdultAuthority,
+    mount: InlineBannerMount,
     adUnitId: String,
     widthDp: Int,
     modifier: Modifier,
@@ -204,9 +238,9 @@ private fun GoogleAnchoredBanner(
     }
     AndroidView<View>(
         factory = {
-            if (!AdsManager.mayDispatchAdLoad(authority)) return@AndroidView FrameLayout(activity)
+            if (!mount.current() || !AdsManager.mayDispatchAdLoad(authority)) return@AndroidView FrameLayout(activity)
             AdView(activity).apply {
-                val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(activity, widthDp)
+                val adSize = AdSize.getInlineAdaptiveBannerAdSize(widthDp, MAX_INLINE_BANNER_HEIGHT_DP)
                 loadAd(
                     BannerAdRequest.Builder(adUnitId, adSize).build(),
                     object : AdLoadCallback<BannerAd> {
@@ -223,8 +257,9 @@ private fun GoogleAnchoredBanner(
 }
 
 @Composable
-private fun YandexStickyBanner(
+private fun YandexInlineAdaptiveBanner(
     authority: AdsManager.AdultAuthority,
+    mount: InlineBannerMount,
     adUnitId: String,
     widthDp: Int,
     modifier: Modifier,
@@ -234,9 +269,9 @@ private fun YandexStickyBanner(
     val context = LocalContext.current
     AndroidView<View>(
         factory = {
-            if (!AdsManager.mayDispatchAdLoad(authority)) return@AndroidView FrameLayout(context)
+            if (!mount.current() || !AdsManager.mayDispatchAdLoad(authority)) return@AndroidView FrameLayout(context)
             BannerAdView(context).apply {
-                setAdSize(BannerAdSize.sticky(context, widthDp))
+                setAdSize(BannerAdSize.inline(context, widthDp, MAX_INLINE_BANNER_HEIGHT_DP))
                 setBannerAdEventListener(
                     object : BannerAdEventListener {
                         override fun onAdLoaded() = onLoaded()
@@ -340,6 +375,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private const val TAG = "BannerWaterfall"
-private const val MIN_BANNER_WIDTH_DP = 32
+private const val MIN_BANNER_WIDTH_DP = 240
+private const val MAX_INLINE_BANNER_HEIGHT_DP = 150
 private const val YANDEX_BANNER_TIMEOUT_MILLIS = 8_000L
 private const val GOOGLE_BANNER_TIMEOUT_MILLIS = 15_000L

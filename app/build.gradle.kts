@@ -23,19 +23,22 @@ fun adSetting(name: String): String {
 
 fun quoted(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-// Official test/demo units: safe to use in every debug build and every placement.
+// Banner-only slots. Ads stay disabled in both builds until separately authorized.
 val googleTestAppId = "ca-app-pub-3940256099942544~3347511713"
-val googleTestUnits = mapOf(
-    "BANNER" to "ca-app-pub-3940256099942544/9214589741",
-    "ENTRY_BANNER" to "ca-app-pub-3940256099942544/9214589741",
-    "INTERSTITIAL" to "ca-app-pub-3940256099942544/1033173712",
+val adUnitKinds = listOf(
+    "DICTIONARY_HOME_WORD",
+    "DICTIONARY_HOME_WEEKLY_GOAL",
+    "WORD_DETAIL_CARD",
+    "WORD_DETAIL_EXAMPLES",
+    "GRAMMAR_LIBRARY",
+    "GRAMMAR_LESSON_END",
+    "READ_LIBRARY",
+    "LEARN_PROGRESS",
+    "SEARCH_RESULTS",
+    "DUELS_LOBBY",
+    "HISTORY_LIST",
+    "SAVED_LIST",
 )
-val yandexDemoUnits = mapOf(
-    "BANNER" to "demo-banner-yandex",
-    "ENTRY_BANNER" to "demo-banner-yandex",
-    "INTERSTITIAL" to "demo-interstitial-yandex",
-)
-val adUnitKinds = googleTestUnits.keys
 val admobAppId = adSetting("ADMOB_APP_ID")
 val admobUnits = adUnitKinds.associateWith { adSetting("ADMOB_${it}_ID") }
 val yandexUnits = adUnitKinds.associateWith { adSetting("YANDEX_${it}_ID") }
@@ -54,9 +57,8 @@ val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
 val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
     releaseKeyAlias != null && releaseKeyPassword != null
-// All placements are disabled until banner locations are chosen.
+// All placements remain disabled until explicit release approval and configured units.
 val hasAnyAdmobUnit = admobUnits.values.any(String::isNotBlank)
-val hasGoogleProd = admobAppId.isNotBlank() && hasAnyAdmobUnit
 
 android {
     namespace = "com.shohlabs.langlearn"
@@ -91,8 +93,8 @@ android {
             buildConfigField("String", "ADMOB_APP_ID", quoted(googleTestAppId))
             buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", quoted(admobTestDeviceIds))
             for (kind in adUnitKinds) {
-                buildConfigField("String", "ADMOB_${kind}_ID", quoted(googleTestUnits.getValue(kind)))
-                buildConfigField("String", "YANDEX_${kind}_ID", quoted(yandexDemoUnits.getValue(kind)))
+                buildConfigField("String", "ADMOB_${kind}_ID", quoted(""))
+                buildConfigField("String", "YANDEX_${kind}_ID", quoted(""))
             }
         }
         release {

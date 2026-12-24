@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.AutoStories
@@ -31,13 +33,11 @@ import com.shohlabs.langlearn.ui.reader.ReaderScreen
 import com.shohlabs.langlearn.ui.study.ListeningSessionScreen
 import com.shohlabs.langlearn.ui.today.TodayDashboardSection
 import com.shohlabs.langlearn.ui.you.YouScreen
-import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -73,12 +73,10 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.LocalActivity
 import com.shohlabs.langlearn.ads.AdsManager
 import com.shohlabs.langlearn.ads.AdPlacement
-import com.shohlabs.langlearn.ads.PinnedBanner
+import com.shohlabs.langlearn.ads.LocalInlineAdAdmission
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import com.shohlabs.langlearn.ui.onboarding.OnboardingScreen
 import com.shohlabs.langlearn.ui.study.LearnProgressScreen
 import androidx.compose.ui.Modifier
@@ -138,7 +136,6 @@ import com.shohlabs.langlearn.ui.study.WordGameLaunchTickets
 import com.shohlabs.langlearn.ui.study.rememberWordGameSourceSnapshot
 import com.shohlabs.langlearn.ui.study.sourceComebackPlan
 import com.shohlabs.langlearn.ui.study.WritingStudioScreen
-import com.shohlabs.langlearn.ui.watch.WatchHubScreen
 
 private const val LEARN_OPTIONS_ROUTE = "learn_options"
 
@@ -151,7 +148,7 @@ private enum class TopTab(
     DICTIONARY("search", R.string.tab_dictionary, Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     LEARN("learn", R.string.tab_learn, Icons.Filled.School, Icons.Outlined.School),
     GRAMMAR("grammar_tab", R.string.learn_segment_grammar, Icons.Filled.AutoStories, Icons.Outlined.AutoStories),
-    WATCH("watch", R.string.tab_watch, Icons.Filled.PlayCircleFilled, Icons.Outlined.PlayCircleOutline),
+    READ("watch", R.string.watch_segment_read, Icons.Filled.Article, Icons.Outlined.Article),
     DUELS("duels", R.string.tab_duels, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
 }
 
@@ -194,7 +191,6 @@ internal fun TajikDictionaryRoot(
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
-    var pendingWatchLessonId by rememberSaveable { mutableStateOf("") }
     var defaultTabApplied by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         runCatching { SupabaseSyncClient.fetchRemoteConfigCached(container.settings) }
@@ -212,8 +208,7 @@ internal fun TajikDictionaryRoot(
                 navController.navigate("grammar?unitId=${Uri.encode(gId)}") { launchSingleTop = true }
             }
         } else if (localLaunchRequest.watchLessonId.isNotBlank()) {
-            pendingWatchLessonId = localLaunchRequest.watchLessonId
-            navController.navigate(TopTab.WATCH.route) { launchSingleTop = true }
+            // Video catalog is intentionally unavailable in this release. Do not open a hidden player.
         } else if (localLaunchRequest.openPractice) {
             // External/widget launches cannot name a rendered learner. Ask through Learn.
             navController.navigate(TopTab.LEARN.route) { launchSingleTop = true }
@@ -437,8 +432,11 @@ internal fun TajikDictionaryRoot(
             if (adsAuthority === authority) adsAuthority = null
         }
     }
+    val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = true)
+    val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = true)
+    LaunchedEffect(plusActive, adsRemoved) { AdsManager.isAdsSuppressed = plusActive || adsRemoved }
     LaunchedEffect(adsAuthority, adsActivityResumed, adsWindowFocused, onboardingChecked,
-        showOnboarding, adsWaitForPlacement, adsDrainGeneration, currentRoute == "placement") {
+        showOnboarding, adsWaitForPlacement, adsDrainGeneration, plusActive, adsRemoved, currentRoute == "placement") {
         val authority = adsAuthority ?: return@LaunchedEffect
         val host = activity ?: return@LaunchedEffect
         // Manager also checks exact dispatch admission and drains pending UMP/SDK work;
@@ -556,7 +554,7 @@ internal fun TajikDictionaryRoot(
     }
     val visibleTabs = remember(activeProfile.isChild) {
         if (activeProfile.isChild) {
-            listOf(TopTab.LEARN, TopTab.DICTIONARY, TopTab.WATCH)
+            listOf(TopTab.LEARN, TopTab.DICTIONARY, TopTab.READ)
         } else {
             TopTab.entries.toList()
         }
@@ -584,9 +582,6 @@ internal fun TajikDictionaryRoot(
             scope.launch { AmbientLessonScheduler.reconcile(appCtx, container.settings) }
         }
     }
-    val plusActive by container.settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
-    val adsRemoved by container.settings.adsRemovedEffective.collectAsStateWithLifecycle(initialValue = false)
-    val installTsMs by container.settings.installTimestampMs.collectAsStateWithLifecycle(initialValue = 0L)
     val reminderChoice by container.settings.ambientReminderChoices.collectAsStateWithLifecycle(initialValue = null)
     LaunchedEffect(container.settings, activity, reminderChoice) {
         activity?.applicationContext?.let { appCtx ->
@@ -595,22 +590,21 @@ internal fun TajikDictionaryRoot(
             AmbientLessonScheduler.reconcile(appCtx, container.settings)
         }
     }
-    LaunchedEffect(plusActive, adsRemoved) {
-        AdsManager.isAdsSuppressed = plusActive || adsRemoved
+    val imeVisible = isImeVisible()
+    val rootAdEntry = backStackEntry
+    val rootAllowsInlineAds = BuildConfig.ADS_ENABLED && onboardingChecked && !showOnboarding &&
+        !adsWaitForPlacement && !activeProfile.isChild && !plusActive && !adsRemoved &&
+        !imeVisible && adsActivityResumed && adsWindowFocused && visiblePrivateOffer == null
+    val inlineAdmission: (AdPlacement) -> Boolean = remember(navController, rootAdEntry, rootAllowsInlineAds) {
+        { placement ->
+            rootAllowsInlineAds && rootAdEntry != null && navController.currentBackStackEntry === rootAdEntry &&
+                placement.matchesRoute(rootAdEntry.destination.route) &&
+                onboardingChecked && !showOnboarding && !adsWaitForPlacement &&
+                !activeProfile.isChild && !plusActive && !adsRemoved &&
+                privateCallIngress?.offer?.value == null && privateCallIngress?.coldOffer?.value == null &&
+                privateCallIngress?.destinationPreview?.value == null
+        }
     }
-    LaunchedEffect(installTsMs) {
-        if (installTsMs > 0L) AdsManager.installTimestampMs = installTsMs
-        val rounds = container.userData.dailyStats.first().sumOf { it.roundsCompleted }
-        AdsManager.lifetimeCompletedRounds = rounds
-    }
-    // A pinned banner on every screen except Settings and trainer sessions (and off for child profiles);
-    // the word detail screen has its own ad unit. Hidden while the keyboard is up.
-    val bannerPlacement = bannerPlacementForRoute(
-        route = currentRoute,
-        showOnboarding = showOnboarding,
-        isChildProfile = activeProfile.isChild,
-    )
-    val visiblePlacement = bannerPlacement?.takeIf { BuildConfig.ADS_ENABLED && !adsRemoved && !isImeVisible() }
 
     Box(Modifier.fillMaxSize()) {
     KeyboardDismissRoot { dismissModifier ->
@@ -619,7 +613,7 @@ internal fun TajikDictionaryRoot(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0.dp),
         bottomBar = {
-            if (showBottomBar || visiblePlacement != null) {
+            if (showBottomBar) {
                 Column {
                     if (visiblePrivateOffer != null && privateCallIngress != null &&
                         renderedPrivateOwner != null && renderedPrivateEntry != null) {
@@ -655,12 +649,6 @@ internal fun TajikDictionaryRoot(
                                 Text(stringResource(R.string.cancel))
                             }
                         }
-                    }
-                    if (visiblePlacement != null) PinnedBanner(visiblePlacement)
-                    if (!showBottomBar) {
-                        // No navigation bar on this screen: keep the banner above the system nav bar.
-                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-                        return@Column
                     }
                     HorizontalDivider(
                         thickness = 0.5.dp,
@@ -711,6 +699,7 @@ internal fun TajikDictionaryRoot(
         val openEntry: (Long) -> Unit = { id -> navController.navigate("entry/$id") }
         val openTopic: (String) -> Unit = { topic -> navController.navigate("topic/${Uri.encode(topic)}") }
 
+        CompositionLocalProvider(LocalInlineAdAdmission provides inlineAdmission) {
         NavHost(
             navController = navController,
             startDestination = TopTab.DICTIONARY.route,
@@ -754,8 +743,9 @@ internal fun TajikDictionaryRoot(
                         )
                     },
                     todayDashboard = if (!activeProfile.isChild) {
-                        {
+                        { showWordFallbackBanner ->
                             TodayDashboardSection(
+                                showWordFallbackBanner = showWordFallbackBanner,
                                 userData = container.userData,
                                 settings = container.settings,
                                 onContinuePractice = { snapshot, size, isStarter ->
@@ -864,17 +854,16 @@ internal fun TajikDictionaryRoot(
                     onBack = { navController.popBackStack() },
                 )
             }
-            composable(TopTab.WATCH.route) {
-                WatchHubScreen(
-                    mediaCatalog = container.mediaCatalog,
+            // Preserve the former route key for restored navigation state, but never mount Watch.
+            composable(TopTab.READ.route) {
+                ReaderScreen(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onOpenListeningSession = { navController.navigate("listening") },
-                    onOpenReader = { navController.navigate("reader") },
                     onOpenEntry = openEntry,
-                    initialLessonId = pendingWatchLessonId,
-                    onConsumeLessonId = { pendingWatchLessonId = "" },
+                    onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
+                    onBack = { navController.popBackStack() },
+                    tabRoot = true,
                     headerActions = {
                         HeaderProfileActions(
                             onOpenYou = { navController.navigate("you") },
@@ -1234,6 +1223,7 @@ internal fun TajikDictionaryRoot(
                 )
             }
         }
+        }
     }
     }
 
@@ -1267,21 +1257,3 @@ internal fun TajikDictionaryRoot(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun isImeVisible(): Boolean = WindowInsets.isImeVisible
-
-/**
- * Returns the bottom banner [AdPlacement] for [route], or `null` on Settings, trainer sessions
- * (word game, flashcards, placement test, listening, wallet, referral), onboarding, or child profiles.
- */
-internal fun bannerPlacementForRoute(
-    route: String?,
-    showOnboarding: Boolean,
-    isChildProfile: Boolean,
-): AdPlacement? = when {
-    route == null || showOnboarding || isChildProfile -> null
-    route == "settings" || route == "listening" || route == "wallet" || route == "referral" -> null
-    route == "writing_studio" || route == "pronunciation_lab" || route == "fluency_sprint" -> null
-    route.startsWith("game") || route.startsWith("study") || route == "placement" -> null
-    route.startsWith("grammar_test") || route == "grammar_placement" || route.startsWith("media_lesson") || route.startsWith("duel_match") -> null
-    route.startsWith("entry/") -> AdPlacement.ENTRY_BANNER
-    else -> AdPlacement.BANNER
-}

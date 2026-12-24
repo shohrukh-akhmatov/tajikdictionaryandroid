@@ -1,5 +1,8 @@
 package com.shohlabs.langlearn.ui.history
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -407,6 +410,14 @@ internal fun HistoryPane(
                                 )
                             }
                         }
+                    }
+                }
+                if (!busy && confirmClear == null && !unconfirmed && !failed) {
+                    item(key = "ad_history_list") {
+                        InlineBanner(AdPlacement.HISTORY_LIST, admits = {
+                            !busy && confirmClear == null && !unconfirmed && !failed &&
+                                display === rendered && rendered.visit.current(rendered.ticket)
+                        })
                     }
                 }
             }

@@ -1,5 +1,10 @@
 package com.shohlabs.langlearn.ui.search
 
+import com.shohlabs.langlearn.ads.AdPlacement
+import com.shohlabs.langlearn.ads.InlineBanner
+import com.shohlabs.langlearn.ads.LocalInlineAdAdmission
+import androidx.compose.runtime.CompositionLocalProvider
+
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
 import androidx.compose.animation.AnimatedContent
@@ -132,7 +137,7 @@ internal fun SearchScreen(
     initialSegment: DictionarySegment? = null,
     onInitialSegmentConsumed: () -> Unit = {},
     headerActions: @Composable () -> Unit = {},
-    todayDashboard: (@Composable () -> Unit)? = null,
+    todayDashboard: (@Composable (Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -274,6 +279,39 @@ internal fun SearchScreen(
             label = "searchContent",
             modifier = Modifier.weight(1f),
         ) { state ->
+            val parentAdmission = LocalInlineAdAdmission.current
+            val renderedQuery = query
+            val renderedMode = mode
+            val renderedOutcome = outcome
+            val renderedSegment = activeSegment
+            // Home panes and results share a route and briefly coexist during transitions.
+            // Their exact rendered source must still match live query/mode/segment before
+            // a provider request or callback; a support dialog also retires the slot.
+            val searchAdmission: (AdPlacement) -> Boolean = remember(
+                parentAdmission, state, renderedQuery, renderedMode, renderedOutcome, renderedSegment,
+            ) {
+                { slot ->
+                    parentAdmission(slot) && pendingMissingWord == null &&
+                        fieldValue.text == renderedQuery && viewModel.query.value == renderedQuery &&
+                        viewModel.mode.value == renderedMode && when (slot) {
+                            AdPlacement.DICTIONARY_HOME_WORD, AdPlacement.DICTIONARY_HOME_WEEKLY_GOAL ->
+                                state == SearchViewState.HOME && renderedQuery.isBlank() &&
+                                    renderedSegment == DictionarySegment.EXPLORE && activeSegment == renderedSegment
+                            AdPlacement.HISTORY_LIST ->
+                                state == SearchViewState.HOME && renderedQuery.isBlank() &&
+                                    renderedSegment == DictionarySegment.HISTORY && activeSegment == renderedSegment
+                            AdPlacement.SAVED_LIST ->
+                                state == SearchViewState.HOME && renderedQuery.isBlank() &&
+                                    renderedSegment == DictionarySegment.SAVED && activeSegment == renderedSegment
+                            AdPlacement.SEARCH_RESULTS ->
+                                state == SearchViewState.RESULTS && renderedQuery.isNotBlank() &&
+                                    renderedOutcome.query == renderedQuery && viewModel.outcome.value === renderedOutcome &&
+                                    renderedOutcome.suggestedMode == null && renderedOutcome.results.isNotEmpty()
+                            else -> false
+                        }
+                }
+            }
+            CompositionLocalProvider(LocalInlineAdAdmission provides searchAdmission) {
             when (state) {
                 SearchViewState.HOME -> {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -357,10 +395,16 @@ internal fun SearchScreen(
                                         }
                                     }
 
+                                    if (wordOfTheDay != null) {
+                                        item(key = "ad_dictionary_home_word") {
+                                            InlineBanner(AdPlacement.DICTIONARY_HOME_WORD, modifier = Modifier.padding(horizontal = 16.dp))
+                                        }
+                                    }
+
                                     todayDashboard?.let { dashboard ->
                                         item(key = "today_dashboard") {
                                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                                dashboard()
+                                                dashboard(wordOfTheDay == null)
                                             }
                                             Spacer(Modifier.height(20.dp))
                                         }
@@ -597,6 +641,12 @@ internal fun SearchScreen(
                             }
                         }
 
+                        if (filteredResults.isNotEmpty()) {
+                            item(key = "ad_search_results") {
+                                InlineBanner(AdPlacement.SEARCH_RESULTS)
+                            }
+                        }
+
                         if (outcome.phrases.isNotEmpty()) {
                             item(key = "phrases_header") {
                                 Spacer(Modifier.height(4.dp))
@@ -625,6 +675,7 @@ internal fun SearchScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

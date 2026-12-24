@@ -94,10 +94,10 @@ class StudyAccessTest {
     }
 
     @Test
-    fun studyAccessRulesGateOnlyWritingAndAdvancedTests() {
-        for (scope in listOf("unit_test", "level_test")) {
-            assertTrue(StudyAccessRules.requiresGate(scope = scope, hasWriting = false))
-            assertTrue(StudyAccessRules.requiresGate(scope = scope, hasWriting = true))
+    fun studyAccessRulesKeepUnitLevelAndPlacementTestsFree() {
+        for (scope in listOf("unit_test", "level_test", "placement")) {
+            assertFalse(StudyAccessRules.requiresGate(scope = scope, hasWriting = false))
+            assertFalse(StudyAccessRules.requiresGate(scope = scope, hasWriting = true))
         }
         for (scope in listOf("practice", "topic_test", "unit_review", "fsrs_review")) {
             assertFalse(StudyAccessRules.requiresGate(scope = scope, hasWriting = false))
