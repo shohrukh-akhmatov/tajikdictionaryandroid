@@ -2476,9 +2476,15 @@ class UserDataRepository(
                         createdAtMs = now,
                     )
                     val dao = database.errorEvents()
+                    // The current error must not be discarded just because older
+                    // rows carry future wall-clock timestamps. Prove the actual row
+                    // without materializing the full journal. A UUID collision is
+                    // not authority to replace an unrelated event.
+                    check(dao.getById(event.id) == null)
                     dao.upsert(event)
-                    dao.trimToRollingCap()
-                    check(dao.getAll().any { it == event })
+                    check(dao.getById(event.id) == event)
+                    dao.trimToRollingCapKeeping(event.id)
+                    check(dao.getById(event.id) == event)
                 }
                 // A package invalidated during the grade rolls back the entire Room transaction.
                 if (fresh != null) check(dictionary != null && dictionaryRef === dictionary &&
@@ -4185,7 +4191,7 @@ class UserDataRepository(
                 if (current != null && (current.unitId != e.unitId || current.levelId != e.levelId)) {
                     return@withOwnedWordGameTransaction GrammarExerciseOutcome.Denied
                 }
-                if (isTest && database.grammarTestAttempts().getForTarget(e.targetId).any { it.id == attempt.id }) {
+                if (isTest && database.grammarTestAttempts().getById(attempt.id) != null) {
                     return@withOwnedWordGameTransaction GrammarExerciseOutcome.Denied
                 }
                 val missedJson = org.json.JSONArray(e.missedTargets.distinct()).toString()
@@ -4196,7 +4202,7 @@ class UserDataRepository(
                         passed = passed, missedTargetsJson = missedJson, createdAtMs = nowMs,
                     )
                     database.grammarTestAttempts().upsert(row)
-                    check(database.grammarTestAttempts().getForTarget(e.targetId).any { it == row })
+                    check(database.grammarTestAttempts().getById(attempt.id) == row)
                 }
                 if (e.scope == "topic" || e.scope == "practice") {
                     val cur = current ?: GrammarTopicProgressEntity(

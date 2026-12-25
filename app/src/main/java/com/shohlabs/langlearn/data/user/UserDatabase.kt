@@ -592,6 +592,9 @@ interface GrammarTestAttemptDao {
     @Query("SELECT * FROM grammar_test_attempts WHERE targetId = :targetId ORDER BY createdAtMs DESC")
     suspend fun getForTarget(targetId: String): List<GrammarTestAttemptEntity>
 
+    @Query("SELECT * FROM grammar_test_attempts WHERE id = :id")
+    suspend fun getById(id: String): GrammarTestAttemptEntity?
+
     @Query("SELECT * FROM grammar_test_attempts ORDER BY createdAtMs DESC")
     suspend fun getAll(): List<GrammarTestAttemptEntity>
 
@@ -622,11 +625,24 @@ interface ErrorEventDao {
     @Query("SELECT * FROM error_events ORDER BY createdAtMs DESC")
     suspend fun getAll(): List<ErrorEventEntity>
 
+    @Query("SELECT * FROM error_events WHERE id = :id")
+    suspend fun getById(id: String): ErrorEventEntity?
+
     @Upsert
     suspend fun upsert(item: ErrorEventEntity)
 
     @Query("DELETE FROM error_events WHERE id NOT IN (SELECT id FROM error_events ORDER BY createdAtMs DESC LIMIT 500)")
     suspend fun trimToRollingCap()
+
+    // Keep the current admitted error even after wall-clock rollback or a tied
+    // timestamp; retain at most 499 other newest events. Separate from legacy trim.
+    @Query("""
+        DELETE FROM error_events WHERE id != :keepId AND id NOT IN (
+            SELECT id FROM error_events WHERE id != :keepId
+            ORDER BY createdAtMs DESC, id ASC LIMIT 499
+        )
+    """)
+    suspend fun trimToRollingCapKeeping(keepId: String)
 
     @Query("DELETE FROM error_events")
     suspend fun clearAll()

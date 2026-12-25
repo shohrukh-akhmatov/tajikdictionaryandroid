@@ -606,6 +606,85 @@ class WordGameLaunchSnapshotTest {
     }
 
     @Test
+    fun actualOwnedGradeRetainsNewErrorWhenPriorJournalIsFullOfFutureAndTiedDates() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            val original = card(7)
+            db.flashcards().upsert(original)
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val dao = db.errorEvents()
+            // The old policy ordered by wall-clock timestamps and could trim
+            // the current low-timestamp error, rolling back an otherwise valid grade.
+            for (i in 0 until 500) {
+                dao.upsert(ErrorEventEntity(
+                    id = "old-${i.toString().padStart(3, '0')}", category = "fixture",
+                    source = "fixture", itemId = "old", sessionId = "old",
+                    expectedText = "expected", actualText = "actual", createdAtMs = Long.MAX_VALUE - 100L,
+                ))
+            }
+            val request = gradeRequest(receipt, original, correct = false)
+            val ack = userData.recordOwnedWordGameGrade(request) as UserDataRepository.OwnedWordGameGradeOutcome.Committed
+            assertEquals(ack.savedCard, db.flashcards().get(7))
+            assertEquals(1, db.dailyStats().getAll().single().wordsReviewed)
+            val rows = dao.getAll()
+            assertEquals(500, rows.size)
+            val current = rows.single { it.source == "word_game" }
+            assertEquals("round-fixture", current.sessionId)
+            assertEquals(current, dao.getById(current.id))
+            assertNull(dao.getById("old-499")) // deterministic tie-break among the other rows
+            assertEquals(UserDataRepository.OwnedWordGameGradeOutcome.Denied, userData.recordOwnedWordGameGrade(request))
+            assertEquals(500, dao.getAll().size)
+            assertEquals(1, db.dailyStats().getAll().single().wordsReviewed)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun ownedGrammarTestAttemptIdCollisionAcrossTargetsCannotReplaceEarlierEvidence() = runBlocking {
+        val db = database()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val userData = UserDataRepository(db, initialSettings = settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            userData.switchProfile(owner.learner.profileId)
+            db.grammarTestAttempts().getAll()
+            val receipt = requireNotNull(userData.captureLearnOwnerReceipt(owner))
+            val prior = GrammarTestAttemptEntity(
+                id = "already-used", scope = "topic", targetId = "old-topic",
+                scorePct = 100, correctCount = 1, totalCount = 1,
+                passed = true, createdAtMs = 1L,
+            )
+            val dao = db.grammarTestAttempts()
+            dao.upsert(prior)
+            val evidence = UserDataRepository.GrammarExerciseEvidence(
+                scope = "topic", targetId = "new-topic", unitId = "fixture-unit", levelId = "A1",
+                practiceStage = 0, correct = 1, total = 1, passMark = 0.8,
+                receptive = 1.0, productive = null, freeWrite = false,
+                missedTargets = emptyList(), mistakes = emptyList(),
+            )
+            val collision = UserDataRepository.OwnedGrammarExerciseAttempt(receipt, prior.id)
+            assertEquals(UserDataRepository.GrammarExerciseOutcome.Denied,
+                userData.recordOwnedGrammarExercise(collision, evidence, 100L))
+            assertEquals(prior, dao.getById(prior.id))
+            assertNull(db.grammarTopicProgress().get("new-topic"))
+            assertTrue(db.dailyStats().getAll().isEmpty())
+            val distinct = UserDataRepository.OwnedGrammarExerciseAttempt(receipt, "new-id")
+            assertEquals(UserDataRepository.GrammarExerciseOutcome.Committed("new-id", true),
+                userData.recordOwnedGrammarExercise(distinct, evidence, 200L))
+            assertEquals(prior, dao.getById(prior.id))
+            assertEquals("new-topic", dao.getById("new-id")?.targetId)
+            assertEquals(1, db.dailyStats().getAll().single().roundsCompleted)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun actualOwnedHintRetryGuessScheduleHardWithoutIndependentSkillOrLearnedCredit() = runBlocking {
         val db = database()
         try {
