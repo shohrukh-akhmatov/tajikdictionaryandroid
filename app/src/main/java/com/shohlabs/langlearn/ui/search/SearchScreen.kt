@@ -116,6 +116,27 @@ import com.shohlabs.langlearn.ui.share.WordSpotlight
 import java.time.LocalDate
 import java.util.Locale
 
+/** Availability must be checked for the exact text we will speak, so a
+ * bundled pronunciation remains usable even without a synthetic voice. */
+internal data class PicturedDailyWordSpeech(
+    val language: Language,
+    val text: String,
+    val isPreview: Boolean,
+)
+
+internal fun picturedDailyWordSpeech(
+    headword: String, language: Language, preview: String, previewLanguage: Language,
+    available: (Language, String) -> Boolean,
+): PicturedDailyWordSpeech? {
+    if (headword.isNotBlank() && available(language, headword)) {
+        return PicturedDailyWordSpeech(language, headword, false)
+    }
+    val firstMeaning = preview.substringBefore(',').trim()
+    return if (firstMeaning.isNotEmpty() && available(previewLanguage, firstMeaning)) {
+        PicturedDailyWordSpeech(previewLanguage, firstMeaning, true)
+    } else null
+}
+
 enum class DictionarySegment {
     EXPLORE,
     SAVED,
@@ -399,23 +420,27 @@ internal fun SearchScreen(
                                 ) {
                                     wordOfTheDay?.let { wotd ->
                                         item(key = "wotd") {
-                                            val canSpeakHeadword = speaker.canSpeak(wotd.entry.language)
-                                            val canSpeakPreview = wotd.preview.isNotEmpty() && speaker.canSpeak(wotd.previewLanguage)
+                                            fun availableSpeech() = picturedDailyWordSpeech(
+                                                wotd.entry.headword, wotd.entry.language,
+                                                wotd.preview, wotd.previewLanguage, speaker::canSpeak,
+                                            )
+                                            val speech = availableSpeech()
                                             // Make the fallback language explicit if the headword voice is unavailable.
-                                            val badgeLabel = if (!canSpeakHeadword && canSpeakPreview) {
-                                                "🔊 ${wotd.previewLanguage.code.uppercase(Locale.ROOT)}"
+                                            val badgeLabel = if (speech != null && speech.isPreview) {
+                                                "🔊 ${speech.language.code.uppercase(Locale.ROOT)}"
                                             } else null
 
                                             WordOfTheDayCard(
                                                 item = wotd,
-                                                canSpeak = canSpeakHeadword || canSpeakPreview,
+                                                canSpeak = speech != null,
                                                 badgeLabel = badgeLabel,
                                                 onSpeak = {
-                                                    if (canSpeakHeadword) {
-                                                        speaker.speak(wotd.entry.headword, wotd.entry.language, speechRate, "wotd")
-                                                    } else if (canSpeakPreview) {
-                                                        val firstMeaning = wotd.preview.substringBefore(',').trim()
-                                                        speaker.speak(firstMeaning, wotd.previewLanguage, speechRate, "wotd_tr")
+                                                    val current = availableSpeech()
+                                                    // Do not silently switch to a different language after
+                                                    // the icon and fallback badge were rendered.
+                                                    if (current != null && current == speech) {
+                                                        speaker.speak(current.text, current.language, speechRate,
+                                                            if (current.isPreview) "wotd_tr" else "wotd")
                                                     }
                                                 },
                                                 onClick = { navigateToEntry(wotd.entry.id) },

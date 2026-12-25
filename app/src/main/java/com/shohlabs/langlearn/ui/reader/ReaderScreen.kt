@@ -996,14 +996,17 @@ fun ReaderScreen(
                                 ReaderAllowanceLabel(settings = settings)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                val readAloudText = text.take(300)
                                 readerVoiceChoices(readerMode, contextualSourceLanguage).forEach { voice ->
                                     TextButton(
                                         onClick = {
-                                            if (lookupCurrent(renderedLookupVisit) && speaker.canSpeak(voice)) {
-                                                speaker.speak(text.take(300), voice, 0.9f, "reader_full")
+                                            if (lookupCurrent(renderedLookupVisit) && readAloudText.isNotBlank() &&
+                                                speaker.canSpeak(voice, readAloudText)) {
+                                                speaker.speak(readAloudText, voice, 0.9f, "reader_full")
                                             }
                                         },
-                                        enabled = speaker.canSpeak(voice) && (!privateSource || privateBodyCurrent),
+                                        enabled = readAloudText.isNotBlank() && speaker.canSpeak(voice, readAloudText) &&
+                                            (!privateSource || privateBodyCurrent),
                                         contentPadding = PaddingValues(horizontal = 4.dp),
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp,
@@ -1082,12 +1085,15 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         LanguageTag(detail.entry.language)
-                        IconButton(onClick = {
-                            if (lookupSheetCurrent(visit, readReceipt, current) &&
-                                speaker.canSpeak(detail.entry.language)) {
-                                speaker.speak(detail.entry.headword, detail.entry.language)
-                            }
-                        }) {
+                        IconButton(
+                            enabled = speaker.canSpeak(detail.entry.language, detail.entry.headword),
+                            onClick = {
+                                if (lookupSheetCurrent(visit, readReceipt, current) &&
+                                    speaker.canSpeak(detail.entry.language, detail.entry.headword)) {
+                                    speaker.speak(detail.entry.headword, detail.entry.language)
+                                }
+                            },
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.loc_learning_pronounce))
                         }
                     }
