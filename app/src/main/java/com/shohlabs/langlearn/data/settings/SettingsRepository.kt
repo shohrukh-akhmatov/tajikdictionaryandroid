@@ -2022,6 +2022,19 @@ class SettingsRepository internal constructor(
                         outcome = PracticeJournalWrite.MALFORMED
                         return@edit
                     }
+                val raw = prefs[key]
+                expectedMilestone = raw
+                val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
+                    else PracticeMilestones.decode(raw)
+                if (prior != null && priorJournal.skipsNewWordGameBenefit(
+                        receipt, prior, launch.dailyGoal, today, now,
+                    )) {
+                    // This newly produced optional benefit cannot change the
+                    // current day's distinct-item projection. Do not admit it,
+                    // claim it was applied, or modify any unresolved journal row.
+                    outcome = PracticeJournalWrite.HELD
+                    return@edit
+                }
                 val admission = priorJournal.admit(receipt)
                 outcome = when (admission.disposition) {
                     PendingPracticeAdmission.FULL -> PracticeJournalWrite.FULL
@@ -2032,10 +2045,6 @@ class SettingsRepository internal constructor(
                 }
                 if (outcome != PracticeJournalWrite.CONFIRMED) return@edit
                 val journal = admission.journal
-                val raw = prefs[key]
-                expectedMilestone = raw
-                val prior = if (raw == null) PracticeMilestones.empty(today, launch.dailyGoal)
-                    else PracticeMilestones.decode(raw)
                 if (prior == null) {
                     // An exact admitted receipt can remain pending even if the
                     // existing milestone is unreadable; never replace that value.

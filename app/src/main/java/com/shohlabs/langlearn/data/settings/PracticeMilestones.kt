@@ -348,6 +348,28 @@ internal data class PendingPracticeReceiptJournal(
         return PendingPracticeEnqueue(PendingPracticeAdmission.ADDED, copy(pending = pending + receipt))
     }
 
+    /**
+     * A newly generated WordGame receipt cannot contribute another item to this
+     * exact current-day, already-counted/capped local benefit projection.
+     * This is NOT proof that an existing pending receipt was applied, or that
+     * two numeric item IDs describe equivalent activity. Never retire prior
+     * journal rows here. Only the immediate new admission may be skipped.
+     */
+    fun skipsNewWordGameBenefit(
+        receipt: QualifiedPracticeReceipt,
+        milestones: PracticeMilestones,
+        target: Int,
+        observedDay: LocalDate,
+        observedAtMs: Long,
+    ): Boolean =
+        canonical() && receipt.activityKind == QualifiedPracticeActivity.WORD_GAME &&
+            receipt.isValidFor(ownerId) && pending.none { it.receiptId == receipt.receiptId } &&
+            receipt.localDayKey == observedDay.toString() && milestones.day == observedDay &&
+            receipt.completedAtEpochMs == observedAtMs &&
+            observedAtMs in 1L..(Long.MAX_VALUE - PracticeMilestones.DAY_MS) &&
+            observedAtMs >= milestones.lastObservedEpochMs && target > 0 &&
+            (receipt.itemId in milestones.items || milestones.items.size == 50)
+
     /** Compatibility convenience only; actual storage callers use explicit admit(). */
     fun enqueue(receipt: QualifiedPracticeReceipt): PendingPracticeReceiptJournal = admit(receipt).journal
 
