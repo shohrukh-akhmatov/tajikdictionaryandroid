@@ -16,6 +16,17 @@ import com.shohlabs.langlearn.data.settings.isAmbientReminderUuid
 import java.time.ZoneId
 
 /**
+ * The Settings planner reuses an exact occurrence only for an unconsumed future
+ * reminder. Re-arming that same PendingIntent replaces its alarm on Android;
+ * pre-canceling it would unnecessarily lose the existing alarm if re-arm fails
+ * before AlarmManager.set. Never assume that a reused receipt has a scheduled alarm.
+ */
+internal fun previousLessonAlarmToRetire(
+    previous: AmbientReminderOccurrence?,
+    next: AmbientReminderOccurrence?,
+): AmbientReminderOccurrence? = previous?.takeUnless { it == next }
+
+/**
  * Schedules 3-second micro-lesson notifications aligned with the user's [RoutineAnchor],
  * respecting quiet hours (22:00-08:00), lock-screen privacy, and adaptive back-off.
  */
@@ -125,7 +136,10 @@ object AmbientLessonScheduler {
         settings.withAmbientReminderSchedule(
             System.currentTimeMillis(), ZoneId.systemDefault(), delivered,
         ) { plan ->
-            cancelLessonAlarms(context, plan.previous)
+            // Retire the generation-less legacy alarm and any superseded
+            // occurrence, but leave an exact reused PendingIntent alone before
+            // set(). Even on boot, set() is still attempted below.
+            cancelLessonAlarms(context, previousLessonAlarmToRetire(plan.previous, plan.next))
             if (plan.retireDelivered) retireLegacyLessonNotification(context)
             plan.next?.let { next ->
                 runCatching {
