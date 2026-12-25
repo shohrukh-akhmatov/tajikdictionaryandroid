@@ -93,6 +93,7 @@ import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.OfflinePracticeBotEngine
 import com.shohlabs.langlearn.domain.model.PeerVerifyResult
+import com.shohlabs.langlearn.domain.model.adjudicateLocalPlayerDeadline
 import com.shohlabs.langlearn.domain.model.hasSpecificDuelTopic
 import com.shohlabs.langlearn.domain.model.localPracticePlayerDeadline
 import com.shohlabs.langlearn.domain.model.localPracticeTurnDurationMs
@@ -442,42 +443,65 @@ internal fun DuelMatchScreen(
         }
     }
 
+    // Capture only the rendered round/turn identities, not a stale deadline.
+    // Both admissions below read the live Compose state on the main thread.
+    val renderedDeadlineRound = botRestartNonce
+    val renderedDeadlineTurn = turnSeq
+    val renderedPlayerDeadline = botTurnDeadlineMs
+    val renderedPlayerLives = myLives
+
+    fun consumeLocalPlayerDeadline(nowMs: Long): Boolean {
+        // A stale callback must never consume a replacement round's deadline.
+        if (renderedDeadlineRound != botRestartNonce) return true
+        val timeout = adjudicateLocalPlayerDeadline(
+            nowMs = nowMs,
+            deadlineMs = botTurnDeadlineMs,
+            isOnline = config.isOnline,
+            openingReady = localOpeningReady,
+            isMyTurn = isMyTurn,
+            isBotThinking = isBotThinking,
+            ended = matchEndedReason != null,
+            matchFormat = matchFormat,
+            nextDurationMs = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq),
+            remainingLives = myLives,
+        ) ?: return false
+        // Consume the expired epoch first. A following tick/tap sees only the
+        // new deadline or terminal state; no suspension between loss and update.
+        botTurnDeadlineMs = timeout.nextDeadlineMs
+        myLives = timeout.remainingLives
+        if (timeout.ended) {
+            matchEndedReason = "timeout"
+            matchWon = false
+            showPostMatchSheet = true
+        } else {
+            localError = context.getString(R.string.duel_life_lost, myLives)
+        }
+        return true
+    }
+
     // Public online synchronization is exclusively the route-owned event
     // adapter above, never a periodic match-state callable.
     // Offline countdown only. No automatic online timeout claim.
-    LaunchedEffect(turnSeq, isMyTurn, matchEndedReason, localOpeningReady) {
+    LaunchedEffect(botRestartNonce, turnSeq, isMyTurn, matchEndedReason, localOpeningReady) {
         if (config.isOnline || !localOpeningReady || matchEndedReason != null) return@LaunchedEffect
-        while (matchEndedReason == null) {
-            val now = System.currentTimeMillis()
-            val deadline = localPracticePlayerDeadline(botTurnDeadlineMs, isMyTurn, isBotThinking)
-            if (deadline > 0L && now > deadline + 850L) {
-                if (matchFormat == "three_lives") {
-                    myLives -= 1
-                    if (myLives <= 0) {
-                        matchEndedReason = "timeout"
-                        matchWon = false
-                        showPostMatchSheet = true
-                        break
-                    } else {
-                        localError = context.getString(R.string.duel_life_lost, myLives)
-                        val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
-                        botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
-                    }
-                } else {
-                    matchEndedReason = "timeout"
-                    matchWon = false
-                    showPostMatchSheet = true
-                    break
-                }
-            }
+        while (renderedDeadlineRound == botRestartNonce && renderedDeadlineTurn == turnSeq && matchEndedReason == null) {
+            consumeLocalPlayerDeadline(System.currentTimeMillis())
+            if (matchEndedReason != null) break
             delay(250L)
         }
     }
 
     fun submitMove() {
         if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
+        // A tap from a retired turn or life must not become a move on its replacement.
+        if (renderedDeadlineRound != botRestartNonce || renderedDeadlineTurn != turnSeq ||
+            renderedPlayerDeadline != botTurnDeadlineMs || renderedPlayerLives != myLives
+        ) return
         val raw = if (duelLanguage == "en") stripSingleTrailingAsciiSpace(typedWord) else typedWord.trim()
         if (raw.isEmpty()) return
+        // An expired original tap is never reinterpreted as a submission for
+        // the next life, even when adjudication renews the player's deadline.
+        if (consumeLocalPlayerDeadline(System.currentTimeMillis())) return
 
         // 1. Always check locally FIRST (< 1 ms). Invalid words NEVER hit Supabase.
         // Offline taps may arrive before a new composition observes the bot's last
