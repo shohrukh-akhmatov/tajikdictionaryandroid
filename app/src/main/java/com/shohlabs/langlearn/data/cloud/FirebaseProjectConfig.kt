@@ -21,6 +21,26 @@ data class FirebaseProjectConfig(
     val storageBucket: String,
 ) {
     companion object {
+        const val APPROVED_RTDB_HOST = "zabonomuz-default-rtdb.europe-west1.firebasedatabase.app"
+
+        /**
+         * Validates that a Realtime Database origin is strictly HTTPS, co-located
+         * in europe-west1, and free of userinfo, custom ports, paths, queries, or
+         * fragments. Rejects US .firebaseio.com and cross-region hosts.
+         */
+        fun approvedRtdbUrl(raw: String): String? {
+            val trimmed = raw.trim().removeSuffix("/")
+            if (trimmed.isEmpty()) return null
+            val url = runCatching { URL(trimmed) }.getOrNull() ?: return null
+            if (url.protocol != "https") return null
+            if (url.userInfo != null || url.port != -1) return null
+            if (url.query != null || url.ref != null) return null
+            if (url.path.isNotEmpty() && url.path != "/") return null
+            val host = url.host?.lowercase() ?: return null
+            if (host != APPROVED_RTDB_HOST) return null
+            return "https://$host"
+        }
+
         fun fromContext(context: Context): FirebaseProjectConfig? {
             fun resString(name: String): String {
                 val id = context.resources.getIdentifier(name, "string", context.packageName)
@@ -96,12 +116,16 @@ object FirebaseAuthSession {
     private const val PREFS_NAME = "firebase_auth_session_v1"
     private const val KEY_UID = "uid"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
+    private const val KEY_OWNER_EPOCH = "owner_epoch"
 
     @Volatile private var appContext: Context? = null
     @Volatile private var cachedConfig: FirebaseProjectConfig? = null
     @Volatile private var cachedUid: String? = null
     @Volatile private var cachedIdToken: String? = null
     @Volatile private var tokenExpiresAtMs: Long = 0L
+    @Volatile private var mountedUid: String? = null
+    @Volatile private var mountedOwnerEpoch: String? = null
+    @Volatile var appCheckTokenProvider: (() -> String?)? = null
     private val lock = Any()
 
     fun attachContext(context: Context) {
@@ -114,9 +138,39 @@ object FirebaseAuthSession {
         return FirebaseProjectConfig.fromContext(ctx)?.also { cachedConfig = it }
     }
 
-    // No production trusted mounted learner/account binding exists. Keep this
-    // admission unavailable until one can be verified against current scope.
+    // No trusted production learner/installation admission has been bound.
+    // Do not authorize a caller-supplied UID or create an account from this path.
     internal fun trustedMountedUid(): String? = null
+
+    internal fun trustedOwnerEpoch(): String? = null
+
+    internal fun currentAppCheckToken(): String? =
+        runCatching { appCheckTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+
+    /** Held until a secure, current learner and installation provider is verified. */
+    @Suppress("UNUSED_PARAMETER")
+    fun mountExistingSession(uid: String, refreshToken: String, ownerEpoch: String) = Unit
+
+    fun unmountSession() {
+        synchronized(lock) {
+            mountedUid = null
+            mountedOwnerEpoch = null
+            cachedUid = null
+            cachedIdToken = null
+            tokenExpiresAtMs = 0L
+        }
+    }
+
+    // A request-accepted receipt is not proof of completed deletion.
+    // Preserve original credential bytes until the confirmed completion flow is bound.
+    fun clearDeletedAccountSession() = unmountSession()
+
+    @Suppress("UNUSED_PARAMETER")
+    fun updateMountedOwnerEpoch(ownerEpoch: String) = Unit
+
+    /** Anonymous signup/restore is held until trusted adult consent and deletion lifecycle exist. */
+    @Suppress("UNUSED_PARAMETER")
+    fun establishOrRestoreAdultAccount(installId: String): Pair<String, String>? = null
 
     fun validIdToken(): String? {
         val expectedUid = trustedMountedUid()?.takeIf { it.isNotBlank() } ?: return null

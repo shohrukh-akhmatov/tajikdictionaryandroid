@@ -121,7 +121,17 @@ object SupabaseSyncClient {
         get() = LEGACY_SUPABASE_ENABLED && cachedConfig.duelsBackend == "supabase"
 
     private const val APPROVED_FUNCTIONS_BASE = "https://europe-west1-zabonomuz.cloudfunctions.net"
+    internal const val MAX_ANDROID_SYNC_BYTES = 256_000
+    internal const val SYNC_MIN_PUSH_INTERVAL_MS = 5L * 60L * 1000L
+    private const val RATE_LIMIT_BACKOFF_MS = 10_000L
+    @Volatile private var callableRateLimitUntilMs: Long = 0L
+    @Volatile private var lastSyncPushAtMs: Long = 0L
+    @Volatile private var cachedSyncRevision: Long = 0L
+    @Volatile private var cachedSyncContentHash: String = ""
+    @Volatile private var cachedSyncCodeHash: String = ""
     private val approvedFunctions = setOf(
+        "registerUserAccount",
+        "requestAccountDeletion",
         "submitContentFeedback",
         "pushSyncSnapshot",
         "pullSyncSnapshot",
@@ -129,6 +139,7 @@ object SupabaseSyncClient {
         "linkStudyBuddy",
         "sendBuddyNudge",
         "duelMatchmake",
+        "duelPrivateChallenge",
         "duelSubmitMove",
         "duelFinishOrClaim",
         "duelSendReaction",
@@ -149,6 +160,33 @@ object SupabaseSyncClient {
     internal fun approvedCallableUrl(base: String, functionName: String): String? =
         if (base == APPROVED_FUNCTIONS_BASE && functionName in approvedFunctions)
             "$APPROVED_FUNCTIONS_BASE/$functionName" else null
+
+    internal fun approvedRtdbMatchChildUrl(
+        rtdbBase: String,
+        matchId: String,
+        child: String,
+        idToken: String,
+    ): String? {
+        val origin = FirebaseProjectConfig.approvedRtdbUrl(rtdbBase) ?: return null
+        if (child !in setOf("h", "last", "rematch")) return null
+        if (matchId.isBlank() || matchId.length > 128 || !matchId.matches(Regex("^[A-Za-z0-9_:-]+$"))) return null
+        if (idToken.isBlank()) return null
+        val encodedToken = java.net.URLEncoder.encode(idToken, "UTF-8")
+        return "$origin/live/$matchId/$child.json?auth=$encodedToken"
+    }
+
+    internal fun validateClientSyncPushBudget(
+        payloadUtf8Bytes: Int,
+        lastPushAtMs: Long,
+        nowMs: Long,
+        maxBytes: Int = MAX_ANDROID_SYNC_BYTES,
+    ): String? {
+        if (payloadUtf8Bytes <= 0 || payloadUtf8Bytes > maxBytes) return "PAYLOAD_TOO_LARGE"
+        if (lastPushAtMs > 0L && nowMs >= lastPushAtMs && nowMs - lastPushAtMs < SYNC_MIN_PUSH_INTERVAL_MS) {
+            return "SYNC_COOLDOWN_ACTIVE"
+        }
+        return null
+    }
 
     private const val REMOTE_CONFIG_MAX_BYTES = 16 * 1024
     private const val REMOTE_CONFIG_TTL_MS = 24L * 60L * 60L * 1000L
@@ -498,19 +536,46 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun pushSyncSnapshot(syncCode: String, payloadJsonString: String, consentConfirmed: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pushSyncSnapshot(
+        syncCode: String,
+        payloadJsonString: String,
+        consentConfirmed: Boolean = true,
+        keyGeneration: String = "v1",
+        schemaVersion: Int = 1,
+    ): Boolean = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
                 val hash = sha256Hex(syncCode)
-                val sig = "$hash|${sha256RawHex(payloadJsonString)}"
+                val contentHash = sha256RawHex(payloadJsonString)
+                val sig = "$hash|$contentHash"
                 if (sig == lastSyncedSnapshotSig) return@runCatching true
+                val byteLen = payloadJsonString.toByteArray(Charsets.UTF_8).size
+                val nowMs = System.currentTimeMillis()
+                if (validateClientSyncPushBudget(byteLen, lastSyncPushAtMs, nowMs) != null) {
+                    return@runCatching false
+                }
+                val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return@runCatching false
+                val expectedRevision = if (cachedSyncCodeHash == hash) cachedSyncRevision else 0L
                 val fbBody = JSONObject()
                     .put("syncCodeHash", hash)
+                    .put("expectedBindingEpoch", epoch)
+                    .put("keyGeneration", keyGeneration)
                     .put("payloadJson", payloadJsonString)
+                    .put("schemaVersion", schemaVersion)
+                    .put("expectedRevision", expectedRevision)
+                    .put("operationId", java.util.UUID.randomUUID().toString())
                     .put("consentConfirmed", consentConfirmed)
                 val raw = postFirebaseFunction("pushSyncSnapshot", fbBody) ?: return@runCatching false
-                val ok = JSONObject(raw).optBoolean("ok", false)
-                if (ok) lastSyncedSnapshotSig = sig
+                val obj = JSONObject(raw)
+                val status = obj.optString("status")
+                val ok = obj.optBoolean("ok", false) || status == "saved" || status == "replayed" || status == "unchanged"
+                if (ok) {
+                    lastSyncedSnapshotSig = sig
+                    lastSyncPushAtMs = nowMs
+                    cachedSyncCodeHash = hash
+                    cachedSyncRevision = obj.optLong("revision", expectedRevision)
+                    cachedSyncContentHash = obj.optString("contentHash", contentHash)
+                }
                 ok
             }.getOrDefault(false)
         }
@@ -524,21 +589,50 @@ object SupabaseSyncClient {
 
     sealed interface PullSnapshotResult {
         data class Found(val payload: String) : PullSnapshotResult
+        data class NotModified(val revision: Long, val contentHash: String) : PullSnapshotResult
         data object NotFound : PullSnapshotResult
         data object Failed : PullSnapshotResult
     }
 
-    suspend fun pullSyncSnapshotResult(syncCode: String): PullSnapshotResult = withContext(Dispatchers.IO) {
+    suspend fun pullSyncSnapshotResult(syncCode: String, keyGeneration: String = "v1"): PullSnapshotResult = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
-                val fbBody = JSONObject().put("syncCodeHash", sha256Hex(syncCode))
+                val hash = sha256Hex(syncCode)
+                val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return@runCatching PullSnapshotResult.Failed
+                val fbBody = JSONObject()
+                    .put("syncCodeHash", hash)
+                    .put("expectedBindingEpoch", epoch)
+                    .put("keyGeneration", keyGeneration)
+                if (cachedSyncCodeHash == hash && cachedSyncRevision > 0L && cachedSyncContentHash.length == 64) {
+                    fbBody.put("knownRevision", cachedSyncRevision)
+                    fbBody.put("knownContentHash", cachedSyncContentHash)
+                }
                 val raw = postFirebaseFunction("pullSyncSnapshot", fbBody) ?: return@runCatching PullSnapshotResult.Failed
                 val obj = JSONObject(raw)
-                if (obj.optBoolean("found", false)) {
-                    val payload = obj.optJSONObject("payload")?.toString()
-                    if (payload != null) PullSnapshotResult.Found(payload) else PullSnapshotResult.NotFound
-                } else {
-                    PullSnapshotResult.NotFound
+                when (obj.optString("status")) {
+                    "not_modified" -> PullSnapshotResult.NotModified(
+                        revision = obj.optLong("revision", cachedSyncRevision),
+                        contentHash = obj.optString("contentHash", cachedSyncContentHash),
+                    )
+                    "found" -> {
+                        val payload = obj.optString("payloadJson").takeIf { it.isNotEmpty() }
+                            ?: obj.optJSONObject("payload")?.toString()
+                        if (payload != null) {
+                            cachedSyncCodeHash = hash
+                            cachedSyncRevision = obj.optLong("revision", cachedSyncRevision)
+                            cachedSyncContentHash = obj.optString("contentHash", sha256RawHex(payload))
+                            PullSnapshotResult.Found(payload)
+                        } else {
+                            PullSnapshotResult.NotFound
+                        }
+                    }
+                    "missing" -> PullSnapshotResult.NotFound
+                    else -> if (obj.optBoolean("found", false)) {
+                        val payload = obj.optJSONObject("payload")?.toString()
+                        if (payload != null) PullSnapshotResult.Found(payload) else PullSnapshotResult.NotFound
+                    } else {
+                        PullSnapshotResult.NotFound
+                    }
                 }
             }.getOrElse { PullSnapshotResult.Failed }
         }
@@ -854,6 +948,10 @@ object SupabaseSyncClient {
         val disputeReason: String?,
         val p1Reaction: String?,
         val p2Reaction: String?,
+        val generation: String = "",
+        val revision: Long = 0L,
+        val lexiconVersion: String = "",
+        val champWeek: String? = null,
     )
 
     data class RemoteDuelMove(
@@ -937,6 +1035,10 @@ object SupabaseSyncClient {
             disputeReason = o.optString("dispute_reason").takeIf { it.isNotBlank() && it != "null" },
             p1Reaction = (o.optString("rx1").ifBlank { o.optString("p1_reaction") }).takeIf { it.isNotBlank() && it != "null" },
             p2Reaction = (o.optString("rx2").ifBlank { o.optString("p2_reaction") }).takeIf { it.isNotBlank() && it != "null" },
+            generation = o.optString("g").ifBlank { o.optString("generation") },
+            revision = o.optLong("r", o.optLong("revision", 0L)),
+            lexiconVersion = o.optString("lv").ifBlank { o.optString("lexiconVersion") },
+            champWeek = o.optString("champWeek").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 
@@ -1005,15 +1107,24 @@ object SupabaseSyncClient {
         matchFormat: String = "escalating",
         topicFilter: String = "",
         code: String? = null,
+        championship: Boolean = false,
+        opId: String = java.util.UUID.randomUUID().toString(),
+        ticketGeneration: String? = null,
+        reservationId: String? = null,
     ): DuelMatchmakeResult = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
                 val fbBody = JSONObject()
                     .put("action", action)
+                    .put("installId", installId)
+                    .put("opId", opId)
                     .put("language", language)
                     .put("timerPolicy", timerPolicy)
                     .put("matchFormat", matchFormat)
-                    .put("code", code ?: JSONObject.NULL)
+                    .put("championship", championship)
+                if (!ticketGeneration.isNullOrBlank()) fbBody.put("ticketGeneration", ticketGeneration)
+                if (!reservationId.isNullOrBlank()) fbBody.put("reservationId", reservationId)
+                if (!code.isNullOrBlank()) fbBody.put("code", code)
                 val raw = postFirebaseFunction("duelMatchmake", fbBody)
                     ?: return@runCatching DuelMatchmakeResult("error", error = "OFFLINE")
                 val o = JSONObject(raw)
@@ -1065,6 +1176,8 @@ object SupabaseSyncClient {
         idempotencyKey: String,
         language: String = "en",
         formId: String? = null,
+        generation: String = matchId,
+        lexiconVersion: String = "2026.12.14",
     ): DuelSubmitResult = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
@@ -1072,6 +1185,8 @@ object SupabaseSyncClient {
                 val wireFormId = formId?.takeIf { it.isNotBlank() } ?: "$language:w:$lemmaEntryId"
                 val fbBody = JSONObject()
                     .put("matchId", matchId)
+                    .put("generation", generation)
+                    .put("lexiconVersion", lexiconVersion)
                     .put("expectedTurnSeq", expectedTurnSeq)
                     .put("opId", idempotencyKey)
                     .put("formId", wireFormId)
@@ -1158,13 +1273,22 @@ object SupabaseSyncClient {
         actorId: String,
         secretToken: String,
         action: String,
+        generation: String = matchId,
+        expectedTurnSeq: Int = 0,
+        opId: String = java.util.UUID.randomUUID().toString(),
     ): RemoteDuelMatch? = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
-                val fbBody = JSONObject().put("matchId", matchId).put("action", action)
+                val fbBody = JSONObject()
+                    .put("matchId", matchId)
+                    .put("generation", generation)
+                    .put("expectedTurnSeq", expectedTurnSeq)
+                    .put("opId", opId)
+                    .put("action", action)
                 val raw = postFirebaseFunction("duelFinishOrClaim", fbBody) ?: return@runCatching null
-                val parsed = parseMatchJson(JSONObject(raw).optJSONObject("header") ?: JSONObject(raw).optJSONObject("match"), matchId)
-                if (parsed?.status == "finished" || parsed?.status == "voided") {
+                val obj = JSONObject(raw)
+                val parsed = parseMatchJson(obj.optJSONObject("header") ?: obj.optJSONObject("match"), matchId)
+                if (parsed?.status == "finished" || parsed?.status == "voided" || obj.optBoolean("roomDeleted", false)) {
                     matchMoveCache.remove(matchId)
                 }
                 parsed
@@ -1186,10 +1310,16 @@ object SupabaseSyncClient {
         actorId: String,
         secretToken: String,
         reaction: String,
+        generation: String = matchId,
+        expectedRevision: Long = 1L,
     ): Boolean = withContext(Dispatchers.IO) {
         if (isFirebaseFunctionsActive) {
             return@withContext runCatching {
-                val fbBody = JSONObject().put("matchId", matchId).put("reaction", reaction)
+                val fbBody = JSONObject()
+                    .put("matchId", matchId)
+                    .put("generation", generation)
+                    .put("expectedRevision", expectedRevision)
+                    .put("reaction", reaction)
                 val raw = postFirebaseFunction("duelSendReaction", fbBody) ?: return@runCatching false
                 JSONObject(raw).optBoolean("ok", false)
             }.getOrDefault(false)
@@ -1515,34 +1645,119 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
+    suspend fun registerUserAccount(
+        installId: String,
+        appLang: String = "en",
+        isChild: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("platform", "android")
+                .put("appLang", appLang)
+                .put("isChild", isChild)
+            val raw = postFirebaseFunction("registerUserAccount", body) ?: return@runCatching false
+            val obj = JSONObject(raw)
+            val ok = obj.optBoolean("ok", false)
+            if (ok) {
+                obj.optString("ownerEpoch").takeIf { it.isNotBlank() }?.let {
+                    FirebaseAuthSession.updateMountedOwnerEpoch(it)
+                }
+            }
+            ok
+        }.getOrDefault(false)
+    }
+
+    suspend fun requestAccountDeletion(
+        installId: String,
+        operationId: String = java.util.UUID.randomUUID().toString(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext false
+        val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return@withContext false
+        runCatching {
+            val body = JSONObject()
+                .put("installId", installId)
+                .put("platform", "android")
+                .put("operationId", operationId)
+                .put("expectedOwnerEpoch", epoch)
+                .put("confirmAccountDeletion", true)
+            val raw = postFirebaseFunction("requestAccountDeletion", body) ?: return@runCatching false
+            val accepted = JSONObject(raw).optBoolean("requestAccepted", false)
+            if (accepted) {
+                FirebaseAuthSession.clearDeletedAccountSession()
+            }
+            accepted
+        }.getOrDefault(false)
+    }
+
+    suspend fun duelPrivateChallenge(
+        operation: String,
+        ownerReceipt: String,
+        command: JSONObject,
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext null
+        runCatching {
+            val envelope = JSONObject()
+                .put("operation", operation)
+                .put("ownerReceipt", ownerReceipt)
+                .put("command", command)
+            val raw = postFirebaseFunction("duelPrivateChallenge", envelope) ?: return@runCatching null
+            JSONObject(raw)
+        }.getOrNull()
+    }
+
     suspend fun upsertFcmToken(
         token: String,
         platform: String = "android",
         quietStartHour: Int = 22,
         quietEndHour: Int = 8,
         notificationsOptIn: Boolean,
+        installId: String = "",
+        expectedRevision: Long? = null,
+        operationId: String = java.util.UUID.randomUUID().toString(),
+        timeZone: String = java.util.TimeZone.getDefault().id,
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isFirebaseFunctionsActive) return@withContext false
-        val trimmed = token.trim()
-        if (trimmed.length < 10 || trimmed.length > 4096) return@withContext false
+        if (installId.length < 8) return@withContext false
         runCatching {
             val body = JSONObject()
-                .put("token", trimmed)
+                .put("installId", installId)
                 .put("platform", platform)
-                .put("quietStartHour", quietStartHour.coerceIn(0, 23))
-                .put("quietEndHour", quietEndHour.coerceIn(0, 23))
                 .put("notificationsOptIn", notificationsOptIn)
+                .put("expectedRevision", expectedRevision ?: JSONObject.NULL)
+                .put("operationId", operationId)
+            if (notificationsOptIn) {
+                val trimmed = token.trim()
+                if (trimmed.length < 10 || trimmed.length > 4096) return@runCatching false
+                body.put("token", trimmed)
+                    .put("osPermissionGranted", true)
+                    .put("timeZone", timeZone)
+                    .put("quietStartHour", quietStartHour.coerceIn(0, 23))
+                    .put("quietEndHour", quietEndHour.coerceIn(0, 23))
+            }
             val raw = postFirebaseFunction("upsertFcmToken", body) ?: return@runCatching false
             JSONObject(raw).optBoolean("ok", false)
         }.getOrDefault(false)
     }
 
+    // Held: no provider can prove the same learner/epoch/config through both independent reads.
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun fetchRtdbLiveProjection(matchId: String): Pair<RemoteDuelMatch?, RemoteDuelMove?> = null to null
+
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < callableRateLimitUntilMs) return null
         val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
         val endpoint = approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) ?: return null
+        val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return null
+        val appCheckToken = FirebaseAuthSession.currentAppCheckToken() ?: return null
         val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
-        if (FirebaseAuthSession.trustedMountedUid() != uid) return null
+        fun current() = isFirebaseFunctionsActive && FirebaseAuthSession.trustedMountedUid() == uid &&
+            FirebaseAuthSession.trustedOwnerEpoch() == epoch &&
+            approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) == endpoint
+        if (!current()) return null
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             instanceFollowRedirects = false
@@ -1551,13 +1766,21 @@ object SupabaseSyncClient {
             readTimeout = 10000
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer $idToken")
+            setRequestProperty("X-Firebase-AppCheck", appCheckToken)
         }
         return try {
             val envelope = JSONObject().put("data", data).toString()
+            if (!current()) return null
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(envelope) }
             val status = conn.responseCode
+            if (!current()) return null
+            if (status == 429) {
+                callableRateLimitUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
+                return null
+            }
             if (status in 200..299) {
                 val text = conn.inputStream.bufferedReader().readText()
+                if (!current()) return null
                 val obj = JSONObject(text)
                 obj.optJSONObject("result")?.toString() ?: text
             } else null
