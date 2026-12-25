@@ -86,8 +86,7 @@ import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
-import com.shohlabs.langlearn.data.user.FlashcardEntity
-import com.shohlabs.langlearn.data.user.DailyStatsEntity
+import com.shohlabs.langlearn.data.user.WordGameSourceInvalidation
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.WordGameLaunchSettings
@@ -182,13 +181,16 @@ internal fun computeOwnedProgressSummary(
     )
 }
 
+/** A table signal is only a witness-specific invalidation, not learner data or authority. */
+internal fun admitsProgressInvalidation(signal: WordGameSourceInvalidation?, witness: Any?): Boolean =
+    witness != null && signal?.storeWitness === witness
+
 private data class ProgressInvalidation(
     val owner: PracticeOwnership?,
     val frame: PracticePresentation,
     val witness: Any?,
     val attachmentCurrent: Boolean,
-    val cards: List<FlashcardEntity>,
-    val days: List<DailyStatsEntity>,
+    val source: WordGameSourceInvalidation?,
     val learning: WordGameLaunchSettings?,
 )
 
@@ -254,16 +256,16 @@ fun LearnProgressScreen(
         firstOwner != null && sameProgressVisitOwner(firstOwner, it) &&
             settings.practicePresentation.value === frame && frame.allows(it)
     }
-    // Ambient emissions only invalidate the displayed read. They never supply
-    // progress rows, goals, or placement values to computeSummary.
-    val invalidatingCards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val invalidatingDays by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Observe the exact mounted Room tables without hydrating duplicate cards/logs.
+    // The signal only triggers a fresh owned read, never supplies progress values.
+    val invalidations = remember(userData) { userData.observeWordGameSourceInvalidations(includeSaved = false) }
+    val invalidatingSource by invalidations.collectAsStateWithLifecycle(initialValue = null)
     val invalidatingLearning by settings.wordGameLaunchSettings.collectAsStateWithLifecycle(initialValue = null)
     val heldReceipt = receipt
     val attachmentCurrent = if (heldReceipt == null) false else
         heldReceipt.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
     val signal = ProgressInvalidation(currentOwner, frame, observedWitness, attachmentCurrent,
-        invalidatingCards, invalidatingDays, invalidatingLearning)
+        invalidatingSource, invalidatingLearning)
     val latestSignal by rememberUpdatedState(signal)
 
     fun witnessCurrent(expected: Any?): Boolean =
@@ -314,7 +316,8 @@ fun LearnProgressScreen(
             if (eligible()) publication = ProgressPublication(request, null, null)
         }
         val owner = signal.owner
-        if (owner == null || !witnessCurrent(signal.witness)) {
+        if (owner == null || !witnessCurrent(signal.witness) ||
+            !admitsProgressInvalidation(signal.source, signal.witness)) {
             unavailable()
             return@LaunchedEffect
         }
