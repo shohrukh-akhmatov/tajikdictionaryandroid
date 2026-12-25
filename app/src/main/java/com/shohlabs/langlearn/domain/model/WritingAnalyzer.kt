@@ -26,6 +26,7 @@ data class WritingIssue(
     val reason: String,
     val grammarTopicId: String,
     val id: String = "",
+    val harperKind: String? = null,
 )
 
 data class WritingAnalysisResult(
@@ -256,6 +257,21 @@ object WritingAnalyzer {
         analyze(text = text, targetWords = targetWords, minWords = minWords, maxWords = maxWords, exactTargetTokens = exactTargetTokens)
     }
 
+    // A terminal-punctuation hint covers a text suffix, not a spelling/grammar
+    // error in that suffix. Unknown Harper kinds stay visible rather than assuming
+    // they are punctuation. Other established L1 deduplication remains unchanged.
+    internal fun mergeHarperIssues(issues: MutableList<WritingIssue>, harperIssues: List<WritingIssue>) {
+        for (h in harperIssues) {
+            val cand = h.original.lowercase()
+            val overlapsExisting = cand.isNotEmpty() && issues.any { existing ->
+                val ex = existing.original.lowercase()
+                (existing.id != "final_punctuation" || h.harperKind.equals("Punctuation", ignoreCase = true)) &&
+                    ex.isNotEmpty() && (ex.contains(cand) || cand.contains(ex))
+            }
+            if (!overlapsExisting) issues += h
+        }
+    }
+
     fun analyze(
         text: String,
         targetWords: List<String> = emptyList(),
@@ -320,18 +336,8 @@ object WritingAnalyzer {
             )
         }
 
-        // Merge customized offline Harper (harper-core) grammar & spellcheck lints,
-        // deduplicating against existing L1 rule snippets so each mistake appears once.
-        for (h in HarperGrammarBridge.check(trimmed)) {
-            val cand = h.original.lowercase()
-            val overlapsExisting = cand.isNotEmpty() && issues.any { existing ->
-                val ex = existing.original.lowercase()
-                ex.isNotEmpty() && (ex.contains(cand) || cand.contains(ex))
-            }
-            if (!overlapsExisting) {
-                issues += h
-            }
-        }
+        // Merge customized offline Harper (harper-core) grammar & spellcheck lints.
+        mergeHarperIssues(issues, HarperGrammarBridge.check(trimmed))
 
         var score = 100
         if (wordCount < minWords) score -= ((minWords - wordCount) * 2).coerceAtMost(30)

@@ -39,6 +39,7 @@ object HarperGrammarBridge {
                     reason = MiniJson.asStr(obj["explanation"]).orEmpty(),
                     grammarTopicId = MiniJson.asStr(obj["topic_id"]).orEmpty(),
                     id = MiniJson.asStr(obj["id"]).orEmpty(),
+                    harperKind = MiniJson.asStr(obj["kind"]),
                 )
             }
         }.getOrDefault(emptyList())

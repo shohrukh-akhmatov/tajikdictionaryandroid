@@ -126,8 +126,31 @@ class StudyAccessTest {
         assertTrue(SentenceCheck.issues("Did she went home").any { it.id == "double_past_did" })
         assertTrue(SentenceCheck.issues("He can goes").any { it.id == "modal_base" })
         assertTrue(SentenceCheck.issues("They is happy").any { it.id == "be_agreement" })
-        assertTrue(SentenceCheck.issues("Does she go to school").isEmpty())
-        assertTrue(SentenceCheck.issues("I went to school yesterday").isEmpty())
+        assertTrue(SentenceCheck.issues("Does she go to school?").isEmpty())
+        assertTrue(SentenceCheck.issues("I went to school yesterday.").isEmpty())
+        assertTrue(SentenceCheck.issues("Does she go to school").any { it.id == "final_punctuation" })
+        assertTrue(SentenceCheck.issues("I went to school yesterday").any { it.id == "final_punctuation" })
+    }
+
+    @Test
+    fun terminalPunctuationDoesNotSuppressIndependentHarperFindings() {
+        val terminal = WritingIssue("beautifull house", "Add end punctuation", "", "", "final_punctuation")
+        val overlap = WritingIssue("beautifull", "beautiful", "", "", "harper_spelling", "Spelling")
+        for (kind in listOf("Spelling", "Grammar", null, "FutureUnknownKind")) {
+            val h = overlap.copy(harperKind = kind)
+            val issues = mutableListOf(terminal)
+            WritingAnalyzer.mergeHarperIssues(issues, listOf(h))
+            assertEquals(listOf(terminal, h), issues)
+        }
+        val punctuation = overlap.copy(id = "harper_punctuation", harperKind = "Punctuation")
+        val punctuationIssues = mutableListOf(terminal)
+        WritingAnalyzer.mergeHarperIssues(punctuationIssues, listOf(punctuation))
+        assertEquals(listOf(terminal), punctuationIssues)
+        val existingRule = overlap.copy(id = "local_spelling", harperKind = null)
+        val deduped = mutableListOf(existingRule)
+        WritingAnalyzer.mergeHarperIssues(deduped, listOf(overlap))
+        assertEquals(listOf(existingRule), deduped)
+        assertTrue(SentenceCheck.issues("Does she go to school").any { it.id == "final_punctuation" })
     }
 
     @Test
@@ -135,7 +158,9 @@ class StudyAccessTest {
         assertTrue("Expected native harper_bridge library to load", HarperGrammarBridge.isNativeLoaded)
         assertTrue(SentenceCheck.issues("This is an test").any { it.suggestion.lowercase().contains("a") })
         assertTrue(SentenceCheck.issues("I went to the the park").isNotEmpty())
-        assertTrue(SentenceCheck.issues("She has a beautifull house").any { it.suggestion.lowercase().contains("beautiful") })
+        val unpunctuated = SentenceCheck.issues("She has a beautifull house")
+        assertTrue(unpunctuated.any { it.id == "final_punctuation" })
+        assertTrue(unpunctuated.any { it.suggestion.lowercase().contains("beautiful") })
         assertTrue(SentenceCheck.issues("Yesterday I eat bread").any { it.suggestion.lowercase().contains("ate") })
         assertTrue(SentenceCheck.issues("He play football").any { it.suggestion.lowercase().contains("plays") })
         assertTrue(SentenceCheck.issues("I have went home").any { it.suggestion.lowercase().contains("gone") })
