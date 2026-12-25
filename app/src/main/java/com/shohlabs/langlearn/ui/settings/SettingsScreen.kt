@@ -794,9 +794,14 @@ fun SettingsScreen(
                     if (request.lease.kind == SettingsBackupPickerKind.EXPORT) {
                         // Original explicit adult authorization covers the local
                         // all-profile JSON snapshot only. Never restore here.
-                        val payload = userData.exportAllProfiles(settings).toByteArray(Charsets.UTF_8)
+                        val payload = withContext(Dispatchers.IO) {
+                            if (!request.lease.canProcess || !backupPhysicalCurrent(request, receipt)) {
+                                return@withContext null
+                            }
+                            FavoritesBackup.validatedProfileExportBytes(userData.exportAllProfiles(settings))
+                        }
                         if (!backupAdmitted(request, receipt)) return@launch
-                        withContext(Dispatchers.IO) {
+                        if (payload == null) false else withContext(Dispatchers.IO) {
                             // Last direct check before dispatching the chosen URI.
                             // After an admitted write starts, it cannot be recalled;
                             // never delete a possibly partial user file or show

@@ -152,6 +152,32 @@ object FavoritesBackup {
         }
     }
 
+    /**
+     * Export exactly the bytes accepted by our bounded file checker. A rejected
+     * snapshot is not truncated, and must never reach the selected output URI.
+     * This does not confer import/restore authority on a legacy snapshot.
+     */
+    internal fun validatedProfileExportBytes(json: String): ByteArray? {
+        if (json.length > QualifiedFavoriteBackup.MAX_BYTES) return null
+        return try {
+            val encoded = Charsets.UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .encode(java.nio.CharBuffer.wrap(json))
+            if (encoded.remaining() > QualifiedFavoriteBackup.MAX_BYTES) return null
+            val bytes = ByteArray(encoded.remaining()).also { encoded.get(it) }
+            val result = preflightMigration(bytes)
+            if (result is MigrationPreflight.LegacyOpaque &&
+                result.kind == MigrationPreflight.LegacyKind.PROFILES_V1 &&
+                result.version == MigrationPreflight.LegacyVersion.V1
+            ) bytes else null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            null
+        }
+    }
+
     /** Bounded byte read. Do not decode with replacement characters or route to a legacy merge. */
     internal fun inspectStream(input: java.io.InputStream): Boolean {
         val limit = QualifiedFavoriteBackup.MAX_BYTES
