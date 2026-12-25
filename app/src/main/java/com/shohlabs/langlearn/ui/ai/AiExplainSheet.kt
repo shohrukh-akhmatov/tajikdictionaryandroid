@@ -110,7 +110,9 @@ fun AiExplainSheet(
     var response by remember { mutableStateOf<AiAssistantResponse?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var feedbackRevision by remember { mutableStateOf<Any>(Any()) }
+    var retired by remember { mutableStateOf(false) }
     fun invalidateFeedback() { feedbackRevision = Any(); response = null }
+    fun retireAndDismiss() { retired = true; invalidateFeedback(); onDismiss() }
     val latestDetail by rememberUpdatedState(detail)
     val latestStudyMode by rememberUpdatedState(studyMode)
     val latestRoleplayUnlocked by rememberUpdatedState(roleplayUnlocked)
@@ -132,7 +134,7 @@ fun AiExplainSheet(
     val latestContext by rememberUpdatedState(listOf(appLanguage, learnerLevel, learnerGoal, aiMemoryEnabled.toString(), preferredLanguage.code))
     fun admitsFeedback(): Boolean {
         val original = originalReportOrigin ?: return false
-        return original.origin == latestOrigin && original.frame === latestFrame &&
+        return !retired && original.origin == latestOrigin && original.frame === latestFrame &&
             original.frame === settings.practicePresentation.value && original.frame.allows(original.origin.owner) &&
             original.detail === latestDetail && reportLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     }
@@ -163,12 +165,15 @@ fun AiExplainSheet(
         if (listOfNotNull(reply, comparison).any { !WritingStudioAnalysisBudget.admits(it) }) return
         val target = if (action == "roleplay") (studyMode?.partner?.code ?: return) else detail.entry.language.code
         val capturedScenario = scenario
-        val capturedTurn = turnIndex
         val capturedContext = latestContext
         val capturedMode = studyMode
         // A new request invalidates prior output, but cannot free a physical
         // analyzer slot before the earlier suspended invocation returns.
-        if (action == "roleplay" && !reply.isNullOrBlank() && isLoading) return
+        if (action == "roleplay" && !reply.isNullOrBlank()) {
+            if (isLoading || !latestRoleplayUnlocked) return
+            turnIndex += 1
+        }
+        val capturedTurn = turnIndex
         invalidateFeedback()
         val revision = feedbackRevision
         if (action != "roleplay" || reply.isNullOrBlank()) {
@@ -216,7 +221,7 @@ fun AiExplainSheet(
         if (selectedAction == "explain") runQuery("explain")
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = ::retireAndDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -362,10 +367,7 @@ fun AiExplainSheet(
                     trailingIcon = {
                         Button(
                             enabled = userInput.isNotBlank() && !isLoading && WritingStudioAnalysisBudget.admits(userInput),
-                            onClick = {
-                                turnIndex += 1
-                                runQuery("roleplay")
-                            },
+                            onClick = { runQuery("roleplay") },
                             shape = RoundedCornerShape(10.dp),
                         ) { Text(stringResource(R.string.loc_learning_send)) }
                     },
@@ -433,7 +435,7 @@ fun AiExplainSheet(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = ::retireAndDismiss) {
                     Text(stringResource(R.string.game_done))
                 }
             }
