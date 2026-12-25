@@ -55,6 +55,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -71,7 +72,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
-import com.shohlabs.langlearn.data.user.GrammarTopicProgressEntity
+import com.shohlabs.langlearn.data.user.GrammarRoadmapTopicProgress
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.GrammarTopicDetail
@@ -228,23 +229,35 @@ fun GrammarTopicLessonScreen(
             }
         }
     }
-    // Ambient observer is only an invalidation signal; badges read the admitted
-    // actual store and are suppressed whenever the original receipt is stale.
-    val progressSignal by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
-    var admittedProgress by remember(reads) { mutableStateOf<GrammarTopicProgressEntity?>(null) }
+    // An opaque signal from the same physical store avoids loading the entire
+    // historical test journal. The displayed badge uses the same earned-only
+    // projection as the roadmap; raw legacy testedOut rows remain untouched.
+    val progressSignal by remember(userData) { userData.observeGrammarRoadmapInvalidations() }
+        .collectAsStateWithLifecycle(initialValue = null)
     val visibleVisit = stageVisit?.takeIf {
         !stageRetired && resumed && acceptedTicket === loaded?.ticket && acceptedTicket != null &&
             ownerObserved.second == it.receipt.settingsOwner && frame.allows(it.receipt.settingsOwner)
     }
+    val latestProgressSignal by rememberUpdatedState(progressSignal)
+    val latestVisibleVisit by rememberUpdatedState(visibleVisit)
+    var admittedProgress by remember(reads, visibleVisit, acceptedTicket, progressSignal) {
+        mutableStateOf<GrammarRoadmapTopicProgress?>(null)
+    }
     LaunchedEffect(visibleVisit, acceptedTicket, progressSignal) {
-        admittedProgress = null
         val visit = visibleVisit ?: return@LaunchedEffect
         val ticket = acceptedTicket ?: return@LaunchedEffect
-        userData.withCurrentGrammarLessonProgress(visit, ticket, topicId) { row ->
-            if (resumed && acceptedTicket === ticket && reads.state.value === loaded) admittedProgress = row
+        val signal = progressSignal ?: return@LaunchedEffect
+        if (signal.storeWitness !== visit.receipt.mountedStore.witness) return@LaunchedEffect
+        userData.withCurrentGrammarLessonBadge(visit, ticket, topicId, signal) { row ->
+            if (resumed && acceptedTicket === ticket && reads.state.value === loaded &&
+                latestProgressSignal === signal && latestVisibleVisit === visit) admittedProgress = row
         }
     }
-    val topicProgress = admittedProgress.takeIf { visibleVisit != null }
+    val topicProgress = admittedProgress.takeIf { visibleVisit != null &&
+        progressSignal?.storeWitness === visibleVisit.receipt.mountedStore.witness &&
+        userData.currentLearnStoreWitness() === visibleVisit.receipt.mountedStore.witness &&
+        settings.practicePresentation.value === frame }
+
     val appLanguage by settings.appLanguage.collectAsStateWithLifecycle(initialValue = "en")
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
 
