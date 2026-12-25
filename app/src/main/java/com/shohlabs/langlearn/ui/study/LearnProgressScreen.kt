@@ -1,8 +1,5 @@
 package com.shohlabs.langlearn.ui.study
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +25,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Eco
-import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
@@ -42,7 +38,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -54,7 +49,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +62,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -104,7 +96,9 @@ import com.shohlabs.langlearn.ui.components.SectionHeader
 import com.shohlabs.langlearn.ui.components.localizedStudyDuration
 import com.shohlabs.langlearn.ui.components.localizedTopicName
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
-import java.util.Locale
+import com.shohlabs.langlearn.ui.you.YouPracticeEvidence
+import com.shohlabs.langlearn.ui.you.computeYouPracticeEvidence
+import com.shohlabs.langlearn.data.user.FlashcardEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -181,6 +175,11 @@ internal fun computeOwnedProgressSummary(
     )
 }
 
+/** Recorded evidence comes only from the actual mounted rows, never a placement baseline. */
+internal fun computeProgressPracticeEvidence(
+    cards: List<FlashcardEntity>, nowMs: Long = System.currentTimeMillis(),
+): YouPracticeEvidence = computeYouPracticeEvidence(cards, nowMs)
+
 /** A table signal is only a witness-specific invalidation, not learner data or authority. */
 internal fun admitsProgressInvalidation(signal: WordGameSourceInvalidation?, witness: Any?): Boolean =
     witness != null && signal?.storeWitness === witness
@@ -198,10 +197,11 @@ private data class ProgressPublication(
     val request: ProgressReadGate.Request<ProgressInvalidation>,
     val receipt: LearnOwnerReceipt?,
     val summary: GamificationSummary?, // Null is explicitly unavailable, not zero.
+    val evidence: YouPracticeEvidence? = null,
 )
 
 /**
- * Everything about "how am I doing": recognition level, stats, vocabulary tiers and achievements.
+ * Everything about "how am I doing": recorded practice, stats and achievements.
  * Split out of the Learn screen so that screen stays focused on starting today's practice (iOS `LearnProgressView`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -364,11 +364,12 @@ fun LearnProgressScreen(
                 unavailable()
                 return@LaunchedEffect
             }
+            val evidence = computeProgressPracticeEvidence(snapshot.rows.flashcards)
             // Publish only after the actual same receipt and rows/settings are
             // re-admitted. No external chooser or asynchronous writer is authorized.
             val published = userData.withUnchangedWordGameLaunchSnapshot(snapshot, null) {
                 if (eligible() && physicalCurrent(ownerReceipt, signal.frame, signal.witness)) {
-                    publication = ProgressPublication(request, ownerReceipt, summary)
+                    publication = ProgressPublication(request, ownerReceipt, summary, evidence)
                 }
             }
             if (!published) unavailable()
@@ -388,18 +389,11 @@ fun LearnProgressScreen(
             } == true)
     }
     val summary = rendered?.summary
+    val evidence = rendered?.evidence
     val renderReceipt = receipt
     val sourcePhysicalCurrent = currentOwner != null && renderReceipt != null &&
         currentOwner == renderReceipt.settingsOwner && attachmentCurrent &&
         physicalCurrent(renderReceipt, frame, signal.witness)
-    val animatedRecognition by key(rendered?.request) {
-        animateFloatAsState(
-            targetValue = ((summary?.textRecognitionPercent ?: 0.0).toFloat() / 100f).coerceIn(0f, 1f),
-            animationSpec = tween(600),
-            label = "recognitionRing",
-        )
-    }
-
     val practiceAction: @Composable () -> Unit = {
         val renderedOwnership = observedOwnership
         val visitOwner = mountedOwnership
@@ -480,7 +474,7 @@ fun LearnProgressScreen(
             )
         },
     ) { padding ->
-        if (summary == null) {
+        if (summary == null || evidence == null) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -504,72 +498,23 @@ fun LearnProgressScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Text recognition estimate and supported English practice check
+            // Recorded practice: no inferred language proficiency or lexicon coverage.
             AppCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    Text(
+                        stringResource(R.string.you_evidence_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val primaryColor = MaterialTheme.colorScheme.primary
-                        val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        Box(
-                            modifier = Modifier.size(84.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val strokeWidth = 9.dp.toPx()
-                                drawArc(
-                                    color = trackColor,
-                                    startAngle = 0f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                                )
-                                drawArc(
-                                    color = primaryColor,
-                                    startAngle = -90f,
-                                    sweepAngle = animatedRecognition * 360f,
-                                    useCenter = false,
-                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    String.format(Locale.US, "%.0f%%", summary.textRecognitionPercent),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    stringResource(R.string.learn_progress_estimate_badge),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                stringResource(R.string.hero_everyday_recognized),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                stringResource(R.string.learn_progress_vocab_practice_estimate),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                stringResource(R.string.hero_words_of_total, summary.estimatedKnownWords, summary.totalLexiconCount),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        VocabCountTile(evidence.markedKnown, stringResource(R.string.you_evidence_marked_known), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+                        VocabCountTile(evidence.reviewed, stringResource(R.string.you_evidence_reviewed), LocalExtendedColors.current.accentAmber, Modifier.weight(1f))
+                        VocabCountTile(evidence.higherReviewStage, stringResource(R.string.you_evidence_high_review_stage), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                     }
 
                     practiceAction()
@@ -589,21 +534,12 @@ fun LearnProgressScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AnalyticsTile(
-                            value = "${summary.estimatedKnownWords}",
-                            label = stringResource(R.string.analytics_words_known),
-                            icon = Icons.AutoMirrored.Filled.MenuBook,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AnalyticsTile(
                             value = localizedStudyDuration(summary.totalStudySeconds),
                             label = stringResource(R.string.analytics_time_studied),
                             icon = Icons.Filled.Schedule,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AnalyticsTile(
                             value = "${summary.activeDaysCount}",
                             label = stringResource(R.string.analytics_active_days),
@@ -611,6 +547,8 @@ fun LearnProgressScreen(
                             color = LocalExtendedColors.current.accentAmber,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AnalyticsTile(
                             value = if (summary.totalReviews > 0) "${summary.overallAccuracyPercent}%" else "—",
                             label = stringResource(R.string.analytics_reviews_count, summary.totalReviews),
@@ -675,7 +613,7 @@ fun LearnProgressScreen(
                 }
             }
 
-            // Vocabulary Progress & Frequency Tiers
+            // Vocabulary browser
             AppCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -720,55 +658,13 @@ fun LearnProgressScreen(
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        VocabCountTile(summary.encounteredCount, stringResource(R.string.game_seen), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
-                        VocabCountTile(summary.learningCount, stringResource(R.string.game_learning), LocalExtendedColors.current.accentAmber, Modifier.weight(1f))
-                        VocabCountTile(
-                            summary.masteredCount,
-                            stringResource(R.string.learn_progress_known_title),
-                            MaterialTheme.colorScheme.primary,
-                            Modifier.weight(1f),
-                        )
-                    }
-                    Text(
-                        stringResource(R.string.learn_progress_known_explanation),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    summary.tierBreakdown.forEach { tier ->
-                        val tierTitle = when (tier.id) {
-                            "t90" -> stringResource(R.string.tier_90_label)
-                            "t80" -> stringResource(R.string.tier_80_label)
-                            "t70" -> stringResource(R.string.tier_70_label)
-                            else -> stringResource(R.string.tier_40_label)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(tierTitle, style = MaterialTheme.typography.labelMedium)
-                                Text(
-                                    "${tier.knownCount} / ${tier.totalCount}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { (tier.knownCount.toFloat() / max(1, tier.totalCount).toFloat()).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            )
-                        }
-                    }
                 }
             }
 
             // Achievements
             SectionHeader(title = stringResource(R.string.game_achievements))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                summary.badges.chunked(2).forEach { pair ->
+                summary.badges.filterNot { it.id == "master_25" }.chunked(2).forEach { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -779,7 +675,6 @@ fun LearnProgressScreen(
                                 "ten_words" -> Triple(R.string.badge_ten_words, R.string.badge_ten_words_sub, Icons.Filled.Eco)
                                 "streak_3" -> Triple(R.string.badge_streak_3, R.string.badge_streak_3_sub, Icons.Filled.LocalFireDepartment)
                                 "streak_7" -> Triple(R.string.badge_streak_7, R.string.badge_streak_7_sub, Icons.Filled.CalendarMonth)
-                                "master_25" -> Triple(R.string.badge_master_25, R.string.badge_master_25_sub, Icons.Filled.EmojiEvents)
                                 else -> Triple(R.string.badge_reviews_100, R.string.badge_reviews_100_sub, Icons.Filled.Bolt)
                             }
                             val badgeState = stringResource(achievementStateLabel(badge.unlocked))
