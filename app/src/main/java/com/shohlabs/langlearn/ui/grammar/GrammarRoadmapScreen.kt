@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Verified
-import com.shohlabs.langlearn.ui.responsive.AssistChip
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
@@ -58,11 +56,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.SettingsRepository
-import com.shohlabs.langlearn.data.user.GrammarTopicProgressEntity
+import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.user.GrammarRoadmapSnapshot
+import com.shohlabs.langlearn.data.user.GrammarRoadmapTopicProgress
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
+import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.GrammarCourseIndex
 import com.shohlabs.langlearn.domain.model.GrammarUnitDetail
@@ -70,6 +75,9 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.FileNotFoundException
 import java.io.IOException
 
@@ -88,6 +96,7 @@ fun GrammarRoadmapScreen(
     headerActions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var originalReceipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
     val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
     if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
         Column(modifier.fillMaxSize().padding(24.dp)) {
@@ -110,32 +119,101 @@ fun GrammarRoadmapScreen(
     }
     val indexState = indexLoad.value
     val index = (indexState as? GrammarRoadmapIndexState.Ready)?.index
-    val progressList by userData.grammarProgress.collectAsStateWithLifecycle(initialValue = emptyList())
-    val attempts by userData.grammarTestAttempts.collectAsStateWithLifecycle(initialValue = emptyList())
-    val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
-    val diagnosticReport by settings.diagnosticReport.collectAsStateWithLifecycle(initialValue = null)
-
-    val progressMap = remember(progressList) { progressList.associateBy { it.topicId } }
-    val passedLevelTests = remember(attempts) {
-        attempts.filter { it.scope == "level" && it.passed }.map { it.targetId }.toSet()
+    // Keep the public curriculum independent from private progress admission.
+    // The settings flow is projected to just owner + placement, not report/draft data.
+    val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val witness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    val placementSignals = remember(settings) {
+        settings.wordGameLaunchSettings.map { it?.let { value ->
+            GrammarRoadmapPlacement(value.owner, value.placementLevel)
+        } }.distinctUntilChanged()
     }
+    val placementSignal by placementSignals.collectAsStateWithLifecycle(initialValue = null)
+    val renderedOwner = owner?.takeIf { it.mode == assessmentMode && frame.allows(it) &&
+        settings.practicePresentation.value === frame && placementSignal?.owner == it }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val attachmentCurrent = originalReceipt?.let {
+        it.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
+    } ?: false
+    val observation = remember(userData, settings, lifecycle, renderedOwner, frame, witness, placementSignal) {
+        mutableStateOf<GrammarRoadmapSnapshot?>(null)
+    }
+    val currentObservation by rememberUpdatedState(observation)
+    LaunchedEffect(settings, frame) { settings.refreshPracticePresentation() }
+    LaunchedEffect(observation) {
+        val expectedOwner = renderedOwner ?: return@LaunchedEffect
+        val expectedFrame = frame
+        val expectedWitness = witness ?: return@LaunchedEffect
+        val expectedPlacement = placementSignal ?: return@LaunchedEffect
+        fun current() = currentObservation === observation && renderedOwner == expectedOwner &&
+            settings.practicePresentation.value === expectedFrame && expectedFrame.allows(expectedOwner) &&
+            witness === expectedWitness && userData.currentLearnStoreWitness() === expectedWitness &&
+            placementSignal == expectedPlacement
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                userData.observeGrammarRoadmapInvalidations().collectLatest { signal ->
+                    observation.value = null
+                    if (!current() || signal?.storeWitness !== expectedWitness) return@collectLatest
+                    val receipt = originalReceipt ?: userData.captureLearnOwnerReceipt(expectedOwner)
+                        ?.takeIf { current() && userData.isCurrentReaderLibraryMount(it, expectedFrame, expectedWitness) }
+                        ?.also { originalReceipt = it }
+                        ?: return@collectLatest
+                    if (receipt.settingsOwner != expectedOwner ||
+                        !receipt.settingsAttachment.isCurrent.value ||
+                        !userData.isCurrentReaderLibraryMount(receipt, expectedFrame, expectedWitness)) return@collectLatest
+                    val snapshot = userData.readGrammarRoadmapSnapshot(receipt)
+                    if (snapshot != null && snapshot.receipt === originalReceipt && current() &&
+                        snapshot.placementLevel == expectedPlacement.level &&
+                        receipt.settingsAttachment.isCurrent.value &&
+                        userData.isCurrentReaderLibraryMount(receipt, expectedFrame, expectedWitness)) {
+                        observation.value = snapshot
+                    }
+                }
+            } finally {
+                observation.value = null
+            }
+        }
+    }
+    val mountedReceiptCurrent = originalReceipt?.let { receipt ->
+        val currentWitness = witness
+        currentWitness != null && receipt.settingsOwner == renderedOwner &&
+            attachmentCurrent && receipt.settingsAttachment.isCurrent.value &&
+            settings.practicePresentation.value === frame && frame.allows(receipt.settingsOwner) &&
+            currentWitness === userData.currentLearnStoreWitness() &&
+            userData.isCurrentReaderLibraryMount(receipt, frame, currentWitness)
+    } ?: false
+    val admittedSnapshot = observation.value?.takeIf { snapshot ->
+        mountedReceiptCurrent && snapshot.receipt === originalReceipt &&
+            placementSignal?.level == snapshot.placementLevel
+    }
+    val progressMap = remember(index, admittedSnapshot) {
+        if (index == null || admittedSnapshot == null) null
+        else roadmapProgressForCourse(index, admittedSnapshot.progress)
+    }
+    val passedLevelTests = admittedSnapshot?.passedLevels.orEmpty()
+    val placementLevel = admittedSnapshot?.placementLevel
     val nowMs = remember { System.currentTimeMillis() }
-    val weakUnitIds = remember(diagnosticReport) {
-        diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
-    }
-    val weakUnitSet = remember(weakUnitIds) { weakUnitIds.toSet() }
 
-    var selectedLevel by rememberSaveable(placementLevel) {
-        mutableStateOf(
-            placementLevel?.code?.takeIf { it in setOf("A0", "A1", "A2", "B1", "B2", "C1", "C2") } ?: "A0",
-        )
+    // A user-chosen public curriculum level stays selected during a private
+    // refresh. Only the initial default follows a confirmed placement.
+    var selectedLevelOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep the same public level while a same-owner table refresh is in flight.
+    // It is never retained as a personal default after the mounted owner changes.
+    var lastConfirmedPlacement by remember { mutableStateOf<CefrLevel?>(null) }
+    LaunchedEffect(admittedSnapshot) {
+        if (admittedSnapshot != null) lastConfirmedPlacement = admittedSnapshot.placementLevel
     }
+    val defaultLevel = if (admittedSnapshot != null) placementLevel else
+        lastConfirmedPlacement.takeIf { mountedReceiptCurrent }
+    val selectedLevel = selectedLevelOverride ?: defaultLevel?.code
+        ?.takeIf { it in setOf("A0", "A1", "A2", "B1", "B2", "C1", "C2") } ?: "A0"
     var expandedUnitId by rememberSaveable { mutableStateOf<String?>(initialUnitId) }
 
     LaunchedEffect(index, initialUnitId) {
         val targetUnitId = initialUnitId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val unit = index?.unitById?.get(targetUnitId) ?: return@LaunchedEffect
-        selectedLevel = unit.level
+        selectedLevelOverride = unit.level
         expandedUnitId = unit.id
         onInitialUnitConsumed()
     }
@@ -209,38 +287,13 @@ fun GrammarRoadmapScreen(
             // projection and executable review are available. Do not advertise
             // a route that currently rejects every fsrs_review request.
 
-            if (weakUnitIds.isNotEmpty()) {
+            // Diagnostic focus remains held; no ambient diagnostic rows can
+            // introduce learner-specific claims into the public curriculum.
+            if (progressMap == null) {
                 item {
-                    AppCard(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                stringResource(R.string.grammar_focus_units_title),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
-                            Text(
-                                stringResource(R.string.grammar_focus_units_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                weakUnitIds.forEach { uId ->
-                                    val unitMeta = course.unitById[uId]
-                                    AssistChip(
-                                        onClick = {
-                                            if (unitMeta != null) {
-                                                selectedLevel = unitMeta.level
-                                            }
-                                            expandedUnitId = uId
-                                        },
-                                        label = {
-                                            Text(unitMeta?.let { "${it.id} · ${it.title}" } ?: uId)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(stringResource(R.string.grammar_roadmap_progress_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -274,7 +327,7 @@ fun GrammarRoadmapScreen(
                         FilterChip(
                             selected = lvl.id == currentLevelId,
                             onClick = {
-                                selectedLevel = lvl.id
+                                selectedLevelOverride = lvl.id
                                 expandedUnitId = null
                             },
                             label = { Text("${lvl.id} · ${lvl.name}") },
@@ -331,10 +384,9 @@ fun GrammarRoadmapScreen(
             }
 
             items(levelUnits, key = { it.id }) { unit ->
-                val passedCount = unit.topics.count { progressMap[it.id]?.passed == true }
-                val progress = if (unit.topics.isNotEmpty()) passedCount.toFloat() / unit.topics.size else 0f
+                val passedCount = progressMap?.let { owned -> unit.topics.count { owned[it.id]?.passed == true } }
+                val progress = passedCount?.takeIf { unit.topics.isNotEmpty() }?.let { it.toFloat() / unit.topics.size }
                 val isExpanded = expandedUnitId == unit.id || (expandedUnitId == null && unit == levelUnits.firstOrNull())
-                val isFocusUnit = unit.id in weakUnitSet
                 var detailAttempt by remember(grammar, course, unit.id) { mutableStateOf(Any()) }
                 val detailLoad = remember(grammar, course, unit.id, isExpanded, detailAttempt) {
                     mutableStateOf<GrammarRoadmapUnitState>(GrammarRoadmapUnitState.Loading)
@@ -369,27 +421,14 @@ fun GrammarRoadmapScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("${unit.id} · ${unit.title}", fontWeight = FontWeight.Bold)
-                                    if (isFocusUnit) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                                            shape = RoundedCornerShape(999.dp),
-                                        ) {
-                                            Text(
-                                                stringResource(R.string.grammar_focus_badge),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.tertiary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
                                 }
                                 Text(
-                                    stringResource(
-                                        R.string.grammar_unit_stats_fmt,
-                                        unit.topics.size,
-                                        unit.estimatedMinutes,
-                                        passedCount,
-                                        unit.topics.size,
+                                    if (passedCount == null) stringResource(
+                                        R.string.grammar_roadmap_unit_public_stats_fmt,
+                                        unit.topics.size, unit.estimatedMinutes,
+                                    ) else stringResource(
+                                        R.string.grammar_unit_stats_fmt, unit.topics.size,
+                                        unit.estimatedMinutes, passedCount, unit.topics.size,
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -400,7 +439,7 @@ fun GrammarRoadmapScreen(
                                 contentDescription = null,
                             )
                         }
-                        LinearProgressIndicator(
+                        if (progress != null) LinearProgressIndicator(
                             progress = { progress },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         )
@@ -409,7 +448,7 @@ fun GrammarRoadmapScreen(
                             Spacer(Modifier.height(4.dp))
                             unit.topics.forEachIndexed { idx, topic ->
                                 if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                val st = progressMap[topic.id]
+                                val st = progressMap?.get(topic.id)
                                 TopicRow(
                                     title = topic.title,
                                     canDo = topic.canDo,
@@ -509,6 +548,23 @@ fun GrammarRoadmapScreen(
     }
 }
 
+private data class GrammarRoadmapPlacement(val owner: PracticeOwnership, val level: CefrLevel?)
+
+/** Only progress that names the exact current bundled topic, unit and level is displayed. */
+internal fun roadmapProgressForCourse(
+    course: GrammarCourseIndex,
+    rows: List<GrammarRoadmapTopicProgress>,
+): Map<String, GrammarRoadmapTopicProgress>? {
+    val result = mutableMapOf<String, GrammarRoadmapTopicProgress>()
+    for (row in rows) {
+        val topic = course.topicById[row.topicId] ?: continue // Unknown historical topic: preserved, not shown.
+        if (topic.unitId != row.unitId || topic.level != row.levelId ||
+            row.lessonStageMask < 0 || row.bestScorePct !in 0..100 || row.nextReviewAtMs < 0 ||
+            result.put(row.topicId, row) != null) return null
+    }
+    return result
+}
+
 internal sealed interface GrammarRoadmapIndexState {
     data object Loading : GrammarRoadmapIndexState
     data object BundledUnavailable : GrammarRoadmapIndexState
@@ -584,12 +640,11 @@ private fun TopicRow(
     title: String,
     canDo: String,
     minutes: Int,
-    progress: GrammarTopicProgressEntity?,
+    progress: GrammarRoadmapTopicProgress?,
     nowMs: Long,
     onClick: () -> Unit,
 ) {
     val badgeText = when {
-        progress?.testedOut == true -> stringResource(R.string.grammar_badge_tested_out)
         progress != null && (progress.passed || progress.nextReviewAtMs > 0L) && progress.nextReviewAtMs in 1..nowMs ->
             stringResource(R.string.grammar_badge_due)
         progress?.passed == true -> "${progress.bestScorePct}%"

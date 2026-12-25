@@ -861,4 +861,6 @@
     <string name="grammar_confidence_short">Ishonch:</string>
     <string name="search_failed">Qidiruv amalga oshmadi. Qayta urinib koʻring.</string>
     <string name="search_retry">Qayta urinish</string>
+    <string name="grammar_roadmap_progress_unavailable">Grammatika bo‘yicha natijalaringiz hozir mavjud emas. Darslar va testlarni ochishingiz mumkin.</string>
+    <string name="grammar_roadmap_unit_public_stats_fmt">%1$d mavzu · ~%2$d daq</string>
 </resources>

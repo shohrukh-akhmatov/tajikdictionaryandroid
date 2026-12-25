@@ -115,6 +115,17 @@ data class GrammarTopicProgressEntity(
     val updatedAtMs: Long = 0L,
 )
 
+/** Compact read-only curriculum projection, not a persisted Room entity. */
+data class GrammarRoadmapTopicProgress(
+    val topicId: String,
+    val unitId: String,
+    val levelId: String,
+    val lessonStageMask: Int,
+    val bestScorePct: Int,
+    val passed: Boolean,
+    val nextReviewAtMs: Long,
+)
+
 @Entity(
     tableName = "grammar_test_attempts",
     indices = [
@@ -517,6 +528,25 @@ interface GrammarTopicProgressDao {
     @Query("SELECT * FROM grammar_topic_progress")
     suspend fun getAll(): List<GrammarTopicProgressEntity>
 
+    // Historical testedOut rows never certify a pass without a real topic attempt.
+    @Query("""
+        SELECT p.topicId, p.unitId, p.levelId, p.lessonStageMask,
+          CASE WHEN p.testedOut = 1 THEN COALESCE(t.bestScorePct, 0) ELSE p.bestScorePct END AS bestScorePct,
+          CASE WHEN p.testedOut = 1 THEN COALESCE(t.passed, 0) ELSE p.passed END AS passed,
+          CASE WHEN p.testedOut = 1 AND COALESCE(t.passed, 0) = 0 AND p.repetitions = 0
+            THEN 0 ELSE p.nextReviewAtMs END AS nextReviewAtMs
+        FROM grammar_topic_progress p
+        LEFT JOIN (
+          SELECT targetId, MAX(scorePct) AS bestScorePct, MAX(passed) AS passed
+          FROM grammar_test_attempts
+          WHERE scope = 'topic' AND totalCount > 0 AND correctCount BETWEEN 0 AND totalCount
+            AND scorePct BETWEEN 0 AND 100
+          GROUP BY targetId
+        ) t ON t.targetId = p.topicId
+        ORDER BY p.topicId
+    """)
+    suspend fun getRoadmapProgress(): List<GrammarRoadmapTopicProgress>
+
     @Query("SELECT * FROM grammar_topic_progress WHERE passed = 1 AND nextReviewAtMs > 0 AND nextReviewAtMs <= :nowMs ORDER BY nextReviewAtMs ASC")
     suspend fun getDue(nowMs: Long): List<GrammarTopicProgressEntity>
 
@@ -537,6 +567,15 @@ interface GrammarTestAttemptDao {
 
     @Query("SELECT * FROM grammar_test_attempts ORDER BY createdAtMs DESC")
     suspend fun getAll(): List<GrammarTestAttemptEntity>
+
+    @Query("""
+        SELECT DISTINCT targetId FROM grammar_test_attempts
+        WHERE scope = 'level' AND passed = 1 AND totalCount > 0
+          AND correctCount BETWEEN 0 AND totalCount AND scorePct BETWEEN 0 AND 100
+          AND targetId IN ('A0', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2')
+        ORDER BY targetId
+    """)
+    suspend fun getPassedRoadmapLevels(): List<String>
 
     @Upsert
     suspend fun upsert(item: GrammarTestAttemptEntity)
