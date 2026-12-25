@@ -284,6 +284,9 @@ private const val HISTORY_FAVORITES_SQL = "SELECT favorites.* FROM favorites WHE
 
 @Dao
 interface FavoritesDao {
+    @Query("SELECT COUNT(*) FROM favorites")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<FavoriteEntity>>
 
@@ -316,6 +319,9 @@ private const val HISTORY_ADMISSION_SQL = "SELECT * FROM history ORDER BY viewed
 
 @Dao
 interface HistoryDao {
+    @Query("SELECT COUNT(*) FROM history")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM history ORDER BY viewedAt DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<HistoryEntity>>
 
@@ -353,6 +359,9 @@ interface HistoryDao {
 
 @Dao
 interface FlashcardsDao {
+    @Query("SELECT COUNT(*) FROM flashcards")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM flashcards ORDER BY nextReviewAt ASC")
     fun observeAll(): Flow<List<FlashcardEntity>>
 
@@ -377,6 +386,9 @@ interface FlashcardsDao {
 
 @Dao
 interface DailyStatsDao {
+    @Query("SELECT COUNT(*) FROM daily_stats")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM daily_stats ORDER BY dateKey DESC")
     fun observeAll(): Flow<List<DailyStatsEntity>>
 
@@ -395,6 +407,9 @@ interface DailyStatsDao {
 
 @Dao
 interface WeeklyChallengeDao {
+    @Query("SELECT COUNT(*) FROM weekly_challenges")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM weekly_challenges ORDER BY weekKey DESC")
     fun observeAll(): Flow<List<WeeklyChallengeEntity>>
 
@@ -468,6 +483,9 @@ internal object WeeklyChallengeSchema {
 
 @Dao
 interface CoinLedgerDao {
+    @Query("SELECT COUNT(*) FROM coin_ledger")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM coin_ledger ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<CoinLedgerEntity>>
 
@@ -501,6 +519,9 @@ interface CoinLedgerDao {
 
 @Dao
 interface WeeklyHabitDao {
+    @Query("SELECT COUNT(*) FROM weekly_habit_state")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM weekly_habit_state ORDER BY weekKey DESC")
     fun observeAll(): Flow<List<WeeklyHabitEntity>>
 
@@ -519,6 +540,9 @@ interface WeeklyHabitDao {
 
 @Dao
 interface GrammarTopicProgressDao {
+    @Query("SELECT COUNT(*) FROM grammar_topic_progress")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM grammar_topic_progress ORDER BY topicId ASC")
     fun observeAll(): Flow<List<GrammarTopicProgressEntity>>
 
@@ -559,6 +583,9 @@ interface GrammarTopicProgressDao {
 
 @Dao
 interface GrammarTestAttemptDao {
+    @Query("SELECT COUNT(*) FROM grammar_test_attempts")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM grammar_test_attempts ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<GrammarTestAttemptEntity>>
 
@@ -586,6 +613,9 @@ interface GrammarTestAttemptDao {
 
 @Dao
 interface ErrorEventDao {
+    @Query("SELECT COUNT(*) FROM error_events")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM error_events ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<ErrorEventEntity>>
 
@@ -604,6 +634,9 @@ interface ErrorEventDao {
 
 @Dao
 interface ReaderDocumentDao {
+    @Query("SELECT COUNT(*) FROM reader_documents")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM reader_documents ORDER BY updatedAtMs DESC")
     fun observeAll(): Flow<List<ReaderDocumentEntity>>
 
@@ -625,6 +658,9 @@ interface ReaderDocumentDao {
 
 @Dao
 interface MediaLessonProgressDao {
+    @Query("SELECT COUNT(*) FROM media_lesson_progress")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM media_lesson_progress ORDER BY updatedAtMs DESC")
     fun observeAll(): Flow<List<MediaLessonProgressEntity>>
 
@@ -643,6 +679,9 @@ interface MediaLessonProgressDao {
 
 @Dao
 interface ChunkCardDao {
+    @Query("SELECT COUNT(*) FROM chunk_cards")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM chunk_cards ORDER BY dueEpochMs ASC")
     fun observeAll(): Flow<List<ChunkCardEntity>>
 
@@ -667,6 +706,9 @@ interface ChunkCardDao {
 
 @Dao
 interface GradedStoryProgressDao {
+    @Query("SELECT COUNT(*) FROM graded_story_progress")
+    suspend fun countForProfileExport(): Long
+
     @Query("SELECT * FROM graded_story_progress ORDER BY lastReadEpochMs DESC")
     fun observeAll(): Flow<List<GradedStoryProgressEntity>>
 

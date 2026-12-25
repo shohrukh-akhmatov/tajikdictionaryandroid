@@ -3233,30 +3233,52 @@ class UserDataRepository(
     suspend fun exportAllProfiles(settings: SettingsRepository): String = writeMutex.withLock {
         val profileList = settings.profiles.first()
         val activeId = settings.activeProfileId.first()
+        val budget = FavoritesBackup.ProfileExportBudget()
         val entries = profileList.map { profile ->
             val targetDb = databaseForProfileLocked(profile.id)
             val profileSettings = settings.getProfileSettingsBackup(profile.id)
             val tombstones = settings.getDeletedFavoriteTombstones(profile.id)
-            FavoritesBackup.ProfileEntryBackup(
-                profile = profile,
-                settings = profileSettings,
-                favorites = targetDb.favorites().getAll(),
-                flashcards = targetDb.flashcards().getAll(),
-                dailyLogs = targetDb.dailyStats().getAll(),
-                weeklyChallenges = targetDb.weeklyChallenges().getAll(),
-                deletedFavoriteIds = tombstones.keys.sorted(),
-                grammarTopicProgress = targetDb.grammarTopicProgress().getAll(),
-                grammarTestAttempts = targetDb.grammarTestAttempts().getAll(),
-                history = targetDb.history().getAll(),
-                chunkCards = targetDb.chunkCards().getAll(),
-                readerDocuments = targetDb.readerDocuments().getAll(),
-                gradedStoryProgress = targetDb.gradedStoryProgress().getAll(),
-                mediaLessonProgress = targetDb.mediaLessonProgress().getAll(),
-                errorEvents = targetDb.errorEvents().getAll(),
-                coinLedger = targetDb.coinLedger().getAll(),
-                weeklyHabit = targetDb.weeklyHabit().getAll(),
-                deletedFavoriteTombstones = tombstones,
-            )
+            targetDb.withTransaction {
+                // Count and snapshot the same per-profile transaction. No exported rows
+                // are materialized when even a compact encoding is already too large.
+                fun requireBudget(row: FavoritesBackup.ProfileExportRow, count: Long) {
+                    if (!budget.consume(row, count)) throw IOException("Profile backup exceeds supported limits")
+                }
+                requireBudget(FavoritesBackup.ProfileExportRow.FAVORITES, targetDb.favorites().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.FLASHCARDS, targetDb.flashcards().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.DAILY_LOGS, targetDb.dailyStats().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.WEEKLY_CHALLENGES, targetDb.weeklyChallenges().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.GRAMMAR_TOPIC_PROGRESS, targetDb.grammarTopicProgress().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.GRAMMAR_TEST_ATTEMPTS, targetDb.grammarTestAttempts().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.HISTORY, targetDb.history().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.CHUNK_CARDS, targetDb.chunkCards().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.READER_DOCUMENTS, targetDb.readerDocuments().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.GRADED_STORY_PROGRESS, targetDb.gradedStoryProgress().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.MEDIA_LESSON_PROGRESS, targetDb.mediaLessonProgress().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.ERROR_EVENTS, targetDb.errorEvents().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.COIN_LEDGER, targetDb.coinLedger().countForProfileExport())
+                requireBudget(FavoritesBackup.ProfileExportRow.WEEKLY_HABIT, targetDb.weeklyHabit().countForProfileExport())
+                FavoritesBackup.ProfileEntryBackup(
+                    profile = profile,
+                    settings = profileSettings,
+                    favorites = targetDb.favorites().getAll(),
+                    flashcards = targetDb.flashcards().getAll(),
+                    dailyLogs = targetDb.dailyStats().getAll(),
+                    weeklyChallenges = targetDb.weeklyChallenges().getAll(),
+                    deletedFavoriteIds = tombstones.keys.sorted(),
+                    grammarTopicProgress = targetDb.grammarTopicProgress().getAll(),
+                    grammarTestAttempts = targetDb.grammarTestAttempts().getAll(),
+                    history = targetDb.history().getAll(),
+                    chunkCards = targetDb.chunkCards().getAll(),
+                    readerDocuments = targetDb.readerDocuments().getAll(),
+                    gradedStoryProgress = targetDb.gradedStoryProgress().getAll(),
+                    mediaLessonProgress = targetDb.mediaLessonProgress().getAll(),
+                    errorEvents = targetDb.errorEvents().getAll(),
+                    coinLedger = targetDb.coinLedger().getAll(),
+                    weeklyHabit = targetDb.weeklyHabit().getAll(),
+                    deletedFavoriteTombstones = tombstones,
+                )
+            }
         }
         FavoritesBackup.encodeProfiles(entries, activeProfileId = activeId)
     }

@@ -17,6 +17,48 @@ object FavoritesBackup {
     const val CURRENT_VERSION = 2
     const val PROFILE_BACKUP_FORMAT = "tajikdictionary.profile-backup"
     const val PROFILE_BACKUP_VERSION = 1
+    // Keep this limit shared with the exact JSON checker below.
+    private const val MAX_MIGRATION_VALUES = 500_000
+
+    /**
+     * Lower bounds for one emitted row in encodeProfiles: an object node and one
+     * value node per unconditionally emitted field. Compact JSON bytes assume a
+     * single ASCII byte per value, counting only field keys, punctuation and
+     * braces. The real pretty-printed output always requires at least these.
+     */
+    internal enum class ProfileExportRow(val values: Int, val bytes: Int) {
+        FAVORITES(6, 59),
+        FLASHCARDS(25, 394),
+        DAILY_LOGS(8, 117),
+        WEEKLY_CHALLENGES(12, 189),
+        GRAMMAR_TOPIC_PROGRESS(18, 277),
+        GRAMMAR_TEST_ATTEMPTS(10, 125),
+        HISTORY(7, 76),
+        CHUNK_CARDS(17, 240),
+        READER_DOCUMENTS(9, 107),
+        GRADED_STORY_PROGRESS(6, 90),
+        MEDIA_LESSON_PROGRESS(9, 142),
+        ERROR_EVENTS(9, 105),
+        COIN_LEDGER(8, 77),
+        WEEKLY_HABIT(5, 63),
+    }
+
+    /** Cumulative conservative bound, not a substitute for exact byte preflight. */
+    internal class ProfileExportBudget {
+        private var remainingValues = MAX_MIGRATION_VALUES.toLong()
+        private var remainingBytes = QualifiedFavoriteBackup.MAX_BYTES.toLong()
+
+        fun consume(row: ProfileExportRow, count: Long): Boolean {
+            // Divide before multiplying: even an impossibly large count cannot overflow.
+            if (count < 0 || count > remainingValues / row.values || count > remainingBytes / row.bytes) {
+                return false
+            }
+            remainingValues -= count * row.values
+            remainingBytes -= count * row.bytes
+            return true
+        }
+    }
+
     private val PROFILE_ID_RE = Regex("[A-Za-z0-9_-]{1,64}")
 
     data class PlacementBackup(
@@ -1486,7 +1528,6 @@ object FavoritesBackup {
         private companion object {
             const val MAX_JSON_CHARS = 5_000_000
             const val MAX_JSON_DEPTH = 64
-            const val MAX_MIGRATION_VALUES = 500_000
             val MIGRATION_JSON_NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")
         }
     }
