@@ -10,7 +10,8 @@ class TcfConsentSignalsTest {
         val signals = TcfConsentSignals(0, null, null)
 
         assertTrue(signals.allowsStorage(consentNotRequired = false))
-        assertTrue(signals.allowsYandex(consentNotRequired = false))
+        assertFalse(signals.allowsYandex(consentNotRequired = false))
+        assertTrue(signals.allowsYandex(consentNotRequired = true))
     }
 
     @Test
@@ -64,8 +65,50 @@ class TcfConsentSignalsTest {
 
     @Test
     fun `outside GDPR personalization is allowed`() {
-        assertTrue(TcfConsentSignals(0, null, null).allowsPersonalization(consentNotRequired = false))
+        assertFalse(TcfConsentSignals(0, null, null).allowsPersonalization(consentNotRequired = false))
+        assertTrue(TcfConsentSignals(0, null, null).allowsPersonalization(consentNotRequired = true))
         assertTrue(TcfConsentSignals(null, null, null).allowsPersonalization(consentNotRequired = true))
         assertFalse(TcfConsentSignals(null, null, null).allowsPersonalization(consentNotRequired = false))
+    }
+
+    @Test
+    fun `explicit invalid GDPR value never gets the missing-key fallback`() {
+        for (bad in listOf(null, -1, 2, true, 0L, "unknown", "+0", " 0")) {
+            val invalid = TcfConsentSignals.fromStoredValues(mapOf("IABTCF_gdprApplies" to bad))
+            assertFalse(invalid.allowsStorage(true))
+            assertFalse(invalid.allowsPersonalization(true))
+            assertFalse(invalid.allowsYandex(true))
+        }
+        val absent = TcfConsentSignals.fromStoredValues(emptyMap<String, Any>())
+        assertTrue(absent.allowsStorage(true))
+        assertFalse(absent.allowsStorage(false))
+        for (valid in listOf(0, "0")) {
+            assertTrue(TcfConsentSignals.fromStoredValues(mapOf("IABTCF_gdprApplies" to valid)).allowsStorage(false))
+        }
+        val conflicting = TcfConsentSignals(1, "1000", "1~1033")
+        assertFalse(conflicting.allowsPersonalization(true))
+        assertFalse(TcfConsentSignals(1, "0000", "1~1033").allowsStorage(true))
+        assertFalse(TcfConsentSignals(1, "1011", "1~1033").allowsStorage(true))
+        assertFalse(TcfConsentSignals(1, "1011", "1~1033").allowsPersonalization(true))
+        assertFalse(TcfConsentSignals(1, "1011", "1~1033").allowsYandex(true))
+    }
+
+    @Test
+    fun `malformed purpose bits cannot grant storage or personalization`() {
+        val malformed = TcfConsentSignals(1, "1011x", "1~1033")
+        assertFalse(malformed.allowsStorage(false))
+        assertFalse(malformed.allowsPersonalization(false))
+        assertFalse(malformed.allowsYandex(false))
+    }
+
+    @Test
+    fun `vendor consent is restricted to valid AC versions and consented lists`() {
+        for (allowed in listOf("1~1033", "2~1033~dv.", "2~1033~dv", "2~1033.755~dv.42")) {
+            assertTrue(TcfConsentSignals(1, "1011", allowed).allowsYandex(false))
+        }
+        for (denied in listOf("3~1033", "1~1033~other", "2~1033", "2~~dv.1033",
+            "2~1033~oops", "2~1033~dv..42", "1~+1033", "1~1033..42", "1~1033.x")) {
+            assertFalse(TcfConsentSignals(1, "1011", denied).allowsYandex(false))
+        }
     }
 }

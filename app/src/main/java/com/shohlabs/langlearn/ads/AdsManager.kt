@@ -528,11 +528,7 @@ object AdsManager {
     @MainThread
     private fun applyPrivacySignals() {
         val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
-        val signals = TcfConsentSignals(
-            gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
-            purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
-            additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
-        )
+        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
         val config = requestConfigurationFor(signals.allowsPersonalization(consentNotRequired))
         googleRequestConfig = config
         // Before initialisation the config goes in through InitializationConfig instead.
@@ -553,11 +549,7 @@ object AdsManager {
     }
 
     private fun currentSignalsAllowYandex(): Boolean {
-        val signals = TcfConsentSignals(
-            gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
-            purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
-            additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
-        )
+        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
         return signals.allowsYandex(consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED)
     }
 
@@ -568,11 +560,7 @@ object AdsManager {
         if (isAdsSuppressed || !admitsAdSdkStart(proof.authority) || confirmedConsent !== proof || privacyFormShowing ||
             consentAttempt != null || !consentInfo.canRequestAds()) return false
         val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
-        val signals = TcfConsentSignals(
-            gdprApplies = tcfPrefs.intOrNull("IABTCF_gdprApplies"),
-            purposeConsents = tcfPrefs.getString("IABTCF_PurposeConsents", null),
-            additionalConsent = tcfPrefs.getString("IABTCF_AddtlConsent", null),
-        )
+        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
         return signals.allowsStorage(consentNotRequired)
     }
 
@@ -662,10 +650,4 @@ object AdsManager {
         return builder.build()
     }
 
-}
-
-private fun SharedPreferences.intOrNull(key: String): Int? = when (val value = all[key]) {
-    is Int -> value
-    is String -> value.toIntOrNull()
-    else -> null
 }
