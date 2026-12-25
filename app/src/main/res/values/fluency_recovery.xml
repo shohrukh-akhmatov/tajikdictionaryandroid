@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fluency_restart_unavailable">This local round ended. Start a fresh round or go back.</string>
+    <string name="fluency_saved_direction_notice">Saved meanings may be in another language.</string>
+</resources>
