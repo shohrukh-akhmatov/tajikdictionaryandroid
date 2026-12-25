@@ -368,20 +368,36 @@ class EntryDetailViewModel(
                 it.dictionaryMode == mode && frame.allows(it.owner)
             }?.let { userData.captureLearnOwnerReceipt(it.owner) }
             val detail = dictionary.detail(entryId, mode)
-            if (detail != null && receipt != null && original != null) {
-                userData.withCurrentLearnOwnerReceipt(receipt) {
-                    if (settings.practicePresentation.value === frame && frame.allows(original.owner)) {
-                        mountedActionOwner.value = MountedEntryActionOwner(receipt, original, frame, detail)
+            val mounted = if (detail != null && receipt != null && original != null &&
+                detail.entry.id == entryId && detail.entry.language in mode.languages
+            ) MountedEntryActionOwner(receipt, original, frame, detail) else null
+            if (mounted != null) {
+                userData.withCurrentLearnOwnerReceipt(mounted.receipt, mounted.origin) {
+                    if (settings.practicePresentation.value === frame && frame.allows(mounted.origin.owner)) {
+                        mountedActionOwner.value = mounted
                     }
                 }
             }
+            // Public dictionary display remains usable if the learner/history write is held.
             loaded.value = detail to false
-            if (detail != null) {
-                userData.recordView(
-                    entryId = detail.entry.id,
-                    language = detail.entry.language,
-                    headword = detail.entry.headword,
-                    preview = previewFor(detail, mode),
+            if (mounted != null && mountedActionOwner.value === mounted) {
+                // The route's exact original detail, learner, dictionary mode epoch
+                // and frame are re-admitted under the local history transaction.
+                userData.recordViewOwned(
+                    receipt = mounted.receipt,
+                    origin = mounted.origin,
+                    frame = mounted.frame,
+                    dictionary = dictionary,
+                    entryId = mounted.detail.entry.id,
+                    language = mounted.detail.entry.language,
+                    headword = mounted.detail.entry.headword,
+                    preview = previewFor(mounted.detail, mode),
+                    admit = {
+                        mountedActionOwner.value === mounted && loaded.value.first === mounted.detail &&
+                            !loaded.value.second && latestMode.value == mode &&
+                            settings.practicePresentation.value === mounted.frame &&
+                            mounted.frame.allows(mounted.origin.owner)
+                    },
                 )
             }
         }

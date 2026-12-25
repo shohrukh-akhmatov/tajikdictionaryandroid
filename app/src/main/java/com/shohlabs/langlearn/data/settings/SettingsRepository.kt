@@ -1090,6 +1090,31 @@ class SettingsRepository internal constructor(
         true
     }
 
+    /**
+     * Lookup history belongs to the exact dictionary visit, even when the
+     * learner's study direction differs. Only the history writer uses this
+     * capability; writeMutex and the mounted store are already held by it.
+     * No favorite/tombstone, practice grading or migration authority is granted.
+     */
+    internal suspend fun <T : Any> withCurrentDictionaryHistoryWriterOwnership(
+        expected: DictionaryStudyOrigin,
+        frame: PracticePresentation,
+        transaction: suspend () -> T,
+    ): T? = savedRowsTransitionFence.withLock {
+        val owner = expected.owner
+        if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
+            owner.learner.epoch == unavailableRestoreEpoch ||
+            mutablePracticePresentation.value !== frame || !frame.allows(owner)
+        ) return@withLock null
+        val current = try { admittedDictionaryStudyOrigin(store.data.first()) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        if (current != expected || mutablePracticePresentation.value !== frame || !frame.allows(owner))
+            return@withLock null
+        currentCoroutineContext().ensureActive()
+        transaction()
+    }
+
     private fun resolveWordGameLaunchSettings(prefs: Preferences): WordGameLaunchSettings? {
         val current = admittedGeneralLearningOwner(prefs) ?: return null
         val profile = resolvePracticeProfile(prefs) ?: return null
