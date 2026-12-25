@@ -301,6 +301,8 @@ interface FavoritesDao {
     suspend fun clearAll()
 }
 
+private const val HISTORY_ADMISSION_SQL = "SELECT * FROM history ORDER BY viewedAt DESC, entryId ASC LIMIT ${HistoryDao.MAX_HISTORY_ADMISSION_ROWS}"
+
 @Dao
 interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY viewedAt DESC LIMIT :limit")
@@ -310,8 +312,11 @@ interface HistoryDao {
     suspend fun getAll(): List<HistoryEntity>
 
     // The extra row is an overflow witness, never silently dropped by an owned read.
-    @Query("SELECT * FROM history ORDER BY viewedAt DESC, entryId ASC LIMIT $MAX_HISTORY_ADMISSION_ROWS")
+    @Query(HISTORY_ADMISSION_SQL)
     suspend fun getForAdmission(): List<HistoryEntity>
+
+    @Query(HISTORY_ADMISSION_SQL)
+    fun observeForAdmission(): Flow<List<HistoryEntity>>
 
     @Query("SELECT * FROM history WHERE entryId = :entryId")
     suspend fun get(entryId: Long): HistoryEntity?

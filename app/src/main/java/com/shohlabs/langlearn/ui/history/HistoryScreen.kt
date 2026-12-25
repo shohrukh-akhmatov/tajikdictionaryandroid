@@ -193,7 +193,7 @@ internal fun HistoryPane(
         return
     }
     // Ambient flows are invalidation signals only, never owner-proven displayed rows.
-    val historySignal: List<HistoryEntity>? by userData.history.collectAsStateWithLifecycle(initialValue = null)
+    val historySignal: List<HistoryEntity>? by userData.historyPaneRows.collectAsStateWithLifecycle(initialValue = null)
     val favoriteSignal: List<FavoriteEntity>? by userData.historyFavorites.collectAsStateWithLifecycle(initialValue = null)
     val witnessState = userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     val witness = witnessState.value // freeze this rendered witness in the effect

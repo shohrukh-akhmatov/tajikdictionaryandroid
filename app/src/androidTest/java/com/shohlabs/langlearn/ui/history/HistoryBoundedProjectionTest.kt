@@ -9,8 +9,14 @@ import com.shohlabs.langlearn.data.user.FavoriteEntity
 import com.shohlabs.langlearn.data.user.HistoryDao
 import com.shohlabs.langlearn.data.user.HistoryEntity
 import com.shohlabs.langlearn.data.user.UserDatabase
+import com.shohlabs.langlearn.data.user.UserDataRepository
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +67,32 @@ class HistoryBoundedProjectionTest {
             assertEquals((1L..199L).toList() + 220L, changed.map { it.entryId })
             assertEquals(220, db.history().getAll().size)
             assertEquals(2220, db.favorites().getAll().size)
+        } finally { db.close() }
+    }
+
+    @Test fun liveOwnedInvalidationObservesOverflowEvenWhenTop200DoesNotChange() = runBlocking {
+        val db = database()
+        try {
+            db.withTransaction {
+                for (id in 1L..200L) db.history().upsert(history(id))
+            }
+            val user = UserDataRepository(db)
+            val arrivals = Channel<List<HistoryEntity>>(Channel.BUFFERED)
+            val collector = launch { user.historyPaneRows.collect { arrivals.send(it) } }
+            try {
+                val original = withTimeout(5_000) { arrivals.receive() }
+                assertEquals(200, original.size)
+                db.history().upsert(history(201L, viewedAt = 50L))
+                val overflow = withTimeout(5_000) { arrivals.receive() }
+                assertEquals(201, overflow.size)
+                assertEquals(original, overflow.take(200))
+                assertNull(historySnapshot(overflow))
+                db.history().delete(201L) // explicit fixture cleanup, not app pruning
+                assertEquals(original, withTimeout(5_000) { arrivals.receive() })
+            } finally {
+                collector.cancelAndJoin()
+                arrivals.close()
+            }
         } finally { db.close() }
     }
 
