@@ -2,10 +2,20 @@ package com.shohlabs.langlearn.ui.mywords
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SavedWordsTsvBudgetTest {
     private val header = "headword\tmeaning\tlanguage\tstate\n"
+
+    @Test fun staleRenderedSelectionAndAwayBackRevisionCannotExport() {
+        val first = Any()
+        val awayBack = Any()
+        assertTrue(admitsSavedShareSelection(first, first) { true })
+        assertFalse(admitsSavedShareSelection(first, first) { false })
+        assertFalse(admitsSavedShareSelection(first, awayBack) { error("stale revision must not adopt the current selection") })
+    }
 
     @Test fun keepsExactAcceptedEncodingAndRejectsWholeOverLimitSelection() {
         assertEquals(header + "word\tmeaning\ten\t\n",

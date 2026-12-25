@@ -78,6 +78,9 @@ internal fun permitsWholeSavedPractice(filter: MyWordsFilter, searchQuery: Strin
 /** Conservative direct share payload budget, not a claim about the OS Binder limit. */
 internal const val MAX_SAVED_WORD_SHARE_BYTES = 128 * 1024
 
+internal fun admitsSavedShareSelection(renderedRevision: Any, currentRevision: Any, sameSelection: () -> Boolean): Boolean =
+    renderedRevision === currentRevision && sameSelection()
+
 /** Preserve the exact old TSV format; return null rather than share a partial selection. */
 internal fun boundedSavedWordsTsv(rows: Sequence<List<String>>): String? {
     val result = StringBuilder()
@@ -166,6 +169,13 @@ internal fun SavedWordsPane(
 
     var filter by remember { mutableStateOf(MyWordsFilter.SAVED) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectionRevision by remember { mutableStateOf<Any>(Any()) }
+    fun chooseFilter(next: MyWordsFilter) {
+        if (filter != next) { selectionRevision = Any(); filter = next }
+    }
+    fun editFilterQuery(next: String) {
+        if (searchQuery != next) { selectionRevision = Any(); searchQuery = next }
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val shareGate = rememberShareCardGate()
@@ -217,6 +227,13 @@ internal fun SavedWordsPane(
         }
     }
 
+    val renderedFilter = filter
+    val renderedQuery = searchQuery
+    val renderedSelectionRevision = selectionRevision
+    fun renderedSelectionCurrent() = admitsSavedShareSelection(renderedSelectionRevision, selectionRevision) {
+        filter == renderedFilter && searchQuery == renderedQuery && loaded === batch && origin == batch?.origin
+    }
+
     selectedWord?.forOrigin(origin)?.let { snapshot ->
         SavedWordSnapshotDialog(snapshot, onDismiss = { selectedWord = null })
     }
@@ -253,14 +270,12 @@ internal fun SavedWordsPane(
             if (items.isNotEmpty() && verifiedPractice != null && shareGate.canPresent) {
                 IconButton(onClick = {
                     val captured = verifiedPractice
-                    val capturedFilter = filter
-                    val capturedQuery = searchQuery
+                    if (!renderedSelectionCurrent()) return@IconButton
                     val expected = shareGate.captureAction(captured.settings.owner)
                     if (expected != null) scope.launch {
                         userData.withCurrentLearnOwnerReceipt(captured.receipt) {
                             fun currentShare() = shareGate.isCurrentAction(expected) &&
-                                loaded === batch && origin == batch?.origin &&
-                                filter == capturedFilter && searchQuery == capturedQuery
+                                renderedSelectionCurrent()
                             if (currentShare()) {
                                 val csv = boundedSavedWordsTsv(items.asSequence().map {
                                     listOf(it.headword, it.preview, it.langCode, it.badge.orEmpty())
@@ -299,24 +314,24 @@ internal fun SavedWordsPane(
         ) {
             FilterChip(
                 selected = filter == MyWordsFilter.SAVED,
-                onClick = { filter = MyWordsFilter.SAVED },
+                onClick = { chooseFilter(MyWordsFilter.SAVED) },
                 label = { Text("${stringResource(R.string.filter_saved)} (${favorites.size})") },
             )
             FilterChip(
                 selected = filter == MyWordsFilter.LEARNING,
-                onClick = { filter = MyWordsFilter.LEARNING },
+                onClick = { chooseFilter(MyWordsFilter.LEARNING) },
                 label = { Text(stringResource(R.string.filter_learning)) },
             )
             FilterChip(
                 selected = filter == MyWordsFilter.KNOWN,
-                onClick = { filter = MyWordsFilter.KNOWN },
+                onClick = { chooseFilter(MyWordsFilter.KNOWN) },
                 label = { Text(stringResource(R.string.filter_known)) },
             )
         }
 
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { searchQuery = it },
+            onValueChange = ::editFilterQuery,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
