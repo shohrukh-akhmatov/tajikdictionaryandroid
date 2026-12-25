@@ -317,6 +317,12 @@ class UserDataRepository(
 
     val favorites: Flow<List<FavoriteEntity>> = activeDbFlow.flatMapLatest { it.favorites().observeAll() }
     val history: Flow<List<HistoryEntity>> = activeDbFlow.flatMapLatest { it.history().observeRecent(HistoryDao.MAX_HISTORY) }
+    /** Observe the overflow witness, not just the 200 displayed rows. */
+    internal val historyPaneRows: Flow<List<HistoryEntity>> =
+        activeDbFlow.flatMapLatest { it.history().observeForAdmission() }.distinctUntilChanged()
+    /** Invalidation signal only; the displayed history projection is read with its owner receipt. */
+    internal val historyFavorites: Flow<List<FavoriteEntity>> =
+        activeDbFlow.flatMapLatest { it.favorites().observeForRecentHistory() }.distinctUntilChanged()
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
 
     internal fun observeSavedRows(): Flow<SavedRowsBatch?> {

@@ -58,7 +58,9 @@ fun BundledSentenceAudioPlayer(
         val trimmed = audioFileName.trim().removePrefix("/")
         if (trimmed.startsWith("audio/")) trimmed else "audio/$trimmed"
     }
-    val generation = remember(context, assetPath, playbackVisit, autoPlay) { Any() }
+    var retryGeneration by remember(context, assetPath, playbackVisit, autoPlay) { mutableIntStateOf(0) }
+    val retryVersion = retryGeneration
+    val generation = remember(context, assetPath, playbackVisit, autoPlay, retryVersion) { Any() }
     // Keep authorization tied to this exact generation, not a newly rendered
     // generation's closure while an older player callback is still queued.
     val latestAdmission = remember(generation) { mutableStateOf(admitPlayback) }
@@ -112,12 +114,22 @@ fun BundledSentenceAudioPlayer(
 
     DisposableEffect(generation) {
         var disposed = false
-        val player = MediaPlayer()
+        val player: MediaPlayer? = if (lifetime.reserveAllocation()) {
+            runCatching { MediaPlayer() }.getOrElse { err ->
+                Log.w("BundledSentenceAudio", "Native audio allocation failed: ${err.javaClass.simpleName}")
+                null
+            }
+        } else null
         mediaPlayer = player
         isPrepared = false
-        loadError = false
+        loadError = player == null
         isPlaying = false
         progress = 0f
+        if (player == null) {
+            lifetime.retireUnconstructed()
+            // No native handle exists; this visit can be retried explicitly.
+            return@DisposableEffect onDispose { disposed = true }
+        }
 
         val startedPrepare = runCatching {
             context.assets.openFd(assetPath).use { afd ->
@@ -242,12 +254,19 @@ fun BundledSentenceAudioPlayer(
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         ) {
-            Text(
-                text = stringResource(R.string.nav_audio_unavailable),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            )
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Text(
+                    text = stringResource(R.string.nav_audio_unavailable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = {
+                        if (retryGeneration == retryVersion &&
+                            runCatching { latestAdmission.value() }.getOrDefault(false)) retryGeneration += 1
+                    },
+                ) { Text(stringResource(R.string.search_retry)) }
+            }
         }
         return
     }

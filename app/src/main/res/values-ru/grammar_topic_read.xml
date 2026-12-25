@@ -2,4 +2,7 @@
 <resources>
     <string name="grammar_topic_read_failed">Не удалось загрузить этот урок грамматики.</string>
     <string name="grammar_topic_retry">Повторить</string>
+    <string name="grammar_topic_reopen">Открыть урок заново</string>
+    <string name="grammar_topic_reopen_detail">Сеанс обучения завершён. Откройте урок заново, чтобы продолжить с этого шага.</string>
+    <string name="grammar_topic_reopen_back_detail">Вернитесь на предыдущий экран и снова откройте этот урок, чтобы продолжить.</string>
 </resources>

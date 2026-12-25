@@ -180,6 +180,17 @@ internal fun LaunchRequest.localNavigationOnly(): LaunchRequest =
         this
     }
 
+internal enum class WordGameLaunchFeedback { CALLBACK, UNAVAILABLE, SILENT }
+
+/** No generic launch error may appear on a departed route or successor learner. */
+internal fun wordGameLaunchFeedback(
+    success: Boolean, routeCurrent: Boolean, hasCallback: Boolean, sameMount: Boolean,
+): WordGameLaunchFeedback = when {
+    hasCallback && (success || routeCurrent) -> WordGameLaunchFeedback.CALLBACK
+    !success && routeCurrent && sameMount && !hasCallback -> WordGameLaunchFeedback.UNAVAILABLE
+    else -> WordGameLaunchFeedback.SILENT
+}
+
 @Composable
 internal fun TajikDictionaryRoot(
     container: AppContainer,
@@ -243,11 +254,22 @@ internal fun TajikDictionaryRoot(
     ) {
         fun stillHere(): Boolean = navController.currentBackStackEntry === entry &&
             entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val launchFrame = container.settings.practicePresentation.value
         var reported = false
         fun report(success: Boolean) {
             if (reported) return
             reported = true
-            if (success || stillHere()) onLaunchResult?.invoke(success)
+            val routeCurrent = stillHere()
+            val sameMount = !success && onLaunchResult == null && routeCurrent &&
+                container.userData.isCurrentReaderLibraryMount(
+                    original.receipt, launchFrame, original.receipt.mountedStore.witness,
+                )
+            when (wordGameLaunchFeedback(success, routeCurrent, onLaunchResult != null, sameMount)) {
+                WordGameLaunchFeedback.CALLBACK -> onLaunchResult?.invoke(success)
+                WordGameLaunchFeedback.UNAVAILABLE ->
+                    Toast.makeText(context, R.string.wordgame_session_unavailable, Toast.LENGTH_SHORT).show()
+                WordGameLaunchFeedback.SILENT -> Unit
+            }
         }
         val frozenIds = priorityIds.toList()
         if (frozenIds.isNotEmpty()) {
@@ -268,7 +290,6 @@ internal fun TajikDictionaryRoot(
             if (!dictionaryLaunchRequiresNoMutation(dictionaryOrigin, original.settings.owner)) {
                 // A transient launch cannot guarantee revocation before a DataStore commit.
                 // The learner must explicitly choose their study direction before retrying.
-                Toast.makeText(context, R.string.wordgame_session_unavailable, Toast.LENGTH_SHORT).show()
                 return report(false)
             }
         }
@@ -357,8 +378,10 @@ internal fun TajikDictionaryRoot(
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (failure: Exception) {
-                if (onLaunchResult != null) report(false) else throw failure
+            } catch (_: Exception) {
+                // A failed prepare/navigation is not success and must not crash
+                // the default Learn/Saved/Topic/Sprint callers.
+                report(false)
             } finally {
                 if (!reported) report(false)
                 operation.revoke()
@@ -1184,6 +1207,26 @@ internal fun TajikDictionaryRoot(
                     },
                     onOpenTopic = { linkedTopicId ->
                         navController.navigate("grammar_topic/${Uri.encode(linkedTopicId)}?step=0")
+                    },
+                    onReopen = { reopenStep ->
+                        if (navController.currentBackStackEntry !== entry ||
+                            !entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                            reopenStep !in 0..3) {
+                            false
+                        } else {
+                            try {
+                                // Explicit fresh route: no old read/visit/ticket is retained.
+                                navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=$reopenStep") {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                }
+                                navController.currentBackStackEntry?.let { next ->
+                                    next !== entry && next.arguments?.getString("topicId") == topicId &&
+                                        next.arguments?.getInt("step") == reopenStep
+                                } == true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
                     },
                 )
             }

@@ -18,4 +18,32 @@ class GrammarRouteEscapeGateTest {
         assertFalse(gate.consume(successor))
         assertFalse(gate.consume(null))
     }
+
+    @Test fun freshReopenConsumesOnlyTheExactCurrentEscape() {
+        val gate = GrammarRouteEscapeGate()
+        val old = gate.mount()
+        gate.retire()
+        val current = gate.mount()
+        var dispatched = 0
+        assertFalse(gate.dispatchReopen(old) { dispatched++; true })
+        assertTrue(dispatched == 0)
+        assertFalse(gate.dispatchReopen(current) { dispatched++; false })
+        assertTrue(gate.isCurrent(current))
+        assertTrue(gate.dispatchReopen(current) { dispatched++; true })
+        assertFalse(gate.isCurrent(current))
+        assertFalse(gate.dispatchReopen(current) { dispatched++; true })
+        assertTrue(dispatched == 2)
+    }
+
+    @Test fun reopeningCannotRetireASuccessorMountedDuringDispatch() {
+        val gate = GrammarRouteEscapeGate()
+        val old = gate.mount()
+        var successor: Any? = null
+        assertTrue(gate.dispatchReopen(old) {
+            successor = gate.mount()
+            true
+        })
+        assertTrue(gate.isCurrent(successor))
+        assertFalse(gate.isCurrent(old))
+    }
 }

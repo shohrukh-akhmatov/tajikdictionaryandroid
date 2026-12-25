@@ -2,4 +2,7 @@
 <resources>
     <string name="grammar_topic_read_failed">Ин дарси грамматика бор нашуд.</string>
     <string name="grammar_topic_retry">Дубора кӯшиш кардан</string>
+    <string name="grammar_topic_reopen">Дарсро аз нав кушодан</string>
+    <string name="grammar_topic_reopen_detail">Ҷаласаи омӯзиш ба охир расид. Барои идома аз ҳамин қадам дарсро аз нав кушоед.</string>
+    <string name="grammar_topic_reopen_back_detail">Ба саҳифаи пешина баргардед ва барои идома ин дарсро аз нав кушоед.</string>
 </resources>
