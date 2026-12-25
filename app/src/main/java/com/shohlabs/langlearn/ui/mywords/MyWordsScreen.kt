@@ -75,6 +75,33 @@ internal enum class MyWordsFilter { SAVED, LEARNING, KNOWN }
 internal fun permitsWholeSavedPractice(filter: MyWordsFilter, searchQuery: String, hasFavorites: Boolean): Boolean =
     filter == MyWordsFilter.SAVED && searchQuery.isBlank() && hasFavorites
 
+/** Conservative direct share payload budget, not a claim about the OS Binder limit. */
+internal const val MAX_SAVED_WORD_SHARE_BYTES = 128 * 1024
+
+/** Preserve the exact old TSV format; return null rather than share a partial selection. */
+internal fun boundedSavedWordsTsv(rows: Sequence<List<String>>): String? {
+    val result = StringBuilder()
+    var remaining = MAX_SAVED_WORD_SHARE_BYTES
+    fun append(value: String): Boolean {
+        if (value.length > remaining) return false
+        val size = value.toByteArray(Charsets.UTF_8).size
+        if (size > remaining) return false
+        result.append(value)
+        remaining -= size
+        return true
+    }
+    if (!append("headword\tmeaning\tlanguage\tstate\n")) return null
+    for (row in rows) {
+        if (row.size != 4) return null
+        for ((index, value) in row.withIndex()) {
+            if (index != 0 && !append("\t")) return null
+            if (!append(value)) return null
+        }
+        if (!append("\n")) return null
+    }
+    return result.toString()
+}
+
 private data class MyWordRowItem(
     val entryId: Long,
     val langCode: String,
@@ -226,21 +253,33 @@ internal fun SavedWordsPane(
             if (items.isNotEmpty() && verifiedPractice != null && shareGate.canPresent) {
                 IconButton(onClick = {
                     val captured = verifiedPractice
+                    val capturedFilter = filter
+                    val capturedQuery = searchQuery
                     val expected = shareGate.captureAction(captured.settings.owner)
                     if (expected != null) scope.launch {
                         userData.withCurrentLearnOwnerReceipt(captured.receipt) {
-                            if (shareGate.isCurrentAction(expected)) {
-                                val csv = buildString {
-                                    appendLine("headword\tmeaning\tlanguage\tstate")
-                                    items.forEach { appendLine("${it.headword}\t${it.preview}\t${it.langCode}\t${it.badge.orEmpty()}") }
-                                }
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.nav_export_subject))
-                                    putExtra(Intent.EXTRA_TEXT, csv)
-                                }
-                                if (shareGate.isCurrentAction(expected)) {
-                                    context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                            fun currentShare() = shareGate.isCurrentAction(expected) &&
+                                loaded === batch && origin == batch?.origin &&
+                                filter == capturedFilter && searchQuery == capturedQuery
+                            if (currentShare()) {
+                                val csv = boundedSavedWordsTsv(items.asSequence().map {
+                                    listOf(it.headword, it.preview, it.langCode, it.badge.orEmpty())
+                                })
+                                if (csv == null) {
+                                    if (currentShare()) android.widget.Toast.makeText(context,
+                                        R.string.saved_export_too_large, android.widget.Toast.LENGTH_LONG).show()
+                                } else if (currentShare()) {
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.nav_export_subject))
+                                        putExtra(Intent.EXTRA_TEXT, csv)
+                                    }
+                                    try {
+                                        context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                                    } catch (_: RuntimeException) {
+                                        if (currentShare()) android.widget.Toast.makeText(context,
+                                            R.string.saved_export_share_failed, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         }

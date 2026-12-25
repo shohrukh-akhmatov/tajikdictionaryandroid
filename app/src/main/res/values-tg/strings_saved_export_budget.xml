@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saved_export_too_large">Ин интихоб барои мубодила хеле калон аст. Филтрро маҳдуд кунед ё нусхаи эҳтиётии маҳаллиро содир кунед.</string>
+    <string name="saved_export_share_failed">Менюи мубодиларо кушодан муяссар нашуд.</string>
+</resources>
