@@ -7,4 +7,5 @@
     <string name="listening_clip_preparing">Подготовка аудио…</string>
     <string name="listening_clip_playing">Воспроизведение аудио…</string>
     <string name="listening_clip_replay">Повторить аудио</string>
+    <string name="listening_clip_retry_hint">Не удалось воспроизвести аудио. Повторите попытку или пропустите без зачёта.</string>
 </resources>
