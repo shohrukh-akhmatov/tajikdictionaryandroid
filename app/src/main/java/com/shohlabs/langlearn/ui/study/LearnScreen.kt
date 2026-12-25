@@ -126,6 +126,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -154,6 +157,41 @@ internal fun admitsLearnSourcePresentation(
 /** Advanced-deck presentation hint from the admitted source; this is not a launch admission. */
 internal fun learnOptionsWeakWordCount(cards: List<FlashcardEntity>): Int = cards.count {
     !it.isKnownSkipped && (it.lapses > 0 || (it.lastReviewedAt != null && it.masteryStage <= 1) || it.stabilityDays < 2.0)
+}
+
+/** A public topic catalog is tied to the current dictionary/mode read, never old rows. */
+internal sealed interface LearnTopicsReadState {
+    data object Loading : LearnTopicsReadState
+    data object Unavailable : LearnTopicsReadState
+    data class Ready(val topics: List<TopicCount>) : LearnTopicsReadState
+}
+
+internal fun learnTopicOffered(state: LearnTopicsReadState, topic: String): Boolean =
+    (state as? LearnTopicsReadState.Ready)?.topics?.any { it.topic == topic } == true
+
+internal fun learnEffectiveDeck(source: GameDeckSource, state: LearnTopicsReadState): GameDeckSource =
+    if (source is GameDeckSource.Topic && !learnTopicOffered(state, source.topic)) GameDeckSource.SmartMix else source
+
+internal suspend fun readLearnTopics(
+    read: suspend () -> List<TopicCount>,
+    current: () -> Boolean,
+    publish: (LearnTopicsReadState) -> Unit,
+) {
+    val caller = currentCoroutineContext()
+    caller.ensureActive()
+    if (!current()) return
+    val state = try {
+        val topics = read().toList()
+        if (topics.any { it.topic.isBlank() || it.count <= 0 } ||
+            topics.map { it.topic }.distinct().size != topics.size) LearnTopicsReadState.Unavailable
+        else LearnTopicsReadState.Ready(topics)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        LearnTopicsReadState.Unavailable
+    }
+    caller.ensureActive()
+    if (current()) publish(state)
 }
 
 private data class LearnPracticeOffer(
@@ -322,9 +360,33 @@ internal fun LearnScreen(
     }
     val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
     val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
-    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode, minimalLanding) {
-        if (!minimalLanding) value = dictionary.topics(studyMode)
+    val topicMode = studyModeSnapshot
+    val topicFrame = presentation
+    val topicOwner = renderedOwner
+    var topicRetry by remember(dictionary, topicMode, topicFrame, topicOwner, minimalLanding) { mutableStateOf(Any()) }
+    val topicLoad = remember(dictionary, topicMode, topicFrame, topicOwner, minimalLanding, topicRetry) {
+        mutableStateOf<LearnTopicsReadState>(LearnTopicsReadState.Loading)
     }
+    val currentTopicLoad by rememberUpdatedState(topicLoad)
+    val latestTopicMode by rememberUpdatedState(topicMode)
+    val latestTopicOwner by rememberUpdatedState(topicOwner)
+    fun currentTopicRead(): Boolean = !minimalLanding && topicMode != null && topicOwner != null &&
+        topicOwner.mode == topicMode && latestTopicOwner == topicOwner && topicFrame.allows(topicOwner) &&
+        latestTopicMode == topicMode && currentTopicLoad === topicLoad &&
+        settings.practicePresentation.value === topicFrame
+    LaunchedEffect(topicLoad) {
+        val requestedMode = topicMode ?: return@LaunchedEffect
+        if (minimalLanding) return@LaunchedEffect
+        readLearnTopics(
+            read = { dictionary.topics(requestedMode) },
+            current = ::currentTopicRead,
+            publish = { topicLoad.value = it },
+        )
+    }
+    val topicState = if (currentTopicRead()) topicLoad.value else LearnTopicsReadState.Loading
+    val topics = (topicState as? LearnTopicsReadState.Ready)?.topics.orEmpty()
+    fun topicCurrentlyOffered(source: GameDeckSource): Boolean =
+        source !is GameDeckSource.Topic || (currentTopicRead() && learnTopicOffered(topicLoad.value, source.topic))
     val summary = if (minimalLanding) null else
         rememberGamificationSummaryFromSource(dictionary, sourceSnapshot)
     val latestShareSource by rememberUpdatedState(sourceSnapshot)
@@ -332,7 +394,13 @@ internal fun LearnScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var selectedSource by remember { mutableStateOf<GameDeckSource>(GameDeckSource.SmartMix) }
+    var selectedSource by remember(studyModeSnapshot) { mutableStateOf<GameDeckSource>(GameDeckSource.SmartMix) }
+    val selectedDeck = learnEffectiveDeck(selectedSource, topicState)
+    LaunchedEffect(topicLoad, topicState, selectedSource) {
+        val selected = selectedSource
+        if (currentTopicLoad === topicLoad && selected is GameDeckSource.Topic &&
+            !topicCurrentlyOffered(selected)) selectedSource = GameDeckSource.SmartMix
+    }
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     val profileLimit = StudyAccessPolicy.effectiveProfileLimit(plan)
     var showProfileSwitcher by rememberSaveable { mutableStateOf(false) }
@@ -442,6 +510,7 @@ internal fun LearnScreen(
     }
 
     fun startLearning(source: GameDeckSource) {
+        if (!topicCurrentlyOffered(source)) return
         val owner = renderedOwner ?: return
         val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner && sourceMountCurrent(it, presentation) &&
             (!minimalLanding || (landingVisitCurrent() && landingCurrent(it, presentation))) } ?: return
@@ -449,7 +518,8 @@ internal fun LearnScreen(
         val offerPracticeCheck = placementOwner == owner && !hasCompletedPlacement &&
             offer.starter && skippedPlacementOwner != owner
         withRenderedOwner(owner, practiceCheck = offerPracticeCheck) {
-            if (!sourceMountCurrent(offer.snapshot, presentation)) return@withRenderedOwner null
+            if (!sourceMountCurrent(offer.snapshot, presentation) || !topicCurrentlyOffered(offer.source))
+                return@withRenderedOwner null
             if (minimalLanding && requiresProfileConfirmation()) {
                 showProfileSwitcher = true
                 null
@@ -457,7 +527,7 @@ internal fun LearnScreen(
                 trainingPlacementPrompt = offer
                 null
             } else {
-                { if (sourceMountCurrent(offer.snapshot, presentation))
+                { if (sourceMountCurrent(offer.snapshot, presentation) && topicCurrentlyOffered(offer.source))
                     onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
             }
         }
@@ -750,7 +820,7 @@ internal fun LearnScreen(
                     ) {
                         item(key = "smart_mix") {
                             TrainerDeckChip(
-                                selected = selectedSource == GameDeckSource.SmartMix,
+                                selected = selectedDeck == GameDeckSource.SmartMix,
                                 label = stringResource(R.string.game_smart_mix),
                                 onClick = { selectedSource = GameDeckSource.SmartMix },
                             )
@@ -758,7 +828,7 @@ internal fun LearnScreen(
                         if (dueNowCount > 0) {
                             item(key = "due_reviews") {
                                 TrainerDeckChip(
-                                    selected = selectedSource == GameDeckSource.DueReviews,
+                                    selected = selectedDeck == GameDeckSource.DueReviews,
                                     label = "${stringResource(R.string.game_due_reviews_chip)} (${dueNowCount})",
                                     onClick = { selectedSource = GameDeckSource.DueReviews },
                                 )
@@ -767,7 +837,7 @@ internal fun LearnScreen(
                         if (optionWeakCount > 0) {
                             item(key = "weak_words") {
                                 TrainerDeckChip(
-                                    selected = selectedSource == GameDeckSource.WeakWords,
+                                    selected = selectedDeck == GameDeckSource.WeakWords,
                                     label = "${stringResource(R.string.game_weak_words)} ($optionWeakCount)",
                                     onClick = { selectedSource = GameDeckSource.WeakWords },
                                 )
@@ -776,7 +846,7 @@ internal fun LearnScreen(
                         if (optionHasSaved) {
                             item(key = "saved") {
                                 TrainerDeckChip(
-                                    selected = selectedSource == GameDeckSource.Saved,
+                                    selected = selectedDeck == GameDeckSource.Saved,
                                     label = stringResource(R.string.tab_saved),
                                     onClick = { selectedSource = GameDeckSource.Saved },
                                 )
@@ -785,11 +855,27 @@ internal fun LearnScreen(
                         items(topics, key = { it.topic }) { item ->
                             val topicSource = GameDeckSource.Topic(item.topic)
                             TrainerDeckChip(
-                                selected = selectedSource == topicSource,
+                                selected = selectedDeck == topicSource,
                                 label = localizedTopicName(item.topic),
-                                onClick = { selectedSource = topicSource },
+                                onClick = { if (topicCurrentlyOffered(topicSource)) selectedSource = topicSource },
                             )
                         }
+                    }
+
+                    if (topicMode != null && topicOwner != null) when (topicState) {
+                        LearnTopicsReadState.Loading -> Text(stringResource(R.string.learn_topics_loading),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LearnTopicsReadState.Unavailable -> Row(
+                            modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.learn_topics_unavailable),
+                                modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = {
+                                if (currentTopicRead() && topicLoad.value == LearnTopicsReadState.Unavailable) topicRetry = Any()
+                            }) { Text(stringResource(R.string.search_retry)) }
+                        }
+                        is LearnTopicsReadState.Ready -> Unit
                     }
 
                     if (!activeProfile.isChild && mayChooseRoundSize) {
@@ -842,7 +928,7 @@ internal fun LearnScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Button(
-                            onClick = { startLearning(selectedSource) },
+                            onClick = { startLearning(selectedDeck) },
                             enabled = renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
@@ -863,9 +949,9 @@ internal fun LearnScreen(
                         }
                     }
 
-                    val topicName = (selectedSource as? GameDeckSource.Topic)?.topic
+                    val topicName = (selectedDeck as? GameDeckSource.Topic)?.topic
                     OutlinedButton(
-                        onClick = { onOpenFlashcards(topicName) },
+                        onClick = { if (topicCurrentlyOffered(selectedDeck)) onOpenFlashcards(topicName) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -1097,7 +1183,7 @@ internal fun LearnScreen(
                                 trainingPlacementPrompt = null
                                 skippedPlacementOwner = offer.owner
                                 val continuation: () -> Unit = {
-                                    if (sourceMountCurrent(offer.snapshot, presentation))
+                                    if (sourceMountCurrent(offer.snapshot, presentation) && topicCurrentlyOffered(offer.source))
                                         onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter)
                                 }
                                 continuation

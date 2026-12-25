@@ -3,4 +3,6 @@
     <string name="topic_entries_empty">Bu mavzu bo‘yicha so‘z topilmadi.</string>
     <string name="topic_entries_read_failed">Bu mavzu bo‘yicha so‘zlar yuklanmadi.</string>
     <string name="topic_entries_retry">Qayta urinish</string>
+    <string name="learn_topics_loading">Mavzular yuklanmoqda…</string>
+    <string name="learn_topics_unavailable">Mavzularni yuklab bo‘lmadi. Aralash mashqdan foydalanishingiz mumkin.</string>
 </resources>

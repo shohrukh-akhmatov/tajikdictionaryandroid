@@ -3,4 +3,6 @@
     <string name="topic_entries_empty">По этой теме слов не найдено.</string>
     <string name="topic_entries_read_failed">Не удалось загрузить слова по этой теме.</string>
     <string name="topic_entries_retry">Попробовать снова</string>
+    <string name="learn_topics_loading">Загрузка тем…</string>
+    <string name="learn_topics_unavailable">Не удалось загрузить темы. Смешанный режим по-прежнему доступен.</string>
 </resources>
