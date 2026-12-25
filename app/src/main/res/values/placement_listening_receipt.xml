@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_listening_complete_first">Listen to the whole clip before continuing.</string>
+    <string name="placement_listening_unverified">Not measured (playback could not be verified)</string>
+</resources>

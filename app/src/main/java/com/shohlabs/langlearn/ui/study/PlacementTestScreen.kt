@@ -103,7 +103,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
-import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayer
+import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayerWithCompletion
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +127,18 @@ internal fun cefrTitle(level: CefrLevel): String = when (level) {
 
 enum class DiagnosticTestPhase { LAUNCHER, INTERACTIVE, REPORT }
 private enum class PracticeReportAction { SAVE, CHECK, RETRY }
+
+/** An ephemeral completion receipt for a single exact listening item and attempt. */
+internal class PlacementListeningReceipt(
+    private val attempt: Any,
+    private val item: Any,
+    private val playbackVisit: Any,
+    private val audioFile: String,
+) {
+    fun matches(attempt: Any, item: Any, playbackVisit: Any, audioFile: String): Boolean =
+        this.attempt === attempt && this.item === item && this.playbackVisit === playbackVisit &&
+            this.audioFile == audioFile
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,6 +192,8 @@ fun PlacementTestScreen(
     var currentItem by remember(visit) { mutableStateOf<DiagnosticItem?>(null) }
     var itemsCompleted by remember(visit) { mutableIntStateOf(0) }
     var listeningSkipped by remember(visit) { mutableStateOf(false) }
+    var completedListeningIds by remember(visit) { mutableStateOf(emptySet<String>()) }
+    var listeningReceipt by remember(visit) { mutableStateOf<PlacementListeningReceipt?>(null) }
     var diagnosticReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
     var pendingReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
     var pendingReportPlan by remember(visit) { mutableStateOf<EnglishPracticeReportPlan?>(null) }
@@ -209,7 +223,8 @@ fun PlacementTestScreen(
         val fingerprint = bankFingerprint ?: return
         if (!ownsAttempt(attempt)) return
         val mutation = visit.issue(attempt) ?: return
-        val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor, activeStepper.recordedResponses()).encode()
+        val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor,
+            activeStepper.recordedResponses(), completedListeningIds).encode()
         scope.launch {
             val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
                 ownsAttempt(attempt)
@@ -366,6 +381,8 @@ fun PlacementTestScreen(
                         stepper = newStepper
                         itemsCompleted = 0
                         listeningSkipped = false
+                        completedListeningIds = emptySet()
+                        listeningReceipt = null
                         currentItem = newStepper.nextItem()
                         phase = DiagnosticTestPhase.INTERACTIVE
                         saveDraft(attempt, newStepper)
@@ -378,6 +395,8 @@ fun PlacementTestScreen(
                             stepper = restoredStepper
                             itemsCompleted = draft.responses.size
                             listeningSkipped = false
+                            completedListeningIds = draft.completedListeningIds.intersect(loadedPayload.listeningById.keys)
+                            listeningReceipt = null
                             currentItem = restoredStepper.nextItem()
                             phase = DiagnosticTestPhase.INTERACTIVE
                         }
@@ -423,6 +442,12 @@ fun PlacementTestScreen(
                         }
                     }
                 } else if (activeStepper != null && item != null) {
+                    val playbackVisit = remember(visit, renderedAttempt, item) { Any() }
+                    fun currentListening(): Boolean = item is DiagnosticListeningItem &&
+                        ownsAttempt(renderedAttempt) && stepper === activeStepper && currentItem === item &&
+                        pendingReport == null && phase == DiagnosticTestPhase.INTERACTIVE
+                    fun admittedListeningReceipt(): Boolean = item is DiagnosticListeningItem && currentListening() &&
+                        listeningReceipt?.matches(renderedAttempt, item, playbackVisit, item.audioFile) == true
                     DiagnosticInteractiveItem(
                         item = item,
                         stepNumber = itemsCompleted + 1,
@@ -430,27 +455,43 @@ fun PlacementTestScreen(
                         appLanguage = appLanguage,
                         targetLanguage = mode.partner,
                         modifier = Modifier.padding(padding),
+                        listeningPlaybackVisit = playbackVisit,
+                        admitListeningPlayback = ::currentListening,
+                        listeningCompleted = admittedListeningReceipt(),
+                        onListeningPlaybackComplete = {
+                            if (item is DiagnosticListeningItem && currentListening()) {
+                                listeningReceipt = PlacementListeningReceipt(renderedAttempt, item, playbackVisit, item.audioFile)
+                            }
+                        },
                         onSkipListening = skip@{
                             if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
                                 pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
                             ) return@skip
                             listeningSkipped = true
                             activeStepper.skipListening()
-                            finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), true))
+                            finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), true,
+                                completedListeningIds))
                         },
                         showReportingUnavailable = owner?.kind == ProfileKind.ADULT,
                         onSubmit = submit@{ response ->
                             if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
                                 pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
                             ) return@submit
+                            if (response.itemId != item.id) return@submit
+                            if (item is DiagnosticListeningItem && !admittedListeningReceipt()) return@submit
                             activeStepper.submitResponse(item, response)
+                            if (item is DiagnosticListeningItem) {
+                                completedListeningIds = completedListeningIds + item.id
+                                listeningReceipt = null
+                            }
                             itemsCompleted += 1
                             val next = activeStepper.nextItem()
                             if (next != null) {
                                 currentItem = next
                                 saveDraft(renderedAttempt, activeStepper)
                             } else {
-                                finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped))
+                                finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped,
+                                    completedListeningIds))
                             }
                         },
                     )
@@ -477,6 +518,8 @@ fun PlacementTestScreen(
                             currentItem = null
                             itemsCompleted = 0
                             listeningSkipped = false
+                            completedListeningIds = emptySet()
+                            listeningReceipt = null
                             phase = DiagnosticTestPhase.LAUNCHER
                         }) { Text(stringResource(R.string.loc_learning_practice_new)) }
                     }
@@ -487,11 +530,12 @@ fun PlacementTestScreen(
 }
 
 
-private data class PracticeDraft(
+internal data class PracticeDraft(
     val fingerprint: String,
     val mode: DiagnosticMode,
     val anchor: DiagnosticAnchor,
     val responses: List<DiagnosticRecordedResponse>,
+    val completedListeningIds: Set<String> = emptySet(),
 ) {
     fun encode(): String = JSONObject().put("bank", fingerprint)
         .put("mode", mode.name).put("anchor", anchor.name)
@@ -500,7 +544,7 @@ private data class PracticeDraft(
                 array.put(JSONObject().put("id", response.itemId).put("text", response.singleInput)
                     .put("blanks", org.json.JSONArray(response.blankInputs)))
             }
-        }).toString()
+        }).put("completedListeningIds", org.json.JSONArray(completedListeningIds.sorted())).toString()
 
     fun restore(payload: DiagnosticPayload): DiagnosticPlacementEngine.AdaptiveStepper? {
         val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor)
@@ -516,18 +560,27 @@ private data class PracticeDraft(
         fun decode(encoded: String): PracticeDraft = JSONObject(encoded).let { value ->
             val items = value.getJSONArray("answers")
             require(items.length() <= 26)
+            val responses = List(items.length()) { index ->
+                val response = items.getJSONObject(index)
+                val blanks = response.getJSONArray("blanks")
+                DiagnosticRecordedResponse(response.getString("id"), response.getString("text"),
+                    List(blanks.length()) { blank -> blanks.getString(blank) })
+            }
+            // Legacy drafts lack a playback receipt: retain answers, but never
+            // turn an old text-only listening response into measured evidence.
+            val completed = value.optJSONArray("completedListeningIds")?.let { array ->
+                require(array.length() <= responses.size)
+                List(array.length()) { index -> array.getString(index) }.also { ids ->
+                    require(ids.distinct().size == ids.size && ids.all { id -> responses.any { it.itemId == id } })
+                }.toSet()
+            }.orEmpty()
             PracticeDraft(value.getString("bank"), DiagnosticMode.valueOf(value.getString("mode")),
-                DiagnosticAnchor.valueOf(value.getString("anchor")), List(items.length()) { index ->
-                    val response = items.getJSONObject(index)
-                    val blanks = response.getJSONArray("blanks")
-                    DiagnosticRecordedResponse(response.getString("id"), response.getString("text"),
-                        List(blanks.length()) { blank -> blanks.getString(blank) })
-                })
+                DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed)
         }
     }
 }
 
-private data class ObservedEvidence(var answered: Int = 0, var correct: Int = 0, var offered: Int = 0) {
+internal data class ObservedEvidence(var answered: Int = 0, var correct: Int = 0, var offered: Int = 0) {
     fun add(input: String, accepted: List<String>) {
         offered++
         if (input.isBlank()) return
@@ -540,15 +593,17 @@ private data class ObservedEvidence(var answered: Int = 0, var correct: Int = 0,
     else stringResource(if (correct == answered) R.string.loc_learning_measure_harder else R.string.loc_learning_measure_review, correct, answered)
 }
 
-private data class ObservedPractice(
+internal data class ObservedPractice(
     val grammar: ObservedEvidence = ObservedEvidence(),
     val vocabulary: ObservedEvidence = ObservedEvidence(),
     val listening: ObservedEvidence = ObservedEvidence(),
     val skippedListening: Boolean,
+    val unverifiedListening: Boolean = false,
 ) {
     fun encode(): String = JSONObject()
         .put("g", encodeEvidence(grammar)).put("v", encodeEvidence(vocabulary))
-        .put("l", encodeEvidence(listening)).put("skipped", skippedListening).toString()
+        .put("l", encodeEvidence(listening)).put("skipped", skippedListening)
+        .put("listeningEvidenceVersion", 1).put("unverifiedListening", unverifiedListening).toString()
 
     companion object {
         private fun encodeEvidence(value: ObservedEvidence) = JSONObject()
@@ -558,25 +613,32 @@ private data class ObservedPractice(
             ObservedEvidence(value.getInt("answered"), value.getInt("correct"), value.getInt("offered"))
 
         fun decode(value: String): ObservedPractice = JSONObject(value).let {
+            val storedListening = decodeEvidence(it.getJSONObject("l"))
+            val verified = it.opt("listeningEvidenceVersion") == 1
             ObservedPractice(decodeEvidence(it.getJSONObject("g")), decodeEvidence(it.getJSONObject("v")),
-                decodeEvidence(it.getJSONObject("l")), it.getBoolean("skipped"))
+                if (verified) storedListening else ObservedEvidence(), it.getBoolean("skipped"),
+                if (verified) it.optBoolean("unverifiedListening", false)
+                else storedListening.offered > 0 || storedListening.answered > 0 || storedListening.correct > 0)
         }
     }
 
     @Composable
     fun listeningGuidance(): String = when {
         skippedListening -> stringResource(R.string.loc_learning_measure_listening_skipped)
+        listening.offered == 0 && unverifiedListening -> stringResource(R.string.placement_listening_unverified)
         listening.offered == 0 -> stringResource(R.string.loc_learning_measure_listening_not_offered)
         else -> listening.guidance()
     }
 }
 
-private fun observePractice(
+internal fun observePractice(
     payload: DiagnosticPayload,
     responses: List<DiagnosticRecordedResponse>,
     skipped: Boolean,
+    completedListeningIds: Set<String>,
 ): ObservedPractice {
-    val result = ObservedPractice(skippedListening = skipped)
+    val result = ObservedPractice(skippedListening = skipped,
+        unverifiedListening = responses.any { it.itemId in payload.listeningById && it.itemId !in completedListeningIds })
     responses.distinctBy { it.itemId }.forEach { response ->
         payload.dualById[response.itemId]?.blanks?.forEachIndexed { index, blank ->
             val evidence = if (blank.role == "grammar") result.grammar else result.vocabulary
@@ -586,7 +648,9 @@ private fun observePractice(
             result.grammar.add(response.singleInput, it.accepted)
         }
         payload.vocabById[response.itemId]?.let { result.vocabulary.add(response.singleInput, it.accepted) }
-        payload.listeningById[response.itemId]?.let { result.listening.add(response.singleInput, it.accepted) }
+        if (response.itemId in completedListeningIds) {
+            payload.listeningById[response.itemId]?.let { result.listening.add(response.singleInput, it.accepted) }
+        }
     }
     return result
 }
@@ -681,6 +745,10 @@ fun DiagnosticInteractiveItem(
     showReportingUnavailable: Boolean,
     onSubmit: (DiagnosticRecordedResponse) -> Unit,
     modifier: Modifier = Modifier,
+    listeningPlaybackVisit: Any? = null,
+    admitListeningPlayback: () -> Boolean = { false },
+    listeningCompleted: Boolean = false,
+    onListeningPlaybackComplete: () -> Unit = {},
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val dualBlankCount = (item as? DiagnosticDualClozeItem)?.blanks?.size?.coerceAtLeast(1) ?: 1
@@ -715,6 +783,7 @@ fun DiagnosticInteractiveItem(
     }
 
     fun submitCurrent() {
+        if (item is DiagnosticListeningItem && (!listeningCompleted || !admitListeningPlayback())) return
         keyboard?.hide()
         val response = when (item) {
             is DiagnosticDualClozeItem -> DiagnosticRecordedResponse(
@@ -875,7 +944,11 @@ fun DiagnosticInteractiveItem(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                BundledSentenceAudioPlayer(audioFileName = item.audioFile, autoPlay = false)
+                BundledSentenceAudioPlayerWithCompletion(audioFileName = item.audioFile, autoPlay = false,
+                    playbackVisit = listeningPlaybackVisit, admitPlayback = admitListeningPlayback,
+                    onPlaybackCompleted = onListeningPlaybackComplete)
+                if (!listeningCompleted) Text(stringResource(R.string.placement_listening_complete_first),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 AssessmentKeyboard {
                     OutlinedTextField(
                         value = singleInput,
@@ -944,6 +1017,7 @@ fun DiagnosticInteractiveItem(
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { submitCurrent() },
+            enabled = item !is DiagnosticListeningItem || listeningCompleted,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(if (stepNumber >= totalSteps) R.string.loc_learning_finish_practice else R.string.grammar_next_btn))

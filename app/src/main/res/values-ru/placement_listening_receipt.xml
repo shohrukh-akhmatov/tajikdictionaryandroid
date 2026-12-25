@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_listening_complete_first">Прослушайте запись полностью, прежде чем продолжить.</string>
+    <string name="placement_listening_unverified">Не оценено (не удалось подтвердить прослушивание)</string>
+</resources>

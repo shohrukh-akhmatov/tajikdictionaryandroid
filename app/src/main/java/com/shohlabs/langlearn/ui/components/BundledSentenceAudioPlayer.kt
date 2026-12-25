@@ -50,6 +50,21 @@ fun BundledSentenceAudioPlayer(
     playbackVisit: Any? = null,
     admitPlayback: () -> Boolean = { true },
 ) {
+    BundledSentenceAudioPlayerWithCompletion(
+        audioFileName, modifier, autoPlay, playbackVisit, admitPlayback, null,
+    )
+}
+
+/** Completion-sensitive callers must supply their exact visit and admission guard. */
+@Composable
+internal fun BundledSentenceAudioPlayerWithCompletion(
+    audioFileName: String,
+    modifier: Modifier = Modifier,
+    autoPlay: Boolean = true,
+    playbackVisit: Any?,
+    admitPlayback: () -> Boolean,
+    onPlaybackCompleted: (() -> Unit)?,
+) {
     val context = LocalContext.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -64,7 +79,11 @@ fun BundledSentenceAudioPlayer(
     // Keep authorization tied to this exact generation, not a newly rendered
     // generation's closure while an older player callback is still queued.
     val latestAdmission = remember(generation) { mutableStateOf(admitPlayback) }
-    androidx.compose.runtime.SideEffect { latestAdmission.value = admitPlayback }
+    val latestCompletion = remember(generation) { mutableStateOf(onPlaybackCompleted) }
+    androidx.compose.runtime.SideEffect {
+        latestAdmission.value = admitPlayback
+        latestCompletion.value = onPlaybackCompleted
+    }
     val lifetime = remember(generation) { DeferredAudioLifetime { latestAdmission.value() } }
     var mediaPlayer by remember(generation) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(generation) { mutableStateOf(false) }
@@ -143,11 +162,13 @@ fun BundledSentenceAudioPlayer(
             )
             player.setOnCompletionListener { completed ->
                 if (disposed || mediaPlayer !== completed) return@setOnCompletionListener
+                val earnedCompletion = isPrepared && isPlaying && !loadError && lifetime.isCurrent()
                 isPlaying = false
                 progress = 1f
                 replayCount += 1
                 abandonFocus()
                 runCatching { completed.seekTo(0) }
+                if (earnedCompletion && lifetime.isCurrent()) latestCompletion.value?.invoke()
             }
             player.setOnErrorListener { mp, what, extra ->
                 Log.w("BundledSentenceAudio", "MediaPlayer error what=$what extra=$extra")
