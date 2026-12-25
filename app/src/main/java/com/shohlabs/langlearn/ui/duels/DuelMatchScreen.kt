@@ -480,13 +480,25 @@ internal fun DuelMatchScreen(
     }
 
     // Public online synchronization is exclusively the route-owned event
-    // adapter above, never a periodic match-state callable.
-    // Offline countdown only. No automatic online timeout claim.
-    LaunchedEffect(botRestartNonce, turnSeq, isMyTurn, matchEndedReason, localOpeningReady) {
-        if (config.isOnline || !localOpeningReady || matchEndedReason != null) return@LaunchedEffect
-        while (renderedDeadlineRound == botRestartNonce && renderedDeadlineTurn == turnSeq && matchEndedReason == null) {
+    // adapter above, never a periodic match-state callable. The local
+    // adjudicator is idle during bot thinking and untimed rounds. A timed
+    // player turn runs immediately, then on the existing 250ms cadence;
+    // renewing a three-lives deadline does not restart the same turn loop.
+    fun tickerEligible(): Boolean = localPlayerDeadlineTickerEligible(
+        isOnline = config.isOnline,
+        openingReady = localOpeningReady,
+        isMyTurn = isMyTurn,
+        isBotThinking = isBotThinking,
+        ended = matchEndedReason != null,
+        deadlineMs = botTurnDeadlineMs,
+        durationMs = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq),
+    )
+    val timerArmed = tickerEligible()
+    LaunchedEffect(botRestartNonce, turnSeq, timerArmed) {
+        if (!timerArmed) return@LaunchedEffect
+        while (renderedDeadlineRound == botRestartNonce && renderedDeadlineTurn == turnSeq && tickerEligible()) {
             consumeLocalPlayerDeadline(System.currentTimeMillis())
-            if (matchEndedReason != null) break
+            if (!tickerEligible()) break
             delay(250L)
         }
     }
@@ -1437,6 +1449,19 @@ private fun DuelCountdownProgress(deadlineMs: Long, totalWindowSec: Int) {
         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
     )
 }
+
+/** Scheduling eligibility only; the existing deadline reducer retains all
+ * clock/grace/life authority. No clock is paused or renewed by this gate. */
+internal fun localPlayerDeadlineTickerEligible(
+    isOnline: Boolean,
+    openingReady: Boolean,
+    isMyTurn: Boolean,
+    isBotThinking: Boolean,
+    ended: Boolean,
+    deadlineMs: Long,
+    durationMs: Long,
+): Boolean = !isOnline && openingReady && isMyTurn && !isBotThinking && !ended &&
+    deadlineMs > 0L && durationMs > 0L
 
 internal fun BotDifficulty.labelRes(): Int = when (this) {
     BotDifficulty.EASY -> R.string.duel_difficulty_easy

@@ -28,7 +28,7 @@ import java.io.File
 import java.io.IOException
 
 /** Manual dependency container — manages shared dictionary + multi-learner profile session. */
-class AppContainer(context: Context) {
+class AppContainer(context: Context, sharedSettings: SettingsRepository? = null) {
     private val appContext = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -68,7 +68,7 @@ class AppContainer(context: Context) {
             dbFactory = { profileId -> UserDatabase.create(appContext, profileId) },
         )
     }
-    val settings: SettingsRepository by lazy { SettingsRepository(appContext) }
+    val settings: SettingsRepository by lazy { sharedSettings ?: SettingsRepository(appContext) }
 
     init {
         FirebaseAuthSession.attachContext(appContext)
@@ -111,12 +111,28 @@ class AppContainer(context: Context) {
     }
 }
 
-class TajikDictionaryApp : Application() {
-    lateinit var container: AppContainer
-        private set
+/**
+ * Neutral alarms can wake a cold process without creating the interactive
+ * learner/lexicon container. Both paths must share the very same Settings
+ * instance (not merely its DataStore file), including its transition fence.
+ * Synchronized lazy initialization also handles concurrent broadcast/activity
+ * starts without constructing two repositories or two interactive containers.
+ */
+internal class LocalAppServices<S : Any, C : Any>(
+    settingsFactory: () -> S,
+    interactiveFactory: (S) -> C,
+) {
+    val settings: S by lazy(LazyThreadSafetyMode.SYNCHRONIZED, settingsFactory)
+    val interactive: C by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { interactiveFactory(settings) }
+}
 
-    override fun onCreate() {
-        super.onCreate()
-        container = AppContainer(this)
-    }
+class TajikDictionaryApp : Application() {
+    // Factories are not invoked during Application construction. Android has
+    // attached the application context before any actual receiver/activity use.
+    private val services = LocalAppServices(
+        settingsFactory = { SettingsRepository(applicationContext) },
+        interactiveFactory = { settings -> AppContainer(applicationContext, settings) },
+    )
+    internal val reminderSettings: SettingsRepository get() = services.settings
+    val container: AppContainer get() = services.interactive
 }

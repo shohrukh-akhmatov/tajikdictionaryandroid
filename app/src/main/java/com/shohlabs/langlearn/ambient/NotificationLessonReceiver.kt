@@ -86,8 +86,9 @@ private fun handleAmbientIntent(
 
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
         try {
-            val container = app.container
-            val settings = container.settings
+            // A neutral local alarm needs only the shared preferences/fence.
+            // Do not mount the interactive Room/dictionary container on a cold wake.
+            val settings = app.reminderSettings
 
             when (intent.action) {
                 Intent.ACTION_BOOT_COMPLETED,
