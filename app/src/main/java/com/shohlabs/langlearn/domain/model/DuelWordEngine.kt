@@ -68,6 +68,19 @@ sealed interface PeerVerifyResult {
     data class Invalid(val reason: String) : PeerVerifyResult
 }
 
+/** Minimum in the header after the specified number of accepted moves. */
+internal fun duelMinimumAfterSequence(format: String, committedSeq: Int): Int = when {
+    format == "escalating" && committedSeq >= 24 -> 5
+    format == "escalating" && committedSeq >= 12 -> 4
+    else -> 2
+}
+
+/** An accepted event was admitted against the preceding header, not its replacement. */
+internal fun duelMinimumForAcceptedEvent(format: String, eventSeq: Int): Int {
+    require(eventSeq > 0)
+    return duelMinimumAfterSequence(format, eventSeq - 1)
+}
+
 /**
  * Removes at most one trailing ASCII space so mobile keyboard auto-space after a word is accepted.
  */
@@ -346,6 +359,7 @@ class DuelWordEngine(
         usedLemmaIds: Set<Long>,
         minLength: Int = 2,
         topicFilter: String = "",
+        nextMinLength: Int = minLength,
     ): DuelValidationResult {
         if (!supportsLanguage(lang)) {
             return DuelValidationResult.Rejected(DuelRejectReason.UNSUPPORTED_LANG, requiredLetter, minLength)
@@ -383,7 +397,7 @@ class DuelWordEngine(
                 lang = lang,
                 preferred = direct.next,
                 usedLemmaIds = usedLemmaIds + direct.id,
-                minLength = minLength,
+                minLength = nextMinLength,
                 topicFilter = topicFilter,
             )
             return DuelValidationResult.Accepted(
@@ -411,7 +425,7 @@ class DuelWordEngine(
                 lang = lang,
                 preferred = inflected.next,
                 usedLemmaIds = usedLemmaIds + inflected.lemmaEntryId,
-                minLength = minLength,
+                minLength = nextMinLength,
                 topicFilter = topicFilter,
             )
             return DuelValidationResult.Accepted(
