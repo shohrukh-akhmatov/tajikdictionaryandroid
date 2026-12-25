@@ -3,4 +3,6 @@
     <string name="topic_entries_empty">Барои ин мавзӯъ калимае ёфт нашуд.</string>
     <string name="topic_entries_read_failed">Калимаҳои ин мавзӯъ бор нашуданд.</string>
     <string name="topic_entries_retry">Боз кӯшиш кунед</string>
+    <string name="learn_topics_loading">Мавзӯъҳо бор мешаванд…</string>
+    <string name="learn_topics_unavailable">Мавзӯъҳо бор нашуданд. Шумо метавонед омӯзиши омехтаро истифода баред.</string>
 </resources>

@@ -3,4 +3,6 @@
     <string name="topic_entries_empty">No words were found for this topic.</string>
     <string name="topic_entries_read_failed">Could not load words for this topic.</string>
     <string name="topic_entries_retry">Try again</string>
+    <string name="learn_topics_loading">Loading topics…</string>
+    <string name="learn_topics_unavailable">Topics could not load. You can still use Smart Mix.</string>
 </resources>
