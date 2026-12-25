@@ -431,6 +431,9 @@ internal class ShareActionReceipt(
 internal class ShareCardPresentation(
     val receipt: ShareActionReceipt,
     val content: ShareCardContent,
+    // Owned snapshots retain their original synchronous source admission.
+    // Generic share callers use existing owner/foreground-only behavior.
+    val sourceCurrent: () -> Boolean = { true },
 ) {
     val lease: ShareCardLease get() = receipt.lease
 }
@@ -471,7 +474,14 @@ internal class ShareCardGate(
     val canPresent: Boolean get() = bound?.let(::currentOwner) == true && foreground.capture() != null
 
     fun isCurrent(expected: ShareCardPresentation): Boolean =
-        presentation === expected && isCurrentAction(expected.receipt)
+        presentation === expected && isCurrentAction(expected.receipt) && admitsSource(expected.sourceCurrent)
+
+    private fun admitsSource(current: () -> Boolean): Boolean =
+        try { current() } catch (_: Exception) { false }
+
+    fun canPresentOwned(owner: PracticeOwnership, current: () -> Boolean): Boolean =
+        bound?.let { it.owner == owner && currentOwner(it) } == true &&
+            foreground.capture() != null && admitsSource(current)
 
     // For an already-admitted owner-scoped repository export, the caller
     // holds the repository/Settings fence. Do not re-enter that fence here.
@@ -519,6 +529,25 @@ internal class ShareCardGate(
                 if (isCurrentAction(expected) && presentation == null) {
                     val content = build()
                     if (isCurrentAction(expected)) presentation = ShareCardPresentation(expected, content)
+                }
+            }
+        }
+    }
+
+    /** An owner-scoped payload cannot be bound to an ambient successor owner. */
+    fun presentOwned(owner: PracticeOwnership, current: () -> Boolean, build: () -> ShareCardContent) {
+        if (!canPresentOwned(owner, current)) return
+        val expected = captureAction(owner) ?: return
+        val repository = settings ?: return
+        // A source invalidated while its preview was visible cannot block a new
+        // explicitly requested share. Never revive the old presentation.
+        presentation?.let { if (!isCurrent(it)) presentation = null }
+        scope.launch {
+            repository.withCurrentGeneralLearningOwnership(owner) {
+                if (isCurrentAction(expected) && admitsSource(current) && presentation == null) {
+                    val content = build()
+                    if (isCurrentAction(expected) && admitsSource(current))
+                        presentation = ShareCardPresentation(expected, content, current)
                 }
             }
         }
@@ -638,9 +667,37 @@ fun ShareCardIconButton(
     val context = LocalContext.current
     val gate = rememberShareCardGate()
     if (!gate.canPresent) return
+    ShareCardIconButtonSurface(modifier, showLabel) { gate.present { content(context) } }
+    gate.Preview()
+}
+
+/** Source-bound overload for actual owned repository-derived content. */
+@Composable
+internal fun ShareCardIconButton(
+    expectedOwner: PracticeOwnership,
+    sourceCurrent: () -> Boolean,
+    content: (Context) -> ShareCardContent,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
+) {
+    val context = LocalContext.current
+    val gate = rememberShareCardGate()
+    if (!gate.canPresentOwned(expectedOwner, sourceCurrent)) return
+    ShareCardIconButtonSurface(modifier, showLabel) {
+        gate.presentOwned(expectedOwner, sourceCurrent) { content(context) }
+    }
+    gate.Preview()
+}
+
+@Composable
+private fun ShareCardIconButtonSurface(
+    modifier: Modifier,
+    showLabel: Boolean,
+    onClick: () -> Unit,
+) {
     if (showLabel) {
         Surface(
-            onClick = { gate.present { content(context) } },
+            onClick = onClick,
             shape = RoundedCornerShape(999.dp),
             color = MaterialTheme.colorScheme.primary,
             modifier = modifier,
@@ -666,7 +723,7 @@ fun ShareCardIconButton(
         }
     } else {
         Surface(
-            onClick = { gate.present { content(context) } },
+            onClick = onClick,
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primary,
             modifier = modifier.size(32.dp),
@@ -681,7 +738,6 @@ fun ShareCardIconButton(
             }
         }
     }
-    gate.Preview()
 }
 
 /** A failed render is distinct from a pending render and from cancellation. */
