@@ -94,7 +94,6 @@ import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
-import com.shohlabs.langlearn.data.user.DailyStatsEntity
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.toSnapshot
@@ -140,7 +139,18 @@ internal fun admitsLearnLandingVisit(rendered: Any?, current: Any?, resumed: Boo
 internal fun learnLandingDataReady(settingsReady: Boolean, sourceReady: Boolean): Boolean =
     settingsReady && sourceReady
 
-/** Legacy advanced-deck presentation hint; this is not a launch admission. */
+/** Both Learn presentations require the exact current source owner and physical mount. */
+internal fun admitsLearnSourcePresentation(
+    renderedOwner: PracticeOwnership?, snapshotOwner: PracticeOwnership, receiptOwner: PracticeOwnership,
+    frame: PracticePresentation, currentFrame: PracticePresentation,
+    receiptWitness: Any, observedWitness: Any?, actualWitness: Any?,
+    attachmentCurrent: Boolean, mountCurrent: Boolean,
+): Boolean = renderedOwner != null && renderedOwner == snapshotOwner && renderedOwner == receiptOwner &&
+    frame === currentFrame && frame.allows(renderedOwner) &&
+    admitsProgressPhysicalMount(receiptWitness, observedWitness, receiptWitness, actualWitness,
+        attachmentCurrent, mountCurrent)
+
+/** Advanced-deck presentation hint from the admitted source; this is not a launch admission. */
 internal fun learnOptionsWeakWordCount(cards: List<FlashcardEntity>): Int = cards.count {
     !it.isKnownSkipped && (it.lapses > 0 || (it.lastReviewedAt != null && it.masteryStage <= 1) || it.stabilityDays < 2.0)
 }
@@ -177,18 +187,7 @@ internal fun LearnScreen(
     fluencyCheckpointStore: FluencyCheckpointStore? = null,
     fluencyStoreIncarnation: String? = null,
 ) {
-    // The primary landing uses only the admitted launch-source snapshot.
-    // Keep the advanced options' existing presentation hints/summary even if
-    // that source is temporarily unavailable, but subscribe to each row list once.
-    val optionCards = if (minimalLanding) emptyList() else
-        userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList()).value
-    val optionLogs = if (minimalLanding) emptyList() else
-        userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList()).value
-    val optionHasSaved = if (minimalLanding) false else
-        userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList()).value.isNotEmpty()
-    val optionWeakCount = if (minimalLanding) 0 else remember(optionCards) {
-        learnOptionsWeakWordCount(optionCards)
-    }
+    // Both Learn presentations use one exact mounted launch-source snapshot.
     val placementSnapshot by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = null)
     val hasCompletedPlacement = placementSnapshot ?: true
     val profilesSnapshot by settings.profiles.collectAsStateWithLifecycle(initialValue = null)
@@ -233,16 +232,17 @@ internal fun LearnScreen(
     val attachmentCurrent = if (received == null) false else
         received.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
 
-    fun landingCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean {
+    fun sourceMountCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean {
         val receipt = snapshot.receipt
         val witness = observedWitness ?: return false
-        return originalLandingReceipt === receipt &&
-            receipt.settingsAttachment.isCurrent.value &&
-            settings.practicePresentation.value === expectedFrame &&
-            admitsProgressPhysicalMount(receipt.mountedStore.witness, witness, receipt.mountedStore.witness,
-                userData.currentLearnStoreWitness(), receipt.settingsAttachment.isCurrent.value,
-                userData.isCurrentReaderLibraryMount(receipt, expectedFrame, witness))
+        return admitsLearnSourcePresentation(renderedOwner, snapshot.settings.owner, receipt.settingsOwner,
+            expectedFrame, settings.practicePresentation.value, receipt.mountedStore.witness, witness,
+            userData.currentLearnStoreWitness(), attachmentCurrent && receipt.settingsAttachment.isCurrent.value,
+            userData.isCurrentReaderLibraryMount(receipt, expectedFrame, witness))
     }
+
+    fun landingCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean =
+        originalLandingReceipt === snapshot.receipt && sourceMountCurrent(snapshot, expectedFrame)
 
     LaunchedEffect(minimalLanding, candidateSnapshot, observedWitness, renderedOwner, presentation, attachmentCurrent) {
         val snapshot = candidateSnapshot ?: return@LaunchedEffect
@@ -271,9 +271,12 @@ internal fun LearnScreen(
     }
     val renderedLandingVisit = landingVisit
     val sourceSnapshot = candidateSnapshot?.takeIf {
-        !minimalLanding || (renderedLandingVisit != null && attachmentCurrent &&
-            it.settings.owner == renderedOwner && landingCurrent(it, presentation))
+        sourceMountCurrent(it, presentation) &&
+            (!minimalLanding || (renderedLandingVisit != null && landingCurrent(it, presentation)))
     }
+    val optionCards = if (minimalLanding) emptyList() else sourceSnapshot?.rows?.flashcards.orEmpty()
+    val optionHasSaved = !minimalLanding && sourceSnapshot?.rows?.savedFavorites?.isNotEmpty() == true
+    val optionWeakCount = remember(optionCards) { learnOptionsWeakWordCount(optionCards) }
     fun landingVisitCurrent(): Boolean = admitsLearnLandingVisit(renderedLandingVisit, landingVisit,
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     fun openLandingOptions() {
@@ -322,7 +325,7 @@ internal fun LearnScreen(
         if (!minimalLanding) value = dictionary.topics(studyMode)
     }
     val summary = if (minimalLanding) null else
-        rememberGamificationSummaryFromRows(dictionary, settings, optionCards, optionLogs)
+        rememberGamificationSummaryFromSource(dictionary, sourceSnapshot)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -437,12 +440,13 @@ internal fun LearnScreen(
 
     fun startLearning(source: GameDeckSource) {
         val owner = renderedOwner ?: return
-        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner &&
+        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner && sourceMountCurrent(it, presentation) &&
             (!minimalLanding || (landingVisitCurrent() && landingCurrent(it, presentation))) } ?: return
         val offer = LearnPracticeOffer(snapshot, source, activeRoundSize, completedRounds == 0)
         val offerPracticeCheck = placementOwner == owner && !hasCompletedPlacement &&
             offer.starter && skippedPlacementOwner != owner
         withRenderedOwner(owner, practiceCheck = offerPracticeCheck) {
+            if (!sourceMountCurrent(offer.snapshot, presentation)) return@withRenderedOwner null
             if (minimalLanding && requiresProfileConfirmation()) {
                 showProfileSwitcher = true
                 null
@@ -450,7 +454,8 @@ internal fun LearnScreen(
                 trainingPlacementPrompt = offer
                 null
             } else {
-                { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+                { if (sourceMountCurrent(offer.snapshot, presentation))
+                    onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
             }
         }
     }
@@ -1047,7 +1052,7 @@ internal fun LearnScreen(
     }
 
     val offer = trainingPlacementPrompt
-    if (offer != null && offer.owner == placementOwner) {
+    if (offer != null && offer.owner == placementOwner && sourceMountCurrent(offer.snapshot, presentation)) {
         AlertDialog(
             onDismissRequest = { trainingPlacementPrompt = null },
             title = { Text(stringResource(R.string.learn_progress_english_practice_check)) },
@@ -1072,10 +1077,13 @@ internal fun LearnScreen(
                     enabled = !startPending,
                     onClick = {
                         withRenderedOwner(offer.owner, practiceCheck = true) {
-                            if (trainingPlacementPrompt == offer) {
+                            if (trainingPlacementPrompt == offer && sourceMountCurrent(offer.snapshot, presentation)) {
                                 trainingPlacementPrompt = null
                                 skippedPlacementOwner = offer.owner
-                                val continuation: () -> Unit = { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+                                val continuation: () -> Unit = {
+                                    if (sourceMountCurrent(offer.snapshot, presentation))
+                                        onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter)
+                                }
                                 continuation
                             } else null
                         }
@@ -1245,39 +1253,40 @@ private fun LearnLandingContent(
     }
 }
 
-/** Streak, XP and today's goal from the user's progress; shared by the Learn and Progress screens. */
+/** Streak, XP and today's goal from an exact admitted source. */
 @Composable
 internal fun rememberGamificationSummary(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-): GamificationSummary? {
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
-    return rememberGamificationSummaryFromRows(dictionary, settings, flashcards, dailyStats)
-}
+): GamificationSummary? = rememberGamificationSummaryFromSource(
+    dictionary, rememberWordGameSourceSnapshot(userData, settings),
+)
 
 @Composable
-private fun rememberGamificationSummaryFromRows(
+private fun rememberGamificationSummaryFromSource(
     dictionary: DictionaryRepository,
-    settings: SettingsRepository,
-    flashcards: List<FlashcardEntity>,
-    dailyStats: List<DailyStatsEntity>,
+    snapshot: WordGameLaunchSnapshot?,
 ): GamificationSummary? {
-    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
-    val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
-    val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
-    val lexiconStats by produceState(initialValue = LexiconStats.FALLBACK, dictionary) {
-        value = dictionary.lexiconStats()
+    val lexiconStats by produceState<LexiconStats?>(initialValue = null, dictionary) {
+        value = try {
+            dictionary.lexiconStats()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
-    return remember(flashcards, dailyStats, dailyGoal, lexiconStats, placementLevel, placementBaselineWords) {
-        WordGameEngine.computeSummary(
-            progress = flashcards.map { it.toSnapshot() },
-            logs = dailyStats.map { it.toSnapshot() },
-            dailyGoal = dailyGoal,
-            lexiconStats = lexiconStats,
-            placementLevel = placementLevel,
-            placementBaselineWords = placementBaselineWords,
+    return remember(snapshot, lexiconStats) {
+        val source = snapshot ?: return@remember null
+        computeOwnedProgressSummary(
+            progress = source.rows.flashcards.map { it.toSnapshot() },
+            logs = source.rows.dailyStats.map { it.toSnapshot() },
+            dailyGoal = source.settings.dailyGoal,
+            lexicon = lexiconStats,
+            placementLevel = source.settings.placementLevel,
+            // This launch input is the admitted mode-qualified placement baseline.
+            placementBaselineWords = source.settings.placementStartOffset,
         )
     }
 }
