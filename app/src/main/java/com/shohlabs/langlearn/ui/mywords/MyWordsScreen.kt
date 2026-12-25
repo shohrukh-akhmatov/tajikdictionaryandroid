@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,7 +32,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TextButton
 import com.shohlabs.langlearn.ui.responsive.FilledTonalButton
 import com.shohlabs.langlearn.ui.responsive.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,7 +70,10 @@ import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.WordRow
 
-private enum class MyWordsFilter { SAVED, LEARNING, KNOWN, LOOKED_UP }
+internal enum class MyWordsFilter { SAVED, LEARNING, KNOWN }
+
+internal fun permitsWholeSavedPractice(filter: MyWordsFilter, searchQuery: String, hasFavorites: Boolean): Boolean =
+    filter == MyWordsFilter.SAVED && searchQuery.isBlank() && hasFavorites
 
 private data class MyWordRowItem(
     val entryId: Long,
@@ -80,7 +83,6 @@ private data class MyWordRowItem(
     val badge: String? = null,
     val isSuspended: Boolean = false,
     val savedWord: ScopedSavedWord? = null,
-    val lookupHistory: Boolean = false,
     val favorite: FavoriteEntity? = null,
     val flashcard: FlashcardEntity? = null,
 )
@@ -133,7 +135,6 @@ internal fun SavedWordsPane(
             snapshot.rows.savedFavorites?.toSet() == favorites.toSet() &&
             snapshot.rows.flashcards.toSet() == flashcards.toSet()
     }
-    val history by userData.history.collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedWord by remember(origin) { mutableStateOf<ScopedSavedWord?>(null) }
 
     var filter by remember { mutableStateOf(MyWordsFilter.SAVED) }
@@ -144,7 +145,7 @@ internal fun SavedWordsPane(
 
     val pausedLabel = stringResource(R.string.nav_pause_status)
     val knownLabel = stringResource(R.string.filter_known)
-    val items = remember(filter, searchQuery, batch, history, pausedLabel, knownLabel) {
+    val items = remember(filter, searchQuery, batch, pausedLabel, knownLabel) {
         val raw: List<MyWordRowItem> = when (filter) {
             MyWordsFilter.SAVED -> favorites.map {
                 MyWordRowItem(
@@ -182,16 +183,6 @@ internal fun SavedWordsPane(
                         flashcard = it,
                     )
                 }
-            MyWordsFilter.LOOKED_UP -> history.map {
-                MyWordRowItem(
-                    entryId = it.entryId,
-                    langCode = it.lang,
-                    headword = it.headword,
-                    preview = it.preview,
-                    badge = if (it.lookupCount >= 2) "${it.lookupCount}×" else null,
-                    lookupHistory = true,
-                )
-            }
         }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) raw else raw.filter {
@@ -210,12 +201,14 @@ internal fun SavedWordsPane(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (favorites.isNotEmpty() || flashcards.isNotEmpty()) {
+            if (permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())) {
                 FilledTonalButton(
                     onClick = {
                         val captured = verifiedPractice
-                        if (captured != null) scope.launch {
-                            if (userData.withCurrentLearnOwnerReceipt(captured.receipt) {}) {
+                        if (captured != null && permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())) scope.launch {
+                            if (userData.withCurrentLearnOwnerReceipt(captured.receipt) {} &&
+                                permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty()) &&
+                                loaded === batch && origin == batch?.origin) {
                                 onPracticeSaved(captured)
                             }
                         }
@@ -230,8 +223,7 @@ internal fun SavedWordsPane(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (items.isNotEmpty() && filter != MyWordsFilter.LOOKED_UP &&
-                verifiedPractice != null && shareGate.canPresent) {
+            if (items.isNotEmpty() && verifiedPractice != null && shareGate.canPresent) {
                 IconButton(onClick = {
                     val captured = verifiedPractice
                     val expected = shareGate.captureAction(captured.settings.owner)
@@ -281,11 +273,6 @@ internal fun SavedWordsPane(
                 onClick = { filter = MyWordsFilter.KNOWN },
                 label = { Text(stringResource(R.string.filter_known)) },
             )
-            FilterChip(
-                selected = filter == MyWordsFilter.LOOKED_UP,
-                onClick = { filter = MyWordsFilter.LOOKED_UP },
-                label = { Text(stringResource(R.string.filter_looked_up)) },
-            )
         }
 
         OutlinedTextField(
@@ -314,9 +301,8 @@ internal fun SavedWordsPane(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item(key = "words_card") {
+                items(items) { row ->
                     AppCard {
-                        items.forEachIndexed { idx, row ->
                             WordRow(
                                 language = Language.fromCode(row.langCode),
                                 headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
@@ -327,8 +313,6 @@ internal fun SavedWordsPane(
                                         scope.launch {
                                             userData.withAuthorizedSavedRows(selection.origin) { selectedWord = selection }
                                         }
-                                    } else if (row.lookupHistory) {
-                                        onEntryClick(row.entryId)
                                     }
                                 },
                                 trailing = {
@@ -358,23 +342,13 @@ internal fun SavedWordsPane(
                                     }
                                 },
                             )
-                            if (idx < items.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
-                        }
                     }
                 }
-                if (batch != null && selectedWord == null && shareGate.presentation == null &&
-                    filter != MyWordsFilter.LOOKED_UP) {
+                if (batch != null && selectedWord == null && shareGate.presentation == null) {
                     item(key = "ad_saved_list") {
                         InlineBanner(AdPlacement.SAVED_LIST, admits = {
                             selectedWord == null && shareGate.presentation == null &&
-                                loaded === batch && origin == batch.origin &&
-                                filter != MyWordsFilter.LOOKED_UP
+                                loaded === batch && origin == batch.origin
                         })
                     }
                 }
