@@ -404,6 +404,130 @@ object FavoritesBackup {
         sb.append(if (favorites.isNotEmpty()) "  ]" else "]")
     }
 
+    /**
+     * Profile export only: admit UTF-8 bytes before retaining JSON output.
+     * Keep the existing ProfileBackup v1 wire representation exactly, but
+     * never allocate an arbitrarily large escaped field or joined array.
+     * On any error this sink is irrevocably failed; no partial string can
+     * be returned. The independent strict file checker still owns final
+     * node/depth/envelope admission. This bounds encoding output, not the
+     * already-materialized database snapshot or JVM implementation buffers.
+     */
+    internal class ProfileBackupJson(byteLimit: Int = QualifiedFavoriteBackup.MAX_BYTES) {
+        private val output = StringBuilder()
+        private var remaining = byteLimit
+        private var failed = false
+
+        init {
+            require(byteLimit in 0..QualifiedFavoriteBackup.MAX_BYTES)
+        }
+
+        private fun reject(): Nothing {
+            failed = true
+            throw IllegalArgumentException("Profile backup encoding exceeds limits or contains malformed Unicode")
+        }
+
+        private fun checkMinimum(bytes: Int) {
+            if (failed || bytes < 0 || bytes > remaining) reject()
+        }
+
+        private fun reserve(bytes: Int) {
+            checkMinimum(bytes)
+            remaining -= bytes
+        }
+
+        // Append a well-formed UTF-8 scalar from the existing String, with no
+        // byte-array conversion or replacement of a malformed surrogate.
+        private fun appendRawScalar(value: String, index: Int): Int {
+            val unit = value[index]
+            val code = unit.code
+            if (code in 0xd800..0xdbff) {
+                if (index + 1 >= value.length) reject()
+                val next = value[index + 1]
+                if (next.code !in 0xdc00..0xdfff) reject()
+                reserve(4)
+                output.append(unit).append(next)
+                return index + 2
+            }
+            if (code in 0xdc00..0xdfff) reject()
+            reserve(if (code <= 0x7f) 1 else if (code <= 0x7ff) 2 else 3)
+            output.append(unit)
+            return index + 1
+        }
+
+        fun append(value: String): ProfileBackupJson {
+            // Every well-formed UTF-8 string requires at least as many bytes
+            // as UTF-16 units. Reject obvious giant values without scanning.
+            checkMinimum(value.length)
+            var index = 0
+            while (index < value.length) index = appendRawScalar(value, index)
+            return this
+        }
+
+        fun append(value: Char): ProfileBackupJson = append(value.toString())
+
+        // The existing encoder appends only strings, primitive literals and
+        // nullable primitives. Do not stringify arbitrary objects.
+        fun append(value: Any?): ProfileBackupJson = when (value) {
+            null -> append("null")
+            is String -> append(value)
+            is Char -> append(value)
+            is Boolean, is Byte, is Short, is Int, is Long, is Float, is Double -> append(value.toString())
+            else -> reject()
+        }
+
+        fun appendEscaped(value: String): ProfileBackupJson {
+            checkMinimum(value.length)
+            var index = 0
+            while (index < value.length) {
+                val unit = value[index]
+                when (unit) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    else -> {
+                        if (unit.code < 0x20) {
+                            // Same lowercase four-digit escape as the previous
+                            // "%04x" formatter, but no per-character buffer.
+                            reserve(6)
+                            val hex = "0123456789abcdef"
+                            output.append("\\u00")
+                                .append(hex[unit.code shr 4]).append(hex[unit.code and 15])
+                        } else {
+                            index = appendRawScalar(value, index)
+                            continue
+                        }
+                    }
+                }
+                index++
+            }
+            return this
+        }
+
+        fun appendNullableEscaped(value: String?): ProfileBackupJson =
+            if (value == null) append("null") else append('"').appendEscaped(value).append('"')
+
+        fun appendQuotedStrings(values: Iterable<String>): ProfileBackupJson {
+            checkMinimum(0)
+            var first = true
+            for (value in values) {
+                if (!first) append(',')
+                append('"').appendEscaped(value).append('"')
+                first = false
+            }
+            return this
+        }
+
+        override fun toString(): String {
+            checkMinimum(0)
+            return output.toString()
+        }
+    }
+
     fun encodeProfiles(
         profiles: List<ProfileEntryBackup>,
         activeProfileId: String,
@@ -411,14 +535,14 @@ object FavoritesBackup {
         appVersion: String = "1.0",
         exportedAtMs: Long = System.currentTimeMillis(),
     ): String {
-        val sb = StringBuilder()
+        val sb = ProfileBackupJson()
         sb.append("{\n")
         sb.append("  \"format\": \"").append(PROFILE_BACKUP_FORMAT).append("\",\n")
         sb.append("  \"version\": ").append(PROFILE_BACKUP_VERSION).append(",\n")
         sb.append("  \"exportedAt\": ").append(exportedAtMs).append(",\n")
-        sb.append("  \"activeProfileId\": \"").append(escapeJson(activeProfileId)).append("\",\n")
-        sb.append("  \"app\": { \"platform\": \"").append(escapeJson(platform))
-            .append("\", \"version\": \"").append(escapeJson(appVersion)).append("\" },\n")
+        sb.append("  \"activeProfileId\": \"").appendEscaped(activeProfileId).append("\",\n")
+        sb.append("  \"app\": { \"platform\": \"").appendEscaped(platform)
+            .append("\", \"version\": \"").appendEscaped(appVersion).append("\" },\n")
         sb.append("  \"profiles\": [")
         if (profiles.isNotEmpty()) sb.append('\n')
         profiles.forEachIndexed { pIdx, entry ->
@@ -426,25 +550,25 @@ object FavoritesBackup {
             val s = entry.settings
             sb.append("    {\n")
             sb.append("      \"profile\": {\n")
-            sb.append("        \"id\": \"").append(escapeJson(p.id)).append("\",\n")
-            sb.append("        \"name\": \"").append(escapeJson(p.name)).append("\",\n")
-            sb.append("        \"avatar\": \"").append(escapeJson(p.avatar)).append("\",\n")
-            sb.append("        \"color\": \"").append(escapeJson(p.colorHex)).append("\",\n")
-            sb.append("        \"kind\": \"").append(escapeJson(p.kind.code)).append("\",\n")
+            sb.append("        \"id\": \"").appendEscaped(p.id).append("\",\n")
+            sb.append("        \"name\": \"").appendEscaped(p.name).append("\",\n")
+            sb.append("        \"avatar\": \"").appendEscaped(p.avatar).append("\",\n")
+            sb.append("        \"color\": \"").appendEscaped(p.colorHex).append("\",\n")
+            sb.append("        \"kind\": \"").appendEscaped(p.kind.code).append("\",\n")
             sb.append("        \"createdAt\": ").append(p.createdAtMs).append("\n")
             sb.append("      },\n")
             sb.append("      \"settings\": {\n")
-            sb.append("        \"studyMode\": \"").append(escapeJson(s.studyMode)).append("\",\n")
+            sb.append("        \"studyMode\": \"").appendEscaped(s.studyMode).append("\",\n")
             sb.append("        \"dailyGoal\": ").append(s.dailyGoal).append(",\n")
-            sb.append("        \"placementLevel\": ").append(s.placementLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("        \"placementLevel\": ").appendNullableEscaped(s.placementLevel).append(",\n")
             sb.append("        \"placementCeilingFreq\": ").append(s.placementCeilingFreq).append(",\n")
             sb.append("        \"placementBaselineWords\": ").append(s.placementBaselineWords).append(",\n")
-            sb.append("        \"diagnosticGrammarLevel\": ").append(s.diagnosticGrammarLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
-            sb.append("        \"diagnosticVocabLevel\": ").append(s.diagnosticVocabLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
-            sb.append("        \"diagnosticListeningLevel\": ").append(s.diagnosticListeningLevel?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
+            sb.append("        \"diagnosticGrammarLevel\": ").appendNullableEscaped(s.diagnosticGrammarLevel).append(",\n")
+            sb.append("        \"diagnosticVocabLevel\": ").appendNullableEscaped(s.diagnosticVocabLevel).append(",\n")
+            sb.append("        \"diagnosticListeningLevel\": ").appendNullableEscaped(s.diagnosticListeningLevel).append(",\n")
             sb.append("        \"diagnosticIeltsHigh\": ").append(s.diagnosticIeltsHigh).append(",\n")
-            sb.append("        \"diagnosticTestedOutGrammarUnitIds\": [").append(s.diagnosticTestedOutGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
-            sb.append("        \"diagnosticWeakGrammarUnitIds\": [").append(s.diagnosticWeakGrammarUnitIds.joinToString(",") { "\"${escapeJson(it)}\"" }).append("],\n")
+            sb.append("        \"diagnosticTestedOutGrammarUnitIds\": [").appendQuotedStrings(s.diagnosticTestedOutGrammarUnitIds).append("],\n")
+            sb.append("        \"diagnosticWeakGrammarUnitIds\": [").appendQuotedStrings(s.diagnosticWeakGrammarUnitIds).append("],\n")
             sb.append("        \"diagnosticVocabFloorRank\": ").append(s.diagnosticVocabFloorRank).append("\n")
             sb.append("      },\n")
             sb.append("      \"favorites\": [")
@@ -452,9 +576,9 @@ object FavoritesBackup {
             entry.favorites.forEachIndexed { idx, item ->
                 sb.append("        {\n")
                 sb.append("          \"entryId\": ").append(item.entryId).append(",\n")
-                sb.append("          \"lang\": \"").append(escapeJson(item.lang)).append("\",\n")
-                sb.append("          \"headword\": \"").append(escapeJson(item.headword)).append("\",\n")
-                sb.append("          \"preview\": \"").append(escapeJson(item.preview)).append("\",\n")
+                sb.append("          \"lang\": \"").appendEscaped(item.lang).append("\",\n")
+                sb.append("          \"headword\": \"").appendEscaped(item.headword).append("\",\n")
+                sb.append("          \"preview\": \"").appendEscaped(item.preview).append("\",\n")
                 sb.append("          \"addedAt\": ").append(item.addedAt).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.favorites.size) sb.append(',')
@@ -466,9 +590,9 @@ object FavoritesBackup {
             entry.flashcards.forEachIndexed { idx, c ->
                 sb.append("        {\n")
                 sb.append("          \"entryId\": ").append(c.entryId).append(",\n")
-                sb.append("          \"lang\": \"").append(escapeJson(c.lang)).append("\",\n")
-                sb.append("          \"headword\": \"").append(escapeJson(c.headword)).append("\",\n")
-                sb.append("          \"preview\": \"").append(escapeJson(c.preview)).append("\",\n")
+                sb.append("          \"lang\": \"").appendEscaped(c.lang).append("\",\n")
+                sb.append("          \"headword\": \"").appendEscaped(c.headword).append("\",\n")
+                sb.append("          \"preview\": \"").appendEscaped(c.preview).append("\",\n")
                 sb.append("          \"repetitions\": ").append(c.repetitions).append(",\n")
                 sb.append("          \"intervalDays\": ").append(c.intervalDays).append(",\n")
                 sb.append("          \"easeFactor\": ").append(c.easeFactor).append(",\n")
@@ -479,7 +603,7 @@ object FavoritesBackup {
                 sb.append("          \"lastReviewedAt\": ").append(c.lastReviewedAt ?: "null").append(",\n")
                 sb.append("          \"isKnownSkipped\": ").append(c.isKnownSkipped).append(",\n")
                 sb.append("          \"difficulty\": ").append(c.difficulty).append(",\n")
-                sb.append("          \"vocabState\": \"").append(escapeJson(c.vocabState)).append("\",\n")
+                sb.append("          \"vocabState\": \"").appendEscaped(c.vocabState).append("\",\n")
                 sb.append("          \"recognitionReps\": ").append(c.recognitionReps).append(",\n")
                 sb.append("          \"productionReps\": ").append(c.productionReps).append(",\n")
                 sb.append("          \"contextReps\": ").append(c.contextReps).append(",\n")
@@ -498,7 +622,7 @@ object FavoritesBackup {
             if (entry.dailyLogs.isNotEmpty()) sb.append('\n')
             entry.dailyLogs.forEachIndexed { idx, l ->
                 sb.append("        {\n")
-                sb.append("          \"dateKey\": \"").append(escapeJson(l.dateKey)).append("\",\n")
+                sb.append("          \"dateKey\": \"").appendEscaped(l.dateKey).append("\",\n")
                 sb.append("          \"wordsReviewed\": ").append(l.wordsReviewed).append(",\n")
                 sb.append("          \"wordsLearned\": ").append(l.wordsLearned).append(",\n")
                 sb.append("          \"xpEarned\": ").append(l.xpEarned).append(",\n")
@@ -514,7 +638,7 @@ object FavoritesBackup {
             if (entry.weeklyChallenges.isNotEmpty()) sb.append('\n')
             entry.weeklyChallenges.forEachIndexed { idx, w ->
                 sb.append("        {\n")
-                sb.append("          \"weekKey\": \"").append(escapeJson(w.weekKey)).append("\",\n")
+                sb.append("          \"weekKey\": \"").appendEscaped(w.weekKey).append("\",\n")
                 sb.append("          \"bestScore\": ").append(w.bestScore).append(",\n")
                 sb.append("          \"bestAccuracy\": ").append(w.bestAccuracy).append(",\n")
                 sb.append("          \"attempts\": ").append(w.attempts).append(",\n")
@@ -540,9 +664,9 @@ object FavoritesBackup {
             if (entry.grammarTopicProgress.isNotEmpty()) sb.append('\n')
             entry.grammarTopicProgress.forEachIndexed { idx, g ->
                 sb.append("        {\n")
-                sb.append("          \"topicId\": \"").append(escapeJson(g.topicId)).append("\",\n")
-                sb.append("          \"unitId\": \"").append(escapeJson(g.unitId)).append("\",\n")
-                sb.append("          \"levelId\": \"").append(escapeJson(g.levelId)).append("\",\n")
+                sb.append("          \"topicId\": \"").appendEscaped(g.topicId).append("\",\n")
+                sb.append("          \"unitId\": \"").appendEscaped(g.unitId).append("\",\n")
+                sb.append("          \"levelId\": \"").appendEscaped(g.levelId).append("\",\n")
                 sb.append("          \"lessonStageMask\": ").append(g.lessonStageMask).append(",\n")
                 sb.append("          \"bestScorePct\": ").append(g.bestScorePct).append(",\n")
                 sb.append("          \"passed\": ").append(g.passed).append(",\n")
@@ -555,7 +679,7 @@ object FavoritesBackup {
                 sb.append("          \"lapses\": ").append(g.lapses).append(",\n")
                 sb.append("          \"lastReviewedAtMs\": ").append(g.lastReviewedAtMs ?: "null").append(",\n")
                 sb.append("          \"nextReviewAtMs\": ").append(g.nextReviewAtMs).append(",\n")
-                sb.append("          \"weakTargetsJson\": \"").append(escapeJson(g.weakTargetsJson)).append("\",\n")
+                sb.append("          \"weakTargetsJson\": \"").appendEscaped(g.weakTargetsJson).append("\",\n")
                 sb.append("          \"updatedAtMs\": ").append(g.updatedAtMs).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.grammarTopicProgress.size) sb.append(',')
@@ -566,14 +690,14 @@ object FavoritesBackup {
             if (entry.grammarTestAttempts.isNotEmpty()) sb.append('\n')
             entry.grammarTestAttempts.forEachIndexed { idx, a ->
                 sb.append("        {\n")
-                sb.append("          \"id\": \"").append(escapeJson(a.id)).append("\",\n")
-                sb.append("          \"scope\": \"").append(escapeJson(a.scope)).append("\",\n")
-                sb.append("          \"targetId\": \"").append(escapeJson(a.targetId)).append("\",\n")
+                sb.append("          \"id\": \"").appendEscaped(a.id).append("\",\n")
+                sb.append("          \"scope\": \"").appendEscaped(a.scope).append("\",\n")
+                sb.append("          \"targetId\": \"").appendEscaped(a.targetId).append("\",\n")
                 sb.append("          \"scorePct\": ").append(a.scorePct).append(",\n")
                 sb.append("          \"correctCount\": ").append(a.correctCount).append(",\n")
                 sb.append("          \"totalCount\": ").append(a.totalCount).append(",\n")
                 sb.append("          \"passed\": ").append(a.passed).append(",\n")
-                sb.append("          \"missedTargetsJson\": \"").append(escapeJson(a.missedTargetsJson)).append("\",\n")
+                sb.append("          \"missedTargetsJson\": \"").appendEscaped(a.missedTargetsJson).append("\",\n")
                 sb.append("          \"createdAtMs\": ").append(a.createdAtMs).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.grammarTestAttempts.size) sb.append(',')
@@ -585,9 +709,9 @@ object FavoritesBackup {
             entry.history.forEachIndexed { idx, h ->
                 sb.append("        {\n")
                 sb.append("          \"entryId\": ").append(h.entryId).append(",\n")
-                sb.append("          \"lang\": \"").append(escapeJson(h.lang)).append("\",\n")
-                sb.append("          \"headword\": \"").append(escapeJson(h.headword)).append("\",\n")
-                sb.append("          \"preview\": \"").append(escapeJson(h.preview)).append("\",\n")
+                sb.append("          \"lang\": \"").appendEscaped(h.lang).append("\",\n")
+                sb.append("          \"headword\": \"").appendEscaped(h.headword).append("\",\n")
+                sb.append("          \"preview\": \"").appendEscaped(h.preview).append("\",\n")
                 sb.append("          \"viewedAt\": ").append(h.viewedAt).append(",\n")
                 sb.append("          \"lookupCount\": ").append(h.lookupCount).append("\n")
                 sb.append("        }")
@@ -599,15 +723,15 @@ object FavoritesBackup {
             if (entry.chunkCards.isNotEmpty()) sb.append('\n')
             entry.chunkCards.forEachIndexed { idx, c ->
                 sb.append("        {\n")
-                sb.append("          \"id\": \"").append(escapeJson(c.id)).append("\",\n")
-                sb.append("          \"phrase\": \"").append(escapeJson(c.phrase)).append("\",\n")
-                sb.append("          \"normalizedKey\": \"").append(escapeJson(c.normalizedKey)).append("\",\n")
+                sb.append("          \"id\": \"").appendEscaped(c.id).append("\",\n")
+                sb.append("          \"phrase\": \"").appendEscaped(c.phrase).append("\",\n")
+                sb.append("          \"normalizedKey\": \"").appendEscaped(c.normalizedKey).append("\",\n")
                 sb.append("          \"baseEntryId\": ").append(c.baseEntryId ?: "null").append(",\n")
-                sb.append("          \"contextSentence\": \"").append(escapeJson(c.contextSentence)).append("\",\n")
-                sb.append("          \"translationL1\": \"").append(escapeJson(c.translationL1)).append("\",\n")
-                sb.append("          \"sourceType\": \"").append(escapeJson(c.sourceType)).append("\",\n")
-                sb.append("          \"sourceId\": \"").append(escapeJson(c.sourceId)).append("\",\n")
-                sb.append("          \"vocabState\": \"").append(escapeJson(c.vocabState)).append("\",\n")
+                sb.append("          \"contextSentence\": \"").appendEscaped(c.contextSentence).append("\",\n")
+                sb.append("          \"translationL1\": \"").appendEscaped(c.translationL1).append("\",\n")
+                sb.append("          \"sourceType\": \"").appendEscaped(c.sourceType).append("\",\n")
+                sb.append("          \"sourceId\": \"").appendEscaped(c.sourceId).append("\",\n")
+                sb.append("          \"vocabState\": \"").appendEscaped(c.vocabState).append("\",\n")
                 sb.append("          \"stabilityDays\": ").append(c.stabilityDays).append(",\n")
                 sb.append("          \"difficulty\": ").append(c.difficulty).append(",\n")
                 sb.append("          \"dueEpochMs\": ").append(c.dueEpochMs).append(",\n")
@@ -624,10 +748,10 @@ object FavoritesBackup {
             if (entry.readerDocuments.isNotEmpty()) sb.append('\n')
             entry.readerDocuments.forEachIndexed { idx, d ->
                 sb.append("        {\n")
-                sb.append("          \"id\": \"").append(escapeJson(d.id)).append("\",\n")
-                sb.append("          \"title\": \"").append(escapeJson(d.title)).append("\",\n")
-                sb.append("          \"format\": \"").append(escapeJson(d.format)).append("\",\n")
-                sb.append("          \"bodyText\": \"").append(escapeJson(d.bodyText)).append("\",\n")
+                sb.append("          \"id\": \"").appendEscaped(d.id).append("\",\n")
+                sb.append("          \"title\": \"").appendEscaped(d.title).append("\",\n")
+                sb.append("          \"format\": \"").appendEscaped(d.format).append("\",\n")
+                sb.append("          \"bodyText\": \"").appendEscaped(d.bodyText).append("\",\n")
                 sb.append("          \"scrollOffset\": ").append(d.scrollOffset).append(",\n")
                 sb.append("          \"totalTokens\": ").append(d.totalTokens).append(",\n")
                 sb.append("          \"knownTokens\": ").append(d.knownTokens).append(",\n")
@@ -641,7 +765,7 @@ object FavoritesBackup {
             if (entry.gradedStoryProgress.isNotEmpty()) sb.append('\n')
             entry.gradedStoryProgress.forEachIndexed { idx, g ->
                 sb.append("        {\n")
-                sb.append("          \"storyId\": \"").append(escapeJson(g.storyId)).append("\",\n")
+                sb.append("          \"storyId\": \"").appendEscaped(g.storyId).append("\",\n")
                 sb.append("          \"completed\": ").append(g.completed).append(",\n")
                 sb.append("          \"comprehensionScore\": ").append(g.comprehensionScore).append(",\n")
                 sb.append("          \"lastReadEpochMs\": ").append(g.lastReadEpochMs).append(",\n")
@@ -655,8 +779,8 @@ object FavoritesBackup {
             if (entry.mediaLessonProgress.isNotEmpty()) sb.append('\n')
             entry.mediaLessonProgress.forEachIndexed { idx, m ->
                 sb.append("        {\n")
-                sb.append("          \"lessonId\": \"").append(escapeJson(m.lessonId)).append("\",\n")
-                sb.append("          \"seriesId\": \"").append(escapeJson(m.seriesId)).append("\",\n")
+                sb.append("          \"lessonId\": \"").appendEscaped(m.lessonId).append("\",\n")
+                sb.append("          \"seriesId\": \"").appendEscaped(m.seriesId).append("\",\n")
                 sb.append("          \"lastPositionMs\": ").append(m.lastPositionMs).append(",\n")
                 sb.append("          \"blindListenDone\": ").append(m.blindListenDone).append(",\n")
                 sb.append("          \"comprehensionScorePct\": ").append(m.comprehensionScorePct).append(",\n")
@@ -672,13 +796,13 @@ object FavoritesBackup {
             if (entry.errorEvents.isNotEmpty()) sb.append('\n')
             entry.errorEvents.forEachIndexed { idx, e ->
                 sb.append("        {\n")
-                sb.append("          \"id\": \"").append(escapeJson(e.id)).append("\",\n")
-                sb.append("          \"category\": \"").append(escapeJson(e.category)).append("\",\n")
-                sb.append("          \"source\": \"").append(escapeJson(e.source)).append("\",\n")
-                sb.append("          \"itemId\": \"").append(escapeJson(e.itemId)).append("\",\n")
-                sb.append("          \"sessionId\": \"").append(escapeJson(e.sessionId)).append("\",\n")
-                sb.append("          \"expectedText\": \"").append(escapeJson(e.expectedText)).append("\",\n")
-                sb.append("          \"actualText\": \"").append(escapeJson(e.actualText)).append("\",\n")
+                sb.append("          \"id\": \"").appendEscaped(e.id).append("\",\n")
+                sb.append("          \"category\": \"").appendEscaped(e.category).append("\",\n")
+                sb.append("          \"source\": \"").appendEscaped(e.source).append("\",\n")
+                sb.append("          \"itemId\": \"").appendEscaped(e.itemId).append("\",\n")
+                sb.append("          \"sessionId\": \"").appendEscaped(e.sessionId).append("\",\n")
+                sb.append("          \"expectedText\": \"").appendEscaped(e.expectedText).append("\",\n")
+                sb.append("          \"actualText\": \"").appendEscaped(e.actualText).append("\",\n")
                 sb.append("          \"createdAtMs\": ").append(e.createdAtMs).append("\n")
                 sb.append("        }")
                 if (idx + 1 < entry.errorEvents.size) sb.append(',')
@@ -689,11 +813,11 @@ object FavoritesBackup {
             if (entry.coinLedger.isNotEmpty()) sb.append('\n')
             entry.coinLedger.forEachIndexed { idx, c ->
                 sb.append("        {\n")
-                sb.append("          \"id\": \"").append(escapeJson(c.id)).append("\",\n")
+                sb.append("          \"id\": \"").appendEscaped(c.id).append("\",\n")
                 sb.append("          \"amount\": ").append(c.amount).append(",\n")
-                sb.append("          \"kind\": \"").append(escapeJson(c.kind)).append("\",\n")
-                sb.append("          \"reason\": \"").append(escapeJson(c.reason)).append("\",\n")
-                sb.append("          \"status\": \"").append(escapeJson(c.status)).append("\",\n")
+                sb.append("          \"kind\": \"").appendEscaped(c.kind).append("\",\n")
+                sb.append("          \"reason\": \"").appendEscaped(c.reason).append("\",\n")
+                sb.append("          \"status\": \"").appendEscaped(c.status).append("\",\n")
                 sb.append("          \"createdAtMs\": ").append(c.createdAtMs).append(",\n")
                 sb.append("          \"synced\": ").append(c.synced).append("\n")
                 sb.append("        }")
@@ -705,7 +829,7 @@ object FavoritesBackup {
             if (entry.weeklyHabit.isNotEmpty()) sb.append('\n')
             entry.weeklyHabit.forEachIndexed { idx, w ->
                 sb.append("        {\n")
-                sb.append("          \"weekKey\": \"").append(escapeJson(w.weekKey)).append("\",\n")
+                sb.append("          \"weekKey\": \"").appendEscaped(w.weekKey).append("\",\n")
                 sb.append("          \"goalDays\": ").append(w.goalDays).append(",\n")
                 sb.append("          \"completedDays\": ").append(w.completedDays).append(",\n")
                 sb.append("          \"pausedRestUsed\": ").append(w.pausedRestUsed).append("\n")
