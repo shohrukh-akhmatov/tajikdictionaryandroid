@@ -790,8 +790,8 @@ object WordGameEngine {
                 card = card,
                 challengeKind = challengeKind(stage, prompt.target),
                 choices = makeChoicesForTarget(card, allPool, fallbackDistractors,
-                    prompt.target, accepted + fallbackAccepted),
-                tiles = tiles,
+                    prompt.target, accepted + fallbackAccepted, studyMode.partner),
+                tiles = makeTiles(prompt.target),
                 clozeSentence = "${prompt.prefix}____${prompt.suffix}",
                 isNewWord = existing?.lastReviewedAtMs == null,
                 targetAnswer = prompt.target,
@@ -817,7 +817,7 @@ object WordGameEngine {
                 card = card,
                 challengeKind = challengeKind(stage, fallbackBuild),
                 choices = makeChoicesForTarget(card, allPool, fallbackDistractors,
-                    fallbackTarget, fallbackAccepted),
+                    fallbackTarget, fallbackAccepted, studyMode.partner),
                 tiles = tiles,
                 clozeSentence = clozeSentence,
                 isNewWord = existing?.lastReviewedAtMs == null,
@@ -838,9 +838,10 @@ object WordGameEngine {
         card: WordCardCandidate,
         pool: List<WordCardCandidate>,
         fallbackDistractors: List<String>,
+        targetLanguage: Language? = null,
     ): List<String> = makeChoicesForTarget(card, pool, fallbackDistractors,
         primaryTargetWord(card.preview).ifEmpty { card.headword },
-        acceptedTargetAnswers(card.preview))
+        acceptedTargetAnswers(card.preview), targetLanguage)
 
     // Use the same exact-answer normalization for deduplication, including
     // spacing, apostrophe variants, Russian ё/е, and infinitive-prefix variants.
@@ -870,6 +871,7 @@ object WordGameEngine {
         fallbackDistractors: List<String>,
         correctChoice: String,
         acceptedAnswers: List<String>,
+        targetLanguage: Language?,
     ): List<String> {
         if (correctChoice.isBlank()) return emptyList()
         val seen = hashSetOf(choiceKey(correctChoice))
@@ -910,9 +912,14 @@ object WordGameEngine {
         }
 
         if (distractors.size < 3) {
-            // Built-in one-word alternatives cannot serve as meaningful
-            // distractors for a phrase/collocation cloze.
-            val builtIn = if (choiceScript(correctChoice) == 1) FALLBACK_EN_DISTRACTORS else FALLBACK_RU_DISTRACTORS
+            // Script is not language identity. Only a known English/Russian
+            // target may use that language's built-in alternatives, and even
+            // these must match the cloze's word/phrase shape.
+            val builtIn = when (targetLanguage) {
+                Language.ENGLISH -> FALLBACK_EN_DISTRACTORS
+                Language.RUSSIAN -> FALLBACK_RU_DISTRACTORS
+                else -> emptyList()
+            }
             for (word in builtIn) {
                 addDistractor(word)
                 if (distractors.size == 3) break

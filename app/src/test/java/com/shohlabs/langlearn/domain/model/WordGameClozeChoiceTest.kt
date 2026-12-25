@@ -22,6 +22,7 @@ class WordGameClozeChoiceTest {
         val actual = item(selected, alternatives)
         assertEquals(ChallengeKind.TYPING, actual.challengeKind)
         assertEquals("went", actual.targetAnswer)
+        assertEquals("went".toList().sorted(), actual.tiles.joinToString("").toList().sorted())
         assertEquals(1, actual.choices.count { it.equals("went", ignoreCase = true) })
         assertEquals(4, actual.choices.size)
         assertFalse(actual.choices.any { it.lowercase() in setOf("go", "travel", "walked") })
@@ -38,6 +39,7 @@ class WordGameClozeChoiceTest {
         val english = item(flight, phrases)
         assertTrue(WordGameEngine.canPresentMultipleChoice(english))
         assertTrue("took off" in english.choices)
+        assertEquals("took off".toList().sorted(), english.tiles.joinToString("").toList().sorted())
         assertFalse("take off" in english.choices)
         assertFalse("left the ground" in english.choices)
         assertTrue(english.choices.all { ' ' in it })
@@ -61,6 +63,24 @@ class WordGameClozeChoiceTest {
         assertSame(actual, WordGameEngine.asMultipleChoiceIfReady(actual))
         val malformed = actual.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
         assertEquals(ChallengeKind.TYPING, WordGameEngine.asMultipleChoiceIfReady(malformed).challengeKind)
+    }
+
+    @Test fun builtInFallbackNeedsExactLanguageAndNeverTreatsScriptAsLanguage() {
+        val tajik = card(1, "хона")
+        val uzbek = card(2, "uy")
+        assertEquals(listOf("хона"), WordGameEngine.makeChoices(tajik, emptyList(), emptyList(), Language.TAJIK))
+        assertEquals(listOf("uy"), WordGameEngine.makeChoices(uzbek, emptyList(), emptyList(), Language.UZBEK))
+        assertEquals(listOf("uy"), WordGameEngine.makeChoices(uzbek, emptyList(), emptyList()))
+        val explicitTajik = WordGameEngine.makeChoices(tajik, emptyList(), listOf("китоб", "мактаб"), Language.TAJIK)
+        assertEquals(setOf("хона", "китоб", "мактаб"), explicitTajik.toSet())
+        val explicitUzbek = WordGameEngine.makeChoices(uzbek, emptyList(), listOf("kitob", "maktab"), Language.UZBEK)
+        assertEquals(setOf("uy", "kitob", "maktab"), explicitUzbek.toSet())
+        // Current supported training directions have EN/RU partners and retain
+        // their own built-in fallback when a single-word prompt has no pool.
+        val english = item(card(3, "go", en = "Yesterday I {{went}}."), emptyList())
+        val russian = item(card(4, "дом", ru = "Он увидел {{дом}}."), emptyList(), DictionaryMode.TJ_RU)
+        assertTrue(WordGameEngine.canPresentMultipleChoice(english))
+        assertTrue(WordGameEngine.canPresentMultipleChoice(russian))
     }
 
     @Test fun missingDuplicateAndAmbiguousChoicesAreNeverConvertible() {
