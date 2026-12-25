@@ -122,6 +122,19 @@ internal fun vocabularyConfirmExisting(
 
 private enum class VocabularyReviewOutcome { Confirmed, Denied, Unknown }
 
+/** One physical lookup per screen composition, even when visit/owner changes.
+ * Revoking a visit invalidates publication but never frees an in-flight read. */
+internal class VocabularyDetailReadGate {
+    var pending by mutableStateOf<Any?>(null)
+        private set
+
+    fun begin(): Any? = if (pending == null) Any().also { pending = it } else null
+    fun owns(request: Any): Boolean = pending === request
+    fun finish(request: Any) {
+        if (owns(request)) pending = null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VocabularyListScreen(
@@ -191,7 +204,7 @@ internal fun VocabularyListScreen(
     var busy by remember(visit) { mutableStateOf(emptySet<Long>()) }
     var uncertain by remember(visit) { mutableStateOf(emptySet<Long>()) }
     var selectedDetail by remember(visit, receipt) { mutableStateOf<FlashcardEntity?>(null) }
-    var detailRequest by remember(visit, receipt) { mutableStateOf<Any?>(null) }
+    val detailReads = remember { VocabularyDetailReadGate() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val now = System.currentTimeMillis()
@@ -269,21 +282,33 @@ internal fun VocabularyListScreen(
             snapshot.rows.flashcards.singleOrNull { it.entryId == card.entryId } != card ||
             card.headword.isBlank() || card.lang.isBlank() ||
             !vocabularyRowsMatch(snapshot.rows.flashcards, signalRows.orEmpty())) return
-        val request = Any()
-        detailRequest = request
+        val request = detailReads.begin() ?: return
         scope.launch {
             try {
-                val matches = userData.withOwnedWordGameTransaction(snapshot.receipt) { db ->
-                    expectedVisit.isActive() && db.flashcards().get(card.entryId) == card &&
-                        expectedVisit.isActive()
-                } == true
-                if (matches && sourceCurrent(snapshot, expectedVisit) && detailRequest === request &&
-                    vocabularyRowsMatch(snapshot.rows.flashcards, signalRows.orEmpty())) {
-                    selectedDetail = card
+                val matches = try {
+                    userData.withOwnedWordGameTransaction(snapshot.receipt) { db ->
+                        expectedVisit.isActive() && db.flashcards().get(card.entryId) == card &&
+                            expectedVisit.isActive()
+                    } == true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { /* unavailable data never opens a detail */ }
-            finally { if (detailRequest === request) detailRequest = null }
+                if (sourceCurrent(snapshot, expectedVisit) && detailReads.owns(request) &&
+                    vocabularyRowsMatch(snapshot.rows.flashcards, signalRows.orEmpty())) {
+                    if (matches) {
+                        selectedDetail = card
+                    } else {
+                        Toast.makeText(
+                            context, context.getString(R.string.wordgame_session_unavailable),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            } finally {
+                detailReads.finish(request)
+            }
         }
     }
 
@@ -454,7 +479,8 @@ internal fun VocabularyListScreen(
                         }
                         ListItem(
                             modifier = Modifier.fillMaxWidth().clickable(
-                                enabled = renderedPractice != null && visit != null && card.headword.isNotBlank(),
+                                enabled = renderedPractice != null && visit != null && detailReads.pending == null &&
+                                    card.headword.isNotBlank() && card.lang.isNotBlank(),
                                 onClick = {
                                     val snapshot = renderedPractice
                                     val currentVisit = visit
