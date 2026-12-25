@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_unit_expanded">Ochildi</string>
+    <string name="grammar_unit_collapsed">Yopildi</string>
+    <string name="grammar_unit_detail_unavailable">Bo‘limning qo‘shimcha ma’lumotlari mavjud emas. Darslarni ochishingiz mumkin.</string>
+</resources>

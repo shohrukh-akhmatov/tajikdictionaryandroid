@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_unit_expanded">Expanded</string>
+    <string name="grammar_unit_collapsed">Collapsed</string>
+    <string name="grammar_unit_detail_unavailable">Additional unit details unavailable. You can still open the lessons.</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="grammar_unit_expanded">Развёрнуто</string>
+    <string name="grammar_unit_collapsed">Свёрнуто</string>
+    <string name="grammar_unit_detail_unavailable">Дополнительные материалы блока недоступны. Уроки можно открыть.</string>
+</resources>

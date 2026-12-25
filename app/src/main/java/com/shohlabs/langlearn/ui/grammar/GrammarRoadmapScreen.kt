@@ -3,6 +3,7 @@ package com.shohlabs.langlearn.ui.grammar
 import com.shohlabs.langlearn.ads.AdPlacement
 import com.shohlabs.langlearn.ads.InlineBanner
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Verified
 import com.shohlabs.langlearn.ui.responsive.AssistChip
 import com.shohlabs.langlearn.ui.responsive.Button
@@ -45,7 +46,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -117,11 +120,6 @@ fun GrammarRoadmapScreen(
         attempts.filter { it.scope == "level" && it.passed }.map { it.targetId }.toSet()
     }
     val nowMs = remember { System.currentTimeMillis() }
-    val dueTopics = remember(progressList, nowMs) {
-        progressList
-            .filter { (it.passed || it.nextReviewAtMs > 0L) && it.nextReviewAtMs in 1..nowMs }
-            .sortedBy { it.nextReviewAtMs }
-    }
     val weakUnitIds = remember(diagnosticReport) {
         diagnosticReport?.weakGrammarUnitIds.orEmpty().distinct()
     }
@@ -207,44 +205,9 @@ fun GrammarRoadmapScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (dueTopics.isNotEmpty()) {
-                item {
-                    AppCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = if (dueTopics.size == 1) {
-                                            stringResource(R.string.grammar_due_topic_one, 1)
-                                        } else {
-                                            stringResource(R.string.grammar_due_topic_many, dueTopics.size)
-                                        },
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                Text(
-                                    stringResource(R.string.grammar_fsrs_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    val target = if (dueTopics.size > 1) "interleaved" else dueTopics.first().topicId
-                                    onOpenExercise("fsrs_review", target)
-                                },
-                            ) {
-                                Text(stringResource(R.string.grammar_review_btn))
-                            }
-                        }
-                    }
-                }
-            }
+            // Personalized FSRS review is held until an exact owned learner
+            // projection and executable review are available. Do not advertise
+            // a route that currently rejects every fsrs_review request.
 
             if (weakUnitIds.isNotEmpty()) {
                 item {
@@ -372,17 +335,34 @@ fun GrammarRoadmapScreen(
                 val progress = if (unit.topics.isNotEmpty()) passedCount.toFloat() / unit.topics.size else 0f
                 val isExpanded = expandedUnitId == unit.id || (expandedUnitId == null && unit == levelUnits.firstOrNull())
                 val isFocusUnit = unit.id in weakUnitSet
-                val unitDetail by produceState<GrammarUnitDetail?>(initialValue = null, unit.id, isExpanded) {
+                var detailAttempt by remember(grammar, course, unit.id) { mutableStateOf(Any()) }
+                val detailLoad = remember(grammar, course, unit.id, isExpanded, detailAttempt) {
+                    mutableStateOf<GrammarRoadmapUnitState>(GrammarRoadmapUnitState.Loading)
+                }
+                val currentDetailLoad by rememberUpdatedState(detailLoad)
+                LaunchedEffect(detailLoad) {
                     if (isExpanded) {
-                        value = grammar.loadUnit(unit.id)
+                        loadGrammarRoadmapUnit(
+                            unitId = unit.id,
+                            read = { grammar.loadUnit(unit.id) },
+                            isCurrent = { currentDetailLoad === detailLoad },
+                            publish = { detailLoad.value = it },
+                        )
                     }
                 }
+                val unitDetail = (detailLoad.value as? GrammarRoadmapUnitState.Ready)?.detail
                 var showChecklist by rememberSaveable(unit.id) { mutableStateOf(false) }
 
                 AppCard {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                        val expansionState = stringResource(if (isExpanded)
+                            R.string.grammar_unit_expanded else R.string.grammar_unit_collapsed)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) {
+                                    expandedUnitId = if (isExpanded) "__none__" else unit.id
+                                }
+                                .semantics { stateDescription = expansionState },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -415,14 +395,10 @@ fun GrammarRoadmapScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = {
-                                expandedUnitId = if (isExpanded) "__none__" else unit.id
-                            }) {
-                                Icon(
-                                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = null,
-                                )
-                            }
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = null,
+                            )
                         }
                         LinearProgressIndicator(
                             progress = { progress },
@@ -442,6 +418,28 @@ fun GrammarRoadmapScreen(
                                     nowMs = nowMs,
                                     onClick = { onOpenTopic(topic.id) },
                                 )
+                            }
+                            when (detailLoad.value) {
+                                GrammarRoadmapUnitState.Loading -> Text(
+                                    stringResource(R.string.grammar_loading_lesson),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                GrammarRoadmapUnitState.BundledUnavailable, GrammarRoadmapUnitState.RetryableReadFailure -> {
+                                    Text(stringResource(R.string.grammar_unit_detail_unavailable),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (detailLoad.value == GrammarRoadmapUnitState.RetryableReadFailure) {
+                                        OutlinedButton(onClick = {
+                                            if (currentDetailLoad === detailLoad &&
+                                                detailLoad.value == GrammarRoadmapUnitState.RetryableReadFailure) {
+                                                detailLoad.value = GrammarRoadmapUnitState.Loading
+                                                detailAttempt = Any()
+                                            }
+                                        }) { Text(stringResource(R.string.search_retry)) }
+                                    }
+                                }
+                                is GrammarRoadmapUnitState.Ready -> Unit
                             }
                             unitDetail?.checklistMd?.takeIf { it.isNotBlank() }?.let { checklistMd ->
                                 Spacer(Modifier.height(8.dp))
@@ -543,6 +541,39 @@ internal suspend fun loadGrammarRoadmapIndex(
     } catch (_: Exception) {
         // Parser failures and unclassified errors are not evidence that a retry is useful.
         GrammarRoadmapIndexState.BundledUnavailable
+    }
+    caller.ensureActive()
+    if (isCurrent()) publish(state)
+}
+
+internal sealed interface GrammarRoadmapUnitState {
+    data object Loading : GrammarRoadmapUnitState
+    data object BundledUnavailable : GrammarRoadmapUnitState
+    data object RetryableReadFailure : GrammarRoadmapUnitState
+    data class Ready(val detail: GrammarUnitDetail) : GrammarRoadmapUnitState
+}
+
+internal suspend fun loadGrammarRoadmapUnit(
+    unitId: String,
+    read: suspend () -> GrammarUnitDetail?,
+    isCurrent: () -> Boolean,
+    publish: (GrammarRoadmapUnitState) -> Unit,
+) {
+    val caller = currentCoroutineContext()
+    caller.ensureActive()
+    if (!isCurrent()) return
+    val state = try {
+        val detail = read()
+        if (detail == null || detail.index.id != unitId) GrammarRoadmapUnitState.BundledUnavailable
+        else GrammarRoadmapUnitState.Ready(detail)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: FileNotFoundException) {
+        GrammarRoadmapUnitState.BundledUnavailable
+    } catch (_: IOException) {
+        GrammarRoadmapUnitState.RetryableReadFailure
+    } catch (_: Exception) {
+        GrammarRoadmapUnitState.BundledUnavailable
     }
     caller.ensureActive()
     if (isCurrent()) publish(state)
