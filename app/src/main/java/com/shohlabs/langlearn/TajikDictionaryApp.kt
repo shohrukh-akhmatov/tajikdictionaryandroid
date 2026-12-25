@@ -28,7 +28,12 @@ import java.io.File
 import java.io.IOException
 
 /** Manual dependency container — manages shared dictionary + multi-learner profile session. */
-class AppContainer(context: Context, sharedSettings: SettingsRepository? = null) {
+class AppContainer(
+    context: Context,
+    sharedSettings: SettingsRepository? = null,
+    sharedDictionary: (() -> DictionaryRepository)? = null,
+    sharedWordImages: (() -> WordImageCatalog)? = null,
+) {
     private val appContext = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -52,8 +57,8 @@ class AppContainer(context: Context, sharedSettings: SettingsRepository? = null)
         )
     }
 
-    val dictionary: DictionaryRepository by lazy { DictionaryRepository(DictionaryDatabase(appContext)) }
-    val wordImages: WordImageCatalog by lazy { WordImageCatalog.fromAssets(appContext) }
+    val dictionary: DictionaryRepository by lazy { sharedDictionary?.invoke() ?: DictionaryRepository(DictionaryDatabase(appContext)) }
+    val wordImages: WordImageCatalog by lazy { sharedWordImages?.invoke() ?: WordImageCatalog.fromAssets(appContext) }
     val sentenceAudio: PrebundledAudioCatalog by lazy { PrebundledAudioCatalog.fromAssets(appContext) }
     val sentenceAudioPlayer: SentenceAudioPlayer by lazy { SentenceAudioPlayer(appContext, sentenceAudio) }
     val grammar: GrammarRepository by lazy { GrammarRepository.fromAssets(appContext) }
@@ -123,13 +128,30 @@ internal class LocalAppServices<S : Any, C : Any>(
     val interactive: C by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { interactiveFactory(settings) }
 }
 
+/** Public widget and interactive routes reuse one lazily opened read-only dictionary and image catalog. */
+internal class LocalPublicDictionaryServices<D : Any, I : Any>(
+    dictionaryFactory: () -> D,
+    imageFactory: () -> I,
+) {
+    val dictionary: D by lazy(LazyThreadSafetyMode.SYNCHRONIZED, dictionaryFactory)
+    val images: I by lazy(LazyThreadSafetyMode.SYNCHRONIZED, imageFactory)
+}
+
 class TajikDictionaryApp : Application() {
     // Factories are not invoked during Application construction. Android has
     // attached the application context before any actual receiver/activity use.
+    private val publicDictionaryServices = LocalPublicDictionaryServices(
+        dictionaryFactory = { DictionaryRepository(DictionaryDatabase(applicationContext)) },
+        imageFactory = { WordImageCatalog.fromAssets(applicationContext) },
+    )
     private val services = LocalAppServices(
         settingsFactory = { SettingsRepository(applicationContext) },
-        interactiveFactory = { settings -> AppContainer(applicationContext, settings) },
+        interactiveFactory = { settings -> AppContainer(applicationContext, settings,
+            sharedDictionary = { publicDictionaryServices.dictionary },
+            sharedWordImages = { publicDictionaryServices.images }) },
     )
+    internal val publicDictionary: DictionaryRepository get() = publicDictionaryServices.dictionary
+    internal val publicWordImages: WordImageCatalog get() = publicDictionaryServices.images
     internal val reminderSettings: SettingsRepository get() = services.settings
     val container: AppContainer get() = services.interactive
 }

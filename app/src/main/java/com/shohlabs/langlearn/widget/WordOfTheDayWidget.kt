@@ -27,9 +27,11 @@ class WordOfTheDayWidget : AppWidgetProvider() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as TajikDictionaryApp
-                val mode = app.container.settings.mode.first()
-                val entry = app.container.dictionary.illustratedWordOfTheDay(app.container.wordImages)
-                val preview = entry?.let { app.container.dictionary.preview(it.id, mode) }.orEmpty()
+                // Public content only: do not open the interactive learner container on a widget wake.
+                val mode = app.reminderSettings.mode.first()
+                val dictionary = app.publicDictionary
+                val entry = dictionary.illustratedWordOfTheDay(app.publicWordImages)
+                val preview = entry?.let { dictionary.preview(it.id, mode) }.orEmpty()
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_word_of_the_day).apply {

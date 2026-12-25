@@ -35,6 +35,45 @@ class LocalAppServicesTest {
         assertEquals(1, interactiveCreated)
     }
 
+    @Test fun publicWidgetResourcesDoNotCreateInteractiveAndAreSharedOnRace() {
+        val dictionaries = AtomicInteger()
+        val catalogs = AtomicInteger()
+        val interactiveCreated = AtomicInteger()
+        val public = LocalPublicDictionaryServices(
+            dictionaryFactory = { dictionaries.incrementAndGet(); Any() },
+            imageFactory = { catalogs.incrementAndGet(); Any() },
+        )
+        val services = LocalAppServices(
+            settingsFactory = { Any() },
+            interactiveFactory = { _: Any ->
+                interactiveCreated.incrementAndGet()
+                public.dictionary to public.images
+            },
+        )
+        services.settings
+        val widgetDictionary = public.dictionary
+        assertEquals(0, interactiveCreated.get())
+        assertEquals(0, catalogs.get())
+        val executor = Executors.newFixedThreadPool(2)
+        val start = CountDownLatch(1)
+        try {
+            val widget = executor.submit(Callable { start.await(); public.dictionary to public.images })
+            val interactive = executor.submit(Callable { start.await(); services.interactive })
+            start.countDown()
+            val widgetPair = widget.get(5, TimeUnit.SECONDS)
+            val appPair = interactive.get(5, TimeUnit.SECONDS)
+            assertSame(widgetDictionary, widgetPair.first)
+            assertSame(widgetPair.first, appPair.first)
+            assertSame(widgetPair.second, appPair.second)
+            assertEquals(1, dictionaries.get())
+            assertEquals(1, catalogs.get())
+            assertEquals(1, interactiveCreated.get())
+        } finally {
+            start.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun racingInteractiveAndReminderStartsShareOneSettingsInstance() {
         val settingsCreated = AtomicInteger()
         val interactiveCreated = AtomicInteger()
