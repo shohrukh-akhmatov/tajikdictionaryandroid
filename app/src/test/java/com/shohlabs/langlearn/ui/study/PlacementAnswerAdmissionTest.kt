@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.study
 
+import com.shohlabs.langlearn.data.settings.EnglishPracticeSave
 import com.shohlabs.langlearn.domain.model.DiagnosticAnchor
 import com.shohlabs.langlearn.domain.model.DiagnosticBlankSpec
 import com.shohlabs.langlearn.domain.model.DiagnosticDualClozeItem
@@ -14,6 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlacementAnswerAdmissionTest {
+    @Test
+    fun initialRoundCannotPublishUntilDurableSaveAndExactCurrentReadback() {
+        assertTrue(admitsInitialPlacementPublication(EnglishPracticeSave.SAVED, true, true, true, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.DENIED, true, true, true, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.UNCONFIRMED, true, true, true, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.SAVED, false, true, true, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.SAVED, true, false, true, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.SAVED, true, true, false, true))
+        assertFalse(admitsInitialPlacementPublication(EnglishPracticeSave.SAVED, true, true, true, false))
+    }
+
     @Test
     fun combinedRawUtf8LimitIncludesEveryBlankAndSeparator() {
         assertTrue(placementInputsWithinLimit(listOf("a".repeat(4_000))))

@@ -202,6 +202,72 @@ class EnglishPracticeOwnershipTest {
     }
 
     @Test
+    fun initialDraftComparesExactNullAndNonNullDurablePreimages() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        val owner = settings.snapshot().identity
+        val initial = EnglishPracticeVisit()
+        assertEquals(EnglishPracticeSave.SAVED, settings.saveOwnedEnglishPracticeDraft(
+            owner, initial, initial.fresh(), "initial", EnglishPracticeDraftExpectation.Exact(null),
+        ) { true })
+        val refused = EnglishPracticeVisit()
+        assertEquals(EnglishPracticeSave.DENIED, settings.saveOwnedEnglishPracticeDraft(
+            owner, refused, refused.fresh(), "must not replace", EnglishPracticeDraftExpectation.Exact(null),
+        ) { true })
+        assertEquals("initial", settings.snapshot().draft)
+        val replacement = EnglishPracticeVisit()
+        assertEquals(EnglishPracticeSave.SAVED, settings.saveOwnedEnglishPracticeDraft(
+            owner, replacement, replacement.fresh(), "replacement", EnglishPracticeDraftExpectation.Exact("initial"),
+        ) { true })
+        assertEquals("replacement", settings.snapshot().draft)
+        assertEquals(EnglishPracticeSave.SAVED, settings.draft(owner, replacement, "ordinary in-round save"))
+        assertEquals("ordinary in-round save", settings.snapshot().draft)
+    }
+
+    @Test
+    fun initialDraftRejectsInterveningDurableValueInsideEditAndKeepsPriorReport() = runBlocking {
+        val store = FaultStore()
+        val settings = SettingsRepository(store)
+        val owner = settings.snapshot().identity
+        assertEquals(EnglishPracticeReportState.CONFIRMED,
+            settings.report(owner, EnglishPracticeVisit(), "prior report").state)
+        assertEquals(EnglishPracticeSave.SAVED, settings.draft(owner, EnglishPracticeVisit(), "rendered draft"))
+        val key = "english_practice_owned_draft_v2_${settings.snapshot().storageScope}"
+        store.replaceDraftBeforeNextTransform = key to "unsafe intervening draft"
+        val newVisit = EnglishPracticeVisit()
+        assertEquals(EnglishPracticeSave.DENIED, settings.saveOwnedEnglishPracticeDraft(
+            owner, newVisit, newVisit.fresh(), "empty new attempt",
+            EnglishPracticeDraftExpectation.Exact("rendered draft"),
+        ) { true })
+        assertEquals("unsafe intervening draft", settings.snapshot().draft)
+        assertEquals("prior report", settings.snapshot().report)
+
+        val emptyStore = FaultStore()
+        val emptySettings = SettingsRepository(emptyStore)
+        val emptyOwner = emptySettings.snapshot().identity
+        assertNull(emptySettings.snapshot().draft)
+        val emptyKey = "english_practice_owned_draft_v2_${emptySettings.snapshot().storageScope}"
+        emptyStore.replaceDraftBeforeNextTransform = emptyKey to "arrived after empty read"
+        val emptyVisit = EnglishPracticeVisit()
+        assertEquals(EnglishPracticeSave.DENIED, emptySettings.saveOwnedEnglishPracticeDraft(
+            emptyOwner, emptyVisit, emptyVisit.fresh(), "new draft", EnglishPracticeDraftExpectation.Exact(null),
+        ) { true })
+        assertEquals("arrived after empty read", emptySettings.snapshot().draft)
+    }
+
+    @Test
+    fun initialDraftLostAcknowledgmentDoesNotBecomeSaved() = runBlocking {
+        val store = FaultStore()
+        val settings = SettingsRepository(store)
+        val owner = settings.snapshot().identity
+        val visit = EnglishPracticeVisit()
+        store.loseAfterCommit = true
+        assertEquals(EnglishPracticeSave.UNCONFIRMED, settings.saveOwnedEnglishPracticeDraft(
+            owner, visit, visit.fresh(), "maybe committed", EnglishPracticeDraftExpectation.Exact(null),
+        ) { true })
+        assertEquals("maybe committed", settings.snapshot().draft)
+    }
+
+    @Test
     fun freshRetryTokenRecoversAfterCommittedLostAcknowledgmentWithoutAnySecondEdit() = runBlocking {
         val store = FaultStore()
         val settings = SettingsRepository(store)

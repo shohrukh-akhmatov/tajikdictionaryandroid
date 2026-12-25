@@ -400,6 +400,18 @@ internal data class EnglishPracticeSnapshot(
 
 internal enum class EnglishPracticeSave { SAVED, DENIED, UNCONFIRMED }
 
+/** An initial draft replace must compare the exact raw durable preimage.
+ * Exact(null) is distinct from an ordinary in-round draft update. */
+internal sealed interface EnglishPracticeDraftExpectation {
+    data object Unconditional : EnglishPracticeDraftExpectation
+    data class Exact(val raw: String?) : EnglishPracticeDraftExpectation
+
+    fun matches(actual: String?): Boolean = when (this) {
+        Unconditional -> true
+        is Exact -> raw == actual
+    }
+}
+
 internal enum class EnglishPracticeReportState { CONFIRMED, RETRYABLE, UNCONFIRMED, BLOCKED }
 
 /** In-process evidence only. Owned values do not contain a per-attempt durable receipt. */
@@ -3049,12 +3061,24 @@ class SettingsRepository internal constructor(
         true
     }
 
-    /** Same-lock and same-edit ownership check: a caller-supplied profile string is not authority. */
+    /** Existing active-round API; no initial-draft replacement precondition. */
     internal suspend fun saveOwnedEnglishPracticeDraft(
         expected: PracticeOwnership,
         visit: EnglishPracticeVisit,
         mutation: EnglishPracticeVisit.Mutation,
         value: String,
+        isMounted: () -> Boolean,
+    ): EnglishPracticeSave = saveOwnedEnglishPracticeDraft(
+        expected, visit, mutation, value, EnglishPracticeDraftExpectation.Unconditional, isMounted,
+    )
+
+    /** Same-lock and same-edit ownership and exact preimage when requested. */
+    internal suspend fun saveOwnedEnglishPracticeDraft(
+        expected: PracticeOwnership,
+        visit: EnglishPracticeVisit,
+        mutation: EnglishPracticeVisit.Mutation,
+        value: String,
+        expectedDraft: EnglishPracticeDraftExpectation,
         isMounted: () -> Boolean,
     ): EnglishPracticeSave = savedRowsTransitionFence.withLock {
         val caller = currentCoroutineContext()
@@ -3064,6 +3088,7 @@ class SettingsRepository internal constructor(
             val committed = store.edit { prefs ->
                 caller.ensureActive()
                 val before = ownedEnglishPractice(prefs, expected) ?: return@edit
+                if (!expectedDraft.matches(before.draft)) return@edit
                 edited = visit.editIfCurrent(mutation, isMounted) {
                     englishPracticeRevision = Any()
                     writtenScope = before.storageScope
