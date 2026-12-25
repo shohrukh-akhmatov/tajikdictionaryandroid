@@ -8,7 +8,13 @@ internal data class TcfConsentSignals(
     val gdprApplies: Int?,
     val purposeConsents: String?,
     val additionalConsent: String?,
+    val hasGppSignal: Boolean = false,
 ) {
+    private fun isUnrestrictedOutsideGdpr(
+        consentNotRequired: Boolean,
+        privacyOptionsNotRequired: Boolean,
+    ): Boolean = consentNotRequired || (gdprApplies == 0 && privacyOptionsNotRequired && !hasGppSignal)
+
     fun allowsStorage(consentNotRequired: Boolean): Boolean = when (gdprApplies) {
         0 -> true
         1 -> !consentNotRequired && purposeConsents.hasConsentFor(1)
@@ -16,9 +22,12 @@ internal data class TcfConsentSignals(
         else -> false
     }
 
-    fun allowsYandex(consentNotRequired: Boolean): Boolean {
+    fun allowsYandex(
+        consentNotRequired: Boolean,
+        privacyOptionsNotRequired: Boolean = false,
+    ): Boolean {
         if (!allowsStorage(consentNotRequired)) return false
-        if (gdprApplies != 1) return consentNotRequired
+        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired)
         return additionalConsent.hasAdditionalConsentFor(YANDEX_ADDITIONAL_CONSENT_ID)
     }
 
@@ -27,10 +36,13 @@ internal data class TcfConsentSignals(
      * purpose 1 storage. With storage consent but neither or only one personalization purpose, request
      * non-personalized treatment; actual eligibility depends on the SDK and CMP.
      */
-    fun allowsPersonalization(consentNotRequired: Boolean): Boolean {
-        if (gdprApplies != 1) return allowsStorage(consentNotRequired) && consentNotRequired
-        return allowsStorage(consentNotRequired) &&
-            purposeConsents.hasConsentFor(3) &&
+    fun allowsPersonalization(
+        consentNotRequired: Boolean,
+        privacyOptionsNotRequired: Boolean = false,
+    ): Boolean {
+        if (!allowsStorage(consentNotRequired)) return false
+        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired)
+        return purposeConsents.hasConsentFor(3) &&
             purposeConsents.hasConsentFor(4)
     }
 
@@ -69,11 +81,20 @@ internal data class TcfConsentSignals(
                 1, "1" -> 1
                 else -> -1
             }
+            val hasGpp = values.hasStoredSignal("IABGPP_HDR_GppString") ||
+                values.hasStoredSignal("IABGPP_GppSID")
             return TcfConsentSignals(
                 gdpr,
                 values["IABTCF_PurposeConsents"] as? String,
                 values["IABTCF_AddtlConsent"] as? String,
+                hasGppSignal = hasGpp,
             )
+        }
+
+        private fun Map<String, *>.hasStoredSignal(key: String): Boolean {
+            if (!containsKey(key)) return false
+            val value = this[key] ?: return false
+            return if (value is String) value.isNotBlank() else true
         }
 
         // Yandex's Google Additional Consent ID, not an IAB GVL vendor ID.
@@ -87,6 +108,7 @@ internal data class AdConsentSnapshot(
     val tcString: String?,
     val obtained: Boolean,
     val notRequired: Boolean,
+    val privacyOptionsNotRequired: Boolean = false,
 ) {
     enum class Mode { DENIED, STANDARD, LIMITED }
 

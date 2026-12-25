@@ -11,7 +11,37 @@ class TcfConsentSignalsTest {
 
         assertTrue(signals.allowsStorage(consentNotRequired = false))
         assertFalse(signals.allowsYandex(consentNotRequired = false))
+        assertFalse(signals.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = false))
+        assertTrue(signals.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
         assertTrue(signals.allowsYandex(consentNotRequired = true))
+    }
+
+    @Test
+    fun `outside GDPR with obtained status allows personalization only when privacy options not required and no GPP`() {
+        val noGpp = TcfConsentSignals.fromStoredValues(mapOf("IABTCF_gdprApplies" to 0))
+        assertTrue(noGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
+        assertTrue(noGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
+        assertFalse(noGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = false))
+        assertFalse(noGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = false))
+
+        for ((key, value) in listOf(
+            "IABGPP_HDR_GppString" to "DBABMA~CPXxRfA",
+            "IABGPP_HDR_GppString" to 123,
+            "IABGPP_GppSID" to "7",
+            "IABGPP_GppSID" to true,
+        )) {
+            val withGpp = TcfConsentSignals.fromStoredValues(mapOf("IABTCF_gdprApplies" to 0, key to value))
+            assertTrue(withGpp.hasGppSignal)
+            assertFalse(withGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
+            assertFalse(withGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
+        }
+
+        val blankGpp = TcfConsentSignals.fromStoredValues(
+            mapOf("IABTCF_gdprApplies" to 0, "IABGPP_HDR_GppString" to "   "),
+        )
+        assertFalse(blankGpp.hasGppSignal)
+        assertTrue(blankGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
+        assertTrue(blankGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
     }
 
     @Test
@@ -36,6 +66,8 @@ class TcfConsentSignalsTest {
         val signals = TcfConsentSignals(null, null, null)
 
         assertFalse(signals.allowsStorage(consentNotRequired = false))
+        assertFalse(signals.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
+        assertFalse(signals.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
         assertTrue(signals.allowsStorage(consentNotRequired = true))
         assertTrue(signals.allowsYandex(consentNotRequired = true))
     }

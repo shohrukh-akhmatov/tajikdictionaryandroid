@@ -579,6 +579,8 @@ object AdsManager {
             values["IABTCF_TCString"] as? String,
             status == ConsentInformation.ConsentStatus.OBTAINED,
             status == ConsentInformation.ConsentStatus.NOT_REQUIRED,
+            privacyOptionsNotRequired = consentInfo.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.NOT_REQUIRED,
         )
     }.getOrNull()
 
@@ -625,7 +627,10 @@ object AdsManager {
             if (limited && cookieRestriction != 0) return false
             val config = requestConfigurationFor(
                 !limited && cookieRestriction != 0 &&
-                    snapshot.signals.allowsPersonalization(snapshot.notRequired),
+                    snapshot.signals.allowsPersonalization(
+                        snapshot.notRequired,
+                        snapshot.privacyOptionsNotRequired,
+                    ),
             )
             googleRequestConfig = config
             // Before initialisation the config goes in through InitializationConfig instead.
@@ -637,8 +642,14 @@ object AdsManager {
             }
             if (!limited) {
                 yandexConsent.applyConsent(
-                    snapshot.signals.allowsYandex(snapshot.notRequired) &&
-                        snapshot.signals.allowsPersonalization(snapshot.notRequired),
+                    snapshot.signals.allowsYandex(
+                        snapshot.notRequired,
+                        snapshot.privacyOptionsNotRequired,
+                    ) &&
+                        snapshot.signals.allowsPersonalization(
+                            snapshot.notRequired,
+                            snapshot.privacyOptionsNotRequired,
+                        ),
                     YandexAds::setUserConsent,
                 )
                 YandexAds.setLocationTracking(false)
@@ -663,7 +674,10 @@ object AdsManager {
     private fun currentSignalsAllowYandex(): Boolean {
         val snapshot = currentConsentSnapshot() ?: return false
         return snapshot.mode() == AdConsentSnapshot.Mode.STANDARD &&
-            snapshot.signals.allowsYandex(snapshot.notRequired)
+            snapshot.signals.allowsYandex(
+                snapshot.notRequired,
+                snapshot.privacyOptionsNotRequired,
+            )
     }
 
     // ---- SDK initialisation ---------------------------------------------------------------------
