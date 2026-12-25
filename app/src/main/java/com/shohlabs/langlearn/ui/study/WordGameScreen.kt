@@ -2386,14 +2386,14 @@ private fun ConfidenceSelector(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
             listOf(
-                UserDataRepository.Confidence.GUESSED to "Guessed",
-                UserDataRepository.Confidence.UNSURE to "Unsure",
-                UserDataRepository.Confidence.CERTAIN to "Certain",
-            ).forEach { (conf, label) ->
+                UserDataRepository.Confidence.GUESSED to R.string.grammar_conf_guessed,
+                UserDataRepository.Confidence.UNSURE to R.string.grammar_conf_unsure,
+                UserDataRepository.Confidence.CERTAIN to R.string.grammar_conf_certain,
+            ).forEach { (conf, labelRes) ->
                 FilterChip(
                     selected = selected == conf,
                     onClick = { onSelect(conf) },
-                    label = { Text(label) },
+                    label = { Text(stringResource(labelRes)) },
                 )
             }
         }
