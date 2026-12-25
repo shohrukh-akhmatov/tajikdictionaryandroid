@@ -7,18 +7,21 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
@@ -46,7 +49,37 @@ internal data class PreparedPicturedDailyWord(
     val previews: Map<DictionaryMode, String>,
 )
 
-@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+/** One immutable request ticket. Identity defeats A→B→A within the debounce window. */
+internal data class SearchRequestTicket(
+    val query: String, val mode: DictionaryMode, val generation: Any, val modeEpoch: String?,
+) {
+    fun matches(currentQuery: String, currentMode: DictionaryMode, currentGeneration: Any, currentModeEpoch: String?): Boolean =
+        query == currentQuery && mode == currentMode && generation === currentGeneration && modeEpoch == currentModeEpoch
+}
+
+/** Input callbacks may run before recomposition; compare the current store value. */
+internal fun shouldDispatchSearchText(liveQuery: String, nextText: String): Boolean = liveQuery != nextText
+
+/** Each pending selection has unique identity, even for A → B → A. */
+internal class PendingSearchMode(val mode: DictionaryMode)
+
+internal fun newPendingSearchMode(
+    persisted: DictionaryMode, pending: PendingSearchMode?, selected: DictionaryMode,
+): PendingSearchMode? =
+    if ((pending?.mode ?: persisted) == selected) null else PendingSearchMode(selected)
+
+internal fun ownsPendingModeCompletion(pending: PendingSearchMode?, completed: PendingSearchMode): Boolean =
+    pending === completed
+
+internal fun confirmsPendingMode(
+    pending: PendingSearchMode?, selection: PendingSearchMode, persisted: DictionaryMode, originMode: DictionaryMode?,
+): Boolean = ownsPendingModeCompletion(pending, selection) &&
+    persisted == selection.mode && (originMode == null || originMode == selection.mode)
+
+/** A completed result, or a recoverable failure (null outcome), for exactly one request. */
+internal data class CompletedSearchFrame(val request: SearchRequestTicket, val outcome: SearchOutcome?)
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class SearchViewModel(
     private val dictionary: DictionaryRepository,
     private val userData: UserDataRepository,
@@ -99,9 +132,14 @@ class SearchViewModel(
         return current && accepted
     }
 
-    private val optimisticMode = MutableStateFlow<DictionaryMode?>(null)
-    val mode: StateFlow<DictionaryMode> = combine(settings.mode, optimisticMode) { persisted, pending ->
-        pending ?: persisted
+    private val persistedMode = settings.mode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, DictionaryMode.TJ_RU)
+    private val optimisticMode = MutableStateFlow<PendingSearchMode?>(null)
+    private val _unconfirmedMode = MutableStateFlow<PendingSearchMode?>(null)
+    internal val unconfirmedMode: StateFlow<PendingSearchMode?> = _unconfirmedMode
+    private val modeWrites = Mutex()
+    val mode: StateFlow<DictionaryMode> = combine(persistedMode, optimisticMode) { persisted, pending ->
+        pending?.mode ?: persisted
     }.stateIn(viewModelScope, SharingStarted.Eagerly, DictionaryMode.TJ_RU)
 
     val speechRate: StateFlow<Float> = settings.speechRate
@@ -137,23 +175,55 @@ class SearchViewModel(
             null
         }
 
-    val outcome: StateFlow<SearchOutcome> = combine(
-        _query.debounce { if (it.isBlank()) 0L else 150L },
-        mode,
-    ) { q, m -> q to m }
-        .flatMapLatest { (q, m) ->
-            flow {
-                if (q.isBlank()) emit(SearchOutcome.Empty)
-                else emit(dictionary.search(q, m))
-            }
+    // Separate from voice invalidation, which can also happen when opening a result.
+    private val _searchRevision = MutableStateFlow<Any>(Any())
+    internal val searchRevision: StateFlow<Any> = _searchRevision
+
+    private fun SearchRequestTicket.isCurrent(): Boolean {
+        val origin = voiceDictionaryOrigin.value
+        return optimisticMode.value == null &&
+            (origin == null || origin.dictionaryMode == this.mode) &&
+            matches(_query.value, persistedMode.value, _searchRevision.value, origin?.dictionaryModeEpoch)
+    }
+
+    internal val searchFrame: StateFlow<CompletedSearchFrame?> =
+        combine(_query, persistedMode, _searchRevision, voiceDictionaryOrigin, optimisticMode) { q, m, revision, origin, pending ->
+            SearchRequestTicket(q, m, revision, origin?.dictionaryModeEpoch) to pending
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchOutcome.Empty)
+            .flatMapLatest { (request, pending) ->
+                flow<CompletedSearchFrame?> {
+                    emit(null)
+                    if (pending != null || request.query.isBlank()) return@flow
+                    delay(150)
+                    if (!request.isCurrent()) return@flow
+                    val result = try {
+                        dictionary.search(request.query, request.mode)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A database error is distinct from a successful empty search.
+                        null
+                    }
+                    if (request.isCurrent()) emit(CompletedSearchFrame(request, result))
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    internal fun isCurrentSearchFrame(frame: CompletedSearchFrame?): Boolean =
+        frame != null && frame.request.isCurrent() && searchFrame.value === frame
+
+    internal fun retrySearch(frame: CompletedSearchFrame?) {
+        if (isCurrentSearchFrame(frame) && frame?.outcome == null) _searchRevision.value = Any()
+    }
 
     internal fun invalidateVoiceSearch() { _voiceRevision.value = Any() }
 
     fun onQueryChange(value: String) {
         invalidateVoiceSearch()
-        _query.value = value
+        if (shouldDispatchSearchText(_query.value, value)) {
+            _searchRevision.value = Any()
+            _query.value = value
+        }
     }
 
     fun appendLetter(ch: Char) {
@@ -161,13 +231,58 @@ class SearchViewModel(
     }
 
     fun onModeChange(newMode: DictionaryMode) {
-        if (mode.value == newMode) return
+        val selection = newPendingSearchMode(persistedMode.value, optimisticMode.value, newMode) ?: return
+        startModeSelection(selection)
+    }
+
+    internal fun retryUnconfirmedMode(selection: PendingSearchMode) {
+        if (_unconfirmedMode.value === selection && ownsPendingModeCompletion(optimisticMode.value, selection)) {
+            // An explicit new attempt; the old write/observer cannot retire it.
+            startModeSelection(PendingSearchMode(selection.mode))
+        }
+    }
+
+    private fun startModeSelection(selection: PendingSearchMode) {
         _voiceRevision.value = Any()
-        optimisticMode.value = newMode
+        _searchRevision.value = Any()
+        _unconfirmedMode.value = null
+        optimisticMode.value = selection
         viewModelScope.launch {
-            settings.setMode(newMode)
-            if (optimisticMode.value == newMode) {
+            val written = modeWrites.withLock {
+                // Older queued selections never overwrite a newer selection. If an
+                // older write has already started, the new one runs after it.
+                if (!ownsPendingModeCompletion(optimisticMode.value, selection)) return@withLock false
+                try {
+                    settings.setMode(selection.mode)
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (ownsPendingModeCompletion(optimisticMode.value, selection)) _unconfirmedMode.value = selection
+                    false
+                }
+            }
+            if (!written) return@launch
+            // Observe after releasing the write mutex so new selections can proceed.
+            // Never clear pending on timeout: an old-mode result could otherwise
+            // appear after the new mode has durably committed but not reached this flow.
+            val observation = combine(persistedMode, voiceDictionaryOrigin, optimisticMode) { persisted, origin, pending ->
+                pending !== selection || confirmsPendingMode(pending, selection, persisted, origin?.dictionaryMode)
+            }
+            if (withTimeoutOrNull(2_000) { observation.first { it } } == null) {
+                if (ownsPendingModeCompletion(optimisticMode.value, selection)) _unconfirmedMode.value = selection
+                // The error is actionable, but the observer may still recover on a late acknowledgment.
+                observation.first { it }
+            }
+            if (confirmsPendingMode(optimisticMode.value, selection, persistedMode.value,
+                    voiceDictionaryOrigin.value?.dictionaryMode)) {
+                _searchRevision.value = Any()
+                _unconfirmedMode.value = null
                 optimisticMode.value = null
+            } else if (ownsPendingModeCompletion(optimisticMode.value, selection)) {
+                // An intervening external change invalidated the observation at publication.
+                // Keep fail-closed and offer an explicit retry instead of reviving the old mode.
+                _unconfirmedMode.value = selection
             }
         }
     }

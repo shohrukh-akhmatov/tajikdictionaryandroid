@@ -854,4 +854,6 @@
     <string name="grammar_retake_mastery_test">Retake Mastery Test</string>
     <string name="grammar_continue_practice">Continue Practice</string>
     <string name="grammar_confidence_short">Confidence:</string>
+    <string name="search_failed">Search could not load. Please try again.</string>
+    <string name="search_retry">Retry</string>
 </resources>

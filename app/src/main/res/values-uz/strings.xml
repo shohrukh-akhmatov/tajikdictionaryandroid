@@ -854,4 +854,6 @@
     <string name="grammar_retake_mastery_test">Qayta topshirish</string>
     <string name="grammar_continue_practice">Mashqni davom ettirish</string>
     <string name="grammar_confidence_short">Ishonch:</string>
+    <string name="search_failed">Qidiruv amalga oshmadi. Qayta urinib koʻring.</string>
+    <string name="search_retry">Qayta urinish</string>
 </resources>

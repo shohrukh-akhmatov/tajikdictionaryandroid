@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +92,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.PartOfSpeech
 import com.shohlabs.langlearn.domain.model.SearchMatchType
+import com.shohlabs.langlearn.domain.model.SearchOutcome
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.LanguageTag
@@ -122,6 +124,8 @@ enum class DictionarySegment {
 
 private enum class SearchViewState {
     HOME,
+    LOADING,
+    ERROR,
     SUGGEST_MODE,
     EMPTY,
     RESULTS,
@@ -142,7 +146,12 @@ internal fun SearchScreen(
 ) {
     val query by viewModel.query.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
-    val outcome by viewModel.outcome.collectAsStateWithLifecycle()
+    val completedSearch by viewModel.searchFrame.collectAsStateWithLifecycle()
+    val searchRevision by viewModel.searchRevision.collectAsStateWithLifecycle()
+    val unconfirmedMode by viewModel.unconfirmedMode.collectAsStateWithLifecycle()
+    val searchOrigin by viewModel.voiceDictionaryOrigin.collectAsStateWithLifecycle()
+    val searchResult = completedSearch?.takeIf { it.request.matches(query, mode, searchRevision, searchOrigin?.dictionaryModeEpoch) }
+    val outcome = searchResult?.outcome ?: SearchOutcome.Empty
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -238,7 +247,7 @@ internal fun SearchScreen(
                     placeholder = placeholder,
                     onValueChange = { v ->
                         fieldValue = v
-                        if (v.text != query) {
+                        if (shouldDispatchSearchText(viewModel.query.value, v.text)) {
                             retireVoiceSearch()
                             viewModel.onQueryChange(v.text)
                         }
@@ -267,7 +276,10 @@ internal fun SearchScreen(
         )
 
         val viewState = when {
+            unconfirmedMode != null -> SearchViewState.ERROR
             query.isBlank() -> SearchViewState.HOME
+            searchResult == null -> SearchViewState.LOADING
+            searchResult.outcome == null -> SearchViewState.ERROR
             outcome.suggestedMode != null -> SearchViewState.SUGGEST_MODE
             outcome.results.isEmpty() -> SearchViewState.EMPTY
             else -> SearchViewState.RESULTS
@@ -282,13 +294,20 @@ internal fun SearchScreen(
             val parentAdmission = LocalInlineAdAdmission.current
             val renderedQuery = query
             val renderedMode = mode
+            val renderedFrame = searchResult
+            val renderedUnconfirmedMode = unconfirmedMode
             val renderedOutcome = outcome
+            fun currentSearch(): Boolean = fieldValue.text == renderedQuery &&
+                viewModel.isCurrentSearchFrame(renderedFrame)
+            fun openSearchEntry(id: Long) {
+                if (currentSearch()) navigateToEntry(id)
+            }
             val renderedSegment = activeSegment
             // Home panes and results share a route and briefly coexist during transitions.
             // Their exact rendered source must still match live query/mode/segment before
             // a provider request or callback; a support dialog also retires the slot.
             val searchAdmission: (AdPlacement) -> Boolean = remember(
-                parentAdmission, state, renderedQuery, renderedMode, renderedOutcome, renderedSegment,
+                parentAdmission, state, renderedQuery, renderedMode, renderedFrame, renderedOutcome, renderedSegment,
             ) {
                 { slot ->
                     parentAdmission(slot) && pendingMissingWord == null &&
@@ -305,7 +324,7 @@ internal fun SearchScreen(
                                     renderedSegment == DictionarySegment.SAVED && activeSegment == renderedSegment
                             AdPlacement.SEARCH_RESULTS ->
                                 state == SearchViewState.RESULTS && renderedQuery.isNotBlank() &&
-                                    renderedOutcome.query == renderedQuery && viewModel.outcome.value === renderedOutcome &&
+                                    currentSearch() && renderedOutcome.query == renderedQuery &&
                                     renderedOutcome.suggestedMode == null && renderedOutcome.results.isNotEmpty()
                             else -> false
                         }
@@ -475,6 +494,27 @@ internal fun SearchScreen(
                     }
                 }
 
+                SearchViewState.LOADING -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+
+                SearchViewState.ERROR -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(stringResource(R.string.search_failed))
+                        OutlinedButton(onClick = {
+                            if (renderedUnconfirmedMode != null) {
+                                viewModel.retryUnconfirmedMode(renderedUnconfirmedMode)
+                            } else if (currentSearch()) viewModel.retrySearch(renderedFrame)
+                        }) { Text(stringResource(R.string.search_retry)) }
+                    }
+                }
+
                 SearchViewState.SUGGEST_MODE -> {
                     val suggested = outcome.suggestedMode
                     if (suggested != null) {
@@ -505,8 +545,10 @@ internal fun SearchScreen(
                             Spacer(Modifier.height(16.dp))
                             Button(
                                 onClick = {
-                                    if (suggested != mode) retireVoiceSearch()
-                                    viewModel.onModeChange(suggested)
+                                    if (currentSearch()) {
+                                        if (suggested != mode) retireVoiceSearch()
+                                        viewModel.onModeChange(suggested)
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                             ) {
@@ -530,7 +572,7 @@ internal fun SearchScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(
-                            onClick = { openMissingWordSupport() },
+                            onClick = { if (currentSearch() && renderedFrame?.outcome != null) openMissingWordSupport() },
                         ) {
                             Text(stringResource(R.string.report_missing_word))
                         }
@@ -606,7 +648,7 @@ internal fun SearchScreen(
                                         )
                                         if (outcome.matchType == SearchMatchType.WORDS) {
                                             TextButton(
-                                                onClick = { openMissingWordSupport() },
+                                                onClick = { if (currentSearch() && renderedFrame?.outcome != null) openMissingWordSupport() },
                                                 contentPadding = PaddingValues(0.dp),
                                             ) {
                                                 Text(
@@ -628,7 +670,7 @@ internal fun SearchScreen(
                                         headword = row.headword,
                                         preview = row.preview,
                                         pos = row.pos,
-                                        onClick = { navigateToEntry(row.id) },
+                                        onClick = { openSearchEntry(row.id) },
                                     )
                                     if (index < filteredResults.lastIndex) {
                                         HorizontalDivider(
@@ -660,7 +702,7 @@ internal fun SearchScreen(
                                             headword = row.headword,
                                             preview = row.preview,
                                             pos = row.pos,
-                                            onClick = { navigateToEntry(row.id) },
+                                            onClick = { openSearchEntry(row.id) },
                                         )
                                         if (index < outcome.phrases.lastIndex) {
                                             HorizontalDivider(
