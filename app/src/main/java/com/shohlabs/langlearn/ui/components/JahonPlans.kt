@@ -93,7 +93,6 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
 
     val visit = opened?.takeIf { it.permits(owner, settings.practicePresentation.value) } ?: return
     val current by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
-    val lifetime by settings.adsRemoved.collectAsStateWithLifecycle(initialValue = false)
     var offers by remember(visit) { mutableStateOf<List<PlanOffer>?>(null) }
     var status by remember(visit) { mutableIntStateOf(0) }
     var busy by remember(visit) { mutableStateOf(false) }
@@ -115,24 +114,13 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
         ) {
             Text(stringResource(R.string.jahon_plans), style = MaterialTheme.typography.headlineSmall)
             Text(stringResource(R.string.plan_free))
-            for (tier in listOf(StudyPlan.AD_FREE, StudyPlan.PLUS, StudyPlan.PRO)) {
-                HorizontalDivider()
-                Text(when (tier) {
-                    StudyPlan.AD_FREE -> stringResource(R.string.plan_ad_free)
-                    StudyPlan.PLUS -> "Jahon Plus"
-                    else -> "Jahon Pro"
-                }, style = MaterialTheme.typography.titleLarge)
-                if (tier == StudyPlan.AD_FREE && !BuildConfig.ADS_ENABLED) {
-                    Text(stringResource(R.string.plan_no_ads))
-                    continue
-                }
-                if (tier == StudyPlan.PLUS) Text(stringResource(R.string.plan_plus))
-                if (tier == StudyPlan.PRO) Text(stringResource(R.string.plan_pro))
-                if (current >= tier || (tier == StudyPlan.AD_FREE && lifetime)) {
-                    Text(stringResource(R.string.plan_included), color = MaterialTheme.colorScheme.primary)
-                    continue
-                }
-                val available = offers?.filter { it.product.plan == tier }
+            HorizontalDivider()
+            Text(stringResource(R.string.plus_title), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.plan_plus))
+            if (current.includesPlus) {
+                Text(stringResource(R.string.plan_included), color = MaterialTheme.colorScheme.primary)
+            } else {
+                val available = offers?.filter { it.product.forSale }
                 if (available == null) LinearProgressIndicator()
                 else if (available.isEmpty()) Text(stringResource(R.string.plan_unavailable))
                 else for (offer in available) {

@@ -587,22 +587,17 @@ fun ProfileSwitcherSheet(
             }
 
             if (profileLimit == 1) {
-                if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) {
-                    Text(stringResource(R.string.plan_pro))
-                    com.shohlabs.langlearn.ui.components.PlansButton(settings, "Jahon Pro")
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            stringResource(R.string.profile_single_device_note),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        stringResource(R.string.profile_single_device_note),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
             } else if (profiles.size < profileLimit && !activeProfile.isChild) {
                 Button(

@@ -1,6 +1,8 @@
 package com.shohlabs.langlearn.domain.model
 
 import com.shohlabs.langlearn.BuildConfig
+import com.shohlabs.langlearn.billing.NewPlaySalePolicy
+import com.shohlabs.langlearn.billing.PlusProduct
 import com.shohlabs.langlearn.data.settings.InMemoryPreferences
 import com.shohlabs.langlearn.data.settings.ReaderSentenceVisit
 import com.shohlabs.langlearn.data.settings.ReaderTranslationAllowance
@@ -14,6 +16,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudyAccessPolicyTest {
+    @Test
+    fun newSalesCatalogOnlyPermitsPlusAndLeavesHistoricalReceiptMapIntact() {
+        assertFalse(BuildConfig.PLAY_BILLING_ENABLED)
+        assertTrue(NewPlaySalePolicy.catalog(BuildConfig.PLAY_BILLING_ENABLED).isEmpty())
+        assertEquals(listOf(PlusProduct.MONTHLY, PlusProduct.YEARLY), NewPlaySalePolicy.catalog(true))
+        for (product in PlusProduct.entries) {
+            val period = if (product.yearly) "P1Y" else "P1M"
+            assertFalse(NewPlaySalePolicy.permits(false, product, product.sku, period))
+            assertEquals(product in listOf(PlusProduct.MONTHLY, PlusProduct.YEARLY),
+                NewPlaySalePolicy.permits(true, product, product.sku, period))
+            assertFalse(NewPlaySalePolicy.permits(true, product, "unknown", period))
+            assertFalse(NewPlaySalePolicy.permits(true, product, product.sku, if (product.yearly) "P1M" else "P1Y"))
+            assertFalse(NewPlaySalePolicy.permits(true, product, product.sku, null))
+            assertEquals(product.plan, PlusProduct.highestPlan(listOf(product.sku)))
+        }
+        assertFalse(NewPlaySalePolicy.permits(true, PlusProduct.MONTHLY, PlusProduct.PRO_MONTHLY.sku, "P1M"))
+        assertFalse(NewPlaySalePolicy.permits(true, PlusProduct.YEARLY, PlusProduct.AD_FREE_YEARLY.sku, "P1Y"))
+    }
+
 
     @Test
     fun withoutBillingStudyIsUnlimitedAndProfileLimitIsOne() = runBlocking {

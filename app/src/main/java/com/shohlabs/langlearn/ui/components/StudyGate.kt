@@ -68,7 +68,7 @@ fun StudyGateCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            PlansButton(settings, "Jahon Plus")
+            PlansButton(settings, stringResource(R.string.plus_title))
         }
     }
 }

@@ -43,13 +43,23 @@ enum class PlusProduct(val sku: String, val plan: StudyPlan, val yearly: Boolean
     FAMILY("zabonomuz_plus_family", StudyPlan.PRO, true),
     REMOVE_ADS("zabonomuz_remove_ads", StudyPlan.FREE);
 
-    val forSale get() = this != FAMILY && this != REMOVE_ADS &&
-        (plan != StudyPlan.AD_FREE || BuildConfig.ADS_ENABLED)
+    // New sales are separate from the full historical receipt/entitlement map.
+    val forSale get() = this == MONTHLY || this == YEARLY
 
     companion object {
         fun highestPlan(ids: List<String>) =
             entries.filter { it.sku in ids }.maxOfOrNull { it.plan } ?: StudyPlan.FREE
     }
+}
+
+/** Pure future new-sale policy. Restoring historical receipts does not use this whitelist. */
+internal object NewPlaySalePolicy {
+    fun catalog(billingEnabled: Boolean): List<PlusProduct> =
+        if (billingEnabled) PlusProduct.entries.filter { it.forSale } else emptyList()
+
+    fun permits(billingEnabled: Boolean, product: PlusProduct, productId: String, billingPeriod: String?): Boolean =
+        billingEnabled && product.forSale && product.sku == productId &&
+            billingPeriod == if (product.yearly) "P1Y" else "P1M"
 }
 
 data class PlanOffer(
@@ -194,10 +204,10 @@ object BillingManager {
     internal suspend fun offers(
         context: Context, settings: SettingsRepository, visit: AdultBillingVisit,
     ): List<PlanOffer> {
-        if (!visit.admit(settings)) return emptyList()
+        val products = NewPlaySalePolicy.catalog(BuildConfig.PLAY_BILLING_ENABLED)
+        if (products.isEmpty() || !visit.admit(settings)) return emptyList()
         val client = ensureClient(context, settings)
         if (!connectIfNeeded(client) || !visit.admit(settings)) return emptyList()
-        val products = PlusProduct.entries.filter { it.forSale }
         val query = QueryProductDetailsParams.newBuilder().setProductList(products.map {
             QueryProductDetailsParams.Product.newBuilder().setProductId(it.sku)
                 .setProductType(BillingClient.ProductType.SUBS).build()
@@ -215,18 +225,23 @@ object BillingManager {
         }
         return products.mapNotNull { product ->
             val details = result?.productDetailsList?.find { it.productId == product.sku } ?: return@mapNotNull null
-            val period = if (product.yearly) "P1Y" else "P1M"
-            val offer = details.subscriptionOfferDetails?.find {
-                it.offerId == null && it.pricingPhases.pricingPhaseList.singleOrNull()?.billingPeriod == period
-            } ?: return@mapNotNull null
+            val offer = matchingBaseOffer(product, details) ?: return@mapNotNull null
             PlanOffer(product, details, offer.offerToken, offer.pricingPhases.pricingPhaseList.single().formattedPrice)
         }
     }
 
+    private fun matchingBaseOffer(product: PlusProduct, details: ProductDetails, token: String? = null) =
+        details.subscriptionOfferDetails?.firstOrNull { offer ->
+            details.productType == BillingClient.ProductType.SUBS && offer.offerId == null &&
+                offer.offerToken.isNotBlank() && (token == null || offer.offerToken == token) &&
+                NewPlaySalePolicy.permits(BuildConfig.PLAY_BILLING_ENABLED, product, details.productId,
+                    offer.pricingPhases.pricingPhaseList.singleOrNull()?.billingPeriod)
+        }
+
     internal suspend fun launchPurchase(
         activity: Activity, offer: PlanOffer, settings: SettingsRepository, visit: AdultBillingVisit,
     ): Boolean {
-        if (!offer.product.forSale || !visit.admit(settings)) return false
+        if (matchingBaseOffer(offer.product, offer.details, offer.offerToken) == null || !visit.admit(settings)) return false
         val client = ensureClient(activity, settings)
         if (!connectIfNeeded(client) || !visit.admit(settings)) return false
         val subs = owned(client, BillingClient.ProductType.SUBS) ?: return false
@@ -251,7 +266,8 @@ object BillingManager {
         // No lock is held while connecting, reading products or querying subscriptions.
         var launched = false
         val admitted = visit.admit(settings) {
-            if (!activity.isFinishing && !activity.isDestroyed && client.isReady) {
+            if (!activity.isFinishing && !activity.isDestroyed && client.isReady &&
+                matchingBaseOffer(offer.product, offer.details, offer.offerToken) != null) {
                 launched = client.launchBillingFlow(activity, params.build()).responseCode ==
                     BillingClient.BillingResponseCode.OK
             }
