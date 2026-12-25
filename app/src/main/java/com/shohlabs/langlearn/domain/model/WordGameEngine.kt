@@ -781,16 +781,16 @@ object WordGameEngine {
         val fallbackTarget = primaryTargetWord(card.preview).ifEmpty { card.headword }
         val fallbackBuild = buildTargetWord(card.preview).ifEmpty { fallbackTarget }
         val fallbackAccepted = acceptedTargetAnswers(card.preview).ifEmpty { listOf(fallbackTarget) }
-        val choices = makeChoices(card, allPool, fallbackDistractors)
         val tiles = makeTiles(fallbackBuild)
 
         val clozeData = clozePromptAndAnswers(card, studyMode)
-        if (clozeData != null) {
+        val item = if (clozeData != null) {
             val (prompt, accepted) = clozeData
             GameRoundItem(
                 card = card,
                 challengeKind = challengeKind(stage, prompt.target),
-                choices = choices,
+                choices = makeChoicesForTarget(card, allPool, fallbackDistractors,
+                    prompt.target, accepted + fallbackAccepted),
                 tiles = tiles,
                 clozeSentence = "${prompt.prefix}____${prompt.suffix}",
                 isNewWord = existing?.lastReviewedAtMs == null,
@@ -816,7 +816,8 @@ object WordGameEngine {
             GameRoundItem(
                 card = card,
                 challengeKind = challengeKind(stage, fallbackBuild),
-                choices = choices,
+                choices = makeChoicesForTarget(card, allPool, fallbackDistractors,
+                    fallbackTarget, fallbackAccepted),
                 tiles = tiles,
                 clozeSentence = clozeSentence,
                 isNewWord = existing?.lastReviewedAtMs == null,
@@ -829,67 +830,116 @@ object WordGameEngine {
                 isCollocation = isColloc,
             )
         }
+        if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE && !canPresentMultipleChoice(item))
+            item.copy(challengeKind = ChallengeKind.TYPING) else item
     }
 
     fun makeChoices(
         card: WordCardCandidate,
         pool: List<WordCardCandidate>,
         fallbackDistractors: List<String>,
-    ): List<String> {
-        val correctChoice = primaryTargetWord(card.preview).ifEmpty { card.headword }
-        val targetIsLatin = TajikTransliterator.looksLatin(correctChoice)
-        val seen = HashSet<String>().apply {
-            add(correctChoice.lowercase())
-            acceptedTargetAnswers(card.preview).forEach { add(it.lowercase()) }
-        }
-        val distractors = ArrayList<String>(3)
+    ): List<String> = makeChoicesForTarget(card, pool, fallbackDistractors,
+        primaryTargetWord(card.preview).ifEmpty { card.headword },
+        acceptedTargetAnswers(card.preview))
 
-        fun matchesScript(candidate: String): Boolean =
-            !targetIsLatin || TajikTransliterator.looksLatin(candidate)
+    // Use the same exact-answer normalization for deduplication, including
+    // spacing, apostrophe variants, Russian ё/е, and infinitive-prefix variants.
+    private fun choiceKey(text: String): String = normalizeTypingExact(stripInfinitivePrefix(text))
+
+    private fun choiceScript(text: String): Int {
+        val latin = TajikTransliterator.looksLatin(text)
+        val cyrillic = text.any { it in '\u0400'..'\u052F' }
+        return when {
+            latin && !cyrillic -> 1
+            cyrillic && !latin -> 2
+            else -> 0
+        }
+    }
+
+    private fun isPhraseChoice(text: String): Boolean =
+        MULTI_SPACE_RE.containsMatchIn(text.trim())
+
+    private fun plausibleChoiceShape(candidate: String, target: String): Boolean =
+        candidate.isNotBlank() && choiceScript(target) != 0 &&
+            choiceScript(candidate) == choiceScript(target) &&
+            isPhraseChoice(candidate) == isPhraseChoice(target)
+
+    private fun makeChoicesForTarget(
+        card: WordCardCandidate,
+        pool: List<WordCardCandidate>,
+        fallbackDistractors: List<String>,
+        correctChoice: String,
+        acceptedAnswers: List<String>,
+    ): List<String> {
+        if (correctChoice.isBlank()) return emptyList()
+        val seen = hashSetOf(choiceKey(correctChoice))
+        val distractors = ArrayList<String>(3)
+        // A dictionary synonym may be a defensible response even when it is not
+        // explicitly enumerated in this cloze's accepted inflections. Never
+        // deliberately present it as an incorrect choice.
+        val allAccepted = acceptedAnswers + acceptedTargetAnswers(card.preview)
+
+        fun addDistractor(candidate: String) {
+            if (distractors.size >= 3 || !plausibleChoiceShape(candidate, correctChoice)) return
+            val key = choiceKey(candidate)
+            if (key.isBlank() || key in seen ||
+                checkTypedAnswer(candidate, correctChoice, allAccepted) != AnswerCheckResult.Wrong) return
+            if (seen.add(key)) distractors += candidate
+        }
 
         val samePos = pool
             .filter { it.entryId != card.entryId && it.pos == card.pos }
             .sortedBy { abs(it.frequency - card.frequency) }
         for (item in samePos) {
-            val choice = primaryTargetWord(item.preview).ifEmpty { item.headword }
-            if (choice.isNotEmpty() && matchesScript(choice) && seen.add(choice.lowercase())) {
-                distractors += choice
+            addDistractor(primaryTargetWord(item.preview).ifEmpty { item.headword })
+            if (distractors.size == 3) break
+        }
+
+        if (distractors.size < 3) {
+            for (item in pool.filter { it.entryId != card.entryId }.shuffled()) {
+                addDistractor(primaryTargetWord(item.preview).ifEmpty { item.headword })
                 if (distractors.size == 3) break
             }
         }
 
         if (distractors.size < 3) {
-            for (item in pool.filter { it.entryId != card.entryId }.shuffled()) {
-                val choice = primaryTargetWord(item.preview).ifEmpty { item.headword }
-                if (choice.isNotEmpty() && matchesScript(choice) && seen.add(choice.lowercase())) {
-                    distractors += choice
-                    if (distractors.size == 3) break
-                }
-            }
-        }
-
-        if (distractors.size < 3) {
             for (word in fallbackDistractors.shuffled()) {
-                val clean = primaryTargetWord(word).ifEmpty { word.trim() }
-                if (clean.isNotEmpty() && matchesScript(clean) && seen.add(clean.lowercase())) {
-                    distractors += clean
-                    if (distractors.size == 3) break
-                }
+                addDistractor(primaryTargetWord(word).ifEmpty { word.trim() })
+                if (distractors.size == 3) break
             }
         }
 
         if (distractors.size < 3) {
-            val builtIn = if (targetIsLatin) FALLBACK_EN_DISTRACTORS else FALLBACK_RU_DISTRACTORS
+            // Built-in one-word alternatives cannot serve as meaningful
+            // distractors for a phrase/collocation cloze.
+            val builtIn = if (choiceScript(correctChoice) == 1) FALLBACK_EN_DISTRACTORS else FALLBACK_RU_DISTRACTORS
             for (word in builtIn) {
-                if (seen.add(word.lowercase())) {
-                    distractors += word
-                    if (distractors.size == 3) break
-                }
+                addDistractor(word)
+                if (distractors.size == 3) break
             }
         }
 
         return (listOf(correctChoice) + distractors).shuffled()
     }
+
+    /** Both the normal and converted multiple-choice presentation must have a real answer. */
+    fun canPresentMultipleChoice(item: GameRoundItem): Boolean {
+        val target = item.targetAnswer
+        val choices = item.choices
+        if (target.isBlank() || choices.size !in 3..4 ||
+            choices.count { it.equals(target, ignoreCase = true) } != 1 ||
+            choices.map(::choiceKey).distinct().size != choices.size) return false
+        val allAccepted = item.acceptedAnswers + acceptedTargetAnswers(item.card.preview)
+        return choices.filterNot { it.equals(target, ignoreCase = true) }.all {
+            plausibleChoiceShape(it, target) &&
+                checkTypedAnswer(it, target, allAccepted) == AnswerCheckResult.Wrong
+        }
+    }
+
+    fun asMultipleChoiceIfReady(item: GameRoundItem): GameRoundItem =
+        if (canPresentMultipleChoice(item)) item.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE)
+        else if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) item.copy(challengeKind = ChallengeKind.TYPING)
+        else item
 
     fun makeTiles(headword: String): List<String> {
         val trimmed = headword.trim()
