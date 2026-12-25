@@ -1,17 +1,24 @@
 package com.shohlabs.langlearn.ui.study
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
+import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
+import com.shohlabs.langlearn.data.user.WordGameSourceInvalidation
 import com.shohlabs.langlearn.data.user.toSnapshot
 import com.shohlabs.langlearn.domain.model.ComebackPlan
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -19,9 +26,23 @@ import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.ZeroWillpowerEngine
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.collect
+
+private class ObservedLaunchInvalidation(
+    val repository: UserDataRepository,
+    val visit: Any,
+    val includeSaved: Boolean,
+    val token: WordGameSourceInvalidation,
+)
+
+private class PublishedWordGameSource(
+    val invalidation: ObservedLaunchInvalidation,
+    val frame: PracticePresentation,
+    val snapshot: WordGameLaunchSnapshot,
+)
 
 /**
- * The live row observations are readiness/change signals only. Every launch payload and
+ * Table-change signals are readiness/change hints only. Every launch payload and
  * personalized source calculation comes from the exact owner-bound snapshot itself.
  */
 @Composable
@@ -33,40 +54,78 @@ internal fun rememberWordGameSourceSnapshot(
     val expected by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val launchInputs by settings.wordGameLaunchSettings.collectAsStateWithLifecycle(initialValue = null)
-    val cardSignal by userData.flashcards.collectAsStateWithLifecycle(initialValue = null)
-    val logSignal by userData.dailyStats.collectAsStateWithLifecycle(initialValue = null)
-    val savedSignal = if (includeSaved) {
-        userData.favorites.collectAsStateWithLifecycle(initialValue = null).value
-    } else emptyList()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var visit by remember(lifecycle, userData, settings) { mutableStateOf<Any?>(null) }
+    DisposableEffect(lifecycle, userData, settings) {
+        fun startVisit() {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && visit == null) visit = Any()
+        }
+        fun stopVisit() { visit = null }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> startVisit()
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopVisit()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        startVisit()
+        onDispose { stopVisit(); lifecycle.removeObserver(observer) }
+    }
+    val renderedVisit = visit
+    val observedInvalidation by produceState<ObservedLaunchInvalidation?>(
+        null, userData, settings, includeSaved, renderedVisit,
+    ) {
+        value = null
+        val currentVisit = renderedVisit ?: return@produceState
+        userData.observeWordGameSourceInvalidations(includeSaved).collect { token ->
+            value = token?.let { ObservedLaunchInvalidation(userData, currentVisit, includeSaved, it) }
+        }
+    }
+    fun isCurrentSignal(signal: ObservedLaunchInvalidation): Boolean =
+        signal.repository === userData && signal.visit === visit && signal.includeSaved == includeSaved &&
+            observedInvalidation === signal && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            userData.currentLearnStoreWitness() === signal.token.storeWitness
+
     val renderedOwner = expected
     val renderedFrame = frame
     val renderedInputs = launchInputs
-    val renderedCards = cardSignal
-    val renderedLogs = logSignal
+    val renderedSignal = observedInvalidation?.takeIf(::isCurrentSignal)
     // A source may refresh inputs, but once it has a mounted activation it cannot
     // re-capture a replacement store for this same rendered Settings owner.
     val frozenReceipt = remember(userData, settings) { mutableStateOf<LearnOwnerReceipt?>(null) }
-    val source by produceState<WordGameLaunchSnapshot?>(
-        null, userData, settings, renderedOwner, renderedFrame, renderedInputs,
-        renderedCards, renderedLogs, savedSignal,
+    val published by produceState<PublishedWordGameSource?>(
+        null, userData, settings, renderedOwner, renderedFrame, renderedInputs, renderedSignal, includeSaved,
     ) {
         value = null
         val owner = renderedOwner ?: return@produceState
-        if (renderedInputs?.owner != owner || renderedCards == null || renderedLogs == null || savedSignal == null ||
-            settings.practicePresentation.value !== renderedFrame || !renderedFrame.allows(owner)
-        ) return@produceState
+        val signal = renderedSignal ?: return@produceState
+        fun requestCurrent(): Boolean = isCurrentSignal(signal) && expected == owner &&
+            launchInputs == renderedInputs && settings.practicePresentation.value === renderedFrame &&
+            renderedFrame.allows(owner)
+        if (renderedInputs?.owner != owner || !requestCurrent()) return@produceState
         val receipt = frozenReceipt.value?.takeIf { it.settingsOwner == owner }
             ?: (userData.captureLearnOwnerReceipt(owner) ?: return@produceState).also {
-            frozenReceipt.value = it
-        }
-        value = userData.readWordGameLaunchSnapshot(receipt, includeSaved)?.takeIf {
-            it.settings == renderedInputs
+                if (!requestCurrent() || it.mountedStore.witness !== signal.token.storeWitness) return@produceState
+                frozenReceipt.value = it
+            }
+        if (!requestCurrent() || !userData.isCurrentReaderLibraryMount(receipt, renderedFrame, signal.token.storeWitness))
+            return@produceState
+        val snapshot = userData.readWordGameLaunchSnapshot(receipt, includeSaved) ?: return@produceState
+        if (snapshot.settings == renderedInputs && requestCurrent() &&
+            userData.isCurrentReaderLibraryMount(receipt, renderedFrame, signal.token.storeWitness)) {
+            value = PublishedWordGameSource(signal, renderedFrame, snapshot)
         }
     }
-    return source?.takeIf {
+    val attachment = published?.snapshot?.receipt?.settingsAttachment?.isCurrent
+    val attachmentCurrent = if (attachment == null) false else attachment.collectAsStateWithLifecycle().value
+    val activeSignal = renderedSignal ?: return null
+    return published?.takeIf { it.invalidation === activeSignal && it.frame === renderedFrame &&
+        attachmentCurrent && isCurrentSignal(it.invalidation) }?.snapshot?.takeIf {
         it.settings == renderedInputs && it.settings.owner == renderedOwner &&
             it.receipt === frozenReceipt.value && settings.practicePresentation.value === renderedFrame &&
-            renderedFrame.allows(it.settings.owner)
+            renderedFrame.allows(it.settings.owner) &&
+            userData.isCurrentReaderLibraryMount(it.receipt, renderedFrame, activeSignal.token.storeWitness)
     }
 }
 

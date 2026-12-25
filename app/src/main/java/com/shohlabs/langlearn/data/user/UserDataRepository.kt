@@ -250,6 +250,9 @@ internal class LearnOwnerReceipt(
     val studyMode get() = settingsOwner.mode
 }
 
+/** A fresh table-change signal, not an owner receipt or a copy of any user rows. */
+internal class WordGameSourceInvalidation internal constructor(internal val storeWitness: Any)
+
 internal data class WordGameLaunchRows(
     val flashcards: List<FlashcardEntity>,
     val dailyStats: List<DailyStatsEntity>,
@@ -324,6 +327,33 @@ class UserDataRepository(
     internal val historyFavorites: Flow<List<FavoriteEntity>> =
         activeDbFlow.flatMapLatest { it.favorites().observeForRecentHistory() }.distinctUntilChanged()
     val flashcards: Flow<List<FlashcardEntity>> = activeDbFlow.flatMapLatest { it.flashcards().observeAll() }
+
+    /**
+     * Room's tracker emits even for an update that does not change the row count.
+     * Observe only the exact mounted activation (including same-DB replacement), not
+     * an entire duplicate copy of the flashcard, daily-log or favorite tables.
+     * A signal can only trigger the existing owned snapshot read, never admit it.
+     */
+    internal fun observeWordGameSourceInvalidations(includeSaved: Boolean): Flow<WordGameSourceInvalidation?> =
+        mountedLearnStoreWitness.flatMapLatest { witness ->
+            if (witness == null) flowOf<WordGameSourceInvalidation?>(null) else {
+                val database = activeDbFlow.value
+                val tables = if (includeSaved) arrayOf("flashcards", "daily_stats", "favorites")
+                    else arrayOf("flashcards", "daily_stats")
+                database.invalidationTracker.createFlow(*tables, emitInitialState = true)
+                    .map<Set<String>, WordGameSourceInvalidation?> {
+                        val mounted = currentLearnStoreLocked()
+                        if (mounted != null && mounted.database === database && mounted.witness === witness) {
+                            WordGameSourceInvalidation(witness)
+                        } else null
+                    }
+                    .onStart { emit(null) }
+                    .catch { failure ->
+                        if (failure is CancellationException || failure !is Exception) throw failure
+                        emit(null)
+                    }
+            }
+        }
 
     internal fun observeSavedRows(): Flow<SavedRowsBatch?> {
         val settings = settingsRef ?: return flowOf(null)
