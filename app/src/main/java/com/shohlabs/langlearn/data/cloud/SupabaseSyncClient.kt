@@ -1741,37 +1741,9 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun fetchRtdbLiveProjection(matchId: String): Pair<RemoteDuelMatch?, RemoteDuelMove?> = withContext(Dispatchers.IO) {
-        if (!isFirebaseFunctionsActive) return@withContext (null to null)
-        val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return@withContext (null to null)
-        val hUrl = approvedRtdbMatchChildUrl(cachedConfig.rtdbUrl, matchId, "h", idToken) ?: return@withContext (null to null)
-        val lastUrl = approvedRtdbMatchChildUrl(cachedConfig.rtdbUrl, matchId, "last", idToken) ?: return@withContext (null to null)
-        runCatching {
-            fun getJson(endpoint: String): JSONObject? {
-                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = false
-                    connectTimeout = 5000
-                    readTimeout = 7000
-                }
-                return try {
-                    if (conn.responseCode !in 200..299) null
-                    else {
-                        val txt = conn.inputStream.bufferedReader().readText().trim()
-                        if (txt.isEmpty() || txt == "null") null else JSONObject(txt)
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            }
-            val h = parseMatchJson(getJson(hUrl), fallbackId = matchId) ?: return@runCatching (null to null)
-            val mv = parseCompactLastMove(h, getJson(lastUrl))
-            if (h.status == "finished" || h.status == "voided") {
-                matchMoveCache.remove(matchId)
-            }
-            h to mv
-        }.getOrDefault(null to null)
-    }
+    // Held: no provider can prove the same learner/epoch/config through both independent reads.
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun fetchRtdbLiveProjection(matchId: String): Pair<RemoteDuelMatch?, RemoteDuelMove?> = null to null
 
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
@@ -1779,9 +1751,13 @@ object SupabaseSyncClient {
         if (nowMs < callableRateLimitUntilMs) return null
         val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
         val endpoint = approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) ?: return null
+        val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return null
+        val appCheckToken = FirebaseAuthSession.currentAppCheckToken() ?: return null
         val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
-        if (FirebaseAuthSession.trustedMountedUid() != uid) return null
-        val appCheckToken = FirebaseAuthSession.currentAppCheckToken()
+        fun current() = isFirebaseFunctionsActive && FirebaseAuthSession.trustedMountedUid() == uid &&
+            FirebaseAuthSession.trustedOwnerEpoch() == epoch &&
+            approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) == endpoint
+        if (!current()) return null
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             instanceFollowRedirects = false
@@ -1790,20 +1766,21 @@ object SupabaseSyncClient {
             readTimeout = 10000
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer $idToken")
-            if (!appCheckToken.isNullOrBlank()) {
-                setRequestProperty("X-Firebase-AppCheck", appCheckToken)
-            }
+            setRequestProperty("X-Firebase-AppCheck", appCheckToken)
         }
         return try {
             val envelope = JSONObject().put("data", data).toString()
+            if (!current()) return null
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(envelope) }
             val status = conn.responseCode
+            if (!current()) return null
             if (status == 429) {
                 callableRateLimitUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
                 return null
             }
             if (status in 200..299) {
                 val text = conn.inputStream.bufferedReader().readText()
+                if (!current()) return null
                 val obj = JSONObject(text)
                 obj.optJSONObject("result")?.toString() ?: text
             } else null

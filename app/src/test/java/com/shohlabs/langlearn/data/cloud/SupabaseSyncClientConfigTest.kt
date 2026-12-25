@@ -161,6 +161,12 @@ class SupabaseSyncClientConfigTest {
     fun noMountedAuthorityMeansNoCredentialRefreshOrCallableAdmission() {
         assertNull(FirebaseAuthSession.trustedMountedUid())
         assertNull(FirebaseAuthSession.validIdToken())
+        FirebaseAuthSession.mountExistingSession("fixture-uid", "fixture-refresh", "fixture-epoch")
+        FirebaseAuthSession.updateMountedOwnerEpoch("fixture-epoch")
+        assertNull(FirebaseAuthSession.trustedMountedUid())
+        assertNull(FirebaseAuthSession.trustedOwnerEpoch())
+        assertNull(FirebaseAuthSession.establishOrRestoreAdultAccount("fixture-install"))
+        assertNull(FirebaseAuthSession.validIdToken())
     }
 
     @Test
@@ -311,6 +317,7 @@ class SupabaseSyncClientConfigTest {
             "",
             "http://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app",
             "https://zabonomuz-default-rtdb.firebaseio.com",
+            "https://other-project-default-rtdb.europe-west1.firebasedatabase.app",
             "https://zabonomuz-default-rtdb.asia-southeast1.firebasedatabase.app",
             "$good:443",
             "$good/live",
