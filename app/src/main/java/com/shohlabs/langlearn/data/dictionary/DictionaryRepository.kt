@@ -38,6 +38,14 @@ internal object DictionarySearchBudget {
     const val MAX_UTF8_BYTES = 4_000
     fun admits(raw: String): Boolean = raw.length <= MAX_UTF8_BYTES &&
         raw.toByteArray(Charsets.UTF_8).size <= MAX_UTF8_BYTES
+
+    /** Null means explicit rejection; null/empty input remains an ordinary empty query. */
+    fun externalText(raw: CharSequence?): String? {
+        if (raw == null) return ""
+        if (raw.length > MAX_UTF8_BYTES) return null
+        val text = raw.toString()
+        return text.takeIf(::admits)?.trim()
+    }
 }
 
 /**
