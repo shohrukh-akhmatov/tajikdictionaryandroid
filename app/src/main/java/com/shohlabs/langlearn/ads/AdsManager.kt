@@ -111,6 +111,7 @@ object AdsManager {
     private var privacyFormShowing = false
     private var privacyFormWatchdog: Job? = null
     private var googleRequestConfig: RequestConfiguration? = null
+    private val yandexConsent = YandexConsentLatch()
 
     /** Process-local, exact mounted adult owner. The predicate must synchronously fence role,
      * active learner/incarnation, mount and lifecycle at every SDK boundary. Default is denied. */
@@ -182,6 +183,7 @@ object AdsManager {
         // The pending physical UMP operation/watchdog retains its own identity until completion.
         _canShowAds.value = false
         _isPrivacyOptionsRequired.value = false
+        revokeYandexConsentIfGranted()
     }
 
     private val _canShowAds = MutableStateFlow(false)
@@ -335,6 +337,7 @@ object AdsManager {
         confirmedConsent = null
         privacyFormShowing = true
         _canShowAds.value = false
+        revokeYandexConsentIfGranted()
 
         privacyFormWatchdog?.cancel()
         privacyFormWatchdog = scope.launch {
@@ -376,8 +379,19 @@ object AdsManager {
         googleRequestConfig = config
         // Before initialisation the config goes in through InitializationConfig instead.
         if (googleInit.acknowledged) MobileAds.setRequestConfiguration(config)
-        YandexAds.setUserConsent(signals.allowsYandex(consentNotRequired) && signals.allowsPersonalization(consentNotRequired))
+        yandexConsent.applyConsent(
+            signals.allowsYandex(consentNotRequired) && signals.allowsPersonalization(consentNotRequired),
+            YandexAds::setUserConsent,
+        )
         YandexAds.setLocationTracking(false)
+    }
+
+    /** Revoke process-global consent synchronously, but never touch the SDK for an
+     * owner/form transition that did not previously attempt a grant. */
+    @MainThread
+    private fun revokeYandexConsentIfGranted() {
+        runCatching { yandexConsent.revokeIfGranted(YandexAds::setUserConsent) }
+            .onFailure { Log.w(TAG, "Yandex consent revocation not confirmed") }
     }
 
     private fun currentSignalsAllowYandex(): Boolean {
