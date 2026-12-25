@@ -51,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Scaffold
 import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.draw.clip
@@ -63,7 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,7 +98,6 @@ import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.ReviewRating
-import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.LanguageTag
 import com.shohlabs.langlearn.ui.components.WordIllustration
@@ -182,9 +182,27 @@ fun StudyScreen(
             userData.isCurrentReaderLibraryMount(candidate.receipt, candidate.frame, candidate.witness)
 
     val mode = mount?.receipt?.studyMode ?: owner?.mode ?: DictionaryMode.TJ_EN
-    val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, mode) {
-        value = dictionary.topics(mode)
+    // Topics are an independent read: failure must not cancel the mounted
+    // round, and a retired topic callback must never select a successor deck.
+    val topicMount = mount
+    var topicRetry by remember(dictionary, topicMount, mode) { mutableStateOf(Any()) }
+    val topicLoad = remember(dictionary, topicMount, mode, topicRetry) {
+        mutableStateOf<LearnTopicsReadState>(LearnTopicsReadState.Loading)
     }
+    val latestTopicLoad by rememberUpdatedState(topicLoad)
+    fun currentTopicRead(): Boolean = topicMount != null && frozenMount === topicMount &&
+        visit.current() != null && currentMount(topicMount) && topicMount.receipt.studyMode == mode &&
+        latestTopicLoad === topicLoad
+    LaunchedEffect(topicLoad) {
+        if (!currentTopicRead()) return@LaunchedEffect
+        readLearnTopics(
+            read = { dictionary.topics(mode) },
+            current = ::currentTopicRead,
+            publish = { topicLoad.value = it },
+        )
+    }
+    val topicState = if (currentTopicRead()) topicLoad.value else LearnTopicsReadState.Loading
+    val topics = (topicState as? LearnTopicsReadState.Ready)?.topics.orEmpty()
     var selectedDeck by remember(initialTopic, visit) {
         mutableStateOf<StudyDeck>(initialTopic?.let { StudyDeck.Topic(it) } ?: StudyDeck.Frequency)
     }
@@ -446,11 +464,22 @@ fun StudyScreen(
                         },
                     )
                 }
+                if (topicMount != null && currentTopicRead() && topicState == LearnTopicsReadState.Unavailable) {
+                    item(key = "deck_topics_retry") {
+                        TextButton(onClick = {
+                            if (currentTopicRead() && topicLoad.value == LearnTopicsReadState.Unavailable) topicRetry = Any()
+                        }) { Text(stringResource(R.string.search_retry)) }
+                    }
+                }
                 items(topics, key = { it.topic }) { topic ->
                     val name = localizedTopicName(topic.topic)
                     val isSelected = selectedDeck == StudyDeck.Topic(topic.topic)
                     AssistChip(
-                        onClick = { changeDeck(StudyDeck.Topic(topic.topic)) },
+                        onClick = {
+                            if (currentTopicRead() && learnTopicOffered(topicLoad.value, topic.topic)) {
+                                changeDeck(StudyDeck.Topic(topic.topic))
+                            }
+                        },
                         label = {
                             Text(if (isSelected) "✓ $name" else name)
                         },
@@ -458,6 +487,10 @@ fun StudyScreen(
                 }
             }
 
+            if (topicMount != null && currentTopicRead() && topicState == LearnTopicsReadState.Unavailable) {
+                Text(stringResource(R.string.learn_topics_unavailable),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Spacer(Modifier.height(12.dp))
 
             when {
