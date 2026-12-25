@@ -1170,22 +1170,26 @@ class DictionaryRepository(
         limit: Int = 450,
     ): List<WordCardCandidate> = withContext(io) {
         if (limit <= 0) return@withContext emptyList()
-        val ordered = db.get().rawQuery(
+        val selectedMeta = db.get().rawQuery(
             curriculumCandidatesSql(topic, maxFrequency, mode, preferCloze),
             curriculumCandidatesArgs(topic, maxFrequency),
         ).use { c ->
-            c.mapRows {
-                val rank = getInt(1)
-                CurriculumMeta(
-                    id = getLong(0),
-                    partnerRank = rank,
-                    isPrimaryConcept = true,
-                    curriculumRank = rank,
-                    hasCloze = getInt(2) != 0,
-                )
+            // Consume the already-ordered cursor within its lifetime. Only the
+            // bounded selected metadata survives, never the full curriculum.
+            val ordered = generateSequence {
+                if (!c.moveToNext()) null else {
+                    val rank = c.getInt(1)
+                    CurriculumMeta(
+                        id = c.getLong(0),
+                        partnerRank = rank,
+                        isPrimaryConcept = true,
+                        curriculumRank = rank,
+                        hasCloze = c.getInt(2) != 0,
+                    )
+                }
             }
+            selectCurriculumStream(ordered, excludingIds, startOffset, limit, preferCloze)
         }
-        val selectedMeta = selectCurriculum(ordered, excludingIds, startOffset, limit, preferCloze = preferCloze)
         if (selectedMeta.isEmpty()) return@withContext emptyList()
 
         val selectedIds = selectedMeta.map { it.id }
@@ -1739,22 +1743,43 @@ class DictionaryRepository(
             startOffset: Int,
             limit: Int,
             preferCloze: Boolean = false,
+        ): List<CurriculumMeta> =
+            selectCurriculumStream(ordered.asSequence(), excludingIds, startOffset, limit, preferCloze)
+
+        /**
+         * Stable, bounded prefix of the original selection. SQL order within
+         * each bucket is unchanged. No bucket can contribute more than limit
+         * rows to a final limit-sized result, regardless of curriculum size.
+         */
+        internal fun selectCurriculumStream(
+            ordered: Sequence<CurriculumMeta>,
+            excludingIds: Set<Long>,
+            startOffset: Int,
+            limit: Int,
+            preferCloze: Boolean = false,
         ): List<CurriculumMeta> {
             if (limit <= 0) return emptyList()
-            val unexcluded = if (excludingIds.isEmpty()) ordered else ordered.filter { it.id !in excludingIds }
-            if (startOffset <= 0) return unexcluded.take(limit)
-            fun rotateByOffset(rows: List<CurriculumMeta>): List<CurriculumMeta> {
-                val fromOffset = rows.filter { it.curriculumRank > startOffset }
-                val beforeOffset = rows.filter { it.curriculumRank <= startOffset }
-                return fromOffset + beforeOffset
+            if (startOffset <= 0) return ordered.filter { it.id !in excludingIds }.take(limit).toList()
+
+            // With a placement offset: cloze-after, cloze-before,
+            // noncloze-after, noncloze-before (or just after/before).
+            val buckets = Array(if (preferCloze) 4 else 2) { ArrayList<CurriculumMeta>() }
+            for (row in ordered) {
+                if (row.id in excludingIds) continue
+                val clozeBucket = if (preferCloze && !row.hasCloze) 2 else 0
+                val offsetBucket = if (row.curriculumRank > startOffset) 0 else 1
+                val bucket = buckets[clozeBucket + offsetBucket]
+                if (bucket.size < limit) bucket.add(row)
+                if (buckets[0].size == limit) break
             }
-            return if (preferCloze) {
-                val clozeRows = unexcluded.filter { it.hasCloze }
-                val nonClozeRows = unexcluded.filter { !it.hasCloze }
-                (rotateByOffset(clozeRows) + rotateByOffset(nonClozeRows)).take(limit)
-            } else {
-                rotateByOffset(unexcluded).take(limit)
+            val selected = ArrayList<CurriculumMeta>()
+            for (bucket in buckets) {
+                for (row in bucket) {
+                    selected.add(row)
+                    if (selected.size == limit) return selected
+                }
             }
+            return selected
         }
 
         /**
