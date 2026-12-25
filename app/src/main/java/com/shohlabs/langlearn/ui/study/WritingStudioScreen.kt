@@ -66,6 +66,7 @@ import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.VocabState
 import com.shohlabs.langlearn.domain.model.WritingAnalysisResult
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
+import com.shohlabs.langlearn.domain.model.WritingStudioAnalysisBudget
 import com.shohlabs.langlearn.domain.model.WritingTrack
 import com.shohlabs.langlearn.domain.model.WritingPrompt
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -305,6 +306,7 @@ private fun AdmittedWritingStudio(
     var timerRequest by remember { mutableStateOf<Any?>(null) }
     // Private editable draft is not restored into a different learner/session.
     var draft by remember { mutableStateOf("") }
+    val draftWithinAnalysisBudget = remember(draft) { WritingStudioAnalysisBudget.admits(draft) }
     var analysis by remember {
         mutableStateOf<Pair<WritingAdvisoryGate.Check<WritingAdvisoryInput>, WritingAnalysisResult>?>(null)
     }
@@ -728,7 +730,8 @@ private fun AdmittedWritingStudio(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             targetWords.forEach { word ->
-                                val found = WritingAnalyzer.containsExactTargetToken(draft, word)
+                                // An oversized draft stays editable; do not scan it to mark targets.
+                                val found = draftWithinAnalysisBudget && WritingAnalyzer.containsExactTargetToken(draft, word)
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (found) {
@@ -785,8 +788,9 @@ private fun AdmittedWritingStudio(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            val liveWordCount = remember(draft) {
-                draft.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            val liveWordCount = remember(draft, draftWithinAnalysisBudget) {
+                if (draftWithinAnalysisBudget) draft.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                else null
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -794,9 +798,13 @@ private fun AdmittedWritingStudio(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.writing_studio_word_count, liveWordCount, activePrompt.minWords),
+                    text = if (liveWordCount != null)
+                        stringResource(R.string.writing_studio_word_count, liveWordCount, activePrompt.minWords)
+                    else stringResource(R.string.sentence_check_too_long),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (liveWordCount != null) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error,
                 )
                 if (draft.isNotEmpty()) {
                     TextButton(onClick = { if (currentInput() != null) { invalidateCheck(); draft = "" } }) {
@@ -806,10 +814,12 @@ private fun AdmittedWritingStudio(
             }
 
             Button(
-                enabled = draft.isNotBlank() && !isAnalyzing && currentInput() != null,
+                enabled = draftWithinAnalysisBudget && draft.isNotBlank() && !isAnalyzing && currentInput() != null,
                 onClick = {
                     val input = currentInput()
-                    val check = input?.takeIf { it.draft.isNotBlank() && pauseTimerForCheck() }?.let(gate::begin)
+                    val check = input?.takeIf {
+                        WritingStudioAnalysisBudget.admits(it.draft) && it.draft.isNotBlank() && pauseTimerForCheck()
+                    }?.let(gate::begin)
                     if (input != null && check != null) {
                         analysis = null
                         checkUnavailable = false
@@ -829,6 +839,9 @@ private fun AdmittedWritingStudio(
                                     return@launch
                                 }
                                 checkingAuthority = false
+                                // Last defensive check of the immutable captured input,
+                                // without altering the shared SentenceCheck analyzer contract.
+                                if (!WritingStudioAnalysisBudget.admits(input.draft)) return@launch
                                 val result = WritingAnalyzer.analyzeAsync(
                                     text = input.draft,
                                     targetWords = input.targets,
@@ -885,7 +898,7 @@ private fun AdmittedWritingStudio(
                 )
             }
             analysis?.takeIf { (check, _) ->
-                currentInput()?.let { gate.isCurrent(check, it) } == true
+                draftWithinAnalysisBudget && currentInput()?.let { gate.isCurrent(check, it) } == true
             }?.let { (check, res) ->
                 AppCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
