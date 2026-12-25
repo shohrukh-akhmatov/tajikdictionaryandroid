@@ -3,6 +3,8 @@ package com.shohlabs.langlearn.data.cloud
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -1744,6 +1746,68 @@ object SupabaseSyncClient {
     // Held: no provider can prove the same learner/epoch/config through both independent reads.
     @Suppress("UNUSED_PARAMETER")
     suspend fun fetchRtdbLiveProjection(matchId: String): Pair<RemoteDuelMatch?, RemoteDuelMove?> = null to null
+
+    /** Scoped raw callable exchange for the exact public queue protocol. Do not
+     * use the legacy result normalizer: it discards server ticket receipts.
+     * No account mint, fallback endpoint, redirects, automatic retry or stale
+     * learner admission. The unbound auth/App Check providers keep this held.
+     */
+    internal suspend fun postRankedQueueCommand(
+        expectedUid: String, expectedEpoch: String, fields: Map<String, Any>,
+        admits: suspend () -> Boolean,
+    ): String? = withContext(Dispatchers.IO) {
+        val snapshot = remoteConfigSnapshot
+        val endpoint = approvedCallableUrl(snapshot.config.functionsBaseUrl, "duelMatchmake")
+            ?: return@withContext null
+        fun current(): Boolean = expectedUid.isNotBlank() && expectedEpoch.isNotBlank() &&
+            remoteConfigSnapshot === snapshot && isFirebaseFunctionsActive &&
+            FirebaseAuthSession.trustedMountedUid() == expectedUid &&
+            FirebaseAuthSession.trustedOwnerEpoch() == expectedEpoch &&
+            approvedCallableUrl(cachedConfig.functionsBaseUrl, "duelMatchmake") == endpoint
+        suspend fun admitted(): Boolean {
+            currentCoroutineContext().ensureActive()
+            return current() && admits() && current()
+        }
+        if (!admitted() || System.currentTimeMillis() < callableRateLimitUntilMs) return@withContext null
+        val appCheck = FirebaseAuthSession.currentAppCheckToken() ?: return@withContext null
+        val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val envelope = JSONObject().put("data", JSONObject(fields)).toString()
+        if (envelope.toByteArray(Charsets.UTF_8).size > 4096 || !admitted() ||
+            FirebaseAuthSession.currentAppCheckToken() != appCheck) return@withContext null
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            instanceFollowRedirects = false
+            doOutput = true
+            connectTimeout = 6000
+            readTimeout = 10000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $idToken")
+            setRequestProperty("X-Firebase-AppCheck", appCheck)
+        }
+        try {
+            if (!admitted() || FirebaseAuthSession.currentAppCheckToken() != appCheck) return@withContext null
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                if (!admitted() || FirebaseAuthSession.currentAppCheckToken() != appCheck) return@withContext null
+                it.write(envelope)
+            }
+            val status = conn.responseCode
+            if (!admitted()) return@withContext null
+            if (status == 429) {
+                callableRateLimitUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
+                return@withContext null
+            }
+            if (status !in 200..299) return@withContext null
+            val response = conn.inputStream.use(::readBoundedRemoteConfig) ?: return@withContext null
+            if (!admitted()) return@withContext null
+            response
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
         if (!isFirebaseFunctionsActive) return null
