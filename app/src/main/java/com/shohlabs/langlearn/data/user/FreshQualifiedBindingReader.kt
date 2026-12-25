@@ -174,8 +174,8 @@ internal object FreshQualifiedBindingCodec {
                 pending.createdAtMs != expected.scope.profileCreatedAtMs ||
                 pending.incarnationUuid != expected.scope.incarnationUuid ||
                 pending.databasePath != expected.databasePath ||
-                File(pending.registrationRoot, "qualified-registration.pending").path != expected.pendingRecordPath ||
-                File(pending.registrationRoot, "qualified-registration.binding").path != expected.committedRecordPath ||
+                wireChild(pending.registrationRoot, "qualified-registration.pending") != expected.pendingRecordPath ||
+                wireChild(pending.registrationRoot, "qualified-registration.binding") != expected.committedRecordPath ||
                 !encodePending(pending).contentEquals(pendingInput)
             ) return null
             DataInputStream(ByteArrayInputStream(committedInput)).use { input ->
@@ -217,12 +217,12 @@ internal object FreshQualifiedBindingCodec {
                 !absolutePath(app) || !strictChild(app, root) ||
                 !absolutePath(legacy) || directories.distinct().size != count
             ) return null
-            val legacyDirectory = File(legacy).parentFile ?: return null
-            val old = directories + legacyDirectory.path
-            if (File(legacyDirectory, UserDatabase.dbFileName(profile)).path != legacy ||
+            val legacyDirectory = wireParent(legacy) ?: return null
+            val old = directories + legacyDirectory
+            if (wireChild(legacyDirectory, UserDatabase.dbFileName(profile)) != legacy ||
                 old.any { !strictChild(app, it) || it == root || strictChild(it, root) || strictChild(root, it) } ||
-                reserved != File(root, "qualified-new-" + incarnation).path ||
-                database != File(reserved, UserDatabase.dbFileName(profile)).path
+                reserved != wireChild(root, "qualified-new-" + incarnation) ||
+                database != wireChild(reserved, UserDatabase.dbFileName(profile))
             ) return null
             FreshPendingMarker(request, incarnation, profile, created, role, app, root, legacy,
                 directories.toList(), reserved, database)
@@ -231,12 +231,20 @@ internal object FreshQualifiedBindingCodec {
     private fun canonicalUuid(raw: String): Boolean =
         runCatching { UUID.fromString(raw).toString() == raw }.getOrDefault(false)
 
-    private fun absolutePath(raw: String): Boolean =
-        raw.startsWith(File.separator) && raw.length > 1 && File(raw).path == raw &&
-            raw.removePrefix(File.separator).split(File.separator).all { it.isNotEmpty() && it != "." && it != ".." }
+    // Android persists canonical POSIX paths regardless of the JVM host used to
+    // inspect their wire bytes. Real file identity/descriptor checks remain separate.
+    internal fun absolutePath(raw: String): Boolean =
+        raw.startsWith('/') && raw.length > 1 && !raw.contains('\u0000') &&
+            raw.substring(1).split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+
+    internal fun wireParent(path: String): String? =
+        if (!absolutePath(path)) null else path.substringBeforeLast('/').ifEmpty { "/" }
+
+    internal fun wireChild(parent: String, leaf: String): String =
+        if (parent == "/") "/$leaf" else "$parent/$leaf"
 
     internal fun strictChild(parent: String, child: String): Boolean =
-        absolutePath(parent) && absolutePath(child) && child.startsWith(parent + File.separator)
+        absolutePath(parent) && absolutePath(child) && child.startsWith("$parent/")
 
     private fun DataInputStream.field(): String {
         val size = readInt()

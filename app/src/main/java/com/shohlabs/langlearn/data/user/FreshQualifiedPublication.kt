@@ -15,7 +15,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -136,21 +135,19 @@ internal object FreshQualifiedPublicationCodec {
             ProfileKind.entries.none { it.code == r.initialRole } ||
             r.databaseInode == 0L || !hashPattern.matches(r.pendingSha256) ||
             !hashPattern.matches(r.committedSha256) ||
-            !absolute(r.databasePath) || !absolute(r.pendingRecordPath) || !absolute(r.committedRecordPath)
+            !FreshQualifiedBindingCodec.absolutePath(r.databasePath) ||
+            !FreshQualifiedBindingCodec.absolutePath(r.pendingRecordPath) ||
+            !FreshQualifiedBindingCodec.absolutePath(r.committedRecordPath)
         ) return false
-        val root = File(r.pendingRecordPath).parentFile ?: return false
-        val reserved = File(root, "qualified-new-" + r.incarnationUuid)
-        return File(root, "qualified-registration.pending").path == r.pendingRecordPath &&
-            File(root, "qualified-registration.binding").path == r.committedRecordPath &&
-            File(reserved, UserDatabase.dbFileName(r.profileId)).path == r.databasePath
+        val root = FreshQualifiedBindingCodec.wireParent(r.pendingRecordPath) ?: return false
+        val reserved = FreshQualifiedBindingCodec.wireChild(root, "qualified-new-" + r.incarnationUuid)
+        return FreshQualifiedBindingCodec.wireChild(root, "qualified-registration.pending") == r.pendingRecordPath &&
+            FreshQualifiedBindingCodec.wireChild(root, "qualified-registration.binding") == r.committedRecordPath &&
+            FreshQualifiedBindingCodec.wireChild(reserved, UserDatabase.dbFileName(r.profileId)) == r.databasePath
     }
 
     private fun uuid(value: String): Boolean =
         runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
-
-    private fun absolute(value: String): Boolean =
-        value.startsWith(File.separator) && value.length > 1 && File(value).path == value &&
-            value.removePrefix(File.separator).split(File.separator).all { it.isNotEmpty() && it != "." && it != ".." }
 
     private fun DataOutputStream.field(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)

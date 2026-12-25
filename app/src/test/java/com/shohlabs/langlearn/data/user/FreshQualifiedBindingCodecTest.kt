@@ -150,6 +150,17 @@ class FreshQualifiedBindingCodecTest {
         )).pending.initialRole)
     }
 
+    @Test fun persistedPathGrammarIsPosixAndHostIndependent() {
+        assertEquals(true, FreshQualifiedBindingCodec.strictChild("/private/app", "/private/app/registration"))
+        assertEquals(false, FreshQualifiedBindingCodec.strictChild("/private/app", "/private/application"))
+        for (bad in listOf("/", "//private/app", "/private//app", "/private/app/", "/private/./app",
+            "/private/../app", "private/app", "C:\\private\\app", "\\private\\app", "/private/\u0000app")) {
+            assertEquals(bad, false, FreshQualifiedBindingCodec.absolutePath(bad))
+        }
+        assertEquals("/", FreshQualifiedBindingCodec.wireParent("/file"))
+        assertEquals("/file", FreshQualifiedBindingCodec.wireChild("/", "file"))
+    }
+
     private fun bytes(action: DataOutputStream.() -> Unit): ByteArray =
         ByteArrayOutputStream().let { buffer ->
             DataOutputStream(buffer).use { it.action() }
