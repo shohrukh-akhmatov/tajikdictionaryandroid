@@ -1402,6 +1402,77 @@ class UserDataRepository(
         }
     }
 
+    /**
+     * Record one opened dictionary entry under the original physical learner
+     * and exact current dictionary visit, not the ambient active database.
+     * A conflicting historical numeric identity or oversized legacy history
+     * is held intact; ordinary history keeps its existing 200-row policy.
+     * No displayed success or automatic retry depends on this best-effort write.
+     */
+    internal suspend fun recordViewOwned(
+        receipt: LearnOwnerReceipt,
+        origin: DictionaryStudyOrigin,
+        frame: PracticePresentation,
+        dictionary: DictionaryRepository,
+        entryId: Long,
+        language: Language,
+        headword: String,
+        preview: String,
+        admit: () -> Boolean,
+    ): Boolean {
+        if (origin.owner != receipt.settingsOwner || entryId <= 0L ||
+            language !in origin.dictionaryMode.languages || headword.isBlank()
+        ) return false
+        return try {
+            writeMutex.withLock {
+                val attachment = settingsAttachments.current()
+                val settings = attachment.settings ?: return@withLock false
+                val mounted = currentLearnStoreLocked() ?: return@withLock false
+                fun current(): Boolean = attachment === receipt.settingsAttachment &&
+                    settingsAttachments.current() === attachment &&
+                    mounted === receipt.mountedStore && currentLearnStoreLocked() === mounted &&
+                    receipt.profileId == mounted.profileId && dictionaryRef === dictionary &&
+                    settings.practicePresentation.value === frame && frame.allows(origin.owner) && admit()
+                if (!current()) return@withLock false
+                settings.withCurrentDictionaryHistoryWriterOwnership(origin, frame) {
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return@withCurrentDictionaryHistoryWriterOwnership false
+                    mounted.database.withTransaction {
+                        currentCoroutineContext().ensureActive()
+                        if (!current()) return@withTransaction false
+                        val dao = mounted.database.history()
+                        // Never turn an already-held oversized import into a silent prune.
+                        if (dao.getForAdmission().size > HistoryDao.MAX_HISTORY) return@withTransaction false
+                        val existing = dao.get(entryId)
+                        if (existing != null && (!matchesLegacyEntrySnapshot(
+                                existing.entryId, existing.lang, existing.headword, existing.preview,
+                                entryId, language, headword, preview,
+                            ) || existing.lookupCount <= 0)
+                        ) return@withTransaction false
+                        if (!current()) return@withTransaction false
+                        val now = System.currentTimeMillis()
+                        if (now <= 0L) return@withTransaction false
+                        val count = (existing?.lookupCount?.toLong() ?: 0L) + 1L
+                        val row = HistoryEntity(entryId, language.code, headword, preview, now,
+                            lookupCount = count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        dao.upsert(row)
+                        dao.trim()
+                        // A retired route or an unconfirmed row rolls back both writes,
+                        // rather than publishing a success for a different visit.
+                        check(current() && dao.get(entryId) == row && current())
+                        currentCoroutineContext().ensureActive()
+                        true
+                    }.also { currentCoroutineContext().ensureActive() }
+                } == true
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Unknown write outcome is not a confirmed view. Never retry it here.
+            false
+        }
+    }
+
     suspend fun removeFromHistory(entryId: Long) = writeMutex.withLock { db.history().delete(entryId) }
 
     suspend fun clearHistory() = writeMutex.withLock { db.history().clear() }
