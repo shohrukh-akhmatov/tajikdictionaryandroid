@@ -117,7 +117,17 @@ internal class ManualListeningVisitFence {
     }
 }
 
+/** Exact reload ticket; a retired owner read or queued retry cannot publish into its successor. */
+internal class ListeningDeckReloadFence {
+    private var current: Any? = Any()
+    @Synchronized fun ticket(): Any = checkNotNull(current)
+    @Synchronized fun isCurrent(ticket: Any): Boolean = current === ticket
+    @Synchronized fun renew(ticket: Any): Any? = if (current === ticket) Any().also { current = it } else null
+    @Synchronized fun close() { current = null }
+}
+
 private class ListeningDeck(
+    val reloadTicket: Any,
     val receipt: LearnOwnerReceipt,
     val owner: PracticeOwnership,
     val frame: PracticePresentation,
@@ -191,29 +201,40 @@ fun ListeningSessionScreen(
     val expectedOwner = observedOwner
     val expectedFrame = renderedFrame
     val expectedWitness = mountedWitness
+    val reloadFence = remember(settings, dictionary, userData) { ListeningDeckReloadFence() }
+    var reloadTicket by remember(reloadFence) { mutableStateOf(reloadFence.ticket()) }
+    DisposableEffect(reloadFence) { onDispose { reloadFence.close() } }
+    val request = reloadTicket
+    var deckPending by remember(reloadFence, request, expectedOwner, expectedFrame, expectedWitness) {
+        mutableStateOf(true)
+    }
 
-    // A replacement owner/mode/store never receives the old deck result.
+    // A replacement owner/mode/store or explicitly reopened visit never receives
+    // the old deck result, including callbacks completing before recomposition.
     val deck by produceState<ListeningDeck?>(null, settings, dictionary, userData,
-        expectedOwner, expectedFrame, expectedWitness) {
+        expectedOwner, expectedFrame, expectedWitness, request) {
+        if (!reloadFence.isCurrent(request)) return@produceState
         value = null
-        val owner = expectedOwner ?: return@produceState
-        val witness = expectedWitness ?: return@produceState
-        if (settings.practicePresentation.value !== expectedFrame || !expectedFrame.allows(owner))
-            return@produceState
         try {
+            val owner = expectedOwner ?: return@produceState
+            val witness = expectedWitness ?: return@produceState
+            if (settings.practicePresentation.value !== expectedFrame || !expectedFrame.allows(owner))
+                return@produceState
             val receipt = userData.captureLearnOwnerReceipt(owner) ?: return@produceState
-            fun current() = receipt.settingsAttachment.isCurrent.value &&
+            fun current() = reloadFence.isCurrent(request) && receipt.settingsAttachment.isCurrent.value &&
                 userData.isCurrentReaderLibraryMount(receipt, expectedFrame, witness)
             if (!current()) return@produceState
             val cards = dictionary.learningCandidates(topic = null, mode = owner.mode, limit = 25)
             if (!current()) return@produceState
             userData.withCurrentLearnOwnerReceipt(receipt) {
-                if (current()) value = ListeningDeck(receipt, owner, expectedFrame, witness, cards.toList())
+                if (current()) value = ListeningDeck(request, receipt, owner, expectedFrame, witness, cards.toList())
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            value = null
+            if (reloadFence.isCurrent(request)) value = null
+        } finally {
+            if (reloadFence.isCurrent(request)) deckPending = false
         }
     }
     val unavailableAttachment = remember { MutableStateFlow(false) }
@@ -222,7 +243,7 @@ fun ListeningSessionScreen(
     val latestDeck by rememberUpdatedState(deck)
     val latestPaid by rememberUpdatedState(paidEntitlement)
     fun deckCurrent(target: ListeningDeck): Boolean =
-        observedAttachment && target.receipt.settingsAttachment.isCurrent.value &&
+        reloadFence.isCurrent(target.reloadTicket) && observedAttachment && target.receipt.settingsAttachment.isCurrent.value &&
             latestDeck === target && observedOwner == target.owner &&
             settings.practicePresentation.value === target.frame && target.frame.allows(target.owner) &&
             userData.isCurrentReaderLibraryMount(target.receipt, target.frame, target.witness)
@@ -477,6 +498,23 @@ fun ListeningSessionScreen(
         }
     }
 
+    // Only an explicit current-screen retry can request a fresh deck. Old
+    // commands are synchronously fenced; the new deck starts from card one
+    // without replay, carrying no old quiz/audio or progress evidence.
+    fun reopen(renderedRequest: Any, renderedTab: ListeningModeTab) {
+        if (!reloadFence.isCurrent(renderedRequest) || deckPending || selectedTab != renderedTab ||
+            lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED ||
+            settings.practicePresentation.value !== expectedFrame ||
+            userData.currentLearnStoreWitness() !== expectedWitness) return
+        val next = reloadFence.renew(renderedRequest) ?: return
+        retire(binding)
+        retireQuiz(quizBinding)
+        requestedClip = null
+        localPlayer.stop()
+        reloadTicket = next
+    }
+
+    val renderedTab = selectedTab
     val renderedBinding = binding
     val renderedGeneration = playbackGeneration
     val manualListeningAvailable = renderedBinding?.let {
@@ -526,13 +564,19 @@ fun ListeningSessionScreen(
     ) { padding ->
         @Suppress("LifecycleCurrentStateInComposition")
         val lifecycleResumedNow = lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED
-        if (admittedDeck == null || !resumed || !lifecycleResumedNow) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+        @Suppress("StateFlowValueCalledInComposition")
+        val showRetry = !deckPending && resumed && lifecycleResumedNow &&
+            reloadFence.isCurrent(request) && settings.practicePresentation.value === expectedFrame &&
+            userData.currentLearnStoreWitness() === expectedWitness
+        val manualRetired = selectedTab == ListeningModeTab.MANUAL &&
+            renderedBinding != null && !manualListeningAvailable
+        if (admittedDeck == null || !resumed || !lifecycleResumedNow || card == null || manualRetired) {
+            Column(Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(stringResource(R.string.listening_current_unavailable))
-            }
-        } else if (card == null) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.listening_current_unavailable))
+                if (showRetry) {
+                    Button(onClick = { reopen(request, renderedTab) }) { Text(stringResource(R.string.search_retry)) }
+                }
             }
         } else if (selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ) {
             if (!dictationUnlocked) {
@@ -546,8 +590,12 @@ fun ListeningSessionScreen(
             } else {
                 val target = quizBinding
                 if (target == null || !quizCurrent(target)) {
-                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    Column(Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(stringResource(R.string.listening_current_unavailable))
+                        if (showRetry) {
+                            Button(onClick = { reopen(request, renderedTab) }) { Text(stringResource(R.string.search_retry)) }
+                        }
                     }
                 } else {
                     Box(Modifier.fillMaxSize().padding(padding)) {
