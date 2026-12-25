@@ -507,6 +507,25 @@ internal sealed interface FreshQualifiedStartupCandidateDisposition {
     data class RetainedExact(val record: FreshQualifiedPublicationRecord) : FreshQualifiedStartupCandidateDisposition
 }
 
+internal data class SprinterPlanValue(val examTag: String, val targetEpochDay: Long)
+
+/** One coherent committed pair, with the exact original settings preimage. */
+internal data class SprinterPlanSnapshot(
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val value: SprinterPlanValue?,
+    internal val scopedTag: String?,
+    internal val scopedDay: Long?,
+    internal val legacyTag: String?,
+    internal val legacyDay: Long?,
+)
+
+internal fun sprinterExamForMode(mode: DictionaryMode): String? = when (mode.partner) {
+    Language.ENGLISH -> "ielts"
+    Language.RUSSIAN -> "torfl_patent"
+    else -> null
+}
+
 /** App preferences and multi-learner profile registry backed by Jetpack DataStore. */
 class SettingsRepository internal constructor(
     private val store: DataStore<Preferences>,
@@ -2470,6 +2489,87 @@ class SettingsRepository internal constructor(
         val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[sprinterTargetEpochDayKey] else null
         scoped ?: fallback ?: 0L
     }
+    private fun resolveSprinterPlan(prefs: Preferences, frame: PracticePresentation): SprinterPlanSnapshot? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner) || !(StudyAccessPolicy.isStudyUnlimited || plan(prefs).includesPlus)) return null
+        val id = owner.learner.profileId
+        val scopedTag = prefs[sprinterExamTagKeyFor(id)]
+        val scopedDay = prefs[sprinterTargetEpochDayKeyFor(id)]
+        val legacyTag = if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[sprinterExamTagKey] else null
+        val legacyDay = if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[sprinterTargetEpochDayKey] else null
+        // Never combine half a scoped pair with half an unrelated legacy pair.
+        val tag = if (scopedTag != null || scopedDay != null) scopedTag else legacyTag
+        val day = if (scopedTag != null || scopedDay != null) scopedDay else legacyDay
+        val value = when {
+            tag == null && day == null -> null
+            tag.isNullOrBlank() || day == null || day <= 0L -> return null
+            else -> SprinterPlanValue(tag, day)
+        }
+        return SprinterPlanSnapshot(owner, frame, value, scopedTag, scopedDay, legacyTag, legacyDay)
+    }
+
+    internal val sprinterPlan: Flow<SprinterPlanSnapshot?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching { resolveSprinterPlan(prefs, frame)?.takeIf { frame === practicePresentation.value } }.getOrNull()
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /** Only an exact current plan preimage and mounted visit may change the pair.
+     * Read back the actual durable pair; no inferred owner or silent retry. */
+    internal suspend fun updateSprinterPlan(
+        expected: SprinterPlanSnapshot,
+        requested: SprinterPlanValue?,
+        admit: () -> Boolean,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val owner = expected.owner
+        val frame = expected.frame
+        val id = owner.learner.profileId
+        fun current(): Boolean = !practiceRestoreUnconfirmed &&
+            owner.settingsIdentity === practiceSettingsIdentity &&
+            owner.learner.epoch != unavailableRestoreEpoch &&
+            mutablePracticePresentation.value === frame && frame.allows(owner) && admit()
+        if (!current() || (requested != null &&
+            (requested.examTag != sprinterExamForMode(owner.mode) || requested.targetEpochDay <= 0L))
+        ) return@withLock false
+        try {
+            val caller = currentCoroutineContext()
+            var admitted = false
+            val committed = store.edit { prefs ->
+                caller.ensureActive()
+                if (!current() || resolveSprinterPlan(prefs, frame) != expected) return@edit
+                val tagKey = sprinterExamTagKeyFor(id)
+                val dayKey = sprinterTargetEpochDayKeyFor(id)
+                if (requested == null) {
+                    prefs.remove(tagKey)
+                    prefs.remove(dayKey)
+                    if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                        prefs.remove(sprinterExamTagKey)
+                        prefs.remove(sprinterTargetEpochDayKey)
+                    }
+                } else {
+                    prefs[tagKey] = requested.examTag
+                    prefs[dayKey] = requested.targetEpochDay
+                    if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                        prefs[sprinterExamTagKey] = requested.examTag
+                        prefs[sprinterTargetEpochDayKey] = requested.targetEpochDay
+                    }
+                }
+                admitted = true
+                caller.ensureActive()
+            }
+            if (!admitted || !current()) return@withLock false
+            val after = resolveSprinterPlan(committed, frame)
+            val confirmed = resolveSprinterPlan(store.data.first(), frame)
+            currentCoroutineContext().ensureActive()
+            current() && after != null && confirmed == after && after.owner == owner && after.value == requested
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
     val trialStartEpochMs: Flow<Long> = store.data.map { prefs -> prefs[trialStartEpochMsKey] ?: 0L }
     private fun resolveIfThenPlan(prefs: Preferences, id: String): String =

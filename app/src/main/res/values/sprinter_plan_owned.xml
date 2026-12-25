@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sprinter_exam_ielts">IELTS Academic</string>
+    <string name="sprinter_exam_toefl">TOEFL Core</string>
+    <string name="sprinter_exam_torfl">TORFL / work permit</string>
+    <string name="sprinter_exam_unknown">Exam</string>
+    <string name="sprinter_duration_fmt">%1$d-day sprint</string>
+    <string name="sprinter_pack_fmt">%1$s · %2$s</string>
+    <string name="sprinter_plan_expired_fmt">Intensive practice (%1$s): deadline passed (0 days left). Clear to set a new plan.</string>
+    <string name="sprinter_plan_unavailable">Intensive practice plan unavailable. Reopen Learn to try again.</string>
+    <string name="sprinter_plan_save_unconfirmed">Could not confirm the plan. Check it before retrying.</string>
+</resources>
