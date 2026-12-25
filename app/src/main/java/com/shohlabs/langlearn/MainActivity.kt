@@ -1,7 +1,6 @@
 package com.shohlabs.langlearn
 
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,10 +10,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.getValue
-import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.core.AppLinks
 import com.shohlabs.langlearn.core.AppLinkTarget
@@ -55,49 +54,8 @@ class MainActivity : AppCompatActivity() {
             privateShape
         } == true
         enableEdgeToEdge()
-        val initialAppLocales = AppCompatDelegate.getApplicationLocales()
-        val syncedLanguage: String? = if (initialAppLocales.isEmpty) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val systemPrimary = AppLanguage.primarySystemLanguage()
-                if (AppLanguage.requiresExplicitRussianOverride(systemPrimary)) {
-                    AppCompatDelegate.setApplicationLocales(
-                        LocaleListCompat.forLanguageTags(AppLanguage.RUSSIAN),
-                    )
-                }
-                AppLanguage.defaultFromSystemLanguage(systemPrimary)
-            } else {
-                null
-            }
-        } else {
-            AppLanguage.resolveSupported(initialAppLocales[0]?.language)
-                ?: AppLanguage.defaultForSystem()
-        }
         super.onCreate(savedInstanceState)
         val container = (application as TajikDictionaryApp).container
-        if (syncedLanguage != null) {
-            lifecycleScope.launch { container.settings.setAppLanguage(syncedLanguage) }
-        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            val postCreateLocales = AppCompatDelegate.getApplicationLocales()
-            if (!postCreateLocales.isEmpty) {
-                val activeLang = AppLanguage.resolveSupported(postCreateLocales[0]?.language)
-                    ?: AppLanguage.defaultForSystem()
-                lifecycleScope.launch { container.settings.setAppLanguage(activeLang) }
-            } else {
-                lifecycleScope.launch {
-                    val stored = container.settings.storedAppLanguageOrNull()
-                    if (AppCompatDelegate.getApplicationLocales().isEmpty) {
-                        if (stored != null) {
-                            AppLanguage.apply(stored)
-                        } else {
-                            val systemPrimary = AppLanguage.primarySystemLanguage()
-                            if (AppLanguage.requiresExplicitRussianOverride(systemPrimary)) {
-                                AppLanguage.apply(AppLanguage.RUSSIAN)
-                            }
-                        }
-                    }
-                }
-            }
-        }
         val initialSeq = if (savedInstanceState == null && !coldPrivate) 1L else 0L
         if (coldPrivate && savedInstanceState == null && initialSeq == 0L) {
             val cap = coldCapability
@@ -118,11 +76,31 @@ class MainActivity : AppCompatActivity() {
             extractLaunchRequest(intent, seq = initialSeq)
         }
 
-        setContent {
-            val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
-            val request by launchRequest.collectAsStateWithLifecycle()
-            TajikDictionaryTheme(themeSetting = theme) {
-                TajikDictionaryRoot(container = container, launchRequest = request, privateCallIngress = privateCallIngress)
+        // Resolve persisted and explicit app locales before intro captures its settings preimage.
+        // In particular, an empty platform app locale must never overwrite a saved choice.
+        lifecycleScope.launch {
+            val initialLocales = AppCompatDelegate.getApplicationLocales()
+            val platform = if (initialLocales.isEmpty) null else initialLocales[0]?.language
+            val systemPrimary = AppLanguage.primarySystemLanguage()
+            try {
+                val chosen = container.settings.initializeStartupLanguage(platform, systemPrimary)
+                val latest = AppCompatDelegate.getApplicationLocales()
+                val supportedLatest = AppLanguage.resolveSupported(if (latest.isEmpty) null else latest[0]?.language)
+                if (supportedLatest != null && supportedLatest != chosen) {
+                    container.settings.setAppLanguage(supportedLatest)
+                } else if (supportedLatest == null &&
+                    (chosen != AppLanguage.defaultFromSystemLanguage(systemPrimary) ||
+                        AppLanguage.requiresExplicitRussianOverride(systemPrimary) || !latest.isEmpty)) {
+                    AppLanguage.apply(chosen)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* No inferred preference write after a failed read. */ }
+            if (!isFinishing && !isDestroyed) setContent {
+                val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSetting.SYSTEM)
+                val request by launchRequest.collectAsStateWithLifecycle()
+                TajikDictionaryTheme(themeSetting = theme) {
+                    TajikDictionaryRoot(container = container, launchRequest = request, privateCallIngress = privateCallIngress)
+                }
             }
         }
     }

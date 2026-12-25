@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,8 +36,8 @@ import androidx.compose.material.icons.filled.Star
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.Icon
-import com.shohlabs.langlearn.data.settings.AppLanguage
-import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.data.settings.PracticePresentation
+import com.shohlabs.langlearn.data.settings.AmbientReminderChoice
 import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,10 +52,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.abs
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +80,16 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 
 private const val STEP_COUNT = 4
+
+/** A deliberate forward gesture at the exact last settled page, not a vertical scroll. */
+internal fun shouldFinishIntroBySwipe(startPage: Int, endPage: Int, forwardPx: Float,
+    maxVerticalPx: Float, thresholdPx: Float, multiplePointers: Boolean): Boolean =
+    startPage == STEP_COUNT - 1 && endPage == STEP_COUNT - 1 && !multiplePointers &&
+        thresholdPx > 0f && forwardPx >= thresholdPx && forwardPx >= maxVerticalPx * 1.5f
+
+/** Process-only completed intro witness for the one-shot delayed OS permission prompt. */
+internal data class OnboardingNotificationOrigin(val receipt: LearnOwnerReceipt, val frame: PracticePresentation,
+    val choice: AmbientReminderChoice)
 
 /** One mounted visit. An explicit fresh retry is allowed only before the
  * first submit, even when the old visit was retired by a pause. */
@@ -113,10 +130,10 @@ private data class OnboardingMount(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OnboardingScreen(
+internal fun OnboardingScreen(
     settings: SettingsRepository,
     userData: UserDataRepository,
-    onFinish: (startPlacement: Boolean) -> Unit,
+    onFinish: (startPlacement: Boolean, notificationOrigin: OnboardingNotificationOrigin?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
@@ -137,8 +154,6 @@ fun OnboardingScreen(
     var unknown by remember(visit) { mutableStateOf(false) }
     var finished by remember(visit) { mutableStateOf(false) }
     var selectedAnchor by remember(visit) { mutableStateOf<RoutineAnchor?>(null) }
-    var selectedMode by remember(visit) { mutableStateOf<DictionaryMode?>(null) }
-    var selectedLanguage by remember(visit) { mutableStateOf<String?>(null) }
 
     DisposableEffect(visit, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -194,12 +209,9 @@ fun OnboardingScreen(
         liveOnboardingFrame === original.origin.presentation &&
         physicalCurrent(original.receipt, original.witness)
     val canChoose = originalCurrent && !finished && !captureFailed && !unknown && !saving
-    val displayedMode = selectedMode ?: original?.origin?.dictionary?.owner?.mode ?: DictionaryMode.TJ_EN
     val displayedAnchor = selectedAnchor ?: RoutineAnchor.entries.firstOrNull { it.code == original?.origin?.anchorRaw }
         ?: RoutineAnchor.EVENING
-    val displayedLanguage = selectedLanguage ?: AppLanguage.resolveSupported(original?.origin?.languageRaw)
-        ?: AppLanguage.currentActive()
-    val placementAvailable = displayedMode.partner == Language.ENGLISH
+    val placementAvailable = original?.origin?.dictionary?.owner?.mode?.partner == Language.ENGLISH
 
     val submit: (Boolean) -> Unit = { startPlacement ->
         val captured = mounted
@@ -208,10 +220,10 @@ fun OnboardingScreen(
             settings.practicePresentation.value === captured.origin.presentation &&
             userData.isCurrentReaderLibraryMount(captured.receipt, captured.origin.presentation, captured.witness) &&
             physicalCurrent(captured.receipt, captured.witness) &&
-            (!startPlacement || (selectedMode ?: captured.origin.dictionary.owner.mode).partner == Language.ENGLISH) &&
+            (!startPlacement || captured.origin.dictionary.owner.mode.partner == Language.ENGLISH) &&
             activeVisit === visit && visit.beginSubmission()
         ) {
-            val draft = SettingsRepository.OnboardingDraft(selectedMode, selectedAnchor, selectedLanguage, startPlacement)
+            val draft = SettingsRepository.OnboardingDraft(anchor = selectedAnchor, startPlacement = startPlacement)
             saving = true
             val current = { physicalCurrent(captured.receipt, captured.witness) }
             scope.launch {
@@ -220,12 +232,11 @@ fun OnboardingScreen(
                         is SettingsRepository.OnboardingCompletion.Committed -> {
                             val presented = settings.withCurrentOnboardingCompletion(result, current) {
                                 finished = true
-                                onFinish(result.startPlacement)
+                                onFinish(result.startPlacement, result.freshReminderChoice?.let {
+                                    OnboardingNotificationOrigin(captured.receipt, result.origin.presentation, it)
+                                })
                             }
                             if (!presented) unknown = true
-                            // Apply only the explicitly selected, durably committed locale.
-                            // Never infer interface language from the learning direction.
-                            if (presented) result.appliedLanguage?.let(AppLanguage::apply)
                         }
                         SettingsRepository.OnboardingCompletion.Denied -> captureFailed = true
                         SettingsRepository.OnboardingCompletion.Unconfirmed -> unknown = true
@@ -251,6 +262,37 @@ fun OnboardingScreen(
     val next: () -> Unit = { goToStep(pagerState.currentPage + 1) }
     BackHandler(enabled = canChoose && step > 0) { goToStep(step - 1) }
     BackHandler(enabled = saving) { /* Wait for the one in-flight commit. */ }
+    val liveCanChoose by rememberUpdatedState(canChoose)
+    val liveFinish by rememberUpdatedState(finishOnboarding)
+    val layoutDirection = LocalLayoutDirection.current
+    val lastPageSwipe = Modifier.pointerInput(visit, pagerState, layoutDirection) {
+        val threshold = 64.dp.toPx()
+        // Observe the raw horizontal motion without consuming it: backward swipes
+        // remain native pager gestures; vertical content scrolling remains native.
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val startPage = pagerState.settledPage
+            if (!liveCanChoose || startPage != STEP_COUNT - 1 ||
+                pagerState.currentPage != startPage || pagerState.isScrollInProgress) return@awaitEachGesture
+            var maxVertical = 0f
+            var multiple = false
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                multiple = multiple || event.changes.count { it.pressed || it.previousPressed } > 1
+                val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                maxVertical = maxOf(maxVertical, abs(pointer.position.y - down.position.y))
+                if (!pointer.pressed) {
+                    val dx = pointer.position.x - down.position.x
+                    val forward = if (layoutDirection == LayoutDirection.Ltr) -dx else dx
+                    if (liveCanChoose && pagerState.currentPage == STEP_COUNT - 1 &&
+                        shouldFinishIntroBySwipe(startPage, pagerState.settledPage, forward, maxVertical, threshold, multiple)) {
+                        liveFinish()
+                    }
+                    break
+                }
+            } while (true)
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -309,7 +351,7 @@ fun OnboardingScreen(
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = canChoose,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().then(lastPageSwipe),
                 verticalAlignment = Alignment.Top,
             ) { current ->
                 Box(
@@ -346,36 +388,6 @@ fun OnboardingScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                        Text(stringResource(R.string.settings_app_language), style = MaterialTheme.typography.titleMedium)
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            AppLanguage.supportedCodes.forEach { code ->
-                                                val label = when (code) {
-                                                    AppLanguage.TAJIK -> R.string.app_language_tg
-                                                    AppLanguage.ENGLISH -> R.string.app_language_en
-                                                    AppLanguage.UZBEK -> R.string.app_language_uz
-                                                    else -> R.string.app_language_ru
-                                                }
-                                                FilterChip(selected = displayedLanguage == code,
-                                                    onClick = { if (canChoose) selectedLanguage = code },
-                                                    label = { Text(stringResource(label)) })
-                                            }
-                                        }
-                                        Text(stringResource(R.string.study_language), style = MaterialTheme.typography.titleMedium)
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            DictionaryMode.entries.forEach { option ->
-                                                FilterChip(
-                                                    selected = displayedMode == option,
-                                                    onClick = { if (canChoose) selectedMode = option },
-                                                    label = { Text(option.title) },
-                                                )
-                                            }
                                         }
                                         Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                                         RoutineAnchor.entries.forEach { anchor ->

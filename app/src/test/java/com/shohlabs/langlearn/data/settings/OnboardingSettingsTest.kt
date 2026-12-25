@@ -10,6 +10,11 @@ import com.shohlabs.langlearn.domain.model.RoutineAnchor
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.shohlabs.langlearn.data.user.FavoritesBackup
+import com.shohlabs.langlearn.domain.model.LearnerProfile
+import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -26,6 +31,177 @@ class OnboardingSettingsTest {
     @Test
     fun freshInstallHasNotCompletedOnboarding() = runBlocking {
         assertFalse(fresh().hasCompletedOnboarding.first())
+    }
+
+    @Test
+    fun untouchedIntroGetsEnglishTajikButExistingModesAndLegacyImplicitDefaultArePreserved() = runBlocking {
+        val settings = fresh()
+        assertTrue(settings.beginFreshOnboarding())
+        assertFalse(settings.hasCompletedOnboarding.first())
+        assertEquals(DictionaryMode.TJ_EN, settings.mode.first())
+        assertEquals(DictionaryMode.TJ_EN, settings.studyMode.first())
+        val initial = origin(settings)
+        assertEquals(DictionaryMode.TJ_EN.name, initial.modeRaw)
+        assertNull(initial.studyRaw)
+        val done = settings.finishOwnedOnboarding(initial, SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        assertEquals(initial.modeRaw, done.origin.modeRaw)
+        assertEquals(initial.studyRaw, done.origin.studyRaw)
+        assertFalse(settings.beginFreshOnboarding())
+        val old = fresh()
+        old.setTheme(ThemeSetting.DARK)
+        assertFalse(old.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, old.mode.first())
+        val completed = fresh()
+        completed.setHasCompletedOnboarding(true)
+        assertFalse(completed.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, completed.mode.first())
+        val returning = fresh()
+        returning.setMode(DictionaryMode.UZ_RU)
+        returning.setStudyMode(DictionaryMode.RU_EN)
+        returning.setHasCompletedOnboarding(false)
+        assertTrue(returning.beginFreshOnboarding())
+        assertEquals(DictionaryMode.UZ_RU, returning.mode.first())
+        assertEquals(DictionaryMode.RU_EN, returning.studyMode.first())
+        val studyOnly = fresh()
+        studyOnly.setStudyMode(DictionaryMode.UZ_EN)
+        assertTrue(studyOnly.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, studyOnly.mode.first())
+        assertEquals(DictionaryMode.UZ_EN, studyOnly.studyMode.first())
+    }
+
+    @Test
+    fun startupLanguageDefaultsOnlyForAbsentPreferenceAndPreservesPreviousChoice() = runBlocking {
+        for (tag in listOf("en", "en-US", "EN_GB", "tg-TJ", "ru", "de", "uz-Latn", null)) {
+            val settings = fresh()
+            val expected = AppLanguage.defaultFromSystemLanguage(tag)
+            assertEquals(expected, settings.initializeStartupLanguage(null, tag))
+            assertEquals(expected, settings.storedAppLanguageOrNull())
+            val changedSystem = if (expected == AppLanguage.ENGLISH) "ru" else "en"
+            assertEquals(expected, settings.initializeStartupLanguage(null, changedSystem))
+            assertEquals(expected, settings.storedAppLanguageOrNull())
+        }
+        val old = fresh()
+        old.setAppLanguage(AppLanguage.TAJIK)
+        assertEquals(AppLanguage.TAJIK, old.initializeStartupLanguage(null, "en-US"))
+        assertEquals(AppLanguage.TAJIK, old.storedAppLanguageOrNull())
+        assertEquals(AppLanguage.UZBEK, old.initializeStartupLanguage("uz-Latn", "en"))
+        assertEquals(AppLanguage.UZBEK, old.storedAppLanguageOrNull())
+    }
+
+    @Test
+    fun actualBeginDoesNotReseedLegacyPendingOrPreviouslyChosenPreferences() = runBlocking {
+        val legacyPending = fresh()
+        legacyPending.setHasCompletedOnboarding(false)
+        assertTrue(legacyPending.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, legacyPending.mode.first())
+        val pending = origin(legacyPending)
+        assertNull(pending.modeRaw)
+        assertNull(pending.notificationIntroEligible)
+        val legacyDone = legacyPending.finishOwnedOnboarding(pending, SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        assertNull(legacyDone.freshReminderChoice)
+        val optedOut = fresh()
+        optedOut.setNotificationsEnabled(false)
+        assertTrue(optedOut.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, optedOut.mode.first())
+        assertNull(origin(optedOut).notificationIntroEligible)
+        val oldLanguage = fresh()
+        oldLanguage.setAppLanguage(AppLanguage.TAJIK)
+        assertEquals(AppLanguage.TAJIK, oldLanguage.initializeStartupLanguage(null, "en-US"))
+        assertTrue(oldLanguage.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, oldLanguage.mode.first())
+        assertEquals(AppLanguage.TAJIK, oldLanguage.storedAppLanguageOrNull())
+        assertNull(origin(oldLanguage).notificationIntroEligible)
+        val explicitPlatformLanguage = fresh()
+        explicitPlatformLanguage.initializeStartupLanguage("en-US", "ru")
+        assertTrue(explicitPlatformLanguage.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, explicitPlatformLanguage.mode.first())
+        assertNull(origin(explicitPlatformLanguage).notificationIntroEligible)
+    }
+
+    @Test
+    fun modernInterruptedIntroRetainsExactSeedAndAutomaticLanguageProvenance() = runBlocking {
+        val settings = fresh()
+        assertEquals(AppLanguage.RUSSIAN, settings.initializeStartupLanguage(null, "tg-TJ"))
+        // AppCompat recreates with the same explicit locale that startup just applied.
+        assertEquals(AppLanguage.RUSSIAN, settings.initializeStartupLanguage("ru", "tg-TJ"))
+        assertTrue(settings.beginFreshOnboarding())
+        val first = origin(settings)
+        assertEquals(DictionaryMode.TJ_EN, first.dictionary.dictionaryMode)
+        assertEquals(true, first.notificationIntroEligible)
+        assertTrue(settings.beginFreshOnboarding())
+        assertEquals(first, origin(settings))
+        val done = settings.finishOwnedOnboarding(first, SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        assertTrue(done.freshReminderChoice != null)
+        assertNull(done.origin.notificationIntroEligible)
+        val laterManualSameLanguage = fresh()
+        laterManualSameLanguage.initializeStartupLanguage(null, "en")
+        laterManualSameLanguage.setAppLanguage(AppLanguage.ENGLISH)
+        assertTrue(laterManualSameLanguage.beginFreshOnboarding())
+        assertEquals(DictionaryMode.TJ_RU, laterManualSameLanguage.mode.first())
+        assertNull(origin(laterManualSameLanguage).notificationIntroEligible)
+    }
+
+    @Test
+    fun onlyEmptyCanonicalDerivedStartupSummaryCanCoexistWithFreshSeed() = runBlocking {
+        for (xp in listOf(0, 42)) {
+            val store = InMemoryPreferences()
+            val settings = SettingsRepository(store)
+            val id = LearnerProfile.DEFAULT_PROFILE_ID
+            val summary = ProfileStatsSnapshot(profileId = id, totalXp = xp)
+            store.edit { it[stringPreferencesKey("profile_stats_json")] = FavoritesBackup.encodeProfileStats(mapOf(id to summary)) }
+            settings.initializeStartupLanguage(null, "en")
+            assertTrue(settings.beginFreshOnboarding())
+            val observed = origin(settings)
+            assertEquals(if (xp == 0) DictionaryMode.TJ_EN else DictionaryMode.TJ_RU, observed.dictionary.dictionaryMode)
+            assertEquals(if (xp == 0) true else null, observed.notificationIntroEligible)
+        }
+    }
+
+    @Test
+    fun notificationPermissionOnlyBelongsToFreshCompletedIntroAndUntouchedReminder() = runBlocking {
+        val settings = fresh()
+        assertTrue(settings.beginFreshOnboarding())
+        val before = origin(settings)
+        val choiceBefore = requireNotNull(settings.ambientReminderChoices.first())
+        var dispatched = false
+        assertFalse(settings.admitAmbientReminderChoice(choiceBefore, before.dictionary.owner, before.presentation,
+            { true }, onlyUntouchedOnboardingPrompt = true) { dispatched = true })
+        assertFalse(dispatched)
+        val completed = settings.finishOwnedOnboarding(before, SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        val choice = requireNotNull(completed.freshReminderChoice)
+        val owner = completed.origin.dictionary.owner
+        val frame = completed.origin.presentation
+        assertNull(completed.origin.notificationIntroEligible)
+        assertTrue(settings.admitAmbientReminderChoice(choice, owner, frame, { true }, onlyUntouchedOnboardingPrompt = true) { dispatched = true })
+        assertTrue(dispatched)
+        assertFalse(settings.notificationsEnabled.first()) // prompt or denial does not enable reminders
+        assertFalse(settings.applyAmbientReminderChoice(choice, owner, frame, { false }, enabled = true, onlyUntouchedOnboardingGrant = true))
+        assertFalse(settings.notificationsEnabled.first())
+        assertTrue(settings.applyAmbientReminderChoice(choice, owner, frame, { true }, enabled = true, onlyUntouchedOnboardingGrant = true))
+        assertTrue(settings.notificationsEnabled.first())
+        assertFalse(settings.applyAmbientReminderChoice(choice, owner, frame, { true }, enabled = true, onlyUntouchedOnboardingGrant = true))
+        val optedOut = fresh()
+        assertTrue(optedOut.beginFreshOnboarding())
+        val older = origin(optedOut)
+        val optedResult = optedOut.finishOwnedOnboarding(older, SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        val oldChoice = requireNotNull(optedResult.freshReminderChoice)
+        optedOut.setNotificationsEnabled(false)
+        assertFalse(optedOut.admitAmbientReminderChoice(oldChoice, optedResult.origin.dictionary.owner, optedResult.origin.presentation,
+            { true }, onlyUntouchedOnboardingPrompt = true) { throw AssertionError("stale prompt") })
+        val explicitChoice = requireNotNull(optedOut.ambientReminderChoices.first())
+        assertFalse(optedOut.applyAmbientReminderChoice(explicitChoice, optedResult.origin.dictionary.owner, optedResult.origin.presentation,
+            { true }, enabled = true, onlyUntouchedOnboardingGrant = true))
+        assertFalse(optedOut.notificationsEnabled.first())
+        val legacy = fresh()
+        legacy.setHasCompletedOnboarding(false)
+        val legacyResult = legacy.finishOwnedOnboarding(origin(legacy), SettingsRepository.OnboardingDraft()) { true }
+            as SettingsRepository.OnboardingCompletion.Committed
+        assertNull(legacyResult.freshReminderChoice)
     }
 
     @Test

@@ -36,6 +36,10 @@ object AppLanguage {
     fun defaultFromSystemLanguage(languageOrTag: String?): String =
         if (normalizePrimarySubtag(languageOrTag) == ENGLISH) ENGLISH else RUSSIAN
 
+    /** Existing explicit OS app locale, persisted app choice, then fresh system default. */
+    internal fun startupLanguage(platformAppLanguage: String?, storedLanguage: String?, systemPrimary: String?): String =
+        resolveSupported(platformAppLanguage) ?: resolveSupported(storedLanguage) ?: defaultFromSystemLanguage(systemPrimary)
+
     /**
      * Resolves an explicit user-selected or per-app locale tag to one of the three supported
      * UI languages (`"ru"`, `"tg"`, `"en"`), or `null` if unsupported.

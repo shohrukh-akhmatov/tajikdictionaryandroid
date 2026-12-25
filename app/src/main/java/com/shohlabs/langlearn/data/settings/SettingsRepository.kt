@@ -542,6 +542,8 @@ class SettingsRepository internal constructor(
     private val studyModeKey = stringPreferencesKey("study_mode")
     private val themeKey = stringPreferencesKey("theme")
     private val appLanguageKey = stringPreferencesKey("app_language")
+    // Exact auto-selected value, not an authority to replace a former manual locale.
+    private val startupDefaultAppLanguageKey = stringPreferencesKey("startup_default_app_language_v1")
     private val speechRateKey = floatPreferencesKey("speech_rate")
     private val fontScaleKey = stringPreferencesKey("font_scale")
     private val dailyGoalKey = intPreferencesKey("daily_goal")
@@ -571,6 +573,7 @@ class SettingsRepository internal constructor(
     private val weeklyGoalDaysKey = intPreferencesKey("weekly_goal_days_v2")
     private val routineAnchorKey = stringPreferencesKey("routine_anchor_v2")
     private val notificationsEnabledKey = booleanPreferencesKey("notifications_enabled_v2")
+    private val freshIntroNotificationEligibleKey = booleanPreferencesKey("fresh_intro_notification_eligible_v1")
     private val notificationCadenceKey = stringPreferencesKey("notification_cadence_v2")
     private val ignoredNotificationCountKey = intPreferencesKey("ignored_notif_count_v2")
     private val lockScreenPrivateKey = booleanPreferencesKey("lock_screen_private_v2")
@@ -1685,16 +1688,19 @@ class SettingsRepository internal constructor(
         owner: PracticeOwnership,
         frame: PracticePresentation,
         current: () -> Boolean,
+        onlyUntouchedOnboardingPrompt: Boolean = false,
         action: () -> Unit,
     ): Boolean = savedRowsTransitionFence.withLock {
         if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
-            owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+            owner.learner.epoch == unavailableRestoreEpoch ||
+            (onlyUntouchedOnboardingPrompt && !owner.untouchedDefaultAdult)) return@withLock false
         val prefs = try { store.data.first() }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return@withLock false }
         val admitted = runCatching {
             ambientReminderChoice(prefs) == expected && admittedGeneralLearningOwner(prefs) == owner &&
-                mutablePracticePresentation.value === frame && frame.allows(owner) && current()
+                mutablePracticePresentation.value === frame && frame.allows(owner) && current() &&
+                (!onlyUntouchedOnboardingPrompt || (prefs[hasCompletedOnboardingKey] == true && prefs[notificationsEnabledKey] == null))
         }.getOrDefault(false)
         if (!admitted) return@withLock false
         currentCoroutineContext().ensureActive()
@@ -1712,12 +1718,15 @@ class SettingsRepository internal constructor(
         anchor: RoutineAnchor? = null,
         lockScreenPrivate: Boolean? = null,
         onCommittedDisabled: (AmbientReminderOccurrence?) -> Unit = {},
+        onlyUntouchedOnboardingGrant: Boolean = false,
     ): Boolean = savedRowsTransitionFence.withLock {
         if (practiceRestoreUnconfirmed || owner.settingsIdentity !== practiceSettingsIdentity ||
-            owner.learner.epoch == unavailableRestoreEpoch) return@withLock false
+            owner.learner.epoch == unavailableRestoreEpoch ||
+            (onlyUntouchedOnboardingGrant && (enabled != true || !owner.untouchedDefaultAdult))) return@withLock false
         fun admits(prefs: Preferences): Boolean = current() &&
             mutablePracticePresentation.value === frame && frame.allows(owner) &&
-            admittedGeneralLearningOwner(prefs) == owner && ambientReminderChoice(prefs) == expected
+            admittedGeneralLearningOwner(prefs) == owner && ambientReminderChoice(prefs) == expected &&
+            (!onlyUntouchedOnboardingGrant || (prefs[hasCompletedOnboardingKey] == true && prefs[notificationsEnabledKey] == null))
         try {
             if (!admits(store.data.first())) return@withLock false
             val caller = currentCoroutineContext()
@@ -3603,9 +3612,34 @@ class SettingsRepository internal constructor(
     suspend fun storedAppLanguageOrNull(): String? =
         AppLanguage.resolveSupported(store.data.first()[appLanguageKey])
 
+    /** Apply the explicit OS per-app preference when present; otherwise preserve the
+     * stored choice. Only a truly absent key acquires a fresh system default. */
+    internal suspend fun initializeStartupLanguage(platformAppLanguage: String?, systemPrimary: String?): String {
+        var chosen = AppLanguage.defaultFromSystemLanguage(systemPrimary)
+        store.edit { prefs ->
+            val raw = prefs[appLanguageKey]
+            val explicit = AppLanguage.resolveSupported(platformAppLanguage)
+            chosen = AppLanguage.startupLanguage(explicit, raw, systemPrimary)
+            if (raw == null) {
+                prefs[appLanguageKey] = chosen
+                if (explicit == null) prefs[startupDefaultAppLanguageKey] = chosen
+                else prefs.remove(startupDefaultAppLanguageKey)
+            } else if (explicit != null && raw != chosen) {
+                prefs[appLanguageKey] = chosen
+                prefs.remove(startupDefaultAppLanguageKey)
+            }
+            // Recreated AppCompat applying the same auto-selected locale does not
+            // turn that fresh default into an older explicit user preference.
+        }
+        return chosen
+    }
+
     suspend fun setAppLanguage(code: String) {
         val resolved = AppLanguage.resolveSupported(code) ?: return
-        store.edit { it[appLanguageKey] = resolved }
+        store.edit {
+            it[appLanguageKey] = resolved
+            it.remove(startupDefaultAppLanguageKey)
+        }
     }
 
     suspend fun setSpeechRate(rate: Float) {
@@ -3627,7 +3661,52 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun setHasCompletedOnboarding(done: Boolean) {
-        store.edit { it[hasCompletedOnboardingKey] = done }
+        store.edit {
+            it[hasCompletedOnboardingKey] = done
+            if (done) it.remove(freshIntroNotificationEligibleKey)
+        }
+    }
+
+    /** Only machine-generated startup bookkeeping may precede a new intro default.
+     * Any unknown key is conservatively an existing preference. The derived profile
+     * summary can be created at startup, but it must be canonical and empty of progress. */
+    private fun hasOnlyFreshOnboardingStartupPreferences(prefs: Preferences): Boolean {
+        val startupKeys: Set<Preferences.Key<*>> = setOf(appLanguageKey, startupDefaultAppLanguageKey, profileStatsJsonKey,
+            installIdKey, installTimestampMsKey, remoteConfigCacheJsonKey, remoteConfigFetchedAtMsKey)
+        if (prefs.asMap().keys.any { it !in startupKeys }) return false
+        val language = prefs[appLanguageKey]
+        val autoDefault = prefs[startupDefaultAppLanguageKey]
+        if (language != autoDefault || (language != null && language !in listOf(AppLanguage.ENGLISH, AppLanguage.RUSSIAN)))
+            return false
+        val rawStats = prefs[profileStatsJsonKey] ?: return true
+        val stats = FavoritesBackup.decodeProfileStats(rawStats)
+        val summary = stats[LearnerProfile.DEFAULT_PROFILE_ID] ?: return false
+        return stats.size == 1 && FavoritesBackup.encodeProfileStats(stats) == rawStats &&
+            summary.currentStreakDays == 0 && summary.longestStreakDays == 0 && summary.totalXp == 0 &&
+            summary.masteredCount == 0 && summary.knownWordsCount == 0 && summary.todayReviewed == 0 &&
+            summary.lastActiveDateKey == null && summary.weeklyScore == 0 && summary.weeklyAccuracy == 0 && summary.weeklyXp == 0
+    }
+
+    /** Called only after the root confirms no saved history/favorites/practice.
+     * Keep legacy implicit TJ_RU and every saved choice on existing installs;
+     * the new TJ_EN pair is written exclusively for an untouched intro cohort. */
+    internal suspend fun beginFreshOnboarding(): Boolean = savedRowsTransitionFence.withLock {
+        var admitted = false
+        val committed = store.edit { prefs ->
+            val completed = prefs[hasCompletedOnboardingKey]
+            val hasLegacySetting = legacyUsageMarkers.any { prefs.contains(it) }
+            if (completed == true || (completed == null && hasLegacySetting)) return@edit
+            // A durable false from an old build is an existing incomplete intro,
+            // not a fresh install. Modern interrupted intros already have their seed.
+            if (completed == null && hasOnlyFreshOnboardingStartupPreferences(prefs)) {
+                prefs[modeKey] = DictionaryMode.TJ_EN.name
+                prefs[dictionaryModeLaunchEpochKey] = UUID.randomUUID().toString()
+                if (prefs[notificationsEnabledKey] == null) prefs[freshIntroNotificationEligibleKey] = true
+            }
+            prefs[hasCompletedOnboardingKey] = false
+            admitted = true
+        }
+        admitted && committed[hasCompletedOnboardingKey] == false && store.data.first()[hasCompletedOnboardingKey] == false
     }
 
     /** Exact incomplete setup preimage. No implicit registration of the local guest. */
@@ -3642,6 +3721,7 @@ class SettingsRepository internal constructor(
         val anchorRaw: String?,
         val languageRaw: String?,
         val completed: Boolean,
+        val notificationIntroEligible: Boolean?,
     )
 
     internal data class OnboardingDraft(
@@ -3658,6 +3738,7 @@ class SettingsRepository internal constructor(
             val origin: OnboardingOrigin,
             val startPlacement: Boolean,
             val appliedLanguage: String?,
+            val freshReminderChoice: AmbientReminderChoice?,
         ) : OnboardingCompletion
     }
 
@@ -3668,7 +3749,7 @@ class SettingsRepository internal constructor(
             dictionary, mutablePracticePresentation.value,
             prefs[profilesJsonKey], prefs[activeProfileIdKey], prefs[modeKey],
             prefs[studyModeKeyFor(dictionary.owner.learner.profileId)], prefs[studyModeKey],
-            prefs[routineAnchorKey], prefs[appLanguageKey], completed,
+            prefs[routineAnchorKey], prefs[appLanguageKey], completed, prefs[freshIntroNotificationEligibleKey],
         )
     }
 
@@ -3732,8 +3813,13 @@ class SettingsRepository internal constructor(
                     prefs[routineAnchorKey] = it.code
                     rotateAmbientReminder(prefs)
                 }
-                requestedLanguage?.let { prefs[appLanguageKey] = it }
+                requestedLanguage?.let {
+                    prefs[appLanguageKey] = it
+                    prefs.remove(startupDefaultAppLanguageKey)
+                }
                 prefs[hasCompletedOnboardingKey] = true
+                // Eligibility is consumed by the successful intro, not on an app resume.
+                prefs.remove(freshIntroNotificationEligibleKey)
                 check(current())
                 staged = checkNotNull(onboardingOrigin(prefs))
             }
@@ -3750,7 +3836,7 @@ class SettingsRepository internal constructor(
             candidate.anchorRaw != (draft.anchor?.code ?: expected.anchorRaw) ||
             candidate.languageRaw != (requestedLanguage ?: expected.languageRaw) ||
             candidate.registry != expected.registry || candidate.activeProfile != expected.activeProfile ||
-            !candidate.completed || !current() || !candidate.presentation.allows(candidateOwner)
+            !candidate.completed || candidate.notificationIntroEligible != null || !current() || !candidate.presentation.allows(candidateOwner)
         ) return@withLock OnboardingCompletion.Unconfirmed
 
         val confirmed = try {
@@ -3760,7 +3846,9 @@ class SettingsRepository internal constructor(
         callerContext.ensureActive()
         if (!confirmed || !current() || mutablePracticePresentation.value !== candidate.presentation)
             return@withLock OnboardingCompletion.Unconfirmed
-        OnboardingCompletion.Committed(candidate, draft.startPlacement, requestedLanguage)
+        val freshChoice = if (expected.notificationIntroEligible == true && owner.untouchedDefaultAdult &&
+            committed[notificationsEnabledKey] == null) ambientReminderChoice(committed) else null
+        OnboardingCompletion.Committed(candidate, draft.startPlacement, requestedLanguage, freshChoice)
     }
 
     /** Fresh committed read, same original physical store and still-live visit.

@@ -1,6 +1,12 @@
 package com.shohlabs.langlearn.ui
 
 import android.net.Uri
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.widget.Toast
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
@@ -70,6 +76,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -81,6 +88,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
 import com.shohlabs.langlearn.ui.onboarding.OnboardingScreen
+import com.shohlabs.langlearn.ui.onboarding.OnboardingNotificationOrigin
 import com.shohlabs.langlearn.ui.study.LearnProgressScreen
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -279,6 +287,9 @@ internal fun TajikDictionaryRoot(
     // favorites or flashcard progress mean an existing user, who never sees onboarding.
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
     var onboardingChecked by rememberSaveable { mutableStateOf(false) }
+    // A successful current intro completion creates this in memory exactly once.
+    // Never restore it on process/activity recreation or existing-install startup.
+    var introNotificationPrompt by remember(container) { mutableStateOf<OnboardingNotificationOrigin?>(null) }
     val scope = rememberCoroutineScope()
 
     fun openWordGame(
@@ -443,9 +454,9 @@ internal fun TajikDictionaryRoot(
             if (hasUsage) {
                 settings.setHasCompletedOnboarding(true)
             } else {
-                // Explicit false: choices made during the flow write legacy keys, which must not end it early.
-                settings.setHasCompletedOnboarding(false)
-                showOnboarding = true
+                // Persist the new pair exclusively for an untouched introductory cohort.
+                // Explicit false and the dictionary default are one settings transaction.
+                showOnboarding = settings.beginFreshOnboarding()
             }
         }
         onboardingChecked = true
@@ -453,6 +464,78 @@ internal fun TajikDictionaryRoot(
 
     // Ads (consent first) start only once onboarding — and the placement test, if chosen — is over.
     val activity = LocalActivity.current
+    val introLifecycle = (activity as? LifecycleOwner)?.lifecycle
+    var introPermissionOutstanding by remember(container, activity) { mutableStateOf<OnboardingNotificationOrigin?>(null) }
+    var introPermissionGrant by remember(container, activity) { mutableStateOf<OnboardingNotificationOrigin?>(null) }
+    var introResumed by remember(introLifecycle) { mutableStateOf(introLifecycle?.currentState == Lifecycle.State.RESUMED) }
+    val introPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val request = introPermissionOutstanding
+        introPermissionOutstanding = null
+        // No grant or no original request means no settings write. This survives
+        // the OS permission sheet's normal temporary pause, but not full departure.
+        if (granted && request != null) introPermissionGrant = request
+    }
+    DisposableEffect(introLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            introResumed = introLifecycle?.currentState == Lifecycle.State.RESUMED
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY)
+                introNotificationPrompt = null
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) {
+                introPermissionOutstanding = null
+                introPermissionGrant = null
+            }
+        }
+        introLifecycle?.addObserver(observer)
+        onDispose {
+            introLifecycle?.removeObserver(observer)
+            introNotificationPrompt = null
+            introPermissionOutstanding = null
+            introPermissionGrant = null
+        }
+    }
+    LaunchedEffect(introNotificationPrompt, activity, introLifecycle) {
+        val request = introNotificationPrompt ?: return@LaunchedEffect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || activity == null || introLifecycle == null) {
+            introNotificationPrompt = null
+            return@LaunchedEffect
+        }
+        try {
+            delay(3_000L)
+            // Re-admit the exact original mounted learner before synchronous OS dispatch.
+            // A backgrounded/replaced root retires the one-shot request, with no retry.
+            container.settings.admitAmbientReminderChoice(request.choice, request.receipt.settingsOwner, request.frame,
+                current = {
+                    introNotificationPrompt === request && !showOnboarding &&
+                        introLifecycle.currentState == Lifecycle.State.RESUMED && !activity.isFinishing &&
+                        !activity.isDestroyed && activity.hasWindowFocus() &&
+                        container.userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness) &&
+                        ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                }, onlyUntouchedOnboardingPrompt = true) {
+                introNotificationPrompt = null
+                introPermissionOutstanding = request
+                try { introPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                catch (_: Exception) { if (introPermissionOutstanding === request) introPermissionOutstanding = null }
+            }
+        } finally {
+            if (introNotificationPrompt === request) introNotificationPrompt = null
+        }
+    }
+    LaunchedEffect(introPermissionGrant, introResumed, activity) {
+        val request = introPermissionGrant ?: return@LaunchedEffect
+        if (!introResumed || activity == null || introLifecycle == null) return@LaunchedEffect
+        try {
+            container.settings.applyAmbientReminderChoice(request.choice, request.receipt.settingsOwner, request.frame,
+                current = {
+                    introPermissionGrant === request && introLifecycle.currentState == Lifecycle.State.RESUMED &&
+                        !activity.isFinishing && !activity.isDestroyed &&
+                        container.userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness) &&
+                        ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                }, enabled = true, onlyUntouchedOnboardingGrant = true)
+        } finally {
+            if (introPermissionGrant === request) introPermissionGrant = null
+        }
+        // The existing committed ambientReminderChoices observer reconciles only local alarms.
+    }
     var adsWaitForPlacement by rememberSaveable { mutableStateOf(false) }
     var placementSeen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(onboardingChecked, showOnboarding, adsWaitForPlacement, currentRoute) {
@@ -1365,7 +1448,7 @@ internal fun TajikDictionaryRoot(
         OnboardingScreen(
             settings = container.settings,
             userData = container.userData,
-            onFinish = { startPlacement ->
+            onFinish = { startPlacement, notificationOrigin ->
                 // The owned screen calls this only after the same durable
                 // completed Settings receipt is read back and re-admitted.
                 if (startPlacement) {
@@ -1374,6 +1457,7 @@ internal fun TajikDictionaryRoot(
                     adsWaitForPlacement = true
                 }
                 showOnboarding = false
+                introNotificationPrompt = notificationOrigin
                 if (startPlacement) {
                     navController.navigate(TopTab.LEARN.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }

@@ -5,6 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingVisitRecoveryTest {
+    @Test fun onlyDeliberateForwardHorizontalSwipeAtLastPageCanFinish() {
+        assertTrue(shouldFinishIntroBySwipe(3, 3, 80f, 20f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(2, 3, 80f, 20f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(3, 2, 80f, 20f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(3, 3, -80f, 20f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(3, 3, 63f, 0f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(3, 3, 80f, 100f, 64f, false))
+        assertFalse(shouldFinishIntroBySwipe(3, 3, 80f, 20f, 64f, true))
+        assertFalse(shouldFinishIntroBySwipe(3, 3, 80f, 20f, 0f, false))
+    }
+
     @Test fun retiredPreSaveVisitAllowsOneExplicitReplacementOnly() {
         val visit = OnboardingVisit()
         assertTrue(visit.isActive())
