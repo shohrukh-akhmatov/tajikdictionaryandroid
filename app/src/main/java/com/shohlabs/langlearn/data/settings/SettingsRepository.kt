@@ -304,6 +304,25 @@ internal data class WordGameLaunchSettings(
     val focusHeadwords: Set<String>,
 )
 
+/** A single committed learner-owned settings projection; not authority for a later tap. */
+internal data class LearnerPreferencesSnapshot(
+    val owner: PracticeOwnership,
+    val frame: PracticePresentation,
+    val weeklyDays: Int,
+    val ifThenPlan: String,
+    val immersionLevel: String,
+) {
+    fun matches(profile: LearnerProfile, currentFrame: PracticePresentation): Boolean =
+        owner.learner.profileId == profile.id && owner.createdAtMs == profile.createdAtMs &&
+            owner.kind == profile.kind && frame === currentFrame && frame.allows(owner)
+}
+
+internal sealed interface LearnerPreferenceChange {
+    data class WeeklyDays(val days: Int) : LearnerPreferenceChange
+    data class IfThenPlan(val plan: String) : LearnerPreferenceChange
+    data class Immersion(val level: String) : LearnerPreferenceChange
+}
+
 internal data class EnglishPracticeSnapshot(
     val identity: PracticeOwnership,
     val draft: String?,
@@ -1399,11 +1418,14 @@ class SettingsRepository internal constructor(
     }
 
     val installTimestampMs: Flow<Long> = store.data.map { prefs -> prefs[installTimestampMsKey] ?: 0L }
+    private fun resolveWeeklyGoalDays(prefs: Preferences, id: String): Int {
+        val scoped = prefs[weeklyGoalDaysKeyFor(id)]
+        val raw = scoped ?: if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] else null
+        return (raw ?: 3).coerceIn(1, 7)
+    }
+
     val weeklyGoalDays: Flow<Int> = store.data.map { prefs ->
-        val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[weeklyGoalDaysKeyFor(profile.id)]
-        val raw = scoped ?: if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] else null
-        (raw ?: 3).coerceIn(1, 7)
+        resolveWeeklyGoalDays(prefs, resolveActiveProfile(prefs).id)
     }
     val routineAnchor: Flow<String> = store.data.map { prefs -> prefs[routineAnchorKey] ?: "evening" }
     val notificationsEnabled: Flow<Boolean> = store.data.map { prefs -> prefs[notificationsEnabledKey] ?: false }
@@ -2259,20 +2281,94 @@ class SettingsRepository internal constructor(
     }
     val analyticsOptIn: Flow<Boolean> = store.data.map { prefs -> prefs[analyticsOptInKey] ?: false }
     val trialStartEpochMs: Flow<Long> = store.data.map { prefs -> prefs[trialStartEpochMsKey] ?: 0L }
+    private fun resolveIfThenPlan(prefs: Preferences, id: String): String =
+        prefs[ifThenPlanKeyFor(id)] ?: (if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[ifThenPlanKey] else null) ?: ""
+
     val ifThenPlan: Flow<String> = store.data.map { prefs ->
-        val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[ifThenPlanKeyFor(profile.id)]
-        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[ifThenPlanKey] else null
-        scoped ?: fallback ?: ""
+        resolveIfThenPlan(prefs, resolveActiveProfile(prefs).id)
     }
     
     // WS-10 Immersion Mode & Today Recipe properties
     private val immersionLevelKey = stringPreferencesKey("immersion_level_v2")
+    private fun resolveImmersionLevel(prefs: Preferences, id: String): String =
+        prefs[immersionLevelKeyFor(id)] ?: (if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[immersionLevelKey] else null) ?: "SUPPORT"
+
     val immersionLevel: Flow<String> = store.data.map { prefs ->
-        val profile = resolveActiveProfile(prefs)
-        val scoped = prefs[immersionLevelKeyFor(profile.id)]
-        val fallback = if (profile.id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[immersionLevelKey] else null
-        scoped ?: fallback ?: "SUPPORT"
+        resolveImmersionLevel(prefs, resolveActiveProfile(prefs).id)
+    }
+
+    private fun resolveLearnerPreferences(prefs: Preferences, frame: PracticePresentation): LearnerPreferencesSnapshot? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner)) return null
+        val id = owner.learner.profileId
+        return LearnerPreferencesSnapshot(owner, frame, resolveWeeklyGoalDays(prefs, id),
+            resolveIfThenPlan(prefs, id), resolveImmersionLevel(prefs, id))
+    }
+
+    internal val learnerPreferences: Flow<LearnerPreferencesSnapshot?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching { resolveLearnerPreferences(prefs, frame) }.getOrNull()
+        }
+        .catch { error -> if (error is IOException) emit(null) else throw error }
+        .distinctUntilChanged()
+
+    /** Settings-local write only. The mounted visit admits the exact frozen learner,
+     * and the transition fence spans the DataStore transform and acknowledgement. */
+    internal suspend fun updateLearnerPreference(
+        expected: LearnerPreferencesSnapshot,
+        change: LearnerPreferenceChange,
+        admit: () -> Boolean,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val owner = expected.owner
+        val frame = expected.frame
+        val id = owner.learner.profileId
+        fun current(): Boolean = !practiceRestoreUnconfirmed &&
+            owner.settingsIdentity === practiceSettingsIdentity &&
+            owner.learner.epoch != unavailableRestoreEpoch &&
+            mutablePracticePresentation.value === frame && frame.allows(owner) && admit()
+        if (!current()) return@withLock false
+        val requestedPlan = (change as? LearnerPreferenceChange.IfThenPlan)?.plan?.trim()?.take(120)
+        val requestedDays = (change as? LearnerPreferenceChange.WeeklyDays)?.days?.coerceIn(1, 7)
+        fun matchesChange(snapshot: LearnerPreferencesSnapshot): Boolean = when (change) {
+            is LearnerPreferenceChange.WeeklyDays -> snapshot.weeklyDays == requestedDays
+            is LearnerPreferenceChange.IfThenPlan -> snapshot.ifThenPlan == requestedPlan
+            is LearnerPreferenceChange.Immersion -> snapshot.immersionLevel == change.level
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            var admitted = false
+            val committed = store.edit { prefs ->
+                val before = resolveLearnerPreferences(prefs, frame)
+                if (!current() || before?.owner != owner) return@edit
+                when (change) {
+                    is LearnerPreferenceChange.WeeklyDays -> {
+                        val days = requireNotNull(requestedDays)
+                        prefs[weeklyGoalDaysKeyFor(id)] = days
+                        if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[weeklyGoalDaysKey] = days
+                    }
+                    is LearnerPreferenceChange.IfThenPlan -> {
+                        val plan = requireNotNull(requestedPlan)
+                        val key = ifThenPlanKeyFor(id)
+                        if (plan.isEmpty()) prefs.remove(key) else prefs[key] = plan
+                        if (id == LearnerProfile.DEFAULT_PROFILE_ID) {
+                            if (plan.isEmpty()) prefs.remove(ifThenPlanKey) else prefs[ifThenPlanKey] = plan
+                        }
+                    }
+                    is LearnerPreferenceChange.Immersion -> {
+                        prefs[immersionLevelKeyFor(id)] = change.level
+                        if (id == LearnerProfile.DEFAULT_PROFILE_ID) prefs[immersionLevelKey] = change.level
+                    }
+                }
+                admitted = true
+            }
+            currentCoroutineContext().ensureActive()
+            val after = resolveLearnerPreferences(committed, frame)
+            admitted && current() && after != null && after.owner == owner && matchesChange(after)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
     suspend fun setImmersionLevel(level: String) {
         store.edit { prefs ->

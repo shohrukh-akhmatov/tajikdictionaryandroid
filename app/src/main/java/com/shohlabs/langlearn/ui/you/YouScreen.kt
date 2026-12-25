@@ -72,6 +72,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
+import com.shohlabs.langlearn.data.settings.LearnerPreferenceChange
+import com.shohlabs.langlearn.data.settings.LearnerPreferencesSnapshot
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
@@ -219,14 +221,19 @@ fun YouScreen(
     val activeProfile by settings.activeProfile.collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
     val profiles by settings.profiles.collectAsStateWithLifecycle(initialValue = listOf(LearnerProfile.defaultProfile()))
     val profileStats by settings.profileStats.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val immersionLevelRaw by settings.immersionLevel.collectAsStateWithLifecycle(initialValue = "SUPPORT")
-    val activeImmersion = remember(immersionLevelRaw) { ImmersionMode.fromCode(immersionLevelRaw) }
-    val ifThenPlanSaved by settings.ifThenPlan.collectAsStateWithLifecycle(initialValue = "")
-    var ifThenDraft by remember(ifThenPlanSaved) { mutableStateOf(ifThenPlanSaved) }
+    val observedLearnerPreferences by settings.learnerPreferences.collectAsStateWithLifecycle(initialValue = null)
     val onlineNoticeOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val onlineNoticeFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     @Suppress("StateFlowValueCalledInComposition")
     val liveOnlineNoticeFrame = settings.practicePresentation.value
+    val learnerPreferences = observedLearnerPreferences?.takeIf {
+        it.matches(activeProfile, liveOnlineNoticeFrame) && it.frame === onlineNoticeFrame
+    }
+    val activeImmersion = learnerPreferences?.let { ImmersionMode.fromCode(it.immersionLevel) }
+    val ifThenPlanSaved = learnerPreferences?.ifThenPlan.orEmpty()
+    var ifThenDraft by remember(learnerPreferences?.owner, learnerPreferences?.frame, ifThenPlanSaved) {
+        mutableStateOf(ifThenPlanSaved)
+    }
     val showOnlineUnavailable = showUnavailableOnlineProfileFeatures(
         onlineNoticeOwner, activeProfile, onlineNoticeFrame, liveOnlineNoticeFrame,
     )
@@ -272,6 +279,35 @@ fun YouScreen(
     val latestOpenSettings by rememberUpdatedState(onOpenSettings)
     val latestMetricsPreference by rememberUpdatedState(analyticsOptIn)
     var metricsDisableRequest by remember(settings, userData) { mutableStateOf<Any?>(null) }
+    val latestLearnerPreferences by rememberUpdatedState(learnerPreferences)
+    var preferenceWrite by remember(settings, userData) { mutableStateOf<Any?>(null) }
+
+    fun writeLearnerPreference(rendered: LearnerPreferencesSnapshot?, visit: Any?,
+                               change: LearnerPreferenceChange, savedToast: Boolean = false) {
+        val snapshot = rendered ?: return
+        if (preferenceWrite != null || visit == null) return
+        val request = Any()
+        preferenceWrite = request
+        fun current(): Boolean {
+            val latest = latestLearnerPreferences
+            return preferenceWrite === request && actionVisit === visit &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                latest != null && latest.owner == snapshot.owner && latest.frame === snapshot.frame &&
+                settings.practicePresentation.value === snapshot.frame && snapshot.frame.allows(snapshot.owner)
+        }
+        scope.launch {
+            try {
+                if (current() && settings.updateLearnerPreference(snapshot, change, ::current) && current()) {
+                    if (change is LearnerPreferenceChange.IfThenPlan) {
+                        ifThenDraft = change.plan.trim().take(120)
+                    }
+                    if (savedToast) Toast.makeText(context, R.string.entry_word_saved_status, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                if (preferenceWrite === request) preferenceWrite = null
+            }
+        }
+    }
 
     // The preference is an old global privacy switch, not learner statistics.
     // OFF may be requested only from the exact currently mounted registered adult.
@@ -696,6 +732,7 @@ fun YouScreen(
                         )
                         OutlinedTextField(
                             value = ifThenDraft,
+                            enabled = learnerPreferences != null && preferenceWrite == null && renderedActionVisit != null,
                             onValueChange = { ifThenDraft = it },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
@@ -713,17 +750,20 @@ fun YouScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Button(
+                                enabled = learnerPreferences != null && preferenceWrite == null && renderedActionVisit != null,
                                 onClick = {
-                                    scope.launch { settings.setIfThenPlan(ifThenDraft) }
-                                    Toast.makeText(context, R.string.entry_word_saved_status, Toast.LENGTH_SHORT).show()
+                                    val draft = ifThenDraft
+                                    writeLearnerPreference(learnerPreferences, renderedActionVisit,
+                                        LearnerPreferenceChange.IfThenPlan(draft), savedToast = true)
                                 },
                                 shape = RoundedCornerShape(10.dp),
                             ) { Text(stringResource(R.string.save)) }
                             if (ifThenPlanSaved.isNotBlank() || ifThenDraft.isNotBlank()) {
                                 TextButton(
+                                    enabled = learnerPreferences != null && preferenceWrite == null && renderedActionVisit != null,
                                     onClick = {
-                                        ifThenDraft = ""
-                                        scope.launch { settings.setIfThenPlan("") }
+                                        writeLearnerPreference(learnerPreferences, renderedActionVisit,
+                                            LearnerPreferenceChange.IfThenPlan(""))
                                     },
                                 ) { Text(stringResource(R.string.clear)) }
                             }
@@ -740,29 +780,35 @@ fun YouScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = stringResource(when (activeImmersion) {
-                                ImmersionMode.SUPPORT -> R.string.nav_support_title
-                                ImmersionMode.BRIDGE -> R.string.nav_bridge_title
-                                ImmersionMode.IMMERSION -> R.string.nav_full_immersion_title
-                            }),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = stringResource(when (activeImmersion) {
-                                ImmersionMode.SUPPORT -> R.string.nav_support_subtitle
-                                ImmersionMode.BRIDGE -> R.string.nav_bridge_subtitle
-                                ImmersionMode.IMMERSION -> R.string.nav_full_immersion_subtitle
-                            }),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (activeImmersion != null) {
+                            Text(
+                                text = stringResource(when (activeImmersion) {
+                                    ImmersionMode.SUPPORT -> R.string.nav_support_title
+                                    ImmersionMode.BRIDGE -> R.string.nav_bridge_title
+                                    ImmersionMode.IMMERSION -> R.string.nav_full_immersion_title
+                                }),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = stringResource(when (activeImmersion) {
+                                    ImmersionMode.SUPPORT -> R.string.nav_support_subtitle
+                                    ImmersionMode.BRIDGE -> R.string.nav_bridge_subtitle
+                                    ImmersionMode.IMMERSION -> R.string.nav_full_immersion_subtitle
+                                }),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ImmersionMode.entries.forEach { modeOption ->
                                 FilterChip(
                                     selected = activeImmersion == modeOption,
-                                    onClick = { scope.launch { settings.setImmersionLevel(modeOption.code) } },
+                                    enabled = learnerPreferences != null && preferenceWrite == null && renderedActionVisit != null,
+                                    onClick = {
+                                        writeLearnerPreference(learnerPreferences, renderedActionVisit,
+                                            LearnerPreferenceChange.Immersion(modeOption.code))
+                                    },
                                     label = { Text(stringResource(when (modeOption) {
                                         ImmersionMode.SUPPORT -> R.string.nav_support_short
                                         ImmersionMode.BRIDGE -> R.string.nav_bridge_short

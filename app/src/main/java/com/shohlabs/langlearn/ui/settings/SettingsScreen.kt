@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -103,6 +104,7 @@ import com.shohlabs.langlearn.ambient.AmbientLessonScheduler
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.AmbientReminderChoice
+import com.shohlabs.langlearn.data.settings.LearnerPreferenceChange
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
@@ -355,7 +357,7 @@ fun SettingsScreen(
     val notificationsEnabled = reminderChoice?.enabled == true
     val routineAnchorCode = reminderChoice?.anchor?.code ?: RoutineAnchor.EVENING.code
     val lockScreenPrivate = reminderChoice?.lockScreenPrivate ?: true
-    val weeklyGoalDays by settings.weeklyGoalDays.collectAsStateWithLifecycle(initialValue = 3)
+    val observedLearnerPreferences by settings.learnerPreferences.collectAsStateWithLifecycle(initialValue = null)
     val autoLearnAllLookups by settings.autoLearnAllLookups.collectAsStateWithLifecycle(initialValue = false)
     val info by produceState<DictionaryInfo?>(initialValue = null, dictionary) {
         value = dictionary.info()
@@ -430,6 +432,35 @@ fun SettingsScreen(
         (it.registered || it.admitsAdultFeature) && settings.practicePresentation.value === externalFrame && externalFrame.allows(it)
     }
     val renderedExternalVisit = externalGate.visit
+    val learnerPreferences = observedLearnerPreferences?.takeIf {
+        it.matches(activeProfile, settings.practicePresentation.value) && it.frame === externalFrame
+    }
+    var weeklyWrite by remember(settings, externalLifecycle) { mutableStateOf<Any?>(null) }
+    val latestLearnerPreferences by rememberUpdatedState(learnerPreferences)
+
+    fun chooseWeeklyDays(days: Int) {
+        val snapshot = learnerPreferences ?: return
+        val visit = renderedExternalVisit
+        if (weeklyWrite != null) return
+        val request = Any()
+        weeklyWrite = request
+        fun current(): Boolean {
+            val latest = latestLearnerPreferences
+            return weeklyWrite === request && externalGate.visit === visit &&
+                externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                !externalGate.changingLocale && latest != null && latest.owner == snapshot.owner &&
+                latest.frame === snapshot.frame && settings.practicePresentation.value === snapshot.frame &&
+                snapshot.frame.allows(snapshot.owner)
+        }
+        retirePrivacy()
+        scope.launch {
+            try {
+                if (current()) settings.updateLearnerPreference(snapshot, LearnerPreferenceChange.WeeklyDays(days), ::current)
+            } finally {
+                if (weeklyWrite === request) weeklyWrite = null
+            }
+        }
+    }
 
     DisposableEffect(externalLifecycle, externalGate) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1096,8 +1127,9 @@ fun SettingsScreen(
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         weeklyOptions.forEachIndexed { index, days ->
                             SegmentedButton(
-                                selected = days == weeklyGoalDays,
-                                onClick = { retirePrivacy(); scope.launch { settings.setWeeklyGoalDays(days) } },
+                                selected = days == learnerPreferences?.weeklyDays,
+                                enabled = learnerPreferences != null && weeklyWrite == null,
+                                onClick = { chooseWeeklyDays(days) },
                                 shape = SegmentedButtonDefaults.itemShape(index, weeklyOptions.size),
                                 colors = segmentedColors,
                             ) { Text("$days") }

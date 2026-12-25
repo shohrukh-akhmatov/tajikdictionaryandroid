@@ -19,6 +19,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -89,6 +93,17 @@ object SupportDiagnostics {
     }
 }
 
+/** Launch only a composer, not a sent message. A failed launch must leave the preview open. */
+internal fun openSupportComposer(launch: () -> Unit, onOpened: () -> Unit, onUnavailable: () -> Unit) {
+    val opened = try {
+        launch()
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+    if (opened) onOpened() else onUnavailable()
+}
+
 @Composable
 fun SupportFeedbackDialog(
     subject: String,
@@ -97,6 +112,7 @@ fun SupportFeedbackDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    var composerUnavailable by remember(subject, diagnostics, initialNote) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.support_dialog_title)) },
@@ -110,6 +126,13 @@ fun SupportFeedbackDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (composerUnavailable) {
+                    Text(
+                        text = stringResource(R.string.support_composer_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     shape = RoundedCornerShape(10.dp),
@@ -129,8 +152,11 @@ fun SupportFeedbackDialog(
                 onClick = {
                     val body = SupportDiagnostics.buildEmailBody(initialNote, diagnostics)
                     val mail = SupportDiagnostics.buildMailIntent(subject, body)
-                    runCatching { context.startActivity(mail) }
-                    onDismiss()
+                    openSupportComposer(
+                        launch = { context.startActivity(mail) },
+                        onOpened = onDismiss,
+                        onUnavailable = { composerUnavailable = true },
+                    )
                 },
             ) {
                 Text(stringResource(R.string.support_dialog_send))
