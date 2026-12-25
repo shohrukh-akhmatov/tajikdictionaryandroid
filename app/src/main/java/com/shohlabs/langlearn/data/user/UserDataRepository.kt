@@ -253,6 +253,7 @@ internal class LearnOwnerReceipt(
 /** A fresh table-change signal, not an owner receipt or a copy of any user rows. */
 internal class WordGameSourceInvalidation internal constructor(internal val storeWitness: Any)
 internal class ReaderDocumentInvalidation internal constructor(internal val storeWitness: Any)
+internal class ProfileStatsInvalidation internal constructor(internal val storeWitness: Any)
 
 internal data class WordGameLaunchRows(
     val flashcards: List<FlashcardEntity>,
@@ -348,6 +349,31 @@ class UserDataRepository(
                             WordGameSourceInvalidation(witness)
                         } else null
                     }
+                    .onStart { emit(null) }
+                    .catch { failure ->
+                        if (failure is CancellationException || failure !is Exception) throw failure
+                        emit(null)
+                    }
+            }
+        }
+
+    /**
+     * Trigger an owned summary refresh without hydrating a duplicate ambient
+     * set of cards, daily logs and weekly records. A fresh signal is only a
+     * mounted-store witness, never authority to read or publish a summary.
+     */
+    internal fun observeProfileStatsInvalidations(): Flow<ProfileStatsInvalidation?> =
+        mountedLearnStoreWitness.flatMapLatest { witness ->
+            if (witness == null) flowOf<ProfileStatsInvalidation?>(null) else {
+                val database = activeDbFlow.value
+                database.invalidationTracker.createFlow(
+                    "flashcards", "daily_stats", "weekly_challenges", emitInitialState = true,
+                ).map<Set<String>, ProfileStatsInvalidation?> {
+                    val mounted = currentLearnStoreLocked()
+                    if (mounted != null && mounted.database === database && mounted.witness === witness) {
+                        ProfileStatsInvalidation(witness)
+                    } else null
+                }
                     .onStart { emit(null) }
                     .catch { failure ->
                         if (failure is CancellationException || failure !is Exception) throw failure
