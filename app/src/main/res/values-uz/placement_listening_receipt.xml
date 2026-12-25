@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_listening_complete_first">Davom etishdan oldin audioyozuvni to‘liq tinglang.</string>
+    <string name="placement_listening_unverified">Baholanmadi (tinglanganini tasdiqlab bo‘lmadi)</string>
+</resources>
