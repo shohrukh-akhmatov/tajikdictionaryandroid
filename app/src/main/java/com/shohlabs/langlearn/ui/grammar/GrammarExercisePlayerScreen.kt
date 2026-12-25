@@ -647,6 +647,18 @@ fun GrammarExercisePlayerScreen(
         val item = loaded.items.getOrNull(renderedIndex) ?: return@Scaffold
         fun currentQuestion(): Boolean = currentGeneration() && !finished && !completionPending &&
             currentIndex == renderedIndex && loaded.items.getOrNull(renderedIndex) === item
+        fun analysisFits(): Boolean = GrammarExerciseAnalysisBudget.fitsAnalysis(
+            item.type, textAnswer, blankAnswers, matchedPairs,
+        )
+        fun canCheckAnswer(): Boolean = analysisFits() && when (item.type) {
+            GrammarItemType.FREE_WRITE -> textAnswer.isNotBlank() &&
+                textAnswer.trim().split(Regex("\\s+")).size >= item.minWords.coerceAtLeast(1)
+            GrammarItemType.GAP_FILL -> blankAnswers.any { it.isNotBlank() }
+            GrammarItemType.MATCH -> item.pairs.isNotEmpty() && matchedPairs.size == item.pairs.size
+            GrammarItemType.ORDER_WORDS -> GrammarGrader.isCompleteOrder(item, orderedTokens)
+            GrammarItemType.ERROR_CORRECTION -> textAnswer.isNotBlank() && textAnswer.trim() != item.prompt.trim()
+            else -> textAnswer.isNotBlank()
+        }
         if (item.type == GrammarItemType.GAP_FILL && blankAnswers.size != item.blanks.size) {
             blankAnswers.clear()
             repeat(item.blanks.size) { blankAnswers.add("") }
@@ -966,12 +978,15 @@ fun GrammarExercisePlayerScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                val currentWords = textAnswer.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-                                Text(
-                                    stringResource(R.string.grammar_free_write_status_fmt, currentWords, item.minWords),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                val currentWords = if (analysisFits())
+                                    textAnswer.trim().split(Regex("\\s+")).count { it.isNotEmpty() } else null
+                                if (currentWords != null) {
+                                    Text(
+                                        stringResource(R.string.grammar_free_write_status_fmt, currentWords, item.minWords),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 item.rubric.forEachIndexed { rIdx, criterion ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Checkbox(
@@ -993,11 +1008,13 @@ fun GrammarExercisePlayerScreen(
                                         )
                                     }
                                     OutlinedButton(
-                                        enabled = currentWords >= 3 && !coachLoading,
+                                        enabled = currentWords != null && currentWords >= 3 && !coachLoading,
                                         onClick = {
-                                            if (!currentQuestion() || coachLoading) return@OutlinedButton
-                                            coachLoading = true
+                                            if (!currentQuestion() || coachLoading || !analysisFits()) return@OutlinedButton
                                             val capturedText = textAnswer
+                                            if (!GrammarExerciseAnalysisBudget.fitsSubmitted(capturedText) ||
+                                                capturedText.trim().split(Regex("\\s+")).count { it.isNotEmpty() } < 3) return@OutlinedButton
+                                            coachLoading = true
                                             scope.launch {
                                                 val result = SupabaseSyncClient.offlineStudyFeedback(
                                                     action = "grammar_write_coach",
@@ -1016,7 +1033,8 @@ fun GrammarExercisePlayerScreen(
                                                     modelAnswer = item.modelAnswers.firstOrNull(),
                                                 )
                                                 currentCoroutineContext().ensureActive()
-                                                if (currentQuestion() && textAnswer == capturedText) coachResponse = result
+                                                if (currentQuestion() && GrammarExerciseAnalysisBudget.fitsSubmitted(textAnswer) &&
+                                                    textAnswer == capturedText) coachResponse = result
                                                 coachLoading = false
                                             }
                                         },
@@ -1045,7 +1063,7 @@ fun GrammarExercisePlayerScreen(
                                         )
                                     }
                                 }
-                                coachResponse?.let { coach ->
+                                coachResponse?.takeIf { analysisFits() }?.let { coach ->
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
                                         shape = RoundedCornerShape(12.dp),
@@ -1058,6 +1076,11 @@ fun GrammarExercisePlayerScreen(
                                     }
                                 }
                             }
+                        }
+
+                        if (lastGrade == null && !analysisFits()) {
+                            Text(stringResource(R.string.sentence_check_too_long),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
 
                         if (lastGrade == null && item.type.isAutoGraded) {
@@ -1178,26 +1201,20 @@ fun GrammarExercisePlayerScreen(
                             }
 
                             if (lastGrade == null) {
-                                val canCheck = when (item.type) {
-                                    GrammarItemType.FREE_WRITE -> textAnswer.isNotBlank() &&
-                                        textAnswer.trim().split(Regex("\\s+")).size >= item.minWords.coerceAtLeast(1)
-                                    GrammarItemType.GAP_FILL -> blankAnswers.any { it.isNotBlank() }
-                                    GrammarItemType.MATCH -> item.pairs.isNotEmpty() && matchedPairs.size == item.pairs.size
-                                    GrammarItemType.ORDER_WORDS -> GrammarGrader.isCompleteOrder(item, orderedTokens)
-                                    GrammarItemType.ERROR_CORRECTION -> textAnswer.isNotBlank() && textAnswer.trim() != item.prompt.trim()
-                                    else -> textAnswer.isNotBlank()
-                                }
+                                val canCheck = canCheckAnswer()
                                 Button(
                                     enabled = canCheck,
                                     onClick = {
-                                        if (!currentQuestion() || lastGrade != null || !canCheck) return@Button
+                                        if (!currentQuestion() || lastGrade != null || !canCheckAnswer()) return@Button
                                         val exactText = if (item.type == GrammarItemType.ORDER_WORDS) {
                                             if (!GrammarGrader.isCompleteOrder(item, orderedTokens)) return@Button
                                             GrammarGrader.renderOrderedTokens(item.tokens, orderedTokens) ?: return@Button
                                         } else textAnswer
                                         if (item.type == GrammarItemType.ERROR_CORRECTION &&
                                             (exactText.isBlank() || exactText.trim() == item.prompt.trim())) return@Button
+                                        if (!GrammarExerciseAnalysisBudget.fitsAnalysis(item.type, exactText, blankAnswers, matchedPairs)) return@Button
                                         val submitted = buildSubmittedAnswer(item, exactText, blankAnswers, matchedPairs)
+                                        if (!GrammarExerciseAnalysisBudget.fitsSubmitted(submitted)) return@Button
                                         submittedByIndex[currentIndex] = submitted
                                         val res = GrammarGrader.grade(
                                             item = item,
@@ -1232,23 +1249,25 @@ fun GrammarExercisePlayerScreen(
                                         if (!currentQuestion() || lastGrade == null) return@Button
                                         if (item.type.isAutoGraded && lastGrade?.isCorrect == false) {
                                             val conf = confidenceByIndex[currentIndex]
+                                            val submitted = submittedByIndex[currentIndex] ?: return@Button
+                                            val actualText = GrammarExerciseAnalysisBudget.diagnosticActualText(submitted, conf) ?: return@Button
                                             mistakes[currentIndex] = UserDataRepository.GrammarExerciseMistake(
                                                 itemId = item.id, target = item.targets ?: activeTopicId,
                                                 expectedText = lastGrade?.expectedDisplay.orEmpty(),
-                                                actualText = buildString {
-                                                    append(submittedByIndex[currentIndex].orEmpty())
-                                                    if (!conf.isNullOrBlank()) append(" [$conf]")
-                                                },
+                                                actualText = actualText,
                                             )
                                         }
                                         if (currentIndex + 1 < loaded.items.size) {
                                             currentIndex++
                                         } else {
                                             val captured = attempt
-                                            val evidence = grammarCompletionEvidence(
-                                                loaded, gradedItems.toMap(), missedByIndex.values.distinct(),
-                                                mistakes.values.toList(),
-                                            )
+                                            val evidence = if (submittedByIndex.values.all(GrammarExerciseAnalysisBudget::fitsSubmitted) &&
+                                                mistakes.values.all { GrammarExerciseAnalysisBudget.fitsDiagnostic(it.actualText) }) {
+                                                grammarCompletionEvidence(
+                                                    loaded, gradedItems.toMap(), missedByIndex.values.distinct(),
+                                                    mistakes.values.toList(),
+                                                )
+                                            } else null
                                             if (captured == null || evidence == null || !captured.isActive()) {
                                                 completionOutcome = UserDataRepository.GrammarExerciseOutcome.Denied
                                                 finished = true
