@@ -1,7 +1,10 @@
 package com.shohlabs.langlearn.domain.model
 
+import com.shohlabs.langlearn.ui.duels.localPlayerDeadlineTickerEligible
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalDuelPlayerDeadlineTest {
@@ -44,6 +47,29 @@ class LocalDuelPlayerDeadlineTest {
         assertNull(adjudicate(9_000L, isBotThinking = true))
         assertNull(adjudicate(9_000L, deadline = 0L))
         assertNull(adjudicate(9_000L, duration = 0L))
+    }
+
+    @Test fun tickerOnlyRunsForActiveTimedLocalPlayerTurn() {
+        fun eligible(online: Boolean = false, opening: Boolean = true, mine: Boolean = true,
+                     bot: Boolean = false, ended: Boolean = false, deadline: Long = 1_000L,
+                     duration: Long = 35_000L) =
+            localPlayerDeadlineTickerEligible(online, opening, mine, bot, ended, deadline, duration)
+
+        assertTrue(eligible())
+        assertFalse(eligible(online = true))
+        assertFalse(eligible(opening = false))
+        assertFalse(eligible(mine = false))
+        assertFalse(eligible(bot = true))
+        assertFalse(eligible(ended = true))
+        assertFalse(eligible(deadline = 0L))
+        assertFalse(eligible(deadline = -1L))
+        assertFalse(eligible(duration = 0L))
+        assertFalse(eligible(duration = -1L))
+
+        // Bot reply returns control and arms a real deadline; a renewed life
+        // remains eligible in the same player turn, while terminal loss stops.
+        assertTrue(eligible(deadline = 36_851L))
+        assertFalse(eligible(ended = true, deadline = 0L))
     }
 
     @Test fun deadlineArithmeticDoesNotOverflow() {
