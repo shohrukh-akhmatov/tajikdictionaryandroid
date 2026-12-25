@@ -98,8 +98,8 @@ fun GrammarTopicLessonScreen(
     onBack: () -> Unit,
     onOpenExercise: (scope: String, targetId: String) -> Unit,
     onOpenTopic: (String) -> Unit = {},
-    onReopen: ((Int) -> Boolean)? = null,
     modifier: Modifier = Modifier,
+    onReopen: ((Int) -> Boolean)? = null,
 ) {
     val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
     // One route mount may attempt capture once; a mode/profile/store transition
