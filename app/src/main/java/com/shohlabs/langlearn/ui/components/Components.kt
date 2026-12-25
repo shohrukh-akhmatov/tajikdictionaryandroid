@@ -10,6 +10,7 @@ import android.os.Looper
 import java.util.UUID
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import com.shohlabs.langlearn.TajikDictionaryApp
 import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
@@ -538,6 +539,34 @@ fun EmptyState(
     }
 }
 
+/** Metadata from the Android engine, not an instruction to fetch a voice. */
+internal data class InstalledTtsVoice<T>(
+    val native: T,
+    val name: String,
+    val locale: Locale,
+    val networkRequired: Boolean,
+    val installed: Boolean,
+)
+
+internal fun <T> chooseInstalledOfflineVoice(
+    preferred: Locale, voices: Iterable<InstalledTtsVoice<T>>,
+): InstalledTtsVoice<T>? =
+    voices.asSequence()
+        .filter { it.installed && !it.networkRequired && it.name.isNotBlank() &&
+            preferred.language.isNotBlank() && it.locale.language == preferred.language }
+        .minWithOrNull(compareBy<InstalledTtsVoice<T>>(
+            { if (it.locale == preferred) 0 else 1 },
+            { it.locale.toLanguageTag() }, { it.name },
+        ))
+
+internal fun <T> confirmsInstalledOfflineVoice(
+    expected: InstalledTtsVoice<T>, observed: InstalledTtsVoice<T>?, preferred: Locale,
+): Boolean = observed != null &&
+    expected.installed && !expected.networkRequired && expected.name.isNotBlank() &&
+    observed.installed && !observed.networkRequired &&
+    preferred.language.isNotBlank() && observed.locale.language == preferred.language &&
+    observed.name == expected.name && observed.locale == expected.locale
+
 @Stable
 class TtsSpeaker(
     private val context: Context,
@@ -545,10 +574,9 @@ class TtsSpeaker(
 ) {
     var isReady by mutableStateOf(false)
         private set
-    var hasTajikVoice by mutableStateOf(false)
-        private set
-    var hasUzbekVoice by mutableStateOf(false)
-        private set
+    private var offlineLanguages by mutableStateOf<Set<Language>>(emptySet())
+    val hasTajikVoice: Boolean get() = Language.TAJIK in offlineLanguages
+    val hasUzbekVoice: Boolean get() = Language.UZBEK in offlineLanguages
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -558,14 +586,16 @@ class TtsSpeaker(
     private var activeUtteranceId: String? = null
     private var isShutDown = false
 
-    private val tts = TextToSpeech(context) { status ->
+    private val tts: TextToSpeech? = try {
+        TextToSpeech(context) { status ->
         // The engine can finish initializing after disposal. Serialize setup
         // with the UI-owned speaking state, after the TTS field is initialized.
         mainHandler.post {
             if (isShutDown) return@post
-            isReady = status == TextToSpeech.SUCCESS
-            if (isReady) {
-                ttsInstance?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val engine = ttsInstance
+            isReady = status == TextToSpeech.SUCCESS && engine != null
+            if (isReady && engine != null) {
+                val listenerInstalled = try { engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) { finishTts(utteranceId) }
                     override fun onStop(utteranceId: String?, interrupted: Boolean) { finishTts(utteranceId) }
@@ -574,18 +604,13 @@ class TtsSpeaker(
                     override fun onError(utteranceId: String?, errorCode: Int) {
                         finishTts(utteranceId, failed = true, errorCode = errorCode)
                     }
-                })
-                hasTajikVoice = runCatching {
-                    ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("tg"))
-                        ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
-                }.getOrDefault(false)
-                hasUzbekVoice = runCatching {
-                    ttsInstance?.isLanguageAvailable(Locale.forLanguageTag("uz"))
-                        ?.let { it >= TextToSpeech.LANG_AVAILABLE } == true
-                }.getOrDefault(false)
+                }) == TextToSpeech.SUCCESS } catch (_: RuntimeException) { false }
+                isReady = listenerInstalled
+                if (listenerInstalled) updateOfflineLanguages(readVoiceCatalog(engine))
             }
         }
-    }
+        }
+    } catch (_: RuntimeException) { null }
 
     // Engine callbacks may arrive on arbitrary threads, including after a
     // queue flush. Only the exact current utterance can release its focus.
@@ -625,24 +650,51 @@ class TtsSpeaker(
         activeUtteranceId = null
         if (!hadUtterance) return
         val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { am.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            am.abandonAudioFocus(null)
-        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: RuntimeException) { }
     }
 
     private val ttsInstance: TextToSpeech? get() = tts
 
-    private fun canSpeakWithTts(language: Language): Boolean {
-        if (!isReady || isShutDown) return false
-        return when (language) {
-            Language.RUSSIAN, Language.ENGLISH -> true
-            Language.TAJIK -> hasTajikVoice
-            Language.UZBEK -> hasUzbekVoice
+    private fun preferredLocale(language: Language): Locale = when (language) {
+        Language.RUSSIAN -> Locale.forLanguageTag("ru")
+        Language.ENGLISH -> Locale.US
+        Language.TAJIK -> Locale.forLanguageTag("tg")
+        Language.UZBEK -> Locale.forLanguageTag("uz")
+    }
+
+    private fun observeVoice(voice: Voice?): InstalledTtsVoice<Voice>? = try {
+        if (voice == null) null else {
+            val name = voice.name
+            val locale = voice.locale
+            val features = voice.features
+            if (name == null || locale == null || features == null) null else InstalledTtsVoice(
+                voice, name, locale, voice.isNetworkConnectionRequired,
+                // setVoice/setLanguage can initiate a download when this flag is
+                // present. Never select it, even if marked non-network.
+                TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features,
+            )
+        }
+    } catch (_: RuntimeException) { null }
+
+    private fun readVoiceCatalog(engine: TextToSpeech): List<InstalledTtsVoice<Voice>> =
+        try { engine.voices?.mapNotNull(::observeVoice).orEmpty() }
+        catch (_: RuntimeException) { emptyList() }
+
+    private fun updateOfflineLanguages(voices: List<InstalledTtsVoice<Voice>>) {
+        offlineLanguages = Language.entries.filterTo(mutableSetOf()) {
+            chooseInstalledOfflineVoice(preferredLocale(it), voices) != null
         }
     }
+
+    private fun canSpeakWithTts(language: Language): Boolean =
+        isReady && !isShutDown && language in offlineLanguages
 
     fun canSpeak(language: Language, text: String = ""): Boolean {
         if (isShutDown) return false
@@ -651,23 +703,37 @@ class TtsSpeaker(
     }
 
     private fun speakWithTts(text: String, language: Language, speechRate: Float, token: Long) {
-        if (isShutDown || speakToken != token || !canSpeakWithTts(language)) return
+        val engine = ttsInstance ?: return
+        if (isShutDown || speakToken != token || !isReady || text.isBlank()) return
         audioPlayer?.stop()
-        val locale = when (language) {
-            Language.RUSSIAN -> Locale.forLanguageTag("ru")
-            Language.ENGLISH -> Locale.US
-            Language.TAJIK -> Locale.forLanguageTag("tg")
-            Language.UZBEK -> Locale.forLanguageTag("uz")
+        val locale = preferredLocale(language)
+        // Re-enumerate at the actual action: availability may have changed
+        // since the speaker button was rendered. No network/default-language fallback.
+        val voices = readVoiceCatalog(engine)
+        updateOfflineLanguages(voices)
+        val selected = chooseInstalledOfflineVoice(locale, voices) ?: return
+        val configured = try {
+            engine.setVoice(selected.native) == TextToSpeech.SUCCESS &&
+                confirmsInstalledOfflineVoice(selected, observeVoice(engine.voice), locale)
+        } catch (_: RuntimeException) { false }
+        if (!configured) {
+            offlineLanguages = offlineLanguages - language
+            return
         }
-        if (!requestTtsFocus()) return
+        val focused = try { requestTtsFocus() } catch (_: RuntimeException) { false }
+        if (!focused) return
         // Do not use caller-provided IDs (some contain the spoken word).
         val nativeId = "$speakerId:$token"
         activeUtteranceId = nativeId
-        tts.language = locale
-        tts.setSpeechRate(speechRate)
-        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, nativeId)
+        val result = try {
+            if (engine.setSpeechRate(speechRate) == TextToSpeech.SUCCESS &&
+                confirmsInstalledOfflineVoice(selected, observeVoice(engine.voice), locale)) {
+                engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, nativeId)
+            } else TextToSpeech.ERROR
+        } catch (_: RuntimeException) { TextToSpeech.ERROR }
         if (result != TextToSpeech.SUCCESS) {
             Log.w("TtsSpeaker", "TTS speak rejected result=$result")
+            offlineLanguages = offlineLanguages - language
             if (activeUtteranceId == nativeId) retireTtsFocus()
         }
     }
@@ -682,7 +748,7 @@ class TtsSpeaker(
         speakToken += 1
         val token = speakToken
         retireTtsFocus()
-        tts.stop()
+        try { tts?.stop() } catch (_: RuntimeException) { }
         if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) {
             if (audioPlayer.playSentence(
                     language,
@@ -706,7 +772,7 @@ class TtsSpeaker(
         if (isShutDown) return
         speakToken += 1
         retireTtsFocus()
-        tts.stop()
+        try { tts?.stop() } catch (_: RuntimeException) { }
         audioPlayer?.stop()
     }
 
@@ -720,8 +786,9 @@ class TtsSpeaker(
         speakToken += 1
         retireTtsFocus()
         isReady = false
-        tts.stop()
-        tts.shutdown()
+        try { tts?.stop() } catch (_: RuntimeException) { }
+        offlineLanguages = emptySet()
+        try { tts?.shutdown() } catch (_: RuntimeException) { }
         audioPlayer?.stop()
     }
 
