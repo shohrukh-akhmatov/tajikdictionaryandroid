@@ -28,6 +28,7 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.dictionary.QualifiedDictionaryEntryProof
+import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
@@ -548,6 +550,23 @@ internal class GrammarLookupSaveGate {
     @Synchronized fun revoke() { active = false; pending = null }
 }
 
+/** Capture the first observed durable dictionary origin exactly once. Loss or
+ * replacement (including mode-away-and-back with a new epoch) retires this
+ * modal's write authority rather than reminting from a later observation. */
+internal class GrammarLookupOriginFence<T : Any> {
+    private var captured: T? = null
+    private var retired = false
+    @Synchronized fun observe(current: T?): T? {
+        if (retired) return null
+        if (captured == null) captured = current
+        else if (captured != current) retired = true
+        return if (retired) null else captured
+    }
+    @Synchronized fun permits(current: T): Boolean = !retired && captured != null && captured == current
+    @Synchronized fun isRetired(): Boolean = retired
+    @Synchronized fun revoke() { retired = true }
+}
+
 /** Never map phrasal/suggested/stale hits through a reused numeric entry ID. */
 internal fun grammarLookupProofMatches(
     hit: SearchResult,
@@ -567,7 +586,7 @@ private data class GrammarLookupHit(val hit: SearchResult, val proof: QualifiedD
 private sealed interface GrammarLookupRead {
     data object Loading : GrammarLookupRead
     data object Failed : GrammarLookupRead
-    data class Ready(val rows: List<GrammarLookupHit>) : GrammarLookupRead
+    data class Ready(val rows: List<GrammarLookupHit>, val sourceOrigin: DictionaryStudyOrigin?) : GrammarLookupRead
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,32 +603,67 @@ internal fun InlineWordLookupSheet(
 ) {
     val word = modal.word
     var retry by remember(modal, dictionary, studyMode) { mutableStateOf(Any()) }
-    var read by remember(modal, dictionary, studyMode, retry) {
-        mutableStateOf<GrammarLookupRead>(GrammarLookupRead.Loading)
-    }
     val origin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
-    val renderedOrigin = origin
-    val renderedFrame = frame
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val saveGate = remember(modal, dictionary, studyMode, retry, parentReceipt, renderedOrigin, renderedFrame, lifecycle) {
-        GrammarLookupSaveGate()
+    // Freeze the exact parent receipt, mode, repository, presentation and
+    // lifecycle at modal mount. Neither retry nor a new origin/owner can grant
+    // write authority to this same visible (possibly old) lookup.
+    val frozenReceipt = remember(modal) { parentReceipt }
+    val frozenMode = remember(modal) { studyMode }
+    val frozenDictionary = remember(modal) { dictionary }
+    val frozenFrame = remember(modal) { frame }
+    val frozenLifecycle = remember(modal) { lifecycle }
+    val saveGate = remember(modal) { GrammarLookupSaveGate() }
+    val originFence = remember(modal) { GrammarLookupOriginFence<DictionaryStudyOrigin>() }
+    var frozenOrigin by remember(modal) { mutableStateOf<DictionaryStudyOrigin?>(null) }
+    val readOrigin = frozenOrigin
+    var read by remember(modal, dictionary, studyMode, retry, readOrigin) {
+        mutableStateOf<GrammarLookupRead>(GrammarLookupRead.Loading)
     }
     var saving by remember(saveGate) { mutableStateOf(false) }
     var saved by remember(saveGate) { mutableStateOf<Set<GrammarLookupHit>>(emptySet()) }
     var saveMessage by remember(saveGate) { mutableStateOf<Int?>(null) }
     var writeHeld by remember(modal) { mutableStateOf(false) }
+    fun unchangedParent(): Boolean = modal.isCurrent() && frozenReceipt != null &&
+        parentReceipt === frozenReceipt && dictionary === frozenDictionary && studyMode == frozenMode &&
+        lifecycle === frozenLifecycle && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        frame === frozenFrame && settings.practicePresentation.value === frozenFrame && parentCurrent()
+    fun retireWrites() {
+        originFence.revoke()
+        saveGate.revoke()
+        writeHeld = true
+    }
+    SideEffect {
+        if (saveGate.isActive()) {
+            if (!unchangedParent()) {
+                retireWrites()
+            } else {
+                val captured = originFence.observe(origin)
+                if (originFence.isRetired() ||
+                    (captured != null && (captured.owner != frozenReceipt?.settingsOwner ||
+                        captured.dictionaryMode != frozenMode))) {
+                    retireWrites()
+                } else if (captured != null) {
+                    frozenOrigin = captured
+                }
+            }
+        }
+    }
     DisposableEffect(saveGate, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
-                event == Lifecycle.Event.ON_DESTROY) saveGate.revoke()
+                event == Lifecycle.Event.ON_DESTROY) {
+                originFence.revoke()
+                saveGate.revoke()
+            }
         }
         lifecycle.addObserver(observer)
-        onDispose { saveGate.revoke(); lifecycle.removeObserver(observer) }
+        onDispose { originFence.revoke(); saveGate.revoke(); lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(modal, dictionary, studyMode, retry) {
+    LaunchedEffect(modal, dictionary, studyMode, retry, readOrigin) {
         try {
             val hits = dictionary.search(word, studyMode, limit = 5).results.take(4)
             // Qualify exactly the displayed rows, while the package is current.
@@ -624,32 +678,32 @@ internal fun InlineWordLookupSheet(
                 GrammarLookupHit(hit, proof)
             }
             currentCoroutineContext().ensureActive()
-            read = GrammarLookupRead.Ready(rows)
+            read = GrammarLookupRead.Ready(rows, readOrigin)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { read = GrammarLookupRead.Failed }
     }
 
     fun currentMount(): Boolean {
-        val receipt = parentReceipt ?: return false
-        val expected = renderedOrigin ?: return false
-        return modal.isCurrent() && parentCurrent() &&
-            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-            expected.owner == receipt.settingsOwner && expected.dictionaryMode == studyMode &&
-            receipt.studyMode == studyMode && settings.practicePresentation.value === renderedFrame &&
-            renderedFrame.allows(receipt.settingsOwner) &&
-            userData.isCurrentReaderLibraryMount(receipt, renderedFrame, receipt.mountedStore.witness)
+        val receipt = frozenReceipt ?: return false
+        val expected = frozenOrigin ?: return false
+        return unchangedParent() && origin == expected && originFence.permits(expected) &&
+            expected.owner == receipt.settingsOwner && expected.dictionaryMode == frozenMode &&
+            receipt.studyMode == frozenMode && frozenFrame.allows(receipt.settingsOwner) &&
+            userData.isCurrentReaderLibraryMount(receipt, frozenFrame, receipt.mountedStore.witness)
     }
 
     fun saveRow(row: GrammarLookupHit, renderedRead: GrammarLookupRead.Ready) {
-        val receipt = parentReceipt ?: return
-        val expected = renderedOrigin ?: return
+        val receipt = frozenReceipt ?: return
+        val expected = frozenOrigin ?: return
         val proof = row.proof ?: return
-        if (saving || writeHeld || !currentMount() || read !== renderedRead || row !in renderedRead.rows) return
+        val renderedRetry = retry
+        if (saving || writeHeld || !currentMount() || renderedRead.sourceOrigin != expected ||
+            read !== renderedRead || row !in renderedRead.rows) return
         val token = saveGate.begin() ?: return
         saving = true
         saveMessage = null
         fun admit(): Boolean = saveGate.permits(token) && currentMount() &&
-            read === renderedRead && row in renderedRead.rows
+            retry === renderedRetry && read === renderedRead && row in renderedRead.rows
         scope.launch {
             try {
                 if (!admit()) return@launch
@@ -691,6 +745,7 @@ internal fun InlineWordLookupSheet(
     }
 
     ModalBottomSheet(onDismissRequest = {
+        originFence.revoke()
         saveGate.revoke()
         modal.revoke()
         onDismiss()
@@ -714,7 +769,7 @@ internal fun InlineWordLookupSheet(
                 is GrammarLookupRead.Ready -> if (renderedRead.rows.isEmpty()) {
                     Text(stringResource(R.string.loc_learning_lookup_not_found, word), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    val canSave = currentMount() && saveGate.isActive() && !writeHeld
+                    val canSave = currentMount() && frozenOrigin == renderedRead.sourceOrigin && saveGate.isActive() && !writeHeld
                     // Hide success and feedback on a replaced owner/physical store.
                     if (currentMount()) {
                         saveMessage?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }

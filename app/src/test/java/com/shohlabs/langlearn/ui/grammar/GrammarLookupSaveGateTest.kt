@@ -35,6 +35,23 @@ class GrammarLookupSaveGateTest {
         assertNull(gate.begin())
     }
 
+    @Test fun originLossOrAwayAndBackPermanentlyRetiresThisModal() {
+        val fence = GrammarLookupOriginFence<String>()
+        assertNull(fence.observe(null))
+        assertFalse(fence.permits("A"))
+        assertTrue(fence.observe("A") == "A")
+        assertTrue(fence.permits("A"))
+        assertNull(fence.observe("B"))
+        assertTrue(fence.isRetired())
+        assertFalse(fence.permits("A"))
+        assertNull(fence.observe("A"))
+
+        val lost = GrammarLookupOriginFence<String>()
+        assertTrue(lost.observe("same-mode/old-epoch") != null)
+        assertNull(lost.observe(null))
+        assertNull(lost.observe("same-mode/new-epoch"))
+    }
+
     @Test fun proofMustMatchTheExactDisplayedEntryAndTranslationDirection() {
         val hit = SearchResult(7L, Language.ENGLISH, "word", null, "калима")
         fun matches(id: Long = 7L, lang: String = Language.ENGLISH.code,
