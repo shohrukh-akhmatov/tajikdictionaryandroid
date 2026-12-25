@@ -432,8 +432,8 @@ fun ReaderScreen(
         if ((visit != null && (visit.origin != sentenceOrigin || visit.frame !== sentenceFrame)) ||
             (lookup != null && !lookupCurrent(lookup))) retireSentenceRoute()
     }
-    // The existing unscoped flow is only an invalidation signal. Never render
-    // its rows under a freshly sampled owner. Fetch the actual admitted store.
+    // An exact mounted table change only triggers a separately admitted read.
+    // Do not hydrate every document body simply to observe an invalidation.
     LaunchedEffect(userData, sentenceOrigin, sentenceFrame, sentenceMountedOwner, readerTab, libraryWitness) {
         library = null
         // A previously opened private document must not survive a different
@@ -467,8 +467,12 @@ fun ReaderScreen(
             settings.practicePresentation.value === frame && frame.allows(expected.owner) &&
             libraryWitness === witness && originalLibraryWitness === witness
         var receipt: LearnOwnerReceipt? = null
-        userData.readerDocuments.collectLatest {
+        userData.observeReaderDocumentInvalidations().collectLatest { signal ->
             if (!current()) return@collectLatest
+            if (signal?.storeWitness !== witness) {
+                library = null
+                return@collectLatest
+            }
             // Only the first genuine receipt for this rendered owner. Same-ID
             // replacement does not adopt the earlier mount's rows.
             val held = receipt ?: userData.captureLearnOwnerReceipt(expected.owner)?.also { receipt = it }

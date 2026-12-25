@@ -252,6 +252,7 @@ internal class LearnOwnerReceipt(
 
 /** A fresh table-change signal, not an owner receipt or a copy of any user rows. */
 internal class WordGameSourceInvalidation internal constructor(internal val storeWitness: Any)
+internal class ReaderDocumentInvalidation internal constructor(internal val storeWitness: Any)
 
 internal data class WordGameLaunchRows(
     val flashcards: List<FlashcardEntity>,
@@ -776,6 +777,30 @@ class UserDataRepository(
     }
 
     val readerDocuments: Flow<List<ReaderDocumentEntity>> = activeDbFlow.flatMapLatest { it.readerDocuments().observeAll() }
+
+    /**
+     * An opaque change signal for the exact mounted Reader library. Avoid
+     * loading every document body merely to trigger the separately admitted
+     * full-row read; table invalidations also detect same-ID edits.
+     */
+    internal fun observeReaderDocumentInvalidations(): Flow<ReaderDocumentInvalidation?> =
+        mountedLearnStoreWitness.flatMapLatest { witness ->
+            if (witness == null) flowOf<ReaderDocumentInvalidation?>(null) else {
+                val database = activeDbFlow.value
+                database.invalidationTracker.createFlow("reader_documents", emitInitialState = true)
+                    .map<Set<String>, ReaderDocumentInvalidation?> {
+                        val mounted = currentLearnStoreLocked()
+                        if (mounted != null && mounted.database === database && mounted.witness === witness) {
+                            ReaderDocumentInvalidation(witness)
+                        } else null
+                    }
+                    .onStart { emit(null) }
+                    .catch { failure ->
+                        if (failure is CancellationException || failure !is Exception) throw failure
+                        emit(null)
+                    }
+            }
+        }
 
     internal suspend fun insertReaderDocument(
         receipt: LearnOwnerReceipt, doc: ReaderDocumentEntity, current: () -> Boolean,
