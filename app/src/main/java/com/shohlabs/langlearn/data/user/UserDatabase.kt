@@ -682,6 +682,9 @@ interface ReaderDocumentDao {
     @Query("SELECT * FROM reader_documents ORDER BY updatedAtMs DESC")
     suspend fun getAll(): List<ReaderDocumentEntity>
 
+    @Query("SELECT * FROM reader_documents ORDER BY updatedAtMs DESC, id ASC LIMIT :limit OFFSET :offset")
+    suspend fun getPage(limit: Int, offset: Long): List<ReaderDocumentEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(doc: ReaderDocumentEntity)
     

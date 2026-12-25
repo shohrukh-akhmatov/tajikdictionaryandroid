@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_library_page_number">Page %1$d</string>
+    <string name="reader_library_previous_page">Previous page</string>
+    <string name="reader_library_next_page">Next page</string>
+    <string name="reader_library_page_failed">Saved documents on this page are unavailable. Retry or browse another page.</string>
+</resources>

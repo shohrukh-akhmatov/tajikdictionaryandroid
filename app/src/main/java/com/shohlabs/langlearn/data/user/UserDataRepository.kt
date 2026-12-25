@@ -253,6 +253,17 @@ internal class LearnOwnerReceipt(
 /** A fresh table-change signal, not an owner receipt or a copy of any user rows. */
 internal class WordGameSourceInvalidation internal constructor(internal val storeWitness: Any)
 internal class ReaderDocumentInvalidation internal constructor(internal val storeWitness: Any)
+internal const val READER_LIBRARY_PAGE_SIZE = 12
+/** Null rows distinguish an admitted count with an unreadable page from a genuinely empty page. */
+internal data class ReaderDocumentPage(val rows: List<ReaderDocumentEntity>?, val hasNext: Boolean)
+
+internal fun readerDocumentPageResult(offset: Long, count: Long, rows: List<ReaderDocumentEntity>?): ReaderDocumentPage {
+    require(count >= 0L && offset >= 0L && offset <= Long.MAX_VALUE - READER_LIBRARY_PAGE_SIZE)
+    val expectedCount = (count - offset.coerceAtMost(count))
+        .coerceAtMost(READER_LIBRARY_PAGE_SIZE.toLong()).toInt()
+    return ReaderDocumentPage(rows?.takeIf { it.size == expectedCount },
+        count > offset + READER_LIBRARY_PAGE_SIZE)
+}
 internal class ProfileStatsInvalidation internal constructor(internal val storeWitness: Any)
 internal class GrammarRoadmapInvalidation internal constructor(internal val storeWitness: Any)
 
@@ -881,6 +892,45 @@ class UserDataRepository(
             var admitted = false
             withCurrentLearnOwnerReceipt(receipt) { admitted = current() }
             rows.takeIf { admitted }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Admit a bounded exact-row page and its count in the same physical learner
+     * transaction. No metadata-only identity: opening/deleting still requires
+     * the rendered full row. A failed body read is not an empty library.
+     */
+    internal suspend fun readerDocumentPageOwned(
+        receipt: LearnOwnerReceipt, offset: Long, current: () -> Boolean,
+    ): ReaderDocumentPage? {
+        if (offset < 0L || offset % READER_LIBRARY_PAGE_SIZE != 0L ||
+            offset > Long.MAX_VALUE - READER_LIBRARY_PAGE_SIZE) return null
+        return try {
+            val page = withOwnedLearningTransaction(receipt, null, null) { db ->
+                check(current())
+                val dao = db.readerDocuments()
+                val count = dao.countForProfileExport()
+                check(count >= 0L && current())
+                // COUNT has no body payload. A giant legacy row can make a
+                // page unreadable; preserve it and permit explicit navigation
+                // to other pages rather than silently omitting/truncating it.
+                val rows = try {
+                    dao.getPage(READER_LIBRARY_PAGE_SIZE, offset)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                check(current())
+                readerDocumentPageResult(offset, count, rows)
+            } ?: return null
+            var admitted = false
+            withCurrentLearnOwnerReceipt(receipt) { admitted = current() }
+            page.takeIf { admitted }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

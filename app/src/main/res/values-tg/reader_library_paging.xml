@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_library_page_number">Саҳифаи %1$d</string>
+    <string name="reader_library_previous_page">Саҳифаи пешина</string>
+    <string name="reader_library_next_page">Саҳифаи навбатӣ</string>
+    <string name="reader_library_page_failed">Ҳуҷҷатҳои захирашудаи ин саҳифа дастнорасанд. Аз нав кӯшиш кунед ё ба саҳифаи дигар гузаред.</string>
+</resources>

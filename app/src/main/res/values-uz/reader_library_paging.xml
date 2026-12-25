@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_library_page_number">%1$d-sahifa</string>
+    <string name="reader_library_previous_page">Oldingi sahifa</string>
+    <string name="reader_library_next_page">Keyingi sahifa</string>
+    <string name="reader_library_page_failed">Bu sahifadagi saqlangan hujjatlar ochilmadi. Qayta urinib ko‘ring yoki boshqa sahifaga o‘ting.</string>
+</resources>

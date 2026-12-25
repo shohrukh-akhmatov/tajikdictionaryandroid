@@ -9,6 +9,7 @@ import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +106,9 @@ import com.shohlabs.langlearn.data.reader.ReadingTranslationResult
 import com.shohlabs.langlearn.data.settings.FontScaleSetting
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.ReaderDocumentEntity
+import com.shohlabs.langlearn.data.user.ReaderDocumentPage
+import com.shohlabs.langlearn.data.user.ReaderDocumentInvalidation
+import com.shohlabs.langlearn.data.user.READER_LIBRARY_PAGE_SIZE
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
@@ -215,13 +220,20 @@ private class ReaderGradedVisit(
     val story: GradedStory,
 )
 
+// Object identity fences Previous/Next/Retry even when the offset returns to
+// the same numeric page. Automatic invalidation may restart browsing at page 1.
+private class ReaderLibraryPageRequest(val offset: Long)
+
 private class ReaderLibrarySnapshot(
     val receipt: LearnOwnerReceipt,
     val origin: DictionaryStudyOrigin,
     val frame: PracticePresentation,
     val witness: Any,
-    val rows: List<ReaderDocumentEntity>,
-)
+    val request: ReaderLibraryPageRequest,
+    val page: ReaderDocumentPage,
+) {
+    val rows: List<ReaderDocumentEntity> get() = page.rows.orEmpty()
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -313,6 +325,23 @@ fun ReaderScreen(
     var library by remember(userData, settings) { mutableStateOf<ReaderLibrarySnapshot?>(null) }
     var originalLibraryWitness by remember(userData, settings) { mutableStateOf<Any?>(null) }
     var libraryMutation by remember { mutableStateOf<Any?>(null) }
+    var libraryForeground by remember(lifecycle) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
+    var libraryRequest by remember(userData, settings) { mutableStateOf(ReaderLibraryPageRequest(0L)) }
+    var libraryFailure by remember(userData, settings) { mutableStateOf<ReaderLibraryPageRequest?>(null) }
+    var libraryNavigation by remember(userData, settings) { mutableStateOf(Any()) }
+    var libraryRetry by remember(userData, settings) { mutableStateOf(Any()) }
+    var libraryScope by remember(userData, settings) { mutableStateOf<Any?>(null) }
+    val renderedLibraryScope = remember(userData, sentenceOrigin, sentenceFrame, sentenceMountedOwner,
+        readerTab, libraryWitness, libraryForeground) { Any() }
+    val renderedLibraryRequest = libraryRequest
+    val renderedLibraryRetry = libraryRetry
+
+    fun resetLibraryNavigation() {
+        libraryNavigation = Any()
+        libraryRequest = ReaderLibraryPageRequest(0L)
+        library = null
+        libraryFailure = null
+    }
     // A route may browse public stories without a learner. Local quiz/lookup
     // requires a previously captured physical store receipt, never reminted
     // after a parent owner/attachment replacement.
@@ -361,7 +390,46 @@ fun ReaderScreen(
             libraryWitness === snapshot.witness && originalLibraryWitness === snapshot.witness &&
             userData.isCurrentReaderLibraryMount(snapshot.receipt, snapshot.frame, snapshot.witness)
 
-    val savedDocs = library?.takeIf(::libraryOwnerCurrent)?.rows.orEmpty()
+    fun libraryPageCurrent(snapshot: ReaderLibrarySnapshot): Boolean =
+        library === snapshot && libraryRequest === snapshot.request &&
+            libraryScope === renderedLibraryScope && libraryForeground &&
+            lifecycle.currentState == Lifecycle.State.RESUMED && libraryOwnerCurrent(snapshot)
+
+    val renderedSavedLibrary = library?.takeIf(::libraryPageCurrent)
+    val savedDocs = renderedSavedLibrary?.rows.orEmpty()
+    val renderedPageFailure = libraryFailure === renderedLibraryRequest ||
+        renderedSavedLibrary?.page?.rows == null && renderedSavedLibrary != null
+
+    fun navigateLibrary(request: ReaderLibraryPageRequest, offset: Long, retry: Boolean) {
+        val witness = libraryWitness ?: return
+        val origin = renderedSentenceOrigin ?: return
+        if (readerTab != 1 || activeStory != null || libraryMutation != null ||
+            libraryScope !== renderedLibraryScope || libraryRequest !== request ||
+            !libraryForeground || lifecycle.currentState != Lifecycle.State.RESUMED ||
+            sentenceRoute !== renderedSentenceRoute || sentenceOrigin != origin ||
+            settings.practicePresentation.value !== renderedSentenceFrame ||
+            !renderedSentenceFrame.allows(origin.owner) ||
+            witness !== originalLibraryWitness || witness !== userData.currentLearnStoreWitness()) return
+        // Only move from the exact visible page (including an admitted failed
+        // page). With no count proof, Previous and Retry remain safe.
+        val rendered = renderedSavedLibrary
+        val failed = libraryFailure === request
+        if (rendered != null) {
+            if (!libraryPageCurrent(rendered)) return
+        } else if (!failed) return
+        val previous = request.offset - READER_LIBRARY_PAGE_SIZE
+        val next = if (request.offset <= Long.MAX_VALUE - 2L * READER_LIBRARY_PAGE_SIZE)
+            request.offset + READER_LIBRARY_PAGE_SIZE else null
+        if (retry) {
+            if (offset != request.offset || !renderedPageFailure) return
+        } else if (!(offset >= 0L && (offset == previous ||
+                offset == next && rendered?.page?.hasNext == true))) return
+        libraryNavigation = Any()
+        library = null
+        libraryFailure = null
+        libraryRequest = ReaderLibraryPageRequest(offset)
+        if (retry) libraryRetry = Any() // reattach after a failed invalidation stream
+    }
 
     fun lookupCurrent(visit: ReaderLookupVisit): Boolean =
         lifecycle.currentState == Lifecycle.State.RESUMED &&
@@ -432,10 +500,16 @@ fun ReaderScreen(
         if ((visit != null && (visit.origin != sentenceOrigin || visit.frame !== sentenceFrame)) ||
             (lookup != null && !lookupCurrent(lookup))) retireSentenceRoute()
     }
-    // An exact mounted table change only triggers a separately admitted read.
-    // Do not hydrate every document body simply to observe an invalidation.
-    LaunchedEffect(userData, sentenceOrigin, sentenceFrame, sentenceMountedOwner, readerTab, libraryWitness) {
+    // The exact mounted table signal and the current page request drive an
+    // independently admitted bounded read. User navigation never restarts the
+    // invalidation subscription; explicit Retry may reattach a failed stream.
+    LaunchedEffect(renderedLibraryScope, renderedLibraryRetry) {
+        if (libraryScope !== renderedLibraryScope) {
+            libraryScope = renderedLibraryScope
+            resetLibraryNavigation()
+        }
         library = null
+        libraryFailure = null
         // A previously opened private document must not survive a different
         // physical learner store or owner incarnation on this mounted Reader.
         val heldPrivateOwner = privateTextOwner
@@ -453,7 +527,7 @@ fun ReaderScreen(
             selectedPreset = 0
             sourceText = ""
         }
-        if (readerTab != 1) return@LaunchedEffect
+        if (readerTab != 1 || !libraryForeground) return@LaunchedEffect
         val expected = sentenceOrigin ?: return@LaunchedEffect
         val mounted = sentenceMountedOwner ?: return@LaunchedEffect
         val frame = sentenceFrame
@@ -465,37 +539,59 @@ fun ReaderScreen(
             mounted.settingsIdentity !== expected.owner.settingsIdentity) return@LaunchedEffect
         fun current() = readerTab == 1 && activeStory == null && sentenceOrigin == expected &&
             settings.practicePresentation.value === frame && frame.allows(expected.owner) &&
-            libraryWitness === witness && originalLibraryWitness === witness
+            libraryWitness === witness && originalLibraryWitness === witness &&
+            libraryScope === renderedLibraryScope && libraryRetry === renderedLibraryRetry &&
+            libraryForeground && lifecycle.currentState == Lifecycle.State.RESUMED
         var receipt: LearnOwnerReceipt? = null
-        userData.observeReaderDocumentInvalidations().collectLatest { signal ->
-            if (!current()) return@collectLatest
-            if (signal?.storeWitness !== witness) {
+        var lastSignal: ReaderDocumentInvalidation? = null
+        userData.observeReaderDocumentInvalidations()
+            .combine(snapshotFlow { libraryRequest }) { signal, request -> signal to request }
+            .collectLatest { (signal, request) ->
+                fun currentRead() = current() && libraryRequest === request
+                if (!currentRead()) return@collectLatest
                 library = null
-                return@collectLatest
+                libraryFailure = null
+                if (signal?.storeWitness !== witness) {
+                    lastSignal = null
+                    libraryFailure = request
+                    return@collectLatest
+                }
+                val invalidated = lastSignal != null && lastSignal !== signal
+                lastSignal = signal
+                if (invalidated && request.offset != 0L) {
+                    // A changed ordering invalidates old offsets; restart the
+                    // list, without cancelling an already admitted row mutation.
+                    libraryRequest = ReaderLibraryPageRequest(0L)
+                    return@collectLatest
+                }
+                // Only the first genuine receipt for this rendered owner.
+                val held = receipt ?: userData.captureLearnOwnerReceipt(expected.owner)?.also { receipt = it }
+                if (held == null || !userData.isCurrentReaderLibraryMount(held, frame, witness)) {
+                    if (currentRead()) libraryFailure = request
+                    return@collectLatest
+                }
+                val page = userData.readerDocumentPageOwned(held, request.offset, ::currentRead)
+                if (!currentRead() || !userData.isCurrentReaderLibraryMount(held, frame, witness)) return@collectLatest
+                if (page == null) {
+                    libraryFailure = request
+                } else if (page.rows?.isEmpty() == true && request.offset != 0L) {
+                    // A retry may follow a deletion while the stream was absent.
+                    libraryRequest = ReaderLibraryPageRequest(0L)
+                } else {
+                    library = ReaderLibrarySnapshot(held, expected, frame, witness, request, page)
+                }
             }
-            // Only the first genuine receipt for this rendered owner. Same-ID
-            // replacement does not adopt the earlier mount's rows.
-            val held = receipt ?: userData.captureLearnOwnerReceipt(expected.owner)?.also { receipt = it }
-                ?: return@collectLatest
-            if (!userData.isCurrentReaderLibraryMount(held, frame, witness)) {
-                library = null
-                return@collectLatest
-            }
-            val rows = userData.readerDocumentsOwned(held, ::current)
-            if (current() && userData.isCurrentReaderLibraryMount(held, frame, witness)) {
-                library = rows?.let { ReaderLibrarySnapshot(held, expected, frame, witness, it) }
-            }
-        }
     }
 
     fun libraryAction(snapshot: ReaderLibrarySnapshot, doc: ReaderDocumentEntity, deleting: Boolean) {
-        if (library !== snapshot || doc !in snapshot.rows || !libraryOwnerCurrent(snapshot) ||
-            lifecycle.currentState != Lifecycle.State.RESUMED || libraryMutation != null) return
+        if (!libraryPageCurrent(snapshot) || doc !in snapshot.rows || libraryMutation != null) return
         val route = sentenceRoute
+        val navigation = libraryNavigation
         val token = Any()
         libraryMutation = token
         fun current() = libraryMutation === token && sentenceRoute === route &&
-            libraryOwnerCurrent(snapshot) && lifecycle.currentState == Lifecycle.State.RESUMED
+            libraryNavigation === navigation && libraryOwnerCurrent(snapshot) &&
+            libraryForeground && lifecycle.currentState == Lifecycle.State.RESUMED
         scope.launch {
             try {
                 val admitted = if (deleting) {
@@ -540,7 +636,13 @@ fun ReaderScreen(
 
     DisposableEffect(lifecycle, settings, dictionary) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) retireSentenceRoute(pickerPause = pendingImport != null)
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                libraryForeground = false
+                resetLibraryNavigation()
+                retireSentenceRoute(pickerPause = pendingImport != null)
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                libraryForeground = true
+            }
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -731,12 +833,12 @@ fun ReaderScreen(
                     SecondaryTabRow(selectedTabIndex = readerTab) {
                         Tab(
                             selected = readerTab == 0,
-                            onClick = { if (readerTab != 0) { retireSentenceRoute(); readerTab = 0 } },
+                            onClick = { if (readerTab != 0) { retireSentenceRoute(); resetLibraryNavigation(); readerTab = 0 } },
                             text = { Text(stringResource(R.string.reader_graded_stories)) },
                         )
                         Tab(
                             selected = readerTab == 1,
-                            onClick = { if (readerTab != 1) { retireSentenceRoute(); readerTab = 1 } },
+                            onClick = { if (readerTab != 1) { retireSentenceRoute(); resetLibraryNavigation(); readerTab = 1 } },
                             text = { Text(stringResource(R.string.loc_learning_reader_docs)) },
                         )
                     }
@@ -796,7 +898,7 @@ fun ReaderScreen(
                         AppCard {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(stringResource(R.string.reader_graded_english_only))
-                                TextButton(onClick = { retireSentenceRoute(); readerTab = 1 }) {
+                                TextButton(onClick = { retireSentenceRoute(); resetLibraryNavigation(); readerTab = 1 }) {
                                     Text(stringResource(R.string.loc_learning_reader_docs))
                                 }
                             }
@@ -917,7 +1019,7 @@ fun ReaderScreen(
                             })) },
                         )
                     }
-                    val renderedLibrary = library
+                    val renderedLibrary = renderedSavedLibrary
                     savedDocs.forEach { doc ->
                         FilterChip(
                             selected = activeSavedDocId == doc.id,
@@ -943,6 +1045,43 @@ fun ReaderScreen(
                                 }
                             },
                         )
+                    }
+                    if (renderedLibrary != null || renderedPageFailure) {
+                        val pageOffset = renderedLibraryRequest.offset
+                        val hasPrevious = pageOffset > 0L
+                        val hasNext = renderedLibrary?.page?.hasNext == true &&
+                            pageOffset <= Long.MAX_VALUE - 2L * READER_LIBRARY_PAGE_SIZE
+                        if (hasPrevious || hasNext || renderedPageFailure) {
+                            Text(
+                                stringResource(R.string.reader_library_page_number,
+                                    pageOffset / READER_LIBRARY_PAGE_SIZE + 1L),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (hasPrevious) {
+                            TextButton(
+                                enabled = libraryMutation == null,
+                                onClick = { navigateLibrary(renderedLibraryRequest,
+                                    pageOffset - READER_LIBRARY_PAGE_SIZE, retry = false) },
+                            ) { Text(stringResource(R.string.reader_library_previous_page)) }
+                        }
+                        if (hasNext) {
+                            TextButton(
+                                enabled = libraryMutation == null,
+                                onClick = { navigateLibrary(renderedLibraryRequest,
+                                    pageOffset + READER_LIBRARY_PAGE_SIZE, retry = false) },
+                            ) { Text(stringResource(R.string.reader_library_next_page)) }
+                        }
+                        if (renderedPageFailure) {
+                            Text(
+                                stringResource(R.string.reader_library_page_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(
+                                enabled = libraryMutation == null,
+                                onClick = { navigateLibrary(renderedLibraryRequest, pageOffset, retry = true) },
+                            ) { Text(stringResource(R.string.search_retry)) }
+                        }
                     }
                     OutlinedButton(
                         onClick = ::beginImport,

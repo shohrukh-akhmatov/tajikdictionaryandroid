@@ -51,10 +51,12 @@ class ReaderLibraryOwnedMutationTest {
                 repo.deleteReaderDocumentOwned(receipt, row) { true })
             assertEquals(changed, a.readerDocuments().get(row.id))
             repo.switchProfile("other")
+            assertNull(repo.readerDocumentPageOwned(receipt, 0L) { true })
             assertEquals(UserDataRepository.EntryDetailMutationOutcome.Denied,
                 repo.deleteReaderDocumentOwned(receipt, changed) { true })
             assertEquals("other learner", b.readerDocuments().get(row.id)?.bodyText)
             repo.switchProfile(default)
+            assertNull(repo.readerDocumentPageOwned(receipt, 0L) { true })
             assertEquals(UserDataRepository.EntryDetailMutationOutcome.Denied,
                 repo.deleteReaderDocumentOwned(receipt, changed) { true })
             val fresh = requireNotNull(repo.captureLearnOwnerReceipt(owner))
@@ -66,5 +68,56 @@ class ReaderLibraryOwnedMutationTest {
             a.close()
             b.close()
         }
+    }
+    @Test fun exactBoundedPagesAreDeterministicAndRetainFullRowProof() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, UserDatabase::class.java).build()
+        try {
+            val settings = SettingsRepository(MemoryStore())
+            val repo = UserDataRepository(db, settings)
+            val owner = requireNotNull(settings.generalLearningOwnership.first())
+            repo.switchProfile(owner.learner.profileId)
+            val receipt = requireNotNull(repo.captureLearnOwnerReceipt(owner))
+            // All updatedAt values tie: the stable text ID order must not
+            // depend on insertion order. Every body remains in the same row.
+            val rows = (0..26).map { index ->
+                ReaderDocumentEntity(index.toString().padStart(2, '0'), "title", "txt",
+                    "body-$index", updatedAtMs = 7L)
+            }
+            for (row in rows.reversed()) db.readerDocuments().insert(row)
+            val first = requireNotNull(repo.readerDocumentPageOwned(receipt, 0L) { true })
+            val second = requireNotNull(repo.readerDocumentPageOwned(receipt, 12L) { true })
+            val last = requireNotNull(repo.readerDocumentPageOwned(receipt, 24L) { true })
+            assertEquals(rows.take(12), first.rows)
+            assertEquals(rows.drop(12).take(12), second.rows)
+            assertEquals(rows.drop(24), last.rows)
+            assertTrue(first.hasNext)
+            assertTrue(second.hasNext)
+            assertFalse(last.hasNext)
+            assertEquals(ReaderDocumentPage(emptyList(), false),
+                repo.readerDocumentPageOwned(receipt, 36L) { true })
+            assertNull(repo.readerDocumentPageOwned(receipt, 1L) { true })
+            assertNull(repo.readerDocumentPageOwned(receipt, -12L) { true })
+            assertNull(repo.readerDocumentPageOwned(receipt, 12L) { false })
+
+            val rendered = requireNotNull(second.rows).first()
+            val changed = rendered.copy(bodyText = "replacement with same title and timestamp")
+            db.readerDocuments().insert(changed)
+            assertFalse(repo.readerDocumentMatchesOwned(receipt, rendered) { true })
+            assertEquals(UserDataRepository.EntryDetailMutationOutcome.Denied,
+                repo.deleteReaderDocumentOwned(receipt, rendered) { true })
+            assertEquals(changed, requireNotNull(
+                repo.readerDocumentPageOwned(receipt, 12L) { true }?.rows).first())
+            assertEquals(27L, db.readerDocuments().countForProfileExport())
+        } finally { db.close() }
+    }
+
+    @Test fun admittedCountWithFailedOrPartialBodyReadIsNotAnEmptyPage() {
+        assertEquals(ReaderDocumentPage(null, true), readerDocumentPageResult(0L, 25L, null))
+        assertEquals(ReaderDocumentPage(null, true), readerDocumentPageResult(0L, 25L, emptyList()))
+        assertEquals(ReaderDocumentPage(null, false), readerDocumentPageResult(24L, 25L, null))
+        assertEquals(ReaderDocumentPage(emptyList(), false), readerDocumentPageResult(36L, 25L, emptyList()))
+        assertEquals(ReaderDocumentPage(null, false),
+            readerDocumentPageResult(Long.MAX_VALUE - 12L, Long.MAX_VALUE, null))
     }
 }
