@@ -128,6 +128,35 @@ internal fun cefrTitle(level: CefrLevel): String = when (level) {
 enum class DiagnosticTestPhase { LAUNCHER, INTERACTIVE, REPORT }
 private enum class PracticeReportAction { SAVE, CHECK, RETRY }
 
+internal const val PLACEMENT_ANSWER_MAX_BYTES = 4_000
+
+/** Bound a complete raw answer without allocating UTF-8 for an oversized paste.
+ * Account for a separator between separate blanks; never trim or truncate. */
+internal fun placementInputsWithinLimit(inputs: List<String>): Boolean {
+    var remaining = PLACEMENT_ANSWER_MAX_BYTES
+    for ((index, input) in inputs.withIndex()) {
+        if (index != 0) {
+            if (remaining == 0) return false
+            remaining--
+        }
+        if (input.length > remaining) return false
+        remaining -= input.toByteArray(Charsets.UTF_8).size
+        if (remaining < 0) return false
+    }
+    return true
+}
+
+internal fun placementResponseWithinLimit(item: DiagnosticItem, response: DiagnosticRecordedResponse): Boolean {
+    if (response.itemId != item.id) return false
+    return if (item is DiagnosticDualClozeItem) {
+        response.blankInputs.size == item.blanks.size &&
+            placementInputsWithinLimit(response.blankInputs) &&
+            response.singleInput == response.blankInputs.firstOrNull().orEmpty()
+    } else {
+        response.blankInputs.isEmpty() && placementInputsWithinLimit(listOf(response.singleInput))
+    }
+}
+
 /** An ephemeral completion receipt for a single exact listening item and attempt. */
 internal class PlacementListeningReceipt(
     private val attempt: Any,
@@ -218,16 +247,22 @@ fun PlacementTestScreen(
     }
     BackHandler { closePractice() }
 
-    fun saveDraft(attempt: EnglishPracticeVisit.Attempt, activeStepper: DiagnosticPlacementEngine.AdaptiveStepper) {
+    fun saveDraft(
+        attempt: EnglishPracticeVisit.Attempt,
+        activeStepper: DiagnosticPlacementEngine.AdaptiveStepper,
+        initialPreimage: PlacementDraftPreimage? = null,
+    ) {
         val expected = owner ?: return
         val fingerprint = bankFingerprint ?: return
-        if (!ownsAttempt(attempt)) return
+        fun admitted(): Boolean = ownsAttempt(attempt) &&
+            (initialPreimage == null || observedSnapshot()?.draft == initialPreimage.raw)
+        if (!admitted()) return
         val mutation = visit.issue(attempt) ?: return
         val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor,
             activeStepper.recordedResponses(), completedListeningIds).encode()
         scope.launch {
             val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
-                ownsAttempt(attempt)
+                admitted()
             }
             if (result == EnglishPracticeSave.UNCONFIRMED) {
                 settings.withOwnedEnglishPractice(expected) {
@@ -360,32 +395,39 @@ fun PlacementTestScreen(
             return@Scaffold
         }
 
+        val storedDraft = snapshot.draft
+        // A live round already owns its stepper. Do not decode/replay every
+        // newly saved draft merely because its DataStore observer emits.
+        val draftAdmission = remember(loadedPayload, storedDraft, bankFingerprint, phase) {
+            if (phase == DiagnosticTestPhase.INTERACTIVE) PlacementDraftAdmission.Absent
+            else admitPlacementDraft(storedDraft, bankFingerprint, loadedPayload)
+        }
+        val draftUnavailable = draftAdmission is PlacementDraftAdmission.Unavailable
+        val restored = draftAdmission as? PlacementDraftAdmission.Ready
         when (phase) {
             DiagnosticTestPhase.LAUNCHER -> {
-                val storedDraft = snapshot.draft
-                val restored = remember(loadedPayload, storedDraft, bankFingerprint) {
-                    storedDraft?.let { text ->
-                        runCatching { PracticeDraft.decode(text) }.getOrNull()
-                            ?.takeIf { it.fingerprint == bankFingerprint }
-                            ?.let { draft -> draft.restore(loadedPayload)?.let { draft to it } }
-                    }
-                }
                 DiagnosticLauncher(
                     modifier = Modifier.padding(padding),
                     legacyDataWithheld = snapshot.hasLegacyData && snapshot.draft == null && snapshot.report == null,
+                    startEnabled = !draftUnavailable,
                     onStart = start@{ diagMode, anchor ->
-                        if (phase != DiagnosticTestPhase.LAUNCHER) return@start
-                        val attempt = advanceAttempt(renderedAttempt) ?: return@start
-                        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loadedPayload, diagMode, anchor)
-                        activeAnchor = anchor
-                        stepper = newStepper
-                        itemsCompleted = 0
-                        listeningSkipped = false
-                        completedListeningIds = emptySet()
-                        listeningReceipt = null
-                        currentItem = newStepper.nextItem()
-                        phase = DiagnosticTestPhase.INTERACTIVE
-                        saveDraft(attempt, newStepper)
+                        if (phase != DiagnosticTestPhase.LAUNCHER || draftUnavailable) return@start
+                        openRetained(renderedAttempt) startFresh@{ fresh ->
+                            // Never overwrite an identified unsafe historic draft or a newer
+                            // draft that arrived since the launcher was rendered.
+                            if (fresh.draft != storedDraft || observedSnapshot()?.draft != storedDraft) return@startFresh
+                            val attempt = advanceAttempt(renderedAttempt) ?: return@startFresh
+                            val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loadedPayload, diagMode, anchor)
+                            activeAnchor = anchor
+                            stepper = newStepper
+                            itemsCompleted = 0
+                            listeningSkipped = false
+                            completedListeningIds = emptySet()
+                            listeningReceipt = null
+                            currentItem = newStepper.nextItem()
+                            phase = DiagnosticTestPhase.INTERACTIVE
+                            saveDraft(attempt, newStepper, PlacementDraftPreimage(storedDraft))
+                        }
                     },
                     onSkip = ::closePractice,
                     onResume = restored?.let { (draft, restoredStepper) -> {
@@ -477,7 +519,7 @@ fun PlacementTestScreen(
                             if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
                                 pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
                             ) return@submit
-                            if (response.itemId != item.id) return@submit
+                            if (!placementResponseWithinLimit(item, response)) return@submit
                             if (item is DiagnosticListeningItem && !admittedListeningReceipt()) return@submit
                             activeStepper.submitResponse(item, response)
                             if (item is DiagnosticListeningItem) {
@@ -509,19 +551,25 @@ fun PlacementTestScreen(
                         Text(stringResource(R.string.loc_learning_vocab_guidance, report.vocabulary.guidance()))
                         Text(stringResource(R.string.loc_learning_listen_guidance, report.listeningGuidance()))
                         Button(onClick = ::closePractice) { Text(stringResource(R.string.game_done)) }
-                        TextButton(onClick = restart@{
-                            if (advanceAttempt(renderedAttempt) == null) return@restart
-                            diagnosticReport = null
-                            pendingReport = null
-                            pendingReportPlan = null
-                            stepper = null
-                            currentItem = null
-                            itemsCompleted = 0
-                            listeningSkipped = false
-                            completedListeningIds = emptySet()
-                            listeningReceipt = null
-                            phase = DiagnosticTestPhase.LAUNCHER
-                        }) { Text(stringResource(R.string.loc_learning_practice_new)) }
+                        if (draftUnavailable) {
+                            Text(stringResource(R.string.placement_draft_unavailable_preserved),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            TextButton(onClick = restart@{
+                                if (observedSnapshot()?.draft != storedDraft ||
+                                    advanceAttempt(renderedAttempt) == null) return@restart
+                                diagnosticReport = null
+                                pendingReport = null
+                                pendingReportPlan = null
+                                stepper = null
+                                currentItem = null
+                                itemsCompleted = 0
+                                listeningSkipped = false
+                                completedListeningIds = emptySet()
+                                listeningReceipt = null
+                                phase = DiagnosticTestPhase.LAUNCHER
+                            }) { Text(stringResource(R.string.loc_learning_practice_new)) }
+                        }
                     }
                 }
             }
@@ -529,6 +577,29 @@ fun PlacementTestScreen(
     }
 }
 
+
+private data class PlacementDraftPreimage(val raw: String?)
+
+internal sealed interface PlacementDraftAdmission {
+    data object Absent : PlacementDraftAdmission
+    data object Unavailable : PlacementDraftAdmission
+    data class Ready(val draft: PracticeDraft, val stepper: DiagnosticPlacementEngine.AdaptiveStepper) : PlacementDraftAdmission
+}
+
+internal fun admitPlacementDraft(
+    stored: String?, fingerprint: String?, payload: DiagnosticPayload,
+): PlacementDraftAdmission {
+    if (stored == null) return PlacementDraftAdmission.Absent
+    // A stored but unreadable, mismatched or unsafe draft is not permission
+    // to replace its existing bytes with an empty new attempt.
+    if (fingerprint.isNullOrBlank()) return PlacementDraftAdmission.Unavailable
+    return runCatching<PlacementDraftAdmission> {
+        val draft = PracticeDraft.decode(stored)
+        if (draft.fingerprint != fingerprint) return@runCatching PlacementDraftAdmission.Unavailable
+        val stepper = draft.restore(payload) ?: return@runCatching PlacementDraftAdmission.Unavailable
+        PlacementDraftAdmission.Ready(draft, stepper)
+    }.getOrDefault(PlacementDraftAdmission.Unavailable)
+}
 
 internal data class PracticeDraft(
     val fingerprint: String,
@@ -550,7 +621,8 @@ internal data class PracticeDraft(
         val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor)
         for (response in responses) {
             val item = stepper.nextItem() ?: return null
-            if (item.id != response.itemId) return null
+            // The old draft stays intact if a historical response cannot be safely replayed.
+            if (!placementResponseWithinLimit(item, response)) return null
             stepper.submitResponse(item, response)
         }
         return stepper.takeIf { it.nextItem() != null }
@@ -663,6 +735,7 @@ fun DiagnosticLauncher(
     onViewLast: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
     legacyDataWithheld: Boolean = false,
+    startEnabled: Boolean = true,
 ) {
     var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
 
@@ -710,6 +783,7 @@ fun DiagnosticLauncher(
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = { onStart(DiagnosticMode.QUICK, selectedAnchor) },
+            enabled = startEnabled,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.loc_learning_practice_quick))
@@ -717,6 +791,7 @@ fun DiagnosticLauncher(
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = { onStart(DiagnosticMode.FULL, selectedAnchor) },
+            enabled = startEnabled,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.loc_learning_practice_full))
@@ -724,7 +799,10 @@ fun DiagnosticLauncher(
         Spacer(Modifier.height(12.dp))
         if (onResume != null) Button(onClick = onResume) { Text(stringResource(R.string.loc_learning_practice_resume)) }
         if (onViewLast != null) TextButton(onClick = onViewLast) { Text(stringResource(R.string.loc_learning_practice_previous)) }
-        if (legacyDataWithheld) {
+        if (!startEnabled) {
+            Text(stringResource(R.string.placement_draft_unavailable_preserved),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (legacyDataWithheld) {
             Text(stringResource(R.string.loc_learning_practice_previous_unverified))
         }
         TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
@@ -782,7 +860,12 @@ fun DiagnosticInteractiveItem(
         }
     }
 
+    fun currentAnswerWithinLimit(): Boolean = placementInputsWithinLimit(
+        if (item is DiagnosticDualClozeItem) blankInputs else listOf(singleInput),
+    )
+    val answerWithinLimit = currentAnswerWithinLimit()
     fun submitCurrent() {
+        if (!currentAnswerWithinLimit()) return
         if (item is DiagnosticListeningItem && (!listeningCompleted || !admitListeningPlayback())) return
         keyboard?.hide()
         val response = when (item) {
@@ -1014,10 +1097,14 @@ fun DiagnosticInteractiveItem(
             )
         }
 
+        if (!answerWithinLimit) {
+            Text(stringResource(R.string.placement_answer_too_long),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        }
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { submitCurrent() },
-            enabled = item !is DiagnosticListeningItem || listeningCompleted,
+            enabled = answerWithinLimit && (item !is DiagnosticListeningItem || listeningCompleted),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(if (stepNumber >= totalSteps) R.string.loc_learning_finish_practice else R.string.grammar_next_btn))

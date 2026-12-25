@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_answer_too_long">Ответ слишком длинный. Сократите его и попробуйте снова.</string>
+    <string name="placement_draft_unavailable_preserved">Данные предыдущей практики недоступны и сохранены без изменений. Можно посмотреть прошлые результаты или закрыть экран.</string>
+</resources>

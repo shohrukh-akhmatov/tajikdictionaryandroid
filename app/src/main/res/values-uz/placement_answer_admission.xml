@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_answer_too_long">Javob juda uzun. Uni qisqartirib, qayta urinib ko‘ring.</string>
+    <string name="placement_draft_unavailable_preserved">Avvalgi mashq ma’lumotlari mavjud emas va o‘zgartirilmagan. Oldingi natijalarni ko‘rishingiz yoki oynani yopishingiz mumkin.</string>
+</resources>

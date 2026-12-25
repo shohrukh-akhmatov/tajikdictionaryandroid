@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_answer_too_long">Answer is too long. Shorten it and try again.</string>
+    <string name="placement_draft_unavailable_preserved">Previous practice data is unavailable and has been kept unchanged. You can view prior results or close.</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="placement_answer_too_long">Ҷавоб хеле дароз аст. Онро кӯтоҳ карда, дубора кӯшиш кунед.</string>
+    <string name="placement_draft_unavailable_preserved">Маълумоти машқи пешина дастнорас аст ва бетағйир нигоҳ дошта шуд. Натиҷаҳои қаблиро бинед ё равзанаро пӯшед.</string>
+</resources>
