@@ -21,6 +21,26 @@ data class FirebaseProjectConfig(
     val storageBucket: String,
 ) {
     companion object {
+        const val APPROVED_RTDB_SUFFIX = ".europe-west1.firebasedatabase.app"
+
+        /**
+         * Validates that a Realtime Database origin is strictly HTTPS, co-located
+         * in europe-west1, and free of userinfo, custom ports, paths, queries, or
+         * fragments. Rejects US .firebaseio.com and cross-region hosts.
+         */
+        fun approvedRtdbUrl(raw: String): String? {
+            val trimmed = raw.trim().removeSuffix("/")
+            if (trimmed.isEmpty()) return null
+            val url = runCatching { URL(trimmed) }.getOrNull() ?: return null
+            if (url.protocol != "https") return null
+            if (url.userInfo != null || url.port != -1) return null
+            if (url.query != null || url.ref != null) return null
+            if (url.path.isNotEmpty() && url.path != "/") return null
+            val host = url.host?.lowercase() ?: return null
+            if (!host.endsWith(APPROVED_RTDB_SUFFIX) || host.length <= APPROVED_RTDB_SUFFIX.length) return null
+            return "https://$host"
+        }
+
         fun fromContext(context: Context): FirebaseProjectConfig? {
             fun resString(name: String): String {
                 val id = context.resources.getIdentifier(name, "string", context.packageName)
@@ -96,12 +116,16 @@ object FirebaseAuthSession {
     private const val PREFS_NAME = "firebase_auth_session_v1"
     private const val KEY_UID = "uid"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
+    private const val KEY_OWNER_EPOCH = "owner_epoch"
 
     @Volatile private var appContext: Context? = null
     @Volatile private var cachedConfig: FirebaseProjectConfig? = null
     @Volatile private var cachedUid: String? = null
     @Volatile private var cachedIdToken: String? = null
     @Volatile private var tokenExpiresAtMs: Long = 0L
+    @Volatile private var mountedUid: String? = null
+    @Volatile private var mountedOwnerEpoch: String? = null
+    @Volatile var appCheckTokenProvider: (() -> String?)? = null
     private val lock = Any()
 
     fun attachContext(context: Context) {
@@ -114,9 +138,131 @@ object FirebaseAuthSession {
         return FirebaseProjectConfig.fromContext(ctx)?.also { cachedConfig = it }
     }
 
-    // No production trusted mounted learner/account binding exists. Keep this
-    // admission unavailable until one can be verified against current scope.
-    internal fun trustedMountedUid(): String? = null
+    // Remains null until an explicit adult online session is mounted.
+    // Offline dictionary, FSRS, grammar, and bot duels never mount a session.
+    internal fun trustedMountedUid(): String? = mountedUid
+
+    internal fun trustedOwnerEpoch(): String? = mountedOwnerEpoch
+
+    internal fun currentAppCheckToken(): String? =
+        runCatching { appCheckTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+
+    fun mountExistingSession(uid: String, refreshToken: String, ownerEpoch: String) {
+        val cleanUid = uid.trim()
+        val cleanRefresh = refreshToken.trim()
+        val cleanEpoch = ownerEpoch.trim()
+        if (cleanUid.isEmpty() || cleanRefresh.isEmpty() || cleanEpoch.isEmpty()) return
+        synchronized(lock) {
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+                putString(KEY_UID, cleanUid)
+                putString(KEY_REFRESH_TOKEN, cleanRefresh)
+                putString(KEY_OWNER_EPOCH, cleanEpoch)
+                apply()
+            }
+            mountedUid = cleanUid
+            mountedOwnerEpoch = cleanEpoch
+            if (cachedUid != cleanUid) {
+                cachedUid = null
+                cachedIdToken = null
+                tokenExpiresAtMs = 0L
+            }
+        }
+    }
+
+    fun unmountSession() {
+        synchronized(lock) {
+            mountedUid = null
+            mountedOwnerEpoch = null
+            cachedUid = null
+            cachedIdToken = null
+            tokenExpiresAtMs = 0L
+        }
+    }
+
+    fun clearDeletedAccountSession() {
+        synchronized(lock) {
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
+            mountedUid = null
+            mountedOwnerEpoch = null
+            cachedUid = null
+            cachedIdToken = null
+            tokenExpiresAtMs = 0L
+        }
+    }
+
+    fun updateMountedOwnerEpoch(ownerEpoch: String) {
+        val clean = ownerEpoch.trim()
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            mountedOwnerEpoch = clean
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+                putString(KEY_OWNER_EPOCH, clean)
+                apply()
+            }
+        }
+    }
+
+    /**
+     * Explicit adult online account establishment/restore. Never called during
+     * startup or offline study; invoked only when the user explicitly opts into
+     * an online feature (Human Duels, Cloud Sync, Study Buddy, or FCM).
+     */
+    fun establishOrRestoreAdultAccount(installId: String): Pair<String, String>? {
+        val config = projectConfig() ?: return null
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
+        synchronized(lock) {
+            val savedUid = prefs.getString(KEY_UID, null)?.trim()
+            val savedRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+            val savedEpoch = prefs.getString(KEY_OWNER_EPOCH, null)?.trim().orEmpty().ifBlank { installId }
+            if (!savedUid.isNullOrEmpty() && !savedRefresh.isNullOrEmpty()) {
+                val token = refreshIdToken(savedRefresh, config, prefs, savedUid) ?: return null
+                mountedUid = savedUid
+                mountedOwnerEpoch = savedEpoch
+                return savedUid to token
+            }
+            val conn = (URL("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${config.apiKey}")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                instanceFollowRedirects = false
+                doOutput = true
+                connectTimeout = 6000
+                readTimeout = 8000
+                setRequestProperty("Content-Type", "application/json")
+                if (config.packageName.isNotBlank()) {
+                    setRequestProperty("X-Android-Package", config.packageName)
+                }
+            }
+            return try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                    it.write("""{"returnSecureToken":true}""")
+                }
+                if (conn.responseCode !in 200..299) return null
+                val obj = JSONObject(conn.inputStream.bufferedReader().readText())
+                val uid = obj.optString("localId").trim()
+                val idToken = obj.optString("idToken").trim()
+                val refreshToken = obj.optString("refreshToken").trim()
+                val expiresSec = obj.optString("expiresIn").toLongOrNull()
+                    ?.takeIf { it in 1L..86_400L } ?: return null
+                if (uid.isEmpty() || idToken.isEmpty() || refreshToken.isEmpty()) return null
+                prefs.edit().apply {
+                    putString(KEY_UID, uid)
+                    putString(KEY_REFRESH_TOKEN, refreshToken)
+                    putString(KEY_OWNER_EPOCH, savedEpoch)
+                    apply()
+                }
+                cachedUid = uid
+                cachedIdToken = idToken
+                tokenExpiresAtMs = System.currentTimeMillis() + expiresSec * 1000L
+                mountedUid = uid
+                mountedOwnerEpoch = savedEpoch
+                uid to idToken
+            } catch (_: Throwable) {
+                null
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
 
     fun validIdToken(): String? {
         val expectedUid = trustedMountedUid()?.takeIf { it.isNotBlank() } ?: return null

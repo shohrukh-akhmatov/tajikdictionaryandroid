@@ -301,4 +301,54 @@ class SupabaseSyncClientConfigTest {
         assertFalse(SupabaseSyncClient.trackReferralEvent("ZB-ABC123", "legacy-install", "qualified"))
         assertFalse(SupabaseSyncClient.activateQualifiedReferral("legacy-install", "ZB-ABC123", 5))
     }
+
+    @Test
+    fun approvedRtdbUrlPinsEuropeWest1AndLiveChildPathsOnly() {
+        val good = "https://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app"
+        assertEquals(good, FirebaseProjectConfig.approvedRtdbUrl(good))
+        assertEquals(good, FirebaseProjectConfig.approvedRtdbUrl("$good/"))
+        for (bad in listOf(
+            "",
+            "http://zabonomuz-default-rtdb.europe-west1.firebasedatabase.app",
+            "https://zabonomuz-default-rtdb.firebaseio.com",
+            "https://zabonomuz-default-rtdb.asia-southeast1.firebasedatabase.app",
+            "$good:443",
+            "$good/live",
+            "$good?x=1",
+            "$good#x",
+        )) {
+            assertNull(bad, FirebaseProjectConfig.approvedRtdbUrl(bad))
+        }
+        assertNotNull(SupabaseSyncClient.approvedRtdbMatchChildUrl(good, "match-1", "h", "tok"))
+        assertNotNull(SupabaseSyncClient.approvedRtdbMatchChildUrl(good, "match-1", "last", "tok"))
+        assertNull(SupabaseSyncClient.approvedRtdbMatchChildUrl(good, "match-1", "used", "tok"))
+        assertNull(SupabaseSyncClient.approvedRtdbMatchChildUrl("https://zabonomuz-default-rtdb.firebaseio.com", "match-1", "h", "tok"))
+    }
+
+    @Test
+    fun clientSyncBudgetEnforces256KbCapAnd5MinCooldown() {
+        val now = 1_000_000L
+        assertNull(SupabaseSyncClient.validateClientSyncPushBudget(100, 0L, now))
+        assertNull(SupabaseSyncClient.validateClientSyncPushBudget(256_000, now - 300_000L, now))
+        assertEquals("PAYLOAD_TOO_LARGE", SupabaseSyncClient.validateClientSyncPushBudget(0, 0L, now))
+        assertEquals("PAYLOAD_TOO_LARGE", SupabaseSyncClient.validateClientSyncPushBudget(256_001, 0L, now))
+        assertEquals("SYNC_COOLDOWN_ACTIVE", SupabaseSyncClient.validateClientSyncPushBudget(100, now - 299_999L, now))
+    }
+
+    @Test
+    fun approvedFunctionsIncludeAccountDeletionAndPrivateChallengeAndParseV1HeaderFields() {
+        val base = "https://europe-west1-zabonomuz.cloudfunctions.net"
+        assertEquals("$base/registerUserAccount", SupabaseSyncClient.approvedCallableUrl(base, "registerUserAccount"))
+        assertEquals("$base/requestAccountDeletion", SupabaseSyncClient.approvedCallableUrl(base, "requestAccountDeletion"))
+        assertEquals("$base/duelPrivateChallenge", SupabaseSyncClient.approvedCallableUrl(base, "duelPrivateChallenge"))
+
+        val header = org.json.JSONObject(
+            """{"g":"gen-1","r":7,"lv":"lex-v2","champWeek":"2026-W52","l":"en","f":"classic","tp":"per_turn_45s","p1":"u1","p2":"u2","st":"active","turn":"u1","seq":2,"req":"e","minL":2,"dl":1766172050000,"l1":3,"l2":3}""",
+        )
+        val match = SupabaseSyncClient.parseMatchJson(header, "match-v1")!!
+        assertEquals("gen-1", match.generation)
+        assertEquals(7L, match.revision)
+        assertEquals("lex-v2", match.lexiconVersion)
+        assertEquals("2026-W52", match.champWeek)
+    }
 }
