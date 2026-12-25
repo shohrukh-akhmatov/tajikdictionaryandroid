@@ -222,6 +222,18 @@ internal fun admitsWordGameTransientCardAction(
 ): Boolean = renderedPhase === currentPhase && renderedFrame === currentFrame &&
     gradeCurrent && mountedCurrent && !gradePending && permittedPhase
 
+/** Rendered mistake text belongs to one actual attempt, not just equal answer bytes. */
+internal class WordGameMistakeAttempt(
+    private val revision: Any,
+    private val exercise: Any?,
+    val answer: String,
+) {
+    fun matches(revision: Any, exercise: Any?, answer: String): Boolean =
+        this.revision === revision && this.exercise != null && this.exercise === exercise && this.answer == answer
+}
+
+private data class WordGameMistakeExplanation(val attempt: WordGameMistakeAttempt, val text: String)
+
 private sealed interface CardPhase {
     data object Answering : CardPhase
     data object Revealed : CardPhase
@@ -379,7 +391,8 @@ private fun AdmittedWordGameScreen(
         onDispose { progressiveHintMounted = false }
     }
     var consecutiveMisses by remember { mutableIntStateOf(0) }
-    var mistakeExplanation by remember { mutableStateOf<String?>(null) }
+    var mistakeAttemptRevision by remember { mutableStateOf(Any()) }
+    var mistakeExplanation by remember { mutableStateOf<WordGameMistakeExplanation?>(null) }
     var showSentenceTranslation by remember { mutableStateOf(false) }
     val roundSessionId = remember(roundVersion) { java.util.UUID.randomUUID().toString() }
     var selectedConfidence by remember(queue.firstOrNull()?.card?.entryId) {
@@ -399,7 +412,13 @@ private fun AdmittedWordGameScreen(
         else -> LearningSkill.RECOGNITION
     }
 
+    fun retireMistakeExplanation() {
+        mistakeAttemptRevision = Any()
+        mistakeExplanation = null
+    }
+
     fun holdGradeSession() {
+        retireMistakeExplanation()
         gradeVisit.revoke()
         gradePending = false
         launchUnavailable = true
@@ -428,7 +447,7 @@ private fun AdmittedWordGameScreen(
         progressiveHintText = null
         progressiveHintProgress = WordGameProgressiveHintProgress()
         progressiveHintExercise = Any()
-        mistakeExplanation = null
+        retireMistakeExplanation()
         showSentenceTranslation = false
         selectedConfidence = null
     }
@@ -882,6 +901,7 @@ private fun AdmittedWordGameScreen(
         if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE &&
             (typedDraft.rejected || !WordGameTypingAdmission.fits(typedDraft.value.text))) return
         val attemptedText = lastAttempt.ifBlank { selectedChoice.orEmpty() }
+        retireMistakeExplanation()
         hideKeyboard()
         submitOwnedGrade(
             exercise, item, correct = false, assisted = false,
@@ -974,6 +994,7 @@ private fun AdmittedWordGameScreen(
         ratingOverride: FsrsRating? = null,
     ) {
         if (exercise == null || !isCurrentGradeExercise(exercise, item) || gradePending) return
+        retireMistakeExplanation()
         val revealedAssistance = progressiveHintProgress.assistanceForGrade(
             usedHintOrNearMiss || usedHint || wrongAttemptCountOnCard > 0,
         )
@@ -1021,12 +1042,14 @@ private fun AdmittedWordGameScreen(
         when (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers)) {
             AnswerCheckResult.Exact -> completeImmediate(exercise, item, trimmed, usedHintOrNearMiss = false)
             is AnswerCheckResult.TajikLetterNearMiss -> {
+                retireMistakeExplanation()
                 lastAttempt = trimmed
                 lastAttemptWasNearMiss = true
                 wrongAttemptCountOnCard += 1
                 usedHint = true
             }
             AnswerCheckResult.Wrong -> {
+                retireMistakeExplanation()
                 lastAttempt = trimmed
                 lastAttemptWasNearMiss = false
                 wrongAttemptCountOnCard += 1
@@ -1049,12 +1072,14 @@ private fun AdmittedWordGameScreen(
         ) return
         if (typedDraft.rejected) return
         val trimmed = WordGameTypingAdmission.submittedText(input) ?: return
+        retireMistakeExplanation()
         if (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers) == AnswerCheckResult.Exact) {
             hideKeyboard()
             var accepted = false
             scope.launch {
                 val admitted = userData.withCurrentMountedGradeExercise(exercise) {
                     if (isCurrentGradeExercise(exercise, item) && cardPhase == CardPhase.Revealed && !gradePending) {
+                        retireMistakeExplanation()
                         lastAttempt = ""
                         lastAttemptWasNearMiss = false
                         cardPhase = CardPhase.Confirmed(word = item.buildTarget, xp = 0, wasSpellingPractice = true)
@@ -1438,7 +1463,33 @@ private fun AdmittedWordGameScreen(
                     )
                 fun currentAnswerInput(): Boolean =
                     currentInteraction(renderedPhase == CardPhase.Answering || renderedPhase == CardPhase.Revealed)
-                fun currentExplanation(): Boolean = currentInteraction(renderedPhase == CardPhase.Revealed)
+                fun currentMistakeAnswer(): String =
+                    if (item.challengeKind == ChallengeKind.MULTIPLE_CHOICE) selectedChoice.orEmpty() else lastAttempt
+                val renderedMistakeAttempt = WordGameMistakeAttempt(
+                    mistakeAttemptRevision, renderedGrade, currentMistakeAnswer(),
+                )
+                fun currentExplanation(): Boolean = progressiveHintMounted &&
+                    currentInteraction(renderedPhase == CardPhase.Revealed) &&
+                    renderedMistakeAttempt.matches(mistakeAttemptRevision, shownGrade, currentMistakeAnswer())
+                fun explainRenderedMistake() {
+                    if (!currentExplanation()) return
+                    val explanation = WordGameEngine.diagnoseMistake(
+                        attempt = renderedMistakeAttempt.answer,
+                        target = item.buildTarget,
+                        headword = item.card.headword,
+                        preview = item.card.preview,
+                        posLabel = item.card.pos?.label,
+                        hintTag = item.clozePrompt?.hintTag,
+                        example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
+                    )
+                    if (currentExplanation()) {
+                        mistakeExplanation = WordGameMistakeExplanation(renderedMistakeAttempt, explanation)
+                    }
+                }
+                val displayedMistakeExplanation = mistakeExplanation?.takeIf {
+                    currentExplanation() &&
+                        it.attempt.matches(mistakeAttemptRevision, renderedGrade, renderedMistakeAttempt.answer)
+                }?.text
                 LaunchedEffect(renderedGrade, renderedPhase) {
                     if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && !renderedPhase.isFinished) {
                         delay(80)
@@ -1843,6 +1894,7 @@ private fun AdmittedWordGameScreen(
                                             if (selectedChoice != null ||
                                                 !currentInteraction(renderedPhase == CardPhase.Answering)
                                             ) return@clickable
+                                            retireMistakeExplanation()
                                             selectedChoice = choice
                                             if (isRight) {
                                                 completeImmediate(renderedGrade, item, choice, usedHintOrNearMiss = false)
@@ -1864,19 +1916,10 @@ private fun AdmittedWordGameScreen(
                         if (cardPhase == CardPhase.Revealed) {
                             TextButton(
                                 onClick = {
-                                    if (!currentExplanation()) return@TextButton
-                                    mistakeExplanation = WordGameEngine.diagnoseMistake(
-                                        attempt = selectedChoice.orEmpty(),
-                                        target = item.buildTarget,
-                                        headword = item.card.headword,
-                                        preview = item.card.preview,
-                                        posLabel = item.card.pos?.label,
-                                        hintTag = item.clozePrompt?.hintTag,
-                                        example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
-                                    )
+                                    explainRenderedMistake()
                                 },
                             ) { Text(stringResource(R.string.loc_learning_why_wrong)) }
-                            if (mistakeExplanation != null) {
+                            if (displayedMistakeExplanation != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
                                     shape = RoundedCornerShape(12.dp),
@@ -1887,7 +1930,7 @@ private fun AdmittedWordGameScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
-                                            mistakeExplanation!!,
+                                            displayedMistakeExplanation,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         )
@@ -2159,21 +2202,13 @@ private fun AdmittedWordGameScreen(
                             if (cardPhase == CardPhase.Revealed) {
                                 TextButton(
                                     onClick = {
-                                        if (!currentExplanation() || typedDraft.rejected ||
-                                            !WordGameTypingAdmission.fits(lastAttempt)) return@TextButton
-                                        mistakeExplanation = WordGameEngine.diagnoseMistake(
-                                            attempt = lastAttempt,
-                                            target = item.buildTarget,
-                                            headword = item.card.headword,
-                                            preview = item.card.preview,
-                                            posLabel = item.card.pos?.label,
-                                            hintTag = item.clozePrompt?.hintTag,
-                                            example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
-                                        )
+                                        if (typedDraft.rejected ||
+                                            !WordGameTypingAdmission.fits(renderedMistakeAttempt.answer)) return@TextButton
+                                        explainRenderedMistake()
                                     },
                                     enabled = !typedDraft.rejected && WordGameTypingAdmission.fits(lastAttempt),
                                 ) { Text(stringResource(R.string.loc_learning_why_wrong)) }
-                                if (mistakeExplanation != null) {
+                                if (displayedMistakeExplanation != null) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
                                         shape = RoundedCornerShape(12.dp),
@@ -2184,7 +2219,7 @@ private fun AdmittedWordGameScreen(
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             Text(
-                                                mistakeExplanation!!,
+                                                displayedMistakeExplanation,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                             )
