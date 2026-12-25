@@ -72,6 +72,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.domain.model.DiagnosticAnswerGrader
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -118,6 +119,36 @@ internal class ListeningClipEvidence {
         playback = null
         completed = false
     }
+}
+
+/** A failed attempt is not proof that the packaged asset is absent. */
+internal fun listeningClipActionLabel(
+    hasAsset: Boolean, preparing: Boolean, playing: Boolean,
+    failed: Boolean, completed: Boolean,
+): Int? = if (!hasAsset) null else when {
+    preparing -> R.string.listening_clip_preparing
+    playing -> R.string.listening_clip_playing
+    failed -> R.string.search_retry
+    completed -> R.string.listening_clip_replay
+    else -> R.string.listening_play_audio
+}
+
+/** Never present the exact heard answer as a fallback clue. */
+internal fun listeningFallbackClue(
+    card: WordCardCandidate, studyMode: DictionaryMode,
+    audioLang: Language, targetSentence: String,
+): String? {
+    if (card.language != studyMode.base) return null
+    val clue = when (audioLang) {
+        studyMode.partner -> card.headword
+        studyMode.base -> card.preview
+        else -> return null
+    }.trim()
+    val normalizedTarget = DiagnosticAnswerGrader.normalize(targetSentence)
+    val normalizedClue = DiagnosticAnswerGrader.normalize(clue)
+    if (normalizedTarget.isBlank() || normalizedClue.isBlank()) return null
+    val answerAsWord = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(normalizedTarget)}(?![\\p{L}\\p{N}])")
+    return clue.takeUnless { answerAsWord.containsMatchIn(normalizedClue) }
 }
 
 internal fun listeningClipPath(path: String?): String? {
@@ -316,6 +347,9 @@ internal fun ListeningQuizCard(
     val audioLang = remember(card, clozeData, partnerLang) {
         if (clozeData != null || !card.examplePartner.isNullOrBlank()) partnerLang else card.language
     }
+    val fallbackClue = remember(card, studyMode, audioLang, targetSentence, clozeData) {
+        if (clozeData == null) listeningFallbackClue(card, studyMode, audioLang, targetSentence) else null
+    }
     val bundledAsset = remember(evidence, audioCatalog, targetSentence, audioLang) {
         // No numeric entry fallback: the file must name this exact language/text.
         listeningClipPath(audioCatalog.audioAssetFor(audioLang, targetSentence))
@@ -370,6 +404,7 @@ internal fun ListeningQuizCard(
         clipFailed = false
         clipBusy = true
         scope.launch {
+            var confirmed = false
             try {
                 val completed = localPlayer.play(path, 1f, token, current) { admit { } }
                 if (!current()) return@launch
@@ -380,16 +415,26 @@ internal fun ListeningQuizCard(
                         published = true
                     }
                 }
-                if (!admitted || !published) {
+                confirmed = admitted && published
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A clean failed playback/admission has no assessment credit.
+            } finally {
+                if (!confirmed) {
                     evidence.fail(token)
-                    if (current()) clipFailed = true
+                    if (current()) {
+                        clipCompleted = false
+                        clipFailed = true
+                    }
                 }
-            } finally { clipBusy = false }
+                clipBusy = false
+            }
         }
     }
 
     fun checkAnswer() {
-        if (!current() || isSubmitted || !clipCompleted || !evidence.canGrade() || pendingAnswer != null) return
+        if (!current() || isSubmitted || clipBusy || !clipCompleted || !evidence.canGrade() || pendingAnswer != null) return
         val captured = draft()
         val hasInput = if (captured.mode == QuizInputMode.CLOZE.name) captured.text.isNotBlank() else captured.tiles.isNotEmpty()
         if (!hasInput) return
@@ -461,19 +506,21 @@ internal fun ListeningQuizCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (bundledAsset != null && !clipFailed) {
+                    val clipAction = listeningClipActionLabel(
+                        hasAsset = bundledAsset != null,
+                        preparing = localPlayer.preparing || (clipBusy && !localPlayer.playing),
+                        playing = localPlayer.playing, failed = clipFailed, completed = clipCompleted,
+                    )
+                    if (clipAction != null) {
                         Button(
                             enabled = !isSubmitted && !clipBusy && pendingAnswer == null && current(),
                             onClick = { playClip() },
                         ) {
                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
-                            Text(stringResource(when {
-                                localPlayer.preparing || (clipBusy && !localPlayer.playing) -> R.string.listening_clip_preparing
-                                localPlayer.playing -> R.string.listening_clip_playing
-                                clipCompleted -> R.string.listening_clip_replay
-                                else -> R.string.listening_play_audio
-                            }))
+                            Text(stringResource(clipAction))
                         }
+                        if (clipFailed && !clipBusy) Text(stringResource(R.string.listening_clip_retry_hint),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         Text(stringResource(R.string.listening_clip_unavailable),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -539,11 +586,13 @@ internal fun ListeningQuizCard(
                                 )
                             }
                         } else {
-                            Text(
-                                text = card.preview,
-                                style = MaterialTheme.typography.titleMedium,
-                                textAlign = TextAlign.Center,
-                            )
+                            fallbackClue?.let { clue ->
+                                Text(
+                                    text = clue,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                             AssessmentKeyboard {
                                 OutlinedTextField(
                                     value = typedInput,
@@ -710,7 +759,7 @@ internal fun ListeningQuizCard(
                 }
                 Button(
                     onClick = { checkAnswer() },
-                    enabled = canSubmit && clipCompleted && evidence.canGrade() && pendingAnswer == null && current(),
+                    enabled = canSubmit && !clipBusy && clipCompleted && evidence.canGrade() && pendingAnswer == null && current(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),

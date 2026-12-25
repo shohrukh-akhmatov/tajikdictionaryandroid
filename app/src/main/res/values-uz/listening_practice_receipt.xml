@@ -7,4 +7,5 @@
     <string name="listening_clip_preparing">Audio tayyorlanmoqda…</string>
     <string name="listening_clip_playing">Audio ijro etilmoqda…</string>
     <string name="listening_clip_replay">Audioni qayta tinglash</string>
+    <string name="listening_clip_retry_hint">Audio ijro etilmadi. Qayta urinib ko‘ring yoki ballsiz o‘tkazib yuboring.</string>
 </resources>

@@ -7,4 +7,5 @@
     <string name="listening_clip_preparing">Омодасозии садо…</string>
     <string name="listening_clip_playing">Садо пахш мешавад…</string>
     <string name="listening_clip_replay">Такрори садо</string>
+    <string name="listening_clip_retry_hint">Садо пахш нашуд. Дубора кӯшиш кунед ё бе хол гузаред.</string>
 </resources>

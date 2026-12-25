@@ -7,4 +7,5 @@
     <string name="listening_clip_preparing">Preparing audio…</string>
     <string name="listening_clip_playing">Playing audio…</string>
     <string name="listening_clip_replay">Replay audio</string>
+    <string name="listening_clip_retry_hint">Audio could not play. Retry or skip without credit.</string>
 </resources>
