@@ -82,15 +82,12 @@ class AppContainer(context: Context, sharedSettings: SettingsRepository? = null)
         }
         appScope.launch {
             val lexicon = runCatching { dictionary.lexiconStats() }.getOrDefault(LexiconStats.FALLBACK)
-            // DAO emissions only invalidate the summary. Never combine unqualified
-            // row values from separately switching flows with a Settings profile ID.
+            // Observe exact mounted table invalidations, not duplicate ambient
+            // row values. The refresh reads its own admitted summary inputs.
             combine(
                 settings.profileStatsInputs,
-                userData.mountedLearnStoreWitness,
-                userData.flashcards,
-                userData.dailyStats,
-                userData.weeklyRecords,
-            ) { inputs, witness, _, _, _ -> inputs to witness }
+                userData.observeProfileStatsInvalidations(),
+            ) { inputs, signal -> inputs to signal?.storeWitness }
                 .collectLatest { (inputs, witness) ->
                     if (inputs == null || witness == null) return@collectLatest
                     try {
