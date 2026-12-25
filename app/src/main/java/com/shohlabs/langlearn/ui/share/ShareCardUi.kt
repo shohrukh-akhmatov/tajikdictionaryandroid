@@ -139,6 +139,8 @@ fun WeeklyMedal.localizedTitle(context: Context): String = when (this) {
 // MARK: card builders (same cards, stats and order as iOS `ShareCardContent`)
 
 object ShareCardsContent {
+    // Retain the legacy parameter for source compatibility, but a round is not a CEFR test.
+    @Suppress("UNUSED_PARAMETER")
     fun round(
         context: Context,
         xp: Int,
@@ -157,7 +159,7 @@ object ShareCardsContent {
         return ShareCardContent(
             symbol = Icons.Filled.EmojiEvents,
             headline = context.getString(R.string.share_headline_round),
-            subtitle = context.getString(R.string.share_headline_level, cefr),
+            subtitle = null,
             stats = stats,
             badge = context.getString(R.string.share_badge_round),
             identity = identity,
@@ -195,6 +197,8 @@ object ShareCardsContent {
         defaultQrChallengeLabel = context.getString(R.string.share_qr_challenge),
     )
 
+    // Progress summarizes recorded practice; an inferred level title is not verified proficiency.
+    @Suppress("UNUSED_PARAMETER")
     fun progress(
         context: Context,
         summary: GamificationSummary,
@@ -205,14 +209,14 @@ object ShareCardsContent {
         headline = if (summary.currentStreakDays > 0) {
             context.getString(R.string.share_headline_streak, summary.currentStreakDays)
         } else {
-            context.getString(R.string.share_headline_progress)
+            context.getString(R.string.progress_title)
         },
-        subtitle = context.getString(R.string.share_subtitle_level, summary.level, levelTitle),
+        subtitle = null,
         stats = listOf(
             ShareStat("${summary.totalXp}", "XP"),
             ShareStat("${summary.masteredCount}", context.getString(R.string.share_stat_mastered)),
-            ShareStat("~${summary.estimatedKnownWords}", context.getString(R.string.share_stat_known_words)),
-            ShareStat(summary.cefrLevel.code, context.getString(R.string.share_stat_level)),
+            ShareStat("${summary.activeDaysCount}", context.getString(R.string.analytics_active_days)),
+            ShareStat("${summary.currentStreakDays}", context.getString(R.string.share_stat_streak)),
         ),
         badge = context.getString(R.string.share_badge_progress),
         identity = identity,
