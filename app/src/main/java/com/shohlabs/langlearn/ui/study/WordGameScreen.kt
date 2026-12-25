@@ -674,7 +674,7 @@ private fun AdmittedWordGameScreen(
             studyMode = mode,
         )
         val items = if (fresh.settings.profile.isChild) {
-            rawItems.map { it.copy(challengeKind = ChallengeKind.MULTIPLE_CHOICE) }
+            rawItems.map(WordGameEngine::asMultipleChoiceIfReady)
         } else {
             rawItems
         }
@@ -1465,16 +1465,17 @@ private fun AdmittedWordGameScreen(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) {
+                                    val canOfferChoice = remember(item) { WordGameEngine.canPresentMultipleChoice(item) }
+                                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && canOfferChoice) {
                                         TextButton(
                                             onClick = {
                                                 if (renderedGrade != null && currentInteraction(renderedPhase == CardPhase.Answering)) {
                                                     scope.launch {
                                                         userData.withCurrentMountedGradeExercise(renderedGrade) {
-                                                            if (currentInteraction(renderedPhase == CardPhase.Answering)) {
+                                                            if (currentInteraction(renderedPhase == CardPhase.Answering) &&
+                                                                WordGameEngine.canPresentMultipleChoice(item)) {
                                                                 val mutable = queue.toMutableList()
-                                                                mutable[0] = mutable[0].copy(
-                                                                    challengeKind = ChallengeKind.MULTIPLE_CHOICE,
+                                                                mutable[0] = WordGameEngine.asMultipleChoiceIfReady(mutable[0]).copy(
                                                                     hadMistakeInRound = true,
                                                                     requiredCorrectInRound = max(2, mutable[0].requiredCorrectInRound),
                                                                 )
