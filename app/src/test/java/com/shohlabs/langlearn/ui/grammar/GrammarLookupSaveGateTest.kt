@@ -19,6 +19,22 @@ class GrammarLookupSaveGateTest {
         assertTrue(successor.isCurrent())
     }
 
+    @Test fun aModalCannotBorrowReplacementRouteAuthority() {
+        val openedStep = Any()
+        var currentStep = openedStep
+        val first = GrammarLookupModal("word") { currentStep === openedStep }
+        assertTrue(first.permitsParentWrite())
+        currentStep = Any()
+        assertFalse(first.permitsParentWrite())
+        // Even if a callback later resembles the old source route, retirement
+        // is permanent. A new visible tap must construct a new modal.
+        currentStep = openedStep
+        assertFalse(first.permitsParentWrite())
+        val newModal = GrammarLookupModal("word") { currentStep === openedStep }
+        assertTrue(newModal.permitsParentWrite())
+        assertFalse(GrammarLookupModal("word").permitsParentWrite())
+    }
+
     @Test fun oneWriteAtATimeAndRetirementDeniesOldAndNewRequests() {
         val gate = GrammarLookupSaveGate()
         val first = requireNotNull(gate.begin())

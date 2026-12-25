@@ -111,10 +111,6 @@ fun GrammarTopicLessonScreen(
     }
     var acceptedTicket by remember(topicId, grammar, userData, settings) { mutableStateOf<Any?>(null) }
     var lookupWord by remember(topicId, grammar, userData, settings) { mutableStateOf<GrammarLookupModal?>(null) }
-    fun openLookup(word: String) {
-        lookupWord?.revoke()
-        lookupWord = GrammarLookupModal(word)
-    }
     fun revokeStageVisit() {
         stageRetired = true
         stageVisit?.revoke()
@@ -258,6 +254,7 @@ fun GrammarTopicLessonScreen(
     fun chooseStep(next: Int) {
         if (next != stepIndex) {
             stageVisit?.retireStage()
+            lookupWord?.revoke()
             stepRevision = Any()
             stepIndex = next.coerceIn(0, 3)
         }
@@ -268,6 +265,25 @@ fun GrammarTopicLessonScreen(
 
     val renderedStep = stepIndex
     val renderedRevision = stepRevision
+    val renderedLookupFrame = frame
+    // Both the public word tap and any private Save & Learn authority are
+    // bound to the exact original presented read, step, route and frame.
+    // A later composition cannot re-admit this same modal.
+    fun openLookup(word: String) {
+        val ready = loaded ?: return
+        val visit = visibleVisit
+        fun currentReadableRoute(): Boolean =
+            resumed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                escapeGate.isCurrent(renderedBackTicket) && reads.canAward(ready) &&
+                stepRevision === renderedRevision && stepIndex == renderedStep &&
+                frame === renderedLookupFrame && settings.practicePresentation.value === renderedLookupFrame
+        if (!currentReadableRoute() || lookupWord != null) return
+        lookupWord = GrammarLookupModal(word) {
+            currentReadableRoute() && !stageRetired && visit != null && stageVisit === visit &&
+                acceptedTicket === ready.ticket && ownerObserved.second == visit.receipt.settingsOwner &&
+                renderedLookupFrame.allows(visit.receipt.settingsOwner)
+        }
+    }
     val scope = rememberCoroutineScope()
     val canNavigate = visibleVisit != null && renderedBackTicket != null
     // A pause permanently retires the old stage receipt. Recovery is an explicit
@@ -879,7 +895,7 @@ fun GrammarTopicLessonScreen(
             studyMode = studyMode,
             parentReceipt = lessonVisit?.receipt,
             parentCurrent = {
-                lookupWord === modal && modal.isCurrent() && lessonVisit != null && lessonRead != null &&
+                lookupWord === modal && modal.permitsParentWrite() && lessonVisit != null && lessonRead != null &&
                     resumed && !stageRetired && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                     escapeGate.isCurrent(renderedBackTicket) && stageVisit === lessonVisit &&
                     acceptedTicket === lessonRead.ticket && reads.canAward(lessonRead) &&
