@@ -698,7 +698,7 @@
     <string name="pron_lab_incorrect_word">В записи было «%1$s». Прослушайте медленно и продолжите.</string>
     <string name="pron_lab_next_pair">Следующая пара</string>
     <string name="pron_lab_shadowing_title">Шэдоуинг по 4-секундным офлайн-клипам</string>
-    <string name="pron_lab_shadowing_body">Слушайте естественный встроенный клип, повторяйте в ритме говорящего и отметьте «Гладко», когда совпадёте с темпом. 100% офлайн.</string>
+    <string name="pron_lab_shadowing_body" formatted="false">Слушайте естественный встроенный клип, повторяйте в ритме говорящего и отметьте «Гладко», когда совпадёте с темпом. 100% офлайн.</string>
     <string name="pron_lab_smooth_count">Гладко: %1$d</string>
     <string name="pron_lab_no_clips">Для этого языка нет встроенных клипов.</string>
     <string name="pron_lab_clip_position">Клип %1$d / %2$d</string>

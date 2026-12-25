@@ -698,7 +698,7 @@
     <string name="pron_lab_incorrect_word">Yozuvda «%1$s» edi. Sekin tinglab, davom eting.</string>
     <string name="pron_lab_next_pair">Keyingi juftlik</string>
     <string name="pron_lab_shadowing_title">4 soniyali oflayn kliplar bilan shadowing</string>
-    <string name="pron_lab_shadowing_body">Tabiiy ichki klipni tinglang, so\'zlovchi ritmida takrorlang va moslashganda «Silliq» deb belgilang. 100% oflayn.</string>
+    <string name="pron_lab_shadowing_body" formatted="false">Tabiiy ichki klipni tinglang, so\'zlovchi ritmida takrorlang va moslashganda «Silliq» deb belgilang. 100% oflayn.</string>
     <string name="pron_lab_smooth_count">Silliq: %1$d</string>
     <string name="pron_lab_no_clips">Bu til uchun kliplar topilmadi.</string>
     <string name="pron_lab_clip_position">Klip %1$d / %2$d</string>

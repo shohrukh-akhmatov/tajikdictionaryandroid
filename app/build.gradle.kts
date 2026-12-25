@@ -148,6 +148,13 @@ android {
     androidResources {
         // The bundled dictionary is copied to internal storage on first launch; keep it uncompressed.
         noCompress += "sqlite"
+        localeFilters += listOf("en", "ru", "tg", "uz")
+    }
+
+    bundle {
+        language {
+            enableSplit = false
+        }
     }
 
     sourceSets["main"].assets.srcDir("$rootDir/shared/dist")
@@ -204,7 +211,7 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.org.json)
     // Runs the real search SQL against the bundled dictionary in plain JVM tests.
     testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.androidx.junit)

@@ -698,7 +698,7 @@
     <string name="pron_lab_incorrect_word">Дар сабт «%1$s» буд. Оҳиста гӯш кунед ва идома диҳед.</string>
     <string name="pron_lab_next_pair">Ҷуфти навбатӣ</string>
     <string name="pron_lab_shadowing_title">Шэдоуинг бо клипҳои 4-сонияи офлайн</string>
-    <string name="pron_lab_shadowing_body">Клипи табии дохилиро гӯш кунед, бо ритми гӯянда такрор кунед ва ҳангоми мувофиқат «Ҳамвор»-ро қайд кунед. 100% офлайн.</string>
+    <string name="pron_lab_shadowing_body" formatted="false">Клипи табии дохилиро гӯш кунед, бо ритми гӯянда такрор кунед ва ҳангоми мувофиқат «Ҳамвор»-ро қайд кунед. 100% офлайн.</string>
     <string name="pron_lab_smooth_count">Ҳамвор: %1$d</string>
     <string name="pron_lab_no_clips">Барои ин забон клипҳои ҷумла нест.</string>
     <string name="pron_lab_clip_position">Клип %1$d / %2$d</string>

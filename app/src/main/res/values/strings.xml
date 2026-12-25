@@ -698,7 +698,7 @@
     <string name="pron_lab_incorrect_word">That clip was “%1$s”. Replay slowly above, then continue.</string>
     <string name="pron_lab_next_pair">Next Minimal Pair</string>
     <string name="pron_lab_shadowing_title">4-Second Offline Clip Shadowing</string>
-    <string name="pron_lab_shadowing_body">Listen to a natural bundled clip, shadow right along with the speaker\'s rhythm, and mark Smooth once you match pace. 100% offline.</string>
+    <string name="pron_lab_shadowing_body" formatted="false">Listen to a natural bundled clip, shadow right along with the speaker\'s rhythm, and mark Smooth once you match pace. 100% offline.</string>
     <string name="pron_lab_smooth_count">Smooth: %1$d</string>
     <string name="pron_lab_no_clips">No bundled sentence clips found for this language.</string>
     <string name="pron_lab_clip_position">Clip %1$d / %2$d</string>
