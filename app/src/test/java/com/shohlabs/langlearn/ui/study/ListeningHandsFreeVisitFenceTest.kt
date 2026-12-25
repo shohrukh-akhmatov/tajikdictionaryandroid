@@ -89,6 +89,28 @@ class ListeningManualListeningVisitFenceTest {
         assertTrue(fence.allowsPlayback(visit, nextCard))
     }
     @Test
+    fun explicitDeckReopenFencesOldReadRetryAndPlayback() {
+        val requests = ListeningDeckReloadFence()
+        val firstRequest = requests.ticket()
+        val playback = ManualListeningVisitFence()
+        val firstVisit = playback.open()
+        val firstClip = checkNotNull(playback.playback(firstVisit))
+        val replacement = checkNotNull(requests.renew(firstRequest))
+        assertFalse(requests.isCurrent(firstRequest))
+        assertNull(requests.renew(firstRequest))
+        assertTrue(requests.isCurrent(replacement))
+
+        assertTrue(playback.retire(firstVisit))
+        val secondVisit = playback.open()
+        assertFalse(playback.allowsPlayback(firstVisit, firstClip))
+        assertFalse(playback.retire(firstVisit))
+        assertTrue(current(playback, secondVisit))
+        requests.close()
+        assertFalse(requests.isCurrent(replacement))
+        assertNull(requests.renew(replacement))
+    }
+
+    @Test
     fun onlyExplicitPlayCommandsRequestAudio() {
         assertEquals(ManualListeningClip.WORD, manualListeningClipFor(ManualListeningCommand.PLAY_WORD))
         assertEquals(ManualListeningClip.MEANING, manualListeningClipFor(ManualListeningCommand.PLAY_MEANING))
