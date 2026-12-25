@@ -93,6 +93,8 @@ import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
+import com.shohlabs.langlearn.data.user.FlashcardEntity
+import com.shohlabs.langlearn.data.user.DailyStatsEntity
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.toSnapshot
@@ -134,6 +136,15 @@ import com.shohlabs.langlearn.domain.model.StudyPlan
 internal fun admitsLearnLandingVisit(rendered: Any?, current: Any?, resumed: Boolean): Boolean =
     rendered != null && rendered === current && resumed
 
+/** The admitted source already includes an exact daily-log read. */
+internal fun learnLandingDataReady(settingsReady: Boolean, sourceReady: Boolean): Boolean =
+    settingsReady && sourceReady
+
+/** Legacy advanced-deck presentation hint; this is not a launch admission. */
+internal fun learnOptionsWeakWordCount(cards: List<FlashcardEntity>): Int = cards.count {
+    !it.isKnownSkipped && (it.lapses > 0 || (it.lastReviewedAt != null && it.masteryStage <= 1) || it.stabilityDays < 2.0)
+}
+
 private data class LearnPracticeOffer(
     val snapshot: WordGameLaunchSnapshot,
     val source: GameDeckSource,
@@ -166,10 +177,18 @@ internal fun LearnScreen(
     fluencyCheckpointStore: FluencyCheckpointStore? = null,
     fluencyStoreIncarnation: String? = null,
 ) {
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val favorites by userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dailyStatsSnapshot by userData.dailyStats.collectAsStateWithLifecycle(initialValue = null)
-    val dailyStats = dailyStatsSnapshot.orEmpty()
+    // The primary landing uses only the admitted launch-source snapshot.
+    // Keep the advanced options' existing presentation hints/summary even if
+    // that source is temporarily unavailable, but subscribe to each row list once.
+    val optionCards = if (minimalLanding) emptyList() else
+        userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList()).value
+    val optionLogs = if (minimalLanding) emptyList() else
+        userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList()).value
+    val optionHasSaved = if (minimalLanding) false else
+        userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList()).value.isNotEmpty()
+    val optionWeakCount = if (minimalLanding) 0 else remember(optionCards) {
+        learnOptionsWeakWordCount(optionCards)
+    }
     val placementSnapshot by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = null)
     val hasCompletedPlacement = placementSnapshot ?: true
     val profilesSnapshot by settings.profiles.collectAsStateWithLifecycle(initialValue = null)
@@ -297,7 +316,8 @@ internal fun LearnScreen(
     val topics by produceState<List<TopicCount>>(initialValue = emptyList(), dictionary, studyMode, minimalLanding) {
         if (!minimalLanding) value = dictionary.topics(studyMode)
     }
-    val summary = if (minimalLanding) null else rememberGamificationSummary(dictionary, userData, settings)
+    val summary = if (minimalLanding) null else
+        rememberGamificationSummaryFromRows(dictionary, settings, optionCards, optionLogs)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -494,9 +514,12 @@ internal fun LearnScreen(
         },
     ) { padding ->
         if (minimalLanding) {
-            val ready = studyModeSnapshot != null && dailyStatsSnapshot != null &&
-                activeProfileSnapshot != null && placementSnapshot != null && profilesSnapshot != null &&
-                askWhoIsLearningSnapshot != null && lastProfileSwitchSnapshot != null
+            val ready = learnLandingDataReady(
+                settingsReady = studyModeSnapshot != null &&
+                    activeProfileSnapshot != null && placementSnapshot != null && profilesSnapshot != null &&
+                    askWhoIsLearningSnapshot != null && lastProfileSwitchSnapshot != null,
+                sourceReady = sourceSnapshot != null,
+            )
             LearnLandingContent(
                 language = sourceSnapshot?.settings?.owner?.mode?.partner,
                 enabled = ready && renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
@@ -701,19 +724,16 @@ internal fun LearnScreen(
                                 )
                             }
                         }
-                        val weakCount = flashcards.count {
-                            !it.isKnownSkipped && (it.lapses > 0 || (it.lastReviewedAt != null && it.masteryStage <= 1) || it.stabilityDays < 2.0)
-                        }
-                        if (weakCount > 0) {
+                        if (optionWeakCount > 0) {
                             item(key = "weak_words") {
                                 TrainerDeckChip(
                                     selected = selectedSource == GameDeckSource.WeakWords,
-                                    label = "${stringResource(R.string.game_weak_words)} ($weakCount)",
+                                    label = "${stringResource(R.string.game_weak_words)} ($optionWeakCount)",
                                     onClick = { selectedSource = GameDeckSource.WeakWords },
                                 )
                             }
                         }
-                        if (favorites.isNotEmpty()) {
+                        if (optionHasSaved) {
                             item(key = "saved") {
                                 TrainerDeckChip(
                                     selected = selectedSource == GameDeckSource.Saved,
@@ -1214,6 +1234,16 @@ internal fun rememberGamificationSummary(
 ): GamificationSummary {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
+    return rememberGamificationSummaryFromRows(dictionary, settings, flashcards, dailyStats)
+}
+
+@Composable
+private fun rememberGamificationSummaryFromRows(
+    dictionary: DictionaryRepository,
+    settings: SettingsRepository,
+    flashcards: List<FlashcardEntity>,
+    dailyStats: List<DailyStatsEntity>,
+): GamificationSummary {
     val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
     val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
