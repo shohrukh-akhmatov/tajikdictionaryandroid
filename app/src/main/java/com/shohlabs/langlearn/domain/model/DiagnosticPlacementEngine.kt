@@ -277,6 +277,20 @@ object DiagnosticAnswerGrader {
 }
 
 object DiagnosticLoader {
+    /** A malformed required answer must not become an unanswerable exercise
+     * or an empty first-letter hint. Keep admitted answer spelling unchanged. */
+    private fun requiredAccepted(raw: Any?): List<String> {
+        val values = MiniJson.asArr(raw)
+        require(values.isNotEmpty()) { "Diagnostic item has no accepted answer" }
+        return values.map { value ->
+            val text = value as? String ?: throw IllegalArgumentException("Invalid diagnostic answer")
+            require(text.isNotBlank() && DiagnosticAnswerGrader.normalize(text).isNotEmpty()) {
+                "Empty diagnostic answer"
+            }
+            text
+        }
+    }
+
     fun parse(stream: InputStream): DiagnosticPayload =
         stream.use { parse(InputStreamReader(it, Charsets.UTF_8).readText()) }
 
@@ -305,10 +319,11 @@ object DiagnosticLoader {
                     cueRu = MiniJson.asStr(b["cue_ru"]).orEmpty(),
                     cueUz = MiniJson.asStr(b["cue_uz"]).orEmpty(),
                     firstLetterHint = MiniJson.asStr(b["first_letter_hint"]).orEmpty(),
-                    accepted = MiniJson.asStrList(b["accepted"]),
+                    accepted = requiredAccepted(b["accepted"]),
                     typoTolerance = MiniJson.asBool(b["typo_tolerance"]) ?: false,
                 )
             }
+            require(blanks.isNotEmpty()) { "Diagnostic item has no required blanks" }
             DiagnosticDualClozeItem(
                 id = MiniJson.asStr(o["id"]).orEmpty(),
                 level = MiniJson.asStr(o["level"]).orEmpty(),
@@ -325,7 +340,7 @@ object DiagnosticLoader {
                 targets = MiniJson.asStr(o["targets"]).orEmpty(),
                 prompt = MiniJson.asStr(o["prompt"]).orEmpty(),
                 cueEn = MiniJson.asStr(o["cue_en"]).orEmpty(),
-                accepted = MiniJson.asStrList(o["accepted"]),
+                accepted = requiredAccepted(o["accepted"]),
             )
         }
         val vocabs = MiniJson.asArr(root["exam_vocab_probes"]).map { raw ->
@@ -340,7 +355,7 @@ object DiagnosticLoader {
                 cueRu = MiniJson.asStr(o["cue_ru"]).orEmpty(),
                 cueUz = MiniJson.asStr(o["cue_uz"]).orEmpty(),
                 firstLetterHint = MiniJson.asStr(o["first_letter_hint"]).orEmpty(),
-                accepted = MiniJson.asStrList(o["accepted"]),
+                accepted = requiredAccepted(o["accepted"]),
                 typoTolerance = MiniJson.asBool(o["typo_tolerance"]) ?: true,
                 collocationLocked = MiniJson.asBool(o["collocation_locked"]) ?: false,
             )
@@ -356,8 +371,19 @@ object DiagnosticLoader {
                 cueRu = MiniJson.asStr(o["cue_ru"]).orEmpty(),
                 cueUz = MiniJson.asStr(o["cue_uz"]).orEmpty(),
                 firstLetterHint = MiniJson.asStr(o["first_letter_hint"]).orEmpty(),
-                accepted = MiniJson.asStrList(o["accepted"]),
+                accepted = requiredAccepted(o["accepted"]),
             )
+        }
+        // All modality maps and adaptive response receipts share this ID
+        // namespace; a repeated ID must never silently overwrite another item.
+        val itemIds = HashSet<String>()
+        val groups: List<List<DiagnosticItem>> = listOf(duals, morphs, vocabs, listens)
+        for (group in groups) {
+            for (item in group) {
+                require(item.id.isNotBlank() && itemIds.add(item.id)) {
+                    "Missing or duplicate diagnostic item ID"
+                }
+            }
         }
         return DiagnosticPayload(
             schemaVersion = MiniJson.asInt(root["schema_version"], 1),
