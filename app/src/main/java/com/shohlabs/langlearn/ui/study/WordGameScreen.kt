@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +84,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -433,6 +437,8 @@ private fun AdmittedWordGameScreen(
             queue.firstOrNull() === item && !launchUnavailable && !isLoading &&
             gradeVisit.isShown(exercise) && settings.practicePresentation.value.allows(ticket.snapshot.settings.owner)
 
+    val currentLaunchTicket by rememberUpdatedState(ticket)
+    val currentLaunchVisit by rememberUpdatedState(gradeVisit)
     LaunchedEffect(ticket, roundVersion) {
         if (launchUnavailable || gradeVisit.state.value != UserDataRepository.WordGameGradeVisit.State.ACTIVE) return@LaunchedEffect
         fun denyLaunch(reason: String) {
@@ -444,6 +450,12 @@ private fun AdmittedWordGameScreen(
             isLoading = false
             roundGeneration += 1
         }
+        val launchingVersion = roundVersion
+        val launchingRound = gradeRound
+        val launchingFrame = settings.practicePresentation.value
+        val launchingWitness = userData.currentLearnStoreWitness()
+        var launchingGeneration = roundGeneration
+        try {
         // Weekly requires the unimplemented owned round/quest/bonus transaction.
         if (source == GameDeckSource.WeeklySprint) {
             denyLaunch("weekly_unsupported")
@@ -470,6 +482,7 @@ private fun AdmittedWordGameScreen(
         }
         val priorityCardIds = if (roundVersion == 0) ticket.priorityCardIds else emptyList()
         roundGeneration += 1
+        launchingGeneration = roundGeneration
         terminalGrade = false
         isLoading = true
         roundFinished = false
@@ -713,6 +726,37 @@ private fun AdmittedWordGameScreen(
             }
         }
         if (!published) denyLaunch("publish_snapshot_changed")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            // This is only the original keyed launch. Do not retire a successor
+            // round or act on a newly attached owner after a failed read.
+            fun currentLaunch(): Boolean = launchingWitness != null &&
+                currentLaunchTicket === ticket && currentLaunchVisit === gradeVisit &&
+                roundVersion == launchingVersion && gradeRound === launchingRound &&
+                roundGeneration == launchingGeneration && !launchUnavailable &&
+                gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE &&
+                gradeVisit.receipt === ticket.snapshot.receipt &&
+                gradeVisit.dictionaryOrigin == ticket.dictionaryOrigin &&
+                userData.isCurrentReaderLibraryMount(gradeVisit.receipt, launchingFrame, launchingWitness)
+            if (currentLaunch()) {
+                val failOriginal: () -> Unit = { if (currentLaunch()) denyLaunch("dictionary_read_failed") }
+                try {
+                    val origin = ticket.dictionaryOrigin
+                    if (origin == null) {
+                        userData.withCurrentLearnOwnerReceipt(gradeVisit.receipt, failOriginal)
+                    } else {
+                        userData.withCurrentLearnOwnerReceipt(gradeVisit.receipt, origin, failOriginal)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Ownership could not be reconfirmed. Leave the existing
+                    // outer owner/visit gate to retire the unavailable route.
+                }
+            }
+        }
     }
 
     fun speechTextFor(item: GameRoundItem): String =

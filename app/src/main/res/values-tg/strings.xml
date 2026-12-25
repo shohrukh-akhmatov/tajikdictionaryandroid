@@ -868,4 +868,5 @@
     <string name="sentence_check_owner_unavailable">Профил ё ҷаласаи ҷории омӯзиш дастрас нест. Ин саҳифаро пӯшед ва боз кушоед.</string>
     <string name="achievement_state_earned">Ба даст оварда шуд</string>
     <string name="achievement_state_not_yet_earned">Ҳанӯз ба даст наомадааст</string>
+    <string name="entry_load_failed">Сабти луғат кушода нашуд. Аз нав кӯшиш кунед ё онро пӯшида боз кушоед.</string>
 </resources>

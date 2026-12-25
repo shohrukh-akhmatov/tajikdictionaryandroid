@@ -347,6 +347,19 @@ fun EntryDetailScreen(
                 }
             }
 
+            state.loadFailed -> {
+                Column(
+                    Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(stringResource(R.string.entry_load_failed))
+                    if (state.canRetryLoad) OutlinedButton(onClick = viewModel::retryLoad) {
+                        Text(stringResource(R.string.search_retry))
+                    }
+                }
+            }
+
             detail == null -> {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.entry_not_found))

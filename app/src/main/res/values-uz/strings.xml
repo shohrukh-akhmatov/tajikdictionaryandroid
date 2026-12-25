@@ -868,4 +868,5 @@
     <string name="sentence_check_owner_unavailable">Joriy profil yoki o‘quv seansi mavjud emas. Bu ekranni yoping va qayta oching.</string>
     <string name="achievement_state_earned">Qo‘lga kiritilgan</string>
     <string name="achievement_state_not_yet_earned">Hali qo‘lga kiritilmagan</string>
+    <string name="entry_load_failed">Lugʻat maqolasini ochib boʻlmadi. Qayta urinib koʻring yoki uni yopib, qayta oching.</string>
 </resources>

@@ -217,6 +217,29 @@ data class EntryDetailUiState(
     val installId: String = "",
     val aiMemoryEnabled: Boolean = true,
     val immersionMode: ImmersionMode = ImmersionMode.SUPPORT,
+    val loadFailed: Boolean = false,
+    val canRetryLoad: Boolean = false,
+)
+
+private data class EntryDetailLoadState(
+    val detail: EntryDetail? = null,
+    val loading: Boolean = true,
+    val failed: Boolean = false,
+    val canRetry: Boolean = false,
+)
+
+internal fun sameEntryDetailRetryContext(
+    expectedMode: DictionaryMode, observedMode: DictionaryMode?,
+    expectedOrigin: DictionaryStudyOrigin?, observedOrigin: DictionaryStudyOrigin?,
+    expectedFrame: PracticePresentation, observedFrame: PracticePresentation,
+): Boolean = expectedMode == observedMode && expectedOrigin == observedOrigin && expectedFrame === observedFrame
+
+/** Retry never captures a different learner, dictionary mode or mounted store. */
+private class OriginalEntryDetailLoad(
+    val mode: DictionaryMode,
+    val origin: DictionaryStudyOrigin?,
+    val frame: PracticePresentation,
+    val receipt: LearnOwnerReceipt?,
 )
 
 class EntryDetailViewModel(
@@ -226,7 +249,8 @@ class EntryDetailViewModel(
     private val settings: SettingsRepository,
 ) : ViewModel() {
 
-    private val loaded = MutableStateFlow<Pair<EntryDetail?, Boolean>>(null to true)
+    private val loaded = MutableStateFlow(EntryDetailLoadState())
+    private var originalLoad: OriginalEntryDetailLoad? = null
     private val canonicalReceipt = MutableStateFlow<QualifiedEntryPreviewReceipt?>(null)
     private val mountedActionOwner = MutableStateFlow<MountedEntryActionOwner?>(null)
     private val previewGeneration = MutableStateFlow(0L)
@@ -249,8 +273,8 @@ class EntryDetailViewModel(
     ) { receipt, load, origin, frame, generation ->
         receipt?.takeIf {
             it === canonicalReceipt.value && frame === settings.practicePresentation.value &&
-                generation == previewGeneration.value && load.first === loaded.value.first &&
-                currentEntryPreviewRequest(it.origin, origin, it.frame, frame, it.detail, load.first, it.generation, generation)
+                generation == previewGeneration.value && load.detail === loaded.value.detail &&
+                currentEntryPreviewRequest(it.origin, origin, it.frame, frame, it.detail, load.detail, it.generation, generation)
         }?.let {
             EntryCanonicalPreview(it.detail, it.proof.previewTarget, it.proof.preview, it.origin.dictionaryMode)
         }
@@ -268,10 +292,10 @@ class EntryDetailViewModel(
                     routeGeneration.value = generation
                     canonicalReceipt.value = null
                     latestOrigin.value = origin
-                    val detail = load.first ?: return@collectLatest
+                    val detail = load.detail ?: return@collectLatest
                     val bound = mounted ?: return@collectLatest
                     val owner = bound.receipt.settingsOwner
-                    if (load.second || origin == null || detail !== bound.detail || origin != bound.origin ||
+                    if (load.loading || origin == null || detail !== bound.detail || origin != bound.origin ||
                         owner != origin.owner || frame !== bound.frame ||
                         frame !== settings.practicePresentation.value || !frame.allows(origin.owner)
                     ) return@collectLatest
@@ -289,7 +313,7 @@ class EntryDetailViewModel(
                         settings.withCurrentDictionaryStudyOrigin(origin) {
                             if (currentEntryPreviewRequest(
                                     origin, origin, frame, settings.practicePresentation.value,
-                                    detail, loaded.value.first, generation, previewGeneration.value,
+                                    detail, loaded.value.detail, generation, previewGeneration.value,
                                 )
                             ) {
                                 canonicalReceipt.value = QualifiedEntryPreviewReceipt(origin, frame, detail, generation, proof)
@@ -304,14 +328,27 @@ class EntryDetailViewModel(
         }
     }
 
+    private val retryEligibility = combine(
+        loaded, settings.mode, settings.dictionaryStudyOrigin, settings.practicePresentation,
+        userData.mountedLearnStoreWitness,
+    ) { state, mode, origin, frame, witness ->
+        val request = originalLoad
+        state.failed && state.canRetry && request != null &&
+            sameEntryDetailRetryContext(request.mode, mode, request.origin, origin, request.frame, frame) &&
+            frame === settings.practicePresentation.value && (request.receipt == null ||
+                (witness != null && witness === userData.currentLearnStoreWitness() &&
+                    userData.isCurrentReaderLibraryMount(request.receipt, frame, witness)))
+    }
+
     val uiState: StateFlow<EntryDetailUiState> = combine(
-        combine(loaded, userData.favorites, userData.flashcard(entryId), canonicalReceipt) { load, favorites, card, proof ->
-            Triple(load, favorites.firstOrNull { it.entryId == entryId }, card) to proof
+        combine(loaded, userData.favorites, userData.flashcard(entryId), canonicalReceipt, retryEligibility) { load, favorites, card, proof, retry ->
+            Triple(load, favorites.firstOrNull { it.entryId == entryId }, card) to (proof to retry)
         },
         combine(settings.mode, settings.speechRate, settings.fontScale, ::Triple),
         combine(settings.appLanguage, settings.learnerGoalTag, settings.aiMemoryEnabled, ::Triple),
         combine(settings.placementLevel, settings.installId, settings.immersionLevel, ::Triple),
-    ) { (rows, canonical), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId, immRaw) ->
+    ) { (rows, canonicalAndRetry), (mode, rate, scale), (appLang, goalTag, aiMem), (lvl, instId, immRaw) ->
+        val (canonical, retryAllowed) = canonicalAndRetry
         val (loadPair, fav, card) = rows
         val (detail, loading) = loadPair
         val displayed = canonical?.takeIf {
@@ -325,6 +362,8 @@ class EntryDetailViewModel(
         EntryDetailUiState(
             detail = detail,
             isLoading = loading,
+            loadFailed = loadPair.failed,
+            canRetryLoad = loadPair.canRetry && retryAllowed,
             isFavorite = fav?.let { matchesSnapshot(it.entryId, it.lang, it.headword, it.preview) } == true,
             cardProgress = card?.takeIf { matchesSnapshot(it.entryId, it.lang, it.headword, it.preview) },
             mode = mode,
@@ -360,14 +399,74 @@ class EntryDetailViewModel(
             }
         }
         viewModelScope.launch {
-            val mode = settings.mode.first()
-            latestMode.value = mode
-            val original = settings.dictionaryStudyOrigin.first()
-            val frame = settings.practicePresentation.value
-            val receipt = original?.takeIf {
-                it.dictionaryMode == mode && frame.allows(it.owner)
-            }?.let { userData.captureLearnOwnerReceipt(it.owner) }
+            try {
+                val mode = settings.mode.first()
+                latestMode.value = mode
+                val original = settings.dictionaryStudyOrigin.first()
+                val frame = settings.practicePresentation.value
+                val receipt = original?.takeIf {
+                    it.dictionaryMode == mode && frame.allows(it.owner)
+                }?.let { userData.captureLearnOwnerReceipt(it.owner) }
+                val request = OriginalEntryDetailLoad(mode, original, frame, receipt)
+                originalLoad = request
+                loadDetail(request, retry = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // If the original context could not even be captured, reopen
+                // instead of acquiring a new owner on a stale route.
+                loaded.value = EntryDetailLoadState(loading = false, failed = true)
+            }
+        }
+    }
+
+    private fun retryContextCurrent(request: OriginalEntryDetailLoad): Boolean {
+        if (request !== originalLoad || !sameEntryDetailRetryContext(
+                request.mode, latestMode.value, request.origin, latestOrigin.value,
+                request.frame, settings.practicePresentation.value,
+            )
+        ) return false
+        val receipt = request.receipt ?: return true // Public read only; never reacquire a receipt.
+        val witness = userData.currentLearnStoreWitness() ?: return false
+        return userData.isCurrentReaderLibraryMount(receipt, request.frame, witness)
+    }
+
+    private suspend fun retryContextCommitted(request: OriginalEntryDetailLoad): Boolean {
+        if (!retryContextCurrent(request)) return false
+        val origin = request.origin ?: return true // No owner or history authority.
+        return settings.withCurrentDictionaryStudyOrigin(origin) {} && retryContextCurrent(request)
+    }
+
+    fun retryLoad() {
+        if (!loaded.value.failed || loaded.value.loading || !loaded.value.canRetry) return
+        val request = originalLoad ?: return
+        if (!retryContextCurrent(request)) {
+            loaded.value = EntryDetailLoadState(loading = false, failed = true)
+            return
+        }
+        // Retire the old error before dispatch so duplicate taps cannot race.
+        loaded.value = EntryDetailLoadState()
+        viewModelScope.launch {
+            loadDetail(request, retry = true)
+        }
+    }
+
+    private suspend fun loadDetail(request: OriginalEntryDetailLoad, retry: Boolean) {
+        val mode = request.mode
+        val original = request.origin
+        val frame = request.frame
+        val receipt = request.receipt
+        try {
+            if (retry && !retryContextCommitted(request)) {
+                loaded.value = EntryDetailLoadState(loading = false, failed = true)
+                return
+            }
             val detail = dictionary.detail(entryId, mode)
+            currentCoroutineContext().ensureActive()
+            if (retry && !retryContextCommitted(request)) {
+                loaded.value = EntryDetailLoadState(loading = false, failed = true)
+                return
+            }
             val mounted = if (detail != null && receipt != null && original != null &&
                 detail.entry.id == entryId && detail.entry.language in mode.languages
             ) MountedEntryActionOwner(receipt, original, frame, detail) else null
@@ -378,33 +477,51 @@ class EntryDetailViewModel(
                     }
                 }
             }
-            // Public dictionary display remains usable if the learner/history write is held.
-            loaded.value = detail to false
-            if (mounted != null && mountedActionOwner.value === mounted) {
-                // The route's exact original detail, learner, dictionary mode epoch
-                // and frame are re-admitted under the local history transaction.
-                userData.recordViewOwned(
-                    receipt = mounted.receipt,
-                    origin = mounted.origin,
-                    frame = mounted.frame,
-                    dictionary = dictionary,
-                    entryId = mounted.detail.entry.id,
-                    language = mounted.detail.entry.language,
-                    headword = mounted.detail.entry.headword,
-                    preview = previewFor(mounted.detail, mode),
-                    admit = {
-                        mountedActionOwner.value === mounted && loaded.value.first === mounted.detail &&
-                            !loaded.value.second && latestMode.value == mode &&
-                            settings.practicePresentation.value === mounted.frame &&
-                            mounted.frame.allows(mounted.origin.owner)
-                    },
-                )
+            if (retry && !retryContextCurrent(request)) {
+                mountedActionOwner.value = null
+                canonicalReceipt.value = null
+                loaded.value = EntryDetailLoadState(loading = false, failed = true)
+                return
             }
+            // Public dictionary display remains usable if the learner/history write is held.
+            loaded.value = EntryDetailLoadState(detail, loading = false)
+            if (mounted != null && mountedActionOwner.value === mounted) {
+                // Optional owned history writes must not turn a successful public read into a failed load.
+                try {
+                    userData.recordViewOwned(
+                        receipt = mounted.receipt,
+                        origin = mounted.origin,
+                        frame = mounted.frame,
+                        dictionary = dictionary,
+                        entryId = mounted.detail.entry.id,
+                        language = mounted.detail.entry.language,
+                        headword = mounted.detail.entry.headword,
+                        preview = previewFor(mounted.detail, mode),
+                        admit = {
+                            mountedActionOwner.value === mounted && loaded.value.detail === mounted.detail &&
+                                !loaded.value.loading && latestMode.value == mode &&
+                                settings.practicePresentation.value === mounted.frame &&
+                                mounted.frame.allows(mounted.origin.owner)
+                        },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // No history success is reported; the public dictionary result stays.
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            mountedActionOwner.value = null
+            canonicalReceipt.value = null
+            // The live UI/actual tap independently checks this frozen context.
+            loaded.value = EntryDetailLoadState(loading = false, failed = true, canRetry = true)
         }
     }
 
     private fun captureMutation(expectedEntryId: Long): EntryDetailMutationRequest? {
-        val detail = loaded.value.first ?: return null
+        val detail = loaded.value.detail ?: return null
         val mounted = mountedActionOwner.value ?: return null
         val source = canonicalReceipt.value ?: return null
         val owner = latestOwner.value ?: return null

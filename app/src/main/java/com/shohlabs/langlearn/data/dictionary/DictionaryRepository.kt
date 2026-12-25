@@ -162,6 +162,9 @@ internal fun readQualifiedEntryRows(
     return QualifiedEntryRows(entry, fingerprint, preview, partnerCount)
 }
 
+/** Cache a successful observation (including real absence), never a failed open or SQL query. */
+internal fun retryableDictionarySchemaProbe(probe: () -> Boolean): Lazy<Boolean> = lazy(probe)
+
 /** Read-only access to the bundled dictionary. SQL follows docs/DATA_AND_SEARCH.md §4. */
 class DictionaryRepository(
     private val db: DictionaryDatabase,
@@ -170,35 +173,29 @@ class DictionaryRepository(
 
     private val qualifiedEntryAuthority = Any()
 
-    private val hasV4Schema: Boolean by lazy {
-        runCatching {
-            db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
-                while (c.moveToNext()) {
-                    if (c.getString(1) == "stressed_headword") return@use true
-                }
-                false
+    private val hasV4Schema: Boolean by retryableDictionarySchemaProbe {
+        db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == "stressed_headword") return@use true
             }
-        }.getOrDefault(false)
+            false
+        }
     }
 
-    private val hasIpaExamCols: Boolean by lazy {
-        runCatching {
-            db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
-                while (c.moveToNext()) {
-                    if (c.getString(1) == "ipa") return@use true
-                }
-                false
+    private val hasIpaExamCols: Boolean by retryableDictionarySchemaProbe {
+        db.get().rawQuery("PRAGMA table_info(entries)", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == "ipa") return@use true
             }
-        }.getOrDefault(false)
+            false
+        }
     }
 
-    private val hasV5Schema: Boolean by lazy {
-        runCatching {
-            db.get().rawQuery(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='senses'",
-                null,
-            ).use { it.moveToFirst() }
-        }.getOrDefault(false)
+    private val hasV5Schema: Boolean by retryableDictionarySchemaProbe {
+        db.get().rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='senses'",
+            null,
+        ).use { it.moveToFirst() }
     }
 
     suspend fun search(rawQuery: String, mode: DictionaryMode, limit: Int = 50): SearchOutcome =

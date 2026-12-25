@@ -566,7 +566,16 @@ fun ReaderScreen(
             fun current() = pendingLookupVisit === visit && lookupCurrent(visit) && gradedSourceCurrent() &&
                 userData.isCurrentReaderLibraryMount(receipt, visit.frame, witness)
             if (!current()) return@launch
-            val result = ReadingAssistance.translateInPair(dictionary, clean, lookupMode, sourceLanguage)
+            val result = try {
+                ReadingAssistance.translateInPair(dictionary, clean, lookupMode, sourceLanguage)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) {
+                    Toast.makeText(context, R.string.search_failed, Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
             if (!current()) return@launch
             if (result == null) {
                 Toast.makeText(context, context.getString(R.string.loc_learning_reader_no_entry, clean), Toast.LENGTH_SHORT).show()

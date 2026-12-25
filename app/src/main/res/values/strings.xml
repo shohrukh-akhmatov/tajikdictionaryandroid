@@ -868,4 +868,5 @@
     <string name="sentence_check_owner_unavailable">The current learner or study session is unavailable. Close and reopen this screen.</string>
     <string name="achievement_state_earned">Earned</string>
     <string name="achievement_state_not_yet_earned">Not yet earned</string>
+    <string name="entry_load_failed">Could not load this entry. Try again, or close and reopen it.</string>
 </resources>

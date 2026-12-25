@@ -868,4 +868,5 @@
     <string name="sentence_check_owner_unavailable">Текущий профиль или учебный сеанс недоступны. Закройте и снова откройте этот экран.</string>
     <string name="achievement_state_earned">Получено</string>
     <string name="achievement_state_not_yet_earned">Ещё не получено</string>
+    <string name="entry_load_failed">Не удалось открыть словарную статью. Повторите попытку или закройте и откройте её снова.</string>
 </resources>
