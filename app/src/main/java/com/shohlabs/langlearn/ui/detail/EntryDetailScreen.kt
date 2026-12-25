@@ -278,10 +278,11 @@ fun EntryDetailScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    if (speaker.canSpeak(d.entry.language)) {
+                                    if (speaker.canSpeak(d.entry.language, d.entry.headword)) {
                                         speaker.speak(d.entry.headword, d.entry.language, state.speechRate, "bar_${d.entry.id}")
                                     }
                                 },
+                                enabled = speaker.canSpeak(d.entry.language, d.entry.headword),
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -529,7 +530,7 @@ private fun DetailContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (speaker.canSpeak(detail.entry.language)) {
+                        if (speaker.canSpeak(detail.entry.language, detail.entry.headword)) {
                             CompactActionPill(
                                 icon = Icons.AutoMirrored.Filled.VolumeUp,
                                 label = stringResource(R.string.listen),
@@ -568,6 +569,8 @@ private fun DetailContent(
                             onClick = onCopy,
                         )
                     }
+                    // This label describes synthetic language capability only;
+                    // bundled-only audio must not be labelled synthetic speech.
                     if (speaker.canSpeak(detail.entry.language)) {
                         Text(
                             text = stringResource(R.string.detail_synthetic_tts),
@@ -703,7 +706,7 @@ private fun DetailContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (speaker.canSpeak(Language.ENGLISH)) {
+                                    if (speaker.canSpeak(Language.ENGLISH, ex)) {
                                         IconButton(
                                             onClick = { speaker.speak(ex, Language.ENGLISH, speechRate, "v5_ex_${s.id}") },
                                             modifier = Modifier.size(28.dp),
@@ -768,7 +771,7 @@ private fun DetailContent(
                             group.translations.forEachIndexed { idx, translation ->
                                 TranslationSenseRow(
                                     translation = translation,
-                                    canSpeak = speaker.canSpeak(translation.language),
+                                    canSpeak = speaker.canSpeak(translation.language, translation.headword),
                                     onSpeak = {
                                         speaker.speak(
                                             translation.headword,
@@ -842,7 +845,7 @@ private fun DetailContent(
                                     }
                                 }
                             }
-                            if (speaker.canSpeak(leadLang)) {
+                            if (speaker.canSpeak(leadLang, leadText)) {
                                 IconButton(
                                     onClick = { speaker.speak(leadText, leadLang, speechRate, "ex_lead") },
                                     modifier = Modifier.size(32.dp),
@@ -861,7 +864,7 @@ private fun DetailContent(
                             ExampleTranslationLine(
                                 language = Language.RUSSIAN,
                                 text = ruText,
-                                canSpeak = speaker.canSpeak(Language.RUSSIAN),
+                                canSpeak = speaker.canSpeak(Language.RUSSIAN, ruText),
                                 onSpeak = { speaker.speak(ruText, Language.RUSSIAN, speechRate, "ex_ru") },
                             )
                         }
@@ -869,7 +872,7 @@ private fun DetailContent(
                             ExampleTranslationLine(
                                 language = Language.ENGLISH,
                                 text = enText,
-                                canSpeak = speaker.canSpeak(Language.ENGLISH),
+                                canSpeak = speaker.canSpeak(Language.ENGLISH, enText),
                                 onSpeak = { speaker.speak(enText, Language.ENGLISH, speechRate, "ex_en") },
                             )
                         }
@@ -878,7 +881,7 @@ private fun DetailContent(
                                 ExampleTranslationLine(
                                     language = Language.UZBEK,
                                     text = uzText,
-                                    canSpeak = speaker.canSpeak(Language.UZBEK),
+                                    canSpeak = speaker.canSpeak(Language.UZBEK, uzText),
                                     onSpeak = { speaker.speak(uzText, Language.UZBEK, speechRate, "ex_uz") },
                                 )
                             }
