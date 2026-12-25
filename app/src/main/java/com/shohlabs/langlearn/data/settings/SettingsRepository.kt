@@ -3200,6 +3200,51 @@ class SettingsRepository internal constructor(
     }
 
     /**
+     * Change the learning language for the exact rendered learner and visit only.
+     * A queued UI tap must never follow the ambient active profile or reuse a
+     * mode-away-and-back epoch. No Room work or navigation under this fence.
+     */
+    internal suspend fun setStudyModeOwned(
+        expected: PracticeOwnership,
+        frame: PracticePresentation,
+        mode: DictionaryMode,
+        admit: () -> Boolean,
+    ): PracticeOwnership? = savedRowsTransitionFence.withLock {
+        if (practiceRestoreUnconfirmed || expected.settingsIdentity !== practiceSettingsIdentity ||
+            expected.learner.epoch == unavailableRestoreEpoch || !admit() ||
+            mutablePracticePresentation.value !== frame || !frame.allows(expected)) return@withLock null
+        val callerContext = currentCoroutineContext()
+        var selected: PracticeOwnership? = null
+        val committed = try {
+            store.edit { prefs ->
+                callerContext.ensureActive()
+                if (!admit() || mutablePracticePresentation.value !== frame ||
+                    !frame.allows(expected) || admittedGeneralLearningOwner(prefs) != expected) return@edit
+                writeStudyMode(prefs, expected.learner.profileId, expected.mode, mode)
+                selected = admittedGeneralLearningOwner(prefs)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock null
+        }
+        val result = selected ?: return@withLock null
+        if (result.mode != mode || result.learner != expected.learner ||
+            result.settingsIdentity !== expected.settingsIdentity) return@withLock null
+        val confirmed = try {
+            if (admittedGeneralLearningOwner(committed) != result) return@withLock null
+            admittedGeneralLearningOwner(store.data.first())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock null
+        }
+        callerContext.ensureActive()
+        if (confirmed != result || !mutablePracticePresentation.value.allows(result)) return@withLock null
+        result
+    }
+
+    /**
      * Adopt a rendered dictionary direction for the same current learner only.
      * No Room access or navigation under the fence. Unknown acknowledgement returns
      * null; the caller must not retry the old tap or sample a replacement learner.

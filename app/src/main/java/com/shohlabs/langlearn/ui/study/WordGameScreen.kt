@@ -1020,7 +1020,7 @@ private fun AdmittedWordGameScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { StudyLanguageTitle(title, settings) },
+                title = { ReadOnlyStudyLanguageTitle(title, mode) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
