@@ -254,6 +254,14 @@ internal class LearnOwnerReceipt(
 internal class WordGameSourceInvalidation internal constructor(internal val storeWitness: Any)
 internal class ReaderDocumentInvalidation internal constructor(internal val storeWitness: Any)
 internal class ProfileStatsInvalidation internal constructor(internal val storeWitness: Any)
+internal class GrammarRoadmapInvalidation internal constructor(internal val storeWitness: Any)
+
+internal data class GrammarRoadmapSnapshot(
+    val receipt: LearnOwnerReceipt,
+    val placementLevel: CefrLevel?,
+    val progress: List<GrammarRoadmapTopicProgress>,
+    val passedLevels: Set<String>,
+)
 
 internal data class WordGameLaunchRows(
     val flashcards: List<FlashcardEntity>,
@@ -1009,6 +1017,54 @@ class UserDataRepository(
     /** Imported challenge friends of the active profile, ranked by score (§6.3/§7). */
     val leaderboardPeers: Flow<List<LeaderboardPeerEntity>> =
         activeDbFlow.flatMapLatest { it.leaderboardPeers().observeAll() }
+
+    /** Opaque table-change signal, never a learner receipt or a copy of test payloads. */
+    internal fun observeGrammarRoadmapInvalidations(): Flow<GrammarRoadmapInvalidation?> =
+        mountedLearnStoreWitness.flatMapLatest { witness ->
+            if (witness == null) flowOf<GrammarRoadmapInvalidation?>(null) else {
+                val database = activeDbFlow.value
+                database.invalidationTracker.createFlow(
+                    "grammar_topic_progress", "grammar_test_attempts", emitInitialState = true,
+                ).map<Set<String>, GrammarRoadmapInvalidation?> {
+                    val mounted = currentLearnStoreLocked()
+                    if (mounted != null && mounted.database === database && mounted.witness === witness) {
+                        GrammarRoadmapInvalidation(witness)
+                    } else null
+                }.onStart { emit(null) }
+                    .catch { failure ->
+                        if (failure is CancellationException || failure !is Exception) throw failure
+                        emit(null)
+                    }
+            }
+        }
+
+    /** Exact frozen learner and store, with committed settings checks around Room I/O. */
+    internal suspend fun readGrammarRoadmapSnapshot(receipt: LearnOwnerReceipt): GrammarRoadmapSnapshot? =
+        writeMutex.withLock {
+            if (receipt.studyMode.partner != Language.ENGLISH || !withCurrentLearnOwnerReceiptLocked(receipt) {}) return@withLock null
+            val settings = receipt.settingsAttachment.settings ?: return@withLock null
+            val before = settings.readWordGameLaunchSettings(receipt.settingsOwner) ?: return@withLock null
+            if (!withCurrentLearnOwnerReceiptLocked(receipt) {}) return@withLock null
+            val database = receipt.mountedStore.database
+            val rows = try {
+                database.withTransaction {
+                    database.grammarTopicProgress().getRoadmapProgress() to
+                        database.grammarTestAttempts().getPassedRoadmapLevels().toSet()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock null
+            }
+            val after = settings.readWordGameLaunchSettings(receipt.settingsOwner) ?: return@withLock null
+            if (before != after) return@withLock null
+            currentCoroutineContext().ensureActive()
+            var result: GrammarRoadmapSnapshot? = null
+            withCurrentLearnOwnerReceiptLocked(receipt) {
+                result = GrammarRoadmapSnapshot(receipt, after.placementLevel, rows.first, rows.second)
+            }
+            result
+        }
 
     /** All A0-C2 grammar topic progress rows for the active profile. */
     val grammarProgress: Flow<List<GrammarTopicProgressEntity>> =

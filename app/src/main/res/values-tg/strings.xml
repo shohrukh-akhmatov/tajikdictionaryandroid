@@ -861,4 +861,6 @@
     <string name="grammar_confidence_short">Боварӣ:</string>
     <string name="search_failed">Ҷустуҷӯ иҷро нашуд. Аз нав кӯшиш кунед.</string>
     <string name="search_retry">Аз нав кӯшиш кардан</string>
+    <string name="grammar_roadmap_progress_unavailable">Пешрафти грамматикаи шумо ҳоло дастрас нест. Шумо метавонед дарсҳо ва санҷишҳоро кушоед.</string>
+    <string name="grammar_roadmap_unit_public_stats_fmt">%1$d мавзӯъ · ~%2$d дақ</string>
 </resources>

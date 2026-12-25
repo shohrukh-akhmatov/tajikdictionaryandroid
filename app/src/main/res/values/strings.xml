@@ -861,4 +861,6 @@
     <string name="grammar_confidence_short">Confidence:</string>
     <string name="search_failed">Search could not load. Please try again.</string>
     <string name="search_retry">Retry</string>
+    <string name="grammar_roadmap_progress_unavailable">Your grammar progress is unavailable right now. You can still open lessons and tests.</string>
+    <string name="grammar_roadmap_unit_public_stats_fmt">%1$d topics · ~%2$d min</string>
 </resources>
