@@ -866,4 +866,6 @@
     <string name="sentence_check_failed_retry">Не удалось завершить проверку грамматики. Попробуйте ещё раз.</string>
     <string name="sentence_check_unconfirmed">Не удалось подтвердить использование лимита. Закройте этот экран и откройте его снова перед новой проверкой.</string>
     <string name="sentence_check_owner_unavailable">Текущий профиль или учебный сеанс недоступны. Закройте и снова откройте этот экран.</string>
+    <string name="achievement_state_earned">Получено</string>
+    <string name="achievement_state_not_yet_earned">Ещё не получено</string>
 </resources>

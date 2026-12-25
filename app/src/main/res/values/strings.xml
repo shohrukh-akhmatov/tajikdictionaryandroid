@@ -866,4 +866,6 @@
     <string name="sentence_check_failed_retry">Could not complete the grammar check. Please try again.</string>
     <string name="sentence_check_unconfirmed">Could not confirm the check allowance. Close this screen and reopen it before another check.</string>
     <string name="sentence_check_owner_unavailable">The current learner or study session is unavailable. Close and reopen this screen.</string>
+    <string name="achievement_state_earned">Earned</string>
+    <string name="achievement_state_not_yet_earned">Not yet earned</string>
 </resources>

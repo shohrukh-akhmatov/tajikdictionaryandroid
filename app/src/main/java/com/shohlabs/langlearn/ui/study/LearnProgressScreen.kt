@@ -72,6 +72,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -776,8 +779,11 @@ fun LearnProgressScreen(
                                 "master_25" -> Triple(R.string.badge_master_25, R.string.badge_master_25_sub, Icons.Filled.EmojiEvents)
                                 else -> Triple(R.string.badge_reviews_100, R.string.badge_reviews_100_sub, Icons.Filled.Bolt)
                             }
+                            val badgeState = stringResource(achievementStateLabel(badge.unlocked))
                             AppCard(
-                                modifier = Modifier.weight(1f).alpha(if (badge.unlocked) 1f else 0.58f),
+                                modifier = Modifier.weight(1f)
+                                    .alpha(if (badge.unlocked) 1f else 0.58f)
+                                    .semantics(mergeDescendants = true) { stateDescription = badgeState },
                                 cornerRadius = 16.dp,
                             ) {
                                 Row(
@@ -805,6 +811,14 @@ fun LearnProgressScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(stringResource(titleText), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                         Text(stringResource(subText), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        // The merged card announces this state once, rather than a duplicate text node.
+                                        Text(
+                                            badgeState,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
                                     }
                                 }
                             }
@@ -817,6 +831,9 @@ fun LearnProgressScreen(
         }
     }
 }
+
+internal fun achievementStateLabel(unlocked: Boolean): Int =
+    if (unlocked) R.string.achievement_state_earned else R.string.achievement_state_not_yet_earned
 
 @Composable
 private fun AnalyticsTile(

@@ -866,4 +866,6 @@
     <string name="sentence_check_failed_retry">Санҷиши грамматикаро анҷом додан муяссар нашуд. Лутфан, дубора кӯшиш кунед.</string>
     <string name="sentence_check_unconfirmed">Истифодаи меъёри санҷишро тасдиқ кардан муяссар нашуд. Пеш аз санҷиши дигар ин саҳифаро пӯшед ва боз кушоед.</string>
     <string name="sentence_check_owner_unavailable">Профил ё ҷаласаи ҷории омӯзиш дастрас нест. Ин саҳифаро пӯшед ва боз кушоед.</string>
+    <string name="achievement_state_earned">Ба даст оварда шуд</string>
+    <string name="achievement_state_not_yet_earned">Ҳанӯз ба даст наомадааст</string>
 </resources>
