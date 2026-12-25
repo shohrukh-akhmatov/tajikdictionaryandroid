@@ -1,0 +1,53 @@
+package com.shohlabs.langlearn.ui.grammar
+
+import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.domain.model.SearchResult
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GrammarLookupSaveGateTest {
+    @Test fun modalAwayAndBackNeverReusesTheOriginalAuthority() {
+        val first = GrammarLookupModal("word")
+        assertTrue(first.isCurrent())
+        first.revoke()
+        val successor = GrammarLookupModal("word")
+        assertFalse(first.isCurrent())
+        assertTrue(successor.isCurrent())
+    }
+
+    @Test fun oneWriteAtATimeAndRetirementDeniesOldAndNewRequests() {
+        val gate = GrammarLookupSaveGate()
+        val first = requireNotNull(gate.begin())
+        assertTrue(gate.permits(first))
+        assertNull(gate.begin())
+        gate.finish(first)
+        assertFalse(gate.permits(first))
+        val second = requireNotNull(gate.begin())
+        assertNotNull(second)
+        gate.finish(first)
+        assertTrue(gate.permits(second))
+        gate.revoke()
+        assertFalse(gate.permits(second))
+        assertNull(gate.begin())
+    }
+
+    @Test fun proofMustMatchTheExactDisplayedEntryAndTranslationDirection() {
+        val hit = SearchResult(7L, Language.ENGLISH, "word", null, "калима")
+        fun matches(id: Long = 7L, lang: String = Language.ENGLISH.code,
+                    word: String = "word", pos: String? = null, preview: String = "калима",
+                    target: Language = Language.TAJIK, count: Int = 1) =
+            grammarLookupProofMatches(hit, DictionaryMode.TJ_EN, id, lang, word, pos, preview, target, count)
+        assertTrue(matches())
+        assertFalse(matches(id = 8))
+        assertFalse(matches(lang = Language.TAJIK.code))
+        assertFalse(matches(word = "word phrase"))
+        assertFalse(matches(pos = "n"))
+        assertFalse(matches(preview = "дигар"))
+        assertFalse(matches(target = Language.RUSSIAN))
+        assertFalse(matches(count = 0))
+    }
+}

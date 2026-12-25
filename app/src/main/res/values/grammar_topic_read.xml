@@ -5,4 +5,6 @@
     <string name="grammar_topic_reopen">Reopen lesson</string>
     <string name="grammar_topic_reopen_detail">Your study session ended. Reopen the lesson to continue from this step.</string>
     <string name="grammar_topic_reopen_back_detail">Return to the previous screen, then reopen this lesson to continue.</string>
+    <string name="grammar_lookup_failed">Could not load the dictionary lookup.</string>
+    <string name="grammar_lookup_save_unavailable">Saving from this lookup is unavailable. Open the word in Dictionary to save it.</string>
 </resources>

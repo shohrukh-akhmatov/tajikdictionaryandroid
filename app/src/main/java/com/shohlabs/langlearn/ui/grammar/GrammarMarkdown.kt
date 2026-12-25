@@ -26,6 +26,7 @@ import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,13 +44,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.QualifiedDictionaryEntryProof
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.ui.components.AppCard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface MdBlock {
     data class Heading(val text: String) : MdBlock
@@ -514,32 +527,176 @@ fun IpaChipRow(markdown: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** An exact user-opened modal, not a word string that can recur after dismissal. */
+internal class GrammarLookupModal(val word: String) {
+    private val current = AtomicBoolean(true)
+    fun isCurrent(): Boolean = current.get()
+    fun revoke() { current.set(false) }
+}
+
+/** One write at a time. Closing/retiring the sheet cannot admit another write. */
+internal class GrammarLookupSaveGate {
+    private var active = true
+    private var pending: Any? = null
+    @Synchronized fun isActive(): Boolean = active
+    @Synchronized fun begin(): Any? {
+        if (!active || pending != null) return null
+        return Any().also { pending = it }
+    }
+    @Synchronized fun permits(token: Any): Boolean = active && pending === token
+    @Synchronized fun finish(token: Any) { if (pending === token) pending = null }
+    @Synchronized fun revoke() { active = false; pending = null }
+}
+
+/** Never map phrasal/suggested/stale hits through a reused numeric entry ID. */
+internal fun grammarLookupProofMatches(
+    hit: SearchResult,
+    mode: DictionaryMode,
+    entryId: Long,
+    lang: String,
+    headword: String,
+    pos: String?,
+    preview: String,
+    previewTarget: Language,
+    relationCount: Int,
+): Boolean = hit.id > 0L && hit.id == entryId && hit.language in mode.languages &&
+    hit.language.code == lang && hit.headword == headword && hit.pos?.code == pos && hit.preview == preview &&
+    preview.isNotBlank() && previewTarget == mode.translationTarget(hit.language) && relationCount > 0
+
+private data class GrammarLookupHit(val hit: SearchResult, val proof: QualifiedDictionaryEntryProof?)
+private sealed interface GrammarLookupRead {
+    data object Loading : GrammarLookupRead
+    data object Failed : GrammarLookupRead
+    data class Ready(val rows: List<GrammarLookupHit>) : GrammarLookupRead
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InlineWordLookupSheet(
-    word: String,
+internal fun InlineWordLookupSheet(
+    modal: GrammarLookupModal,
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
+    settings: SettingsRepository,
     studyMode: DictionaryMode,
+    parentReceipt: LearnOwnerReceipt?,
+    parentCurrent: () -> Boolean,
     onDismiss: () -> Unit,
 ) {
-    var results by remember(word) { mutableStateOf<List<SearchResult>>(emptyList()) }
-    var loading by remember(word) { mutableStateOf(true) }
-    var savedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val word = modal.word
+    var retry by remember(modal, dictionary, studyMode) { mutableStateOf(Any()) }
+    var read by remember(modal, dictionary, studyMode, retry) {
+        mutableStateOf<GrammarLookupRead>(GrammarLookupRead.Loading)
+    }
+    val origin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val renderedOrigin = origin
+    val renderedFrame = frame
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(word, studyMode) {
-        loading = true
-        val outcome = dictionary.search(word, studyMode, limit = 5)
-        results = outcome.results
-        loading = false
+    val saveGate = remember(modal, dictionary, studyMode, retry, parentReceipt, renderedOrigin, renderedFrame, lifecycle) {
+        GrammarLookupSaveGate()
+    }
+    var saving by remember(saveGate) { mutableStateOf(false) }
+    var saved by remember(saveGate) { mutableStateOf<Set<GrammarLookupHit>>(emptySet()) }
+    var saveMessage by remember(saveGate) { mutableStateOf<Int?>(null) }
+    var writeHeld by remember(modal) { mutableStateOf(false) }
+    DisposableEffect(saveGate, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) saveGate.revoke()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { saveGate.revoke(); lifecycle.removeObserver(observer) }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    LaunchedEffect(modal, dictionary, studyMode, retry) {
+        try {
+            val hits = dictionary.search(word, studyMode, limit = 5).results.take(4)
+            // Qualify exactly the displayed rows, while the package is current.
+            // A later tap must use this retained proof, not re-resolve the ID.
+            val rows = hits.map { hit ->
+                val proof = if (hit.language in studyMode.languages) {
+                    dictionary.qualifyCurrentEntry(hit.id, studyMode.translationTarget(hit.language))?.takeIf {
+                        grammarLookupProofMatches(hit, studyMode, it.entry.id, it.entry.lang,
+                            it.entry.headword, it.entry.pos, it.preview, it.previewTarget, it.partnerRelationCount)
+                    }
+                } else null
+                GrammarLookupHit(hit, proof)
+            }
+            currentCoroutineContext().ensureActive()
+            read = GrammarLookupRead.Ready(rows)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { read = GrammarLookupRead.Failed }
+    }
+
+    fun currentMount(): Boolean {
+        val receipt = parentReceipt ?: return false
+        val expected = renderedOrigin ?: return false
+        return modal.isCurrent() && parentCurrent() &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            expected.owner == receipt.settingsOwner && expected.dictionaryMode == studyMode &&
+            receipt.studyMode == studyMode && settings.practicePresentation.value === renderedFrame &&
+            renderedFrame.allows(receipt.settingsOwner) &&
+            userData.isCurrentReaderLibraryMount(receipt, renderedFrame, receipt.mountedStore.witness)
+    }
+
+    fun saveRow(row: GrammarLookupHit, renderedRead: GrammarLookupRead.Ready) {
+        val receipt = parentReceipt ?: return
+        val expected = renderedOrigin ?: return
+        val proof = row.proof ?: return
+        if (saving || writeHeld || !currentMount() || read !== renderedRead || row !in renderedRead.rows) return
+        val token = saveGate.begin() ?: return
+        saving = true
+        saveMessage = null
+        fun admit(): Boolean = saveGate.permits(token) && currentMount() &&
+            read === renderedRead && row in renderedRead.rows
+        scope.launch {
+            try {
+                if (!admit()) return@launch
+                val hit = row.hit
+                val outcome = userData.setFavoriteOwned(
+                    receipt = receipt, origin = expected, entryId = hit.id, language = hit.language,
+                    headword = hit.headword, preview = hit.preview, favorite = true,
+                    proof = proof, admit = ::admit,
+                )
+                var published = false
+                if (outcome == UserDataRepository.EntryDetailMutationOutcome.Committed) {
+                    userData.withCurrentLearnOwnerReceipt(receipt, expected) {
+                        if (admit()) {
+                            saved = saved + row
+                            published = true
+                        }
+                    }
+                }
+                if (!published && admit()) {
+                    writeHeld = true
+                    saveMessage = if (outcome == UserDataRepository.EntryDetailMutationOutcome.Denied)
+                        R.string.grammar_lookup_save_unavailable else R.string.entry_save_unconfirmed
+                    saveGate.revoke()
+                }
+            } catch (cancelled: CancellationException) {
+                saveGate.revoke()
+                throw cancelled
+            } catch (_: Exception) {
+                if (admit()) {
+                    writeHeld = true
+                    saveMessage = R.string.entry_save_unconfirmed
+                }
+                saveGate.revoke()
+            } finally {
+                saveGate.finish(token)
+                saving = false
+            }
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = {
+        saveGate.revoke()
+        modal.revoke()
+        onDismiss()
+    }) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -547,40 +704,46 @@ fun InlineWordLookupSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
-            if (loading) {
-                Text(stringResource(R.string.loc_learning_searching_dict), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (results.isEmpty()) {
-                Text(stringResource(R.string.loc_learning_lookup_not_found, word), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                results.take(4).forEach { hit ->
-                    val isSaved = hit.id in savedIds
-                    AppCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(hit.headword, fontWeight = FontWeight.Bold)
-                                Text(
-                                    hit.preview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            if (isSaved) {
-                                OutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.entry_word_saved_status)) }
-                            } else {
-                                Button(onClick = {
-                                    scope.launch {
-                                        userData.setFavorite(hit.id, hit.language, hit.headword, hit.preview, true)
-                                        savedIds = savedIds + hit.id
+            when (val renderedRead = read) {
+                GrammarLookupRead.Loading ->
+                    Text(stringResource(R.string.loc_learning_searching_dict), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GrammarLookupRead.Failed -> {
+                    Text(stringResource(R.string.grammar_lookup_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { retry = Any() }) { Text(stringResource(R.string.grammar_topic_retry)) }
+                }
+                is GrammarLookupRead.Ready -> if (renderedRead.rows.isEmpty()) {
+                    Text(stringResource(R.string.loc_learning_lookup_not_found, word), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    val canSave = currentMount() && saveGate.isActive() && !writeHeld
+                    // Hide success and feedback on a replaced owner/physical store.
+                    if (currentMount()) {
+                        saveMessage?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    if (!canSave || renderedRead.rows.any { it.proof == null }) {
+                        Text(stringResource(R.string.grammar_lookup_save_unavailable),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    renderedRead.rows.forEach { row ->
+                        val hit = row.hit
+                        val isSaved = currentMount() && row in saved
+                        AppCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(hit.headword, fontWeight = FontWeight.Bold)
+                                    Text(hit.preview, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                if (isSaved) {
+                                    OutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.entry_word_saved_status)) }
+                                } else if (canSave && row.proof != null) {
+                                    Button(enabled = !saving, onClick = { saveRow(row, renderedRead) }) {
+                                        Text(stringResource(R.string.save))
                                     }
-                                }) {
-                                    Text(stringResource(R.string.save))
                                 }
                             }
                         }

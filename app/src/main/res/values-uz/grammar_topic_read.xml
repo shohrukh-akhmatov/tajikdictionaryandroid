@@ -5,4 +5,6 @@
     <string name="grammar_topic_reopen">Darsni qayta ochish</string>
     <string name="grammar_topic_reopen_detail">O‘quv seansi yakunlandi. Shu bosqichdan davom etish uchun darsni qayta oching.</string>
     <string name="grammar_topic_reopen_back_detail">Oldingi ekranga qayting va davom etish uchun ushbu darsni qayta oching.</string>
+    <string name="grammar_lookup_failed">Lug‘atdan qidiruvni yuklab bo‘lmadi.</string>
+    <string name="grammar_lookup_save_unavailable">Bu oynadan saqlash imkoni yo‘q. Saqlash uchun so‘zni lug‘atda oching.</string>
 </resources>
