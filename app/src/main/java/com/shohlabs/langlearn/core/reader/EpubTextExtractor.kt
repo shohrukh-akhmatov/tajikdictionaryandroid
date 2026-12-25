@@ -492,6 +492,12 @@ object EpubTextExtractor {
         // malformed chapter with unanchored markup/section regexes.
         val plain = StringBuilder()
         var i = 0
+        fun appendText(start: Int, end: Int) {
+            // Only normal text contains entity references. Decode once before
+            // appending, so text already decoded or preserved from CDATA is
+            // never reinterpreted as another reference.
+            if (end > start) plain.append(decodeEntities(html.substring(start, end)))
+        }
         fun tagEnd(start: Int): Int {
             var quote: Char? = null
             for (j in start until html.length) {
@@ -513,10 +519,10 @@ object EpubTextExtractor {
         while (i < html.length) {
             val open = html.indexOf('<', i)
             if (open < 0) {
-                plain.append(html, i, html.length)
+                appendText(i, html.length)
                 break
             }
-            plain.append(html, i, open)
+            appendText(i, open)
             if (html.startsWith("<!--", open)) {
                 val close = html.indexOf("-->", open + 4)
                 if (close < 0) invalid()
@@ -563,7 +569,9 @@ object EpubTextExtractor {
                 i = close + 1
             }
         }
-        return decodeEntities(plain.toString())
+        val text = plain.toString()
+        validateUnicodeText(text)
+        return text
             .replace(Regex("[ \\t\\x0B\\f\\r]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .lines()
@@ -571,30 +579,48 @@ object EpubTextExtractor {
             .trim()
     }
 
-    private fun decodeEntities(input: String): String {
-        var out = input
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&mdash;", "—")
-            .replace("&ndash;", "–")
-            .replace("&hellip;", "...")
-            .replace("&laquo;", "«")
-            .replace("&raquo;", "»")
-        out = Regex("&#(\\d+);").replace(out) { m ->
-            m.groupValues[1].toIntOrNull()?.let { code ->
-                runCatching { String(Character.toChars(code)) }.getOrNull()
-            } ?: m.value
+    // A single replacement pass never scans its own replacements. Unknown
+    // names and malformed nonnumeric references remain literal, as before.
+    private val entityReference = Regex("&(?:nbsp|amp|lt|gt|quot|apos|mdash|ndash|hellip|laquo|raquo|#[0-9]+|#[xX][0-9a-fA-F]+);")
+
+    private fun decodeEntities(input: String): String = entityReference.replace(input) { match ->
+        val name = match.value.substring(1, match.value.length - 1)
+        when (name) {
+            "nbsp" -> " "
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "mdash" -> "—"
+            "ndash" -> "–"
+            "hellip" -> "..."
+            "laquo" -> "«"
+            "raquo" -> "»"
+            else -> {
+                val code = if (name.startsWith("#x", ignoreCase = true)) {
+                    name.substring(2).toIntOrNull(16)
+                } else {
+                    name.substring(1).toIntOrNull()
+                } ?: invalid()
+                if (code !in 1..0x10FFFF || code in 0xD800..0xDFFF) invalid()
+                String(Character.toChars(code))
+            }
         }
-        out = Regex("&#[xX]([0-9a-fA-F]+);").replace(out) { m ->
-            m.groupValues[1].toIntOrNull(16)?.let { code ->
-                runCatching { String(Character.toChars(code)) }.getOrNull()
-            } ?: m.value
+    }
+
+    private fun validateUnicodeText(text: String) {
+        var index = 0
+        while (index < text.length) {
+            val unit = text[index]
+            if (unit == '\u0000') invalid()
+            if (Character.isHighSurrogate(unit)) {
+                if (index + 1 >= text.length || !Character.isLowSurrogate(text[index + 1])) invalid()
+                index += 2
+            } else {
+                if (Character.isLowSurrogate(unit)) invalid()
+                index++
+            }
         }
-        return out
     }
 }
