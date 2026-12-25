@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -326,6 +327,8 @@ internal fun LearnScreen(
     }
     val summary = if (minimalLanding) null else
         rememberGamificationSummaryFromSource(dictionary, sourceSnapshot)
+    val latestShareSource by rememberUpdatedState(sourceSnapshot)
+    val latestShareSummary by rememberUpdatedState(summary)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -612,8 +615,21 @@ internal fun LearnScreen(
                             }
     
                             Spacer(Modifier.weight(1f))
-                            if (!activeProfile.isChild) {
-                                ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
+                            val shareSource = sourceSnapshot
+                            if (shareSource != null && shareSource.settings.owner.admitsAdultFeature) {
+                                val shareFrame = presentation
+                                ShareCardIconButton(
+                                    expectedOwner = shareSource.settings.owner,
+                                    sourceCurrent = {
+                                        // Only the originally rendered data and its exact physical
+                                        // owner may be made into a share payload. No repository I/O.
+                                        latestShareSource == shareSource &&
+                                            latestShareSource?.receipt === shareSource.receipt &&
+                                            latestShareSummary == fullSummary &&
+                                            sourceMountCurrent(shareSource, shareFrame)
+                                    },
+                                    content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) },
+                                )
                             }
     
                             Column(horizontalAlignment = Alignment.End) {
