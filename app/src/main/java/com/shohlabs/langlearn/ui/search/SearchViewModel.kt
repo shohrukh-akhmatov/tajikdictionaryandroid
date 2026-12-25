@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
+import com.shohlabs.langlearn.data.dictionary.DictionarySearchBudget
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
@@ -57,7 +58,9 @@ internal data class SearchRequestTicket(
 }
 
 /** Input callbacks may run before recomposition; compare the current store value. */
-internal fun shouldDispatchSearchText(liveQuery: String, nextText: String): Boolean = liveQuery != nextText
+internal fun shouldDispatchSearchText(liveQuery: String, nextText: String): Boolean =
+    liveQuery !== nextText && (!DictionarySearchBudget.admits(liveQuery) ||
+        !DictionarySearchBudget.admits(nextText) || liveQuery != nextText)
 
 /** Each pending selection has unique identity, even for A → B → A. */
 internal class PendingSearchMode(val mode: DictionaryMode)
@@ -100,7 +103,7 @@ class SearchViewModel(
             frame.practiceFrame === voicePracticeFrame.value && frame.practiceFrame.allows(frame.origin.owner) &&
             frame.revision === _voiceRevision.value && optimisticMode.value == null &&
             mode.value == frame.origin.dictionaryMode && localVoiceLanguage(mode.value) == frame.locale &&
-            _query.value == frame.query
+            DictionarySearchBudget.admits(_query.value) && _query.value == frame.query
 
     /** Run the actual short, non-suspending OS dispatch inside the same Settings
      * admission that checks the rendered dictionary/learner origin. The callback
@@ -177,7 +180,7 @@ class SearchViewModel(
 
     private fun SearchRequestTicket.isCurrent(): Boolean {
         val origin = voiceDictionaryOrigin.value
-        return optimisticMode.value == null &&
+        return DictionarySearchBudget.admits(_query.value) && optimisticMode.value == null &&
             (origin == null || origin.dictionaryMode == this.mode) &&
             matches(_query.value, persistedMode.value, _searchRevision.value, origin?.dictionaryModeEpoch)
     }
@@ -189,7 +192,7 @@ class SearchViewModel(
             .flatMapLatest { (request, pending) ->
                 flow<CompletedSearchFrame?> {
                     emit(null)
-                    if (pending != null || request.query.isBlank()) return@flow
+                    if (pending != null || !DictionarySearchBudget.admits(request.query) || request.query.isBlank()) return@flow
                     delay(150)
                     if (!request.isCurrent()) return@flow
                     val result = try {

@@ -34,6 +34,12 @@ import com.shohlabs.langlearn.domain.model.WordFamilyLink
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import java.time.LocalDate
 
+internal object DictionarySearchBudget {
+    const val MAX_UTF8_BYTES = 4_000
+    fun admits(raw: String): Boolean = raw.length <= MAX_UTF8_BYTES &&
+        raw.toByteArray(Charsets.UTF_8).size <= MAX_UTF8_BYTES
+}
+
 /**
  * One row of the curriculum CTE: the partner-frequency rank of the primary translation, whether this
  * Tajik entry is the primary concept for that rank, and its position in the full curriculum order.
@@ -200,6 +206,7 @@ class DictionaryRepository(
 
     suspend fun search(rawQuery: String, mode: DictionaryMode, limit: Int = 50): SearchOutcome =
         withContext(io) {
+            require(DictionarySearchBudget.admits(rawQuery)) { "Dictionary query exceeds supported limits" }
             val key = TextNormalizer.searchKey(rawQuery)
             if (key.isEmpty()) return@withContext SearchOutcome.Empty
 

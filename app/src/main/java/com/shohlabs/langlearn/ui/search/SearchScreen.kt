@@ -105,6 +105,7 @@ import com.shohlabs.langlearn.ui.components.TajikLettersRow
 import com.shohlabs.langlearn.ui.components.WordRow
 import com.shohlabs.langlearn.ui.components.localizedLabel
 import com.shohlabs.langlearn.ui.components.rememberTtsSpeaker
+import com.shohlabs.langlearn.data.dictionary.DictionarySearchBudget
 import com.shohlabs.langlearn.data.dictionary.allowsPicturedDailyPreview
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
@@ -156,6 +157,7 @@ internal fun canOpenExploreHistoryShortcut(
     currentQuery == renderedQuery && editorText == renderedQuery
 
 private enum class SearchViewState {
+    TOO_LONG,
     HOME,
     LOADING,
     ERROR,
@@ -183,7 +185,8 @@ internal fun SearchScreen(
     val searchRevision by viewModel.searchRevision.collectAsStateWithLifecycle()
     val unconfirmedMode by viewModel.unconfirmedMode.collectAsStateWithLifecycle()
     val searchOrigin by viewModel.voiceDictionaryOrigin.collectAsStateWithLifecycle()
-    val searchResult = completedSearch?.takeIf { it.request.matches(query, mode, searchRevision, searchOrigin?.dictionaryModeEpoch) }
+    val queryWithinBudget = DictionarySearchBudget.admits(query)
+    val searchResult = completedSearch?.takeIf { queryWithinBudget && it.request.matches(query, mode, searchRevision, searchOrigin?.dictionaryModeEpoch) }
     val outcome = searchResult?.outcome ?: SearchOutcome.Empty
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -191,7 +194,7 @@ internal fun SearchScreen(
     val searchContext = LocalContext.current
     var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var pendingMissingWord by remember { mutableStateOf<String?>(null) }
-    var selectedPosFilter by remember(query, mode) { mutableStateOf<PartOfSpeech?>(null) }
+    var selectedPosFilter by remember(searchRevision, mode) { mutableStateOf<PartOfSpeech?>(null) }
     var activeSegment by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(DictionarySegment.EXPLORE)
     }
@@ -208,7 +211,9 @@ internal fun SearchScreen(
     }
     fun openMissingWordSupport() {
         retireVoiceSearch()
-        pendingMissingWord = query.trim()
+        if (DictionarySearchBudget.admits(viewModel.query.value) && viewModel.query.value == query) {
+            pendingMissingWord = query.trim()
+        }
     }
     fun changeSegment(segment: DictionarySegment) {
         if (activeSegment != segment) retireVoiceSearch()
@@ -218,7 +223,7 @@ internal fun SearchScreen(
         retireVoiceSearch()
         onEntryClick(id)
     }
-    if (fieldValue.text != query) {
+    if (shouldDispatchSearchText(fieldValue.text, query)) {
         // Query changed from outside (share / "process text" intent): put the caret at the end.
         fieldValue = TextFieldValue(query, TextRange(query.length))
     }
@@ -308,6 +313,7 @@ internal fun SearchScreen(
         )
 
         val viewState = when {
+            !queryWithinBudget -> SearchViewState.TOO_LONG
             unconfirmedMode != null -> SearchViewState.ERROR
             query.isBlank() -> SearchViewState.HOME
             searchResult == null -> SearchViewState.LOADING
@@ -329,7 +335,8 @@ internal fun SearchScreen(
             val renderedFrame = searchResult
             val renderedUnconfirmedMode = unconfirmedMode
             val renderedOutcome = outcome
-            fun currentSearch(): Boolean = fieldValue.text == renderedQuery &&
+            fun currentSearch(): Boolean = DictionarySearchBudget.admits(fieldValue.text) &&
+                DictionarySearchBudget.admits(viewModel.query.value) && fieldValue.text == renderedQuery &&
                 viewModel.isCurrentSearchFrame(renderedFrame)
             fun openSearchEntry(id: Long) {
                 if (currentSearch()) navigateToEntry(id)
@@ -339,10 +346,11 @@ internal fun SearchScreen(
             // Their exact rendered source must still match live query/mode/segment before
             // a provider request or callback; a support dialog also retires the slot.
             val searchAdmission: (AdPlacement) -> Boolean = remember(
-                parentAdmission, state, renderedQuery, renderedMode, renderedFrame, renderedOutcome, renderedSegment,
+                parentAdmission, state, searchRevision, renderedMode, renderedFrame, renderedOutcome, renderedSegment,
             ) {
                 { slot ->
                     parentAdmission(slot) && pendingMissingWord == null &&
+                        DictionarySearchBudget.admits(fieldValue.text) && DictionarySearchBudget.admits(viewModel.query.value) &&
                         fieldValue.text == renderedQuery && viewModel.query.value == renderedQuery &&
                         viewModel.mode.value == renderedMode && when (slot) {
                             AdPlacement.DICTIONARY_HOME_WORD, AdPlacement.DICTIONARY_HOME_WEEKLY_GOAL ->
@@ -513,6 +521,12 @@ internal fun SearchScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                SearchViewState.TOO_LONG -> {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.search_query_too_long))
                     }
                 }
 
@@ -744,7 +758,10 @@ internal fun SearchScreen(
         }
     }
 
-    pendingMissingWord?.let { missingWord ->
+    androidx.compose.runtime.LaunchedEffect(queryWithinBudget) {
+        if (!queryWithinBudget) pendingMissingWord = null
+    }
+    pendingMissingWord?.takeIf { queryWithinBudget }?.let { missingWord ->
         val context = LocalContext.current
         val diagnostics = remember(missingWord, mode) {
             SupportDiagnostics.buildSummary(
