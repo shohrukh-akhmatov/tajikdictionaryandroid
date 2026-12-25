@@ -530,9 +530,18 @@ fun IpaChipRow(markdown: String, modifier: Modifier = Modifier) {
 }
 
 /** An exact user-opened modal, not a word string that can recur after dismissal. */
-internal class GrammarLookupModal(val word: String) {
+internal class GrammarLookupModal(
+    val word: String,
+    private val parentCurrentAtOpen: () -> Boolean = { false },
+) {
     private val current = AtomicBoolean(true)
     fun isCurrent(): Boolean = current.get()
+    /** The route/admission at the actual tap, not the later composable callback. */
+    fun permitsParentWrite(): Boolean {
+        if (!isCurrent()) return false
+        if (!parentCurrentAtOpen()) revoke()
+        return isCurrent()
+    }
     fun revoke() { current.set(false) }
 }
 
@@ -611,6 +620,7 @@ internal fun InlineWordLookupSheet(
     // lifecycle at modal mount. Neither retry nor a new origin/owner can grant
     // write authority to this same visible (possibly old) lookup.
     val frozenReceipt = remember(modal) { parentReceipt }
+    val frozenParentCurrent = remember(modal) { parentCurrent }
     val frozenMode = remember(modal) { studyMode }
     val frozenDictionary = remember(modal) { dictionary }
     val frozenFrame = remember(modal) { frame }
@@ -626,10 +636,11 @@ internal fun InlineWordLookupSheet(
     var saved by remember(saveGate) { mutableStateOf<Set<GrammarLookupHit>>(emptySet()) }
     var saveMessage by remember(saveGate) { mutableStateOf<Int?>(null) }
     var writeHeld by remember(modal) { mutableStateOf(false) }
-    fun unchangedParent(): Boolean = modal.isCurrent() && frozenReceipt != null &&
+    fun unchangedParent(): Boolean = modal.permitsParentWrite() && frozenReceipt != null &&
         parentReceipt === frozenReceipt && dictionary === frozenDictionary && studyMode == frozenMode &&
         lifecycle === frozenLifecycle && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-        frame === frozenFrame && settings.practicePresentation.value === frozenFrame && parentCurrent()
+        frame === frozenFrame && settings.practicePresentation.value === frozenFrame &&
+        frozenParentCurrent() && parentCurrent()
     fun retireWrites() {
         originFence.revoke()
         saveGate.revoke()
