@@ -60,9 +60,11 @@ internal object RankedQueueWire {
         if (!identifier(principal.uid) || !identifier(principal.installId) ||
             principal.ownerEpoch.isBlank() || !generation.matches(key.generation) ||
             key.language != "en" || key.topicFilter.isNotEmpty() ||
-            key.timerPolicy !in setOf("per_turn_30s", "per_turn_45s", "per_turn_60s") ||
+            key.timerPolicy != "per_turn_30s" ||
             key.matchFormat !in setOf("classic", "escalating", "three_lives") ||
-            (key.championship && key.timerPolicy != "per_turn_45s")) return null
+            key.championship) return null
+        // Only the current casual EN/30s materializer contract is eligible.
+        // Longer timers and championship are held, not guessed by this client.
         // Local generation is the idempotent OPERATION ID, not a server ticket generation.
         return mapOf("action" to "enqueue", "installId" to principal.installId, "opId" to key.generation,
             "language" to "en", "timerPolicy" to key.timerPolicy, "matchFormat" to key.matchFormat,
@@ -115,7 +117,7 @@ internal object RankedQueueWire {
                 "cancelled", "declined" -> if (fields.keys == base) RankedServerReceipt.Terminal(ticket, expiry, status) else null
                 "reservation", "both_ready" -> {
                     if (fields.keys != base + setOf("reservationId", "yourReady", "opponentReady", "opponentAlias", "startAuthorized")) return null
-                    val reservation = (fields["reservationId"] as? String)?.takeIf(generation::matches) ?: return null
+                    val reservation = (fields["reservationId"] as? String)?.takeIf { generation.matches(it) && it != ticket } ?: return null
                     val your = fields["yourReady"] as? Boolean ?: return null
                     val other = fields["opponentReady"] as? Boolean ?: return null
                     val start = fields["startAuthorized"] as? Boolean ?: return null
@@ -210,18 +212,34 @@ internal class FirebaseRankedQueueService(private val transport: RankedQueueTran
 
     private suspend fun knownAction(key: RankedQueueKey, action: String, admits: () -> Boolean): RankedQueueReply =
         gate.withLock {
+            if (!current(admits)) return@withLock RankedQueueReply.Unconfirmed
             val entry = retained?.takeIf { it.key == key } ?: return@withLock RankedQueueReply.Unconfirmed
             val ticket = entry.ticket ?: return@withLock RankedQueueReply.Unconfirmed
             val fields = RankedQueueWire.action(principal, action, ticket) ?: return@withLock RankedQueueReply.Unconfirmed
             entry.preview = null
             val value = call(fields, admits)
-            if (action == "cancel" && value is RankedServerReceipt.Queued) return@withLock RankedQueueReply.Unconfirmed
+            if (action == "cancel" && value !is RankedServerReceipt.Terminal) return@withLock RankedQueueReply.Unconfirmed
             reply(entry, value)
         }
+
+    /** Separate explicit decline for the retained exact reservation; cancellation
+     * can still use the exact ticket even if the reservation was not rendered. */
+    suspend fun declineExplicitly(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply = gate.withLock {
+        if (!current(admits)) return@withLock RankedQueueReply.Unconfirmed
+        val entry = retained?.takeIf { it.key == key } ?: return@withLock RankedQueueReply.Unconfirmed
+        val reservation = entry.reservation ?: return@withLock RankedQueueReply.Unconfirmed
+        entry.preview = null
+        val fields = RankedQueueWire.action(principal, "decline", reservation.ticket, reservation.reservationId)
+            ?: return@withLock RankedQueueReply.Unconfirmed
+        val value = call(fields, admits) as? RankedServerReceipt.Terminal ?: return@withLock RankedQueueReply.Unconfirmed
+        if (value.status != "declined") return@withLock RankedQueueReply.Unconfirmed
+        reply(entry, value)
+    }
 
     /** Caller must present this exact fresh preview, then obtain a separate explicit Ready tap. */
     suspend fun previewReservation(key: RankedQueueKey, admits: () -> Boolean): RankedServerReceipt.Reservation? =
         gate.withLock {
+            if (!current(admits)) return@withLock null
             val entry = retained?.takeIf { it.key == key } ?: return@withLock null
             val reservation = entry.reservation ?: return@withLock null
             entry.preview = null
@@ -235,6 +253,7 @@ internal class FirebaseRankedQueueService(private val transport: RankedQueueTran
 
     suspend fun readyExplicitly(key: RankedQueueKey, preview: RankedServerReceipt.Reservation,
         admits: () -> Boolean): RankedServerReceipt.Reservation? = gate.withLock {
+        if (!current(admits)) return@withLock null
         val entry = retained?.takeIf { it.key == key && it.preview === preview } ?: return@withLock null
         entry.preview = null // consume one explicit tap, including ambiguous dispatch
         if (preview.yourReady) return@withLock null

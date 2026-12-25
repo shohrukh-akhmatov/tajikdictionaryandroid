@@ -9,7 +9,7 @@ class FirebaseRankedQueueServiceTest {
     private val server = "22222222-2222-4222-8222-222222222222"
     private val other = "33333333-3333-4333-8333-333333333333"
     private val reservation = "44444444-4444-4444-8444-444444444444"
-    private val key = RankedQueueKey(local, "en", "per_turn_45s", "classic", "", false)
+    private val key = RankedQueueKey(local, "en", "per_turn_30s", "classic", "", false)
     private fun ticket(status: String, generation: String = server) =
         """{"result":{"status":"$status","ticketGeneration":"$generation","expiresAtMs":60000}}"""
     private fun offer(your: Boolean = false, their: Boolean = false, id: String = reservation) =
@@ -38,7 +38,7 @@ class FirebaseRankedQueueServiceTest {
         f.next = ticket("queued")
         assertEquals(RankedQueueReply.Waiting(key), adapter.enqueue(key) { true })
         assertEquals(mapOf("action" to "enqueue", "installId" to "installation", "opId" to local,
-            "language" to "en", "timerPolicy" to "per_turn_45s", "matchFormat" to "classic", "championship" to false), f.sent.single())
+            "language" to "en", "timerPolicy" to "per_turn_30s", "matchFormat" to "classic", "championship" to false), f.sent.single())
         f.next = ticket("queued")
         assertEquals(RankedQueueReply.Waiting(key), adapter.observe(key) { true })
         assertEquals(mapOf("action" to "status", "installId" to "installation", "ticketGeneration" to server), f.sent.last())
@@ -80,6 +80,7 @@ class FirebaseRankedQueueServiceTest {
         val preview = requireNotNull(adapter.previewReservation(key) { true })
         assertEquals("preview", f.sent.last()["action"])
         assertNull(adapter.readyExplicitly(key, preview.copy()) { true })
+        assertNull(adapter.readyExplicitly(key, preview) { false }) // stale callback cannot consume the live preview
         assertEquals(2, f.sent.size)
         f.next = offer(true, true)
         val ready = requireNotNull(adapter.readyExplicitly(key, preview) { true })
@@ -108,6 +109,48 @@ class FirebaseRankedQueueServiceTest {
         assertEquals(1, g.sent.size)
     }
 
+    @Test fun malformedCancelCannotAdoptNewReservationAndDeclineRequiresExactTerminalState() = runBlocking {
+        val f = Fake()
+        val adapter = FirebaseRankedQueueService(f)
+        f.next = ticket("queued")
+        adapter.enqueue(key) { true }
+        f.next = offer()
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.cancel(key) { true })
+        val before = f.sent.size
+        assertNull(adapter.previewReservation(key) { true }) // cancel reply cannot mint reservation
+        assertEquals(before, f.sent.size)
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.observe(key) { true }) // genuine status can expose reservation
+        f.next = ticket("cancelled")
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.declineExplicitly(key) { true })
+        f.next = ticket("declined", other)
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.declineExplicitly(key) { true })
+        f.next = ticket("declined")
+        assertEquals(RankedQueueReply.Cleared(key), adapter.declineExplicitly(key) { true })
+        assertEquals(mapOf("action" to "decline", "installId" to "installation", "ticketGeneration" to server,
+            "reservationId" to reservation), f.sent.last())
+    }
+
+    @Test fun knownTicketAndReservationCannotChangeExpiryAliasOrMoveReadinessBackward() = runBlocking {
+        val f = Fake()
+        val adapter = FirebaseRankedQueueService(f)
+        f.next = ticket("queued")
+        adapter.enqueue(key) { true }
+        f.next = ticket("cancelled").replace("60000", "60001")
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.cancel(key) { true })
+        f.next = offer(their = true)
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.observe(key) { true })
+        val accepted = requireNotNull(adapter.previewReservation(key) { true })
+        assertTrue(accepted.opponentReady)
+        f.next = offer(their = true).replace("45000", "45001")
+        assertNull(adapter.previewReservation(key) { true })
+        f.next = offer(their = true).replace("Learner", "Another")
+        assertNull(adapter.previewReservation(key) { true })
+        f.next = offer(their = false)
+        assertNull(adapter.previewReservation(key) { true })
+        f.next = offer(their = true)
+        assertNotNull(adapter.previewReservation(key) { true })
+    }
+
     @Test fun actualFirebaseTransportRemainsUnboundAndCannotDispatch() = runBlocking {
         var checked = false
         val transport = FirebaseRankedQueueTransport(Fake().principal) { checked = true; true }
@@ -134,6 +177,9 @@ class FirebaseRankedQueueServiceTest {
         assertNotNull(RankedQueueWire.decode(offer()))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(language = "ru")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(topicFilter = "x")))
-        assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(championship = true, timerPolicy = "per_turn_30s")))
+        assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(championship = true)))
+        assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "per_turn_45s")))
+        assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "per_turn_60s")))
+        assertNull(RankedQueueWire.decode(offer(id = server)))
     }
 }
