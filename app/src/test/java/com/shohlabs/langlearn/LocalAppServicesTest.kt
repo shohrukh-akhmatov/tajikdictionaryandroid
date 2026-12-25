@@ -39,7 +39,7 @@ class LocalAppServicesTest {
         val dictionaries = AtomicInteger()
         val catalogs = AtomicInteger()
         val interactiveCreated = AtomicInteger()
-        val public = LocalPublicDictionaryServices(
+        val publicResources = LocalPublicDictionaryServices(
             dictionaryFactory = { dictionaries.incrementAndGet(); Any() },
             imageFactory = { catalogs.incrementAndGet(); Any() },
         )
@@ -47,17 +47,17 @@ class LocalAppServicesTest {
             settingsFactory = { Any() },
             interactiveFactory = { _: Any ->
                 interactiveCreated.incrementAndGet()
-                public.dictionary to public.images
+                publicResources.dictionary to publicResources.images
             },
         )
         services.settings
-        val widgetDictionary = public.dictionary
+        val widgetDictionary = publicResources.dictionary
         assertEquals(0, interactiveCreated.get())
         assertEquals(0, catalogs.get())
         val executor = Executors.newFixedThreadPool(2)
         val start = CountDownLatch(1)
         try {
-            val widget = executor.submit(Callable { start.await(); public.dictionary to public.images })
+            val widget = executor.submit(Callable { start.await(); publicResources.dictionary to publicResources.images })
             val interactive = executor.submit(Callable { start.await(); services.interactive })
             start.countDown()
             val widgetPair = widget.get(5, TimeUnit.SECONDS)
