@@ -93,6 +93,9 @@ import com.shohlabs.langlearn.data.settings.EnglishPracticeRead
 import com.shohlabs.langlearn.data.settings.PracticeOwnership
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.SprinterPlanSnapshot
+import com.shohlabs.langlearn.data.settings.SprinterPlanValue
+import com.shohlabs.langlearn.data.settings.sprinterExamForMode
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
@@ -138,6 +141,10 @@ import com.shohlabs.langlearn.domain.model.StudyPlan
 
 internal fun admitsLearnLandingVisit(rendered: Any?, current: Any?, resumed: Boolean): Boolean =
     rendered != null && rendered === current && resumed
+
+/** Advanced exam actions must retain the exact visible visit and physical source. */
+internal fun admitsLearnExamAction(rendered: Any?, current: Any?, resumed: Boolean, physicalCurrent: Boolean): Boolean =
+    physicalCurrent && admitsLearnLandingVisit(rendered, current, resumed)
 
 /** The admitted source already includes an exact daily-log read. */
 internal fun learnLandingDataReady(settingsReady: Boolean, sourceReady: Boolean): Boolean =
@@ -265,6 +272,7 @@ internal fun LearnScreen(
     val originalOwner = mountedOwner
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var landingVisit by remember(lifecycle) { mutableStateOf<Any?>(null) }
+    var sprinterVisit by remember(lifecycle, minimalLanding) { mutableStateOf<Any?>(null) }
     val observedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     var originalLandingReceipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
     val received = candidateSnapshot?.receipt
@@ -294,9 +302,12 @@ internal fun LearnScreen(
         }
     }
     DisposableEffect(lifecycle, minimalLanding) {
-        fun mount() { if (minimalLanding && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-            landingVisit == null) landingVisit = Any() }
-        fun retire() { landingVisit = null }
+        fun mount() {
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+            if (minimalLanding && landingVisit == null) landingVisit = Any()
+            if (!minimalLanding && sprinterVisit == null) sprinterVisit = Any()
+        }
+        fun retire() { landingVisit = null; sprinterVisit = null }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mount()
@@ -358,8 +369,16 @@ internal fun LearnScreen(
             owner.createdAtMs == originalOwner.createdAtMs && owner.registered == originalOwner.registered &&
             owner.mode.partner == Language.ENGLISH
     }
-    val sprinterExamTag by settings.sprinterExamTag.collectAsStateWithLifecycle(initialValue = "")
-    val sprinterTargetEpochDay by settings.sprinterTargetEpochDay.collectAsStateWithLifecycle(initialValue = 0L)
+    val observedSprinterPlan = if (minimalLanding) null else
+        settings.sprinterPlan.collectAsStateWithLifecycle(initialValue = null).value
+    val renderedSprinterVisit = sprinterVisit
+    val renderedSprinterPlan = observedSprinterPlan?.takeIf {
+        it.owner == renderedOwner && it.frame === presentation && renderedSprinterVisit != null &&
+            sourceSnapshot?.let { snapshot -> sourceMountCurrent(snapshot, it.frame) } == true
+    }
+    val latestSprinterPlan by rememberUpdatedState(renderedSprinterPlan)
+    var sprinterPending by remember(renderedSprinterVisit) { mutableStateOf(false) }
+    var sprinterFailed by remember(renderedSprinterVisit, renderedOwner) { mutableStateOf(false) }
     val topicMode = studyModeSnapshot
     val topicFrame = presentation
     val topicOwner = renderedOwner
@@ -431,6 +450,30 @@ internal fun LearnScreen(
     var showSentenceCheck by rememberSaveable { mutableStateOf(false) }
     val plusActive by settings.plusActive.collectAsStateWithLifecycle(initialValue = false)
     val studyUnlimited = StudyAccessPolicy.isStudyUnlimited || plusActive
+    val latestStudyUnlimited by rememberUpdatedState(studyUnlimited)
+    fun sprinterMountCurrent(expected: SprinterPlanSnapshot): Boolean =
+        admitsLearnLandingVisit(renderedSprinterVisit, sprinterVisit,
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) &&
+            expected.frame === settings.practicePresentation.value &&
+            sourceSnapshot?.let { snapshot ->
+                snapshot.settings.owner == expected.owner && sourceMountCurrent(snapshot, expected.frame)
+            } == true
+
+    fun changeSprinterPlan(expected: SprinterPlanSnapshot?, requested: SprinterPlanValue?) {
+        if (expected == null || sprinterPending || latestSprinterPlan != expected ||
+            !sprinterMountCurrent(expected)) return
+        sprinterPending = true
+        sprinterFailed = false
+        scope.launch {
+            try {
+                val saved = settings.updateSprinterPlan(expected, requested) { sprinterMountCurrent(expected) }
+                if (!saved && sprinterMountCurrent(expected)) sprinterFailed = true
+            } finally {
+                sprinterPending = false
+            }
+        }
+    }
+
     val readerRemaining by settings.remainingAllowanceFlow(StudyAllowance.TRANSLATIONS)
         .collectAsStateWithLifecycle(initialValue = StudyAllowance.TRANSLATIONS.dailyBaseLimit)
     var pendingAdultAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -536,9 +579,16 @@ internal fun LearnScreen(
     fun startExam(source: GameDeckSource.ExamPack) {
         val owner = renderedOwner ?: return
         val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner } ?: return
+        val visit = renderedSprinterVisit
+        fun currentExam(): Boolean = !minimalLanding && latestStudyUnlimited && admitsLearnExamAction(
+            visit, sprinterVisit, lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+            sourceMountCurrent(snapshot, presentation),
+        )
+        if (!currentExam()) return
         val size = activeRoundSize
         withRenderedOwner(owner, practiceCheck = false) {
-            { onStartGame(snapshot, source, size, false) }
+            if (!currentExam()) return@withRenderedOwner null
+            { if (currentExam()) onStartGame(snapshot, source, size, false) }
         }
     }
 
@@ -1040,63 +1090,80 @@ internal fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
-                            TextButton(onClick = { scope.launch { settings.clearSprinterPlan() } }) {
+                        if (renderedSprinterPlan?.value != null) {
+                            TextButton(
+                                onClick = { changeSprinterPlan(renderedSprinterPlan, null) },
+                                enabled = !sprinterPending && sprinterMountCurrent(renderedSprinterPlan),
+                            ) {
                                 Text(stringResource(R.string.clear))
                             }
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val packs = listOf(
-                            Triple("ielts", "IELTS Academic", "14d Sprint"),
-                            Triple("toefl", "TOEFL Core", "21d Sprint"),
-                            Triple("torfl_patent", "TORFL / Work RU", "14d Sprint"),
+                            Triple("ielts", R.string.sprinter_exam_ielts, 14),
+                            Triple("toefl", R.string.sprinter_exam_toefl, 21),
+                            Triple("torfl_patent", R.string.sprinter_exam_torfl, 14),
                         )
-                        items(packs, key = { it.first }) { (tag, label, sprint) ->
+                        items(packs, key = { it.first }) { (tag, labelRes, days) ->
+                            val label = stringResource(labelRes)
+                            val sprint = stringResource(R.string.sprinter_duration_fmt, days)
                             OutlinedButton(
                                 onClick = { startExam(GameDeckSource.ExamPack(tag, label)) },
-                                enabled = renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner && !startPending,
+                                enabled = renderedOwner != null && sourceSnapshot?.settings?.owner == renderedOwner &&
+                                    renderedSprinterVisit != null && !startPending,
                                 shape = RoundedCornerShape(12.dp),
                             ) {
-                                Text("$label · $sprint")
+                                Text(stringResource(R.string.sprinter_pack_fmt, label, sprint))
                             }
                         }
                     }
-                    val todayEpoch = java.time.LocalDate.now().toEpochDay()
-                    val daysLeft = (sprinterTargetEpochDay - todayEpoch).coerceAtLeast(1L)
-                    if (sprinterExamTag.isNotBlank() && sprinterTargetEpochDay > 0L) {
-                        val dailyPace = SettingsRepository.sprinterDailyPace(daysLeft)
+                    val currentPlan = renderedSprinterPlan?.value
+                    val planTag = renderedOwner?.mode?.let(::sprinterExamForMode)
+                    if (renderedSprinterPlan == null) {
+                        Text(stringResource(R.string.sprinter_plan_unavailable),
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (currentPlan != null) {
+                        val daysLeft = (currentPlan.targetEpochDay - java.time.LocalDate.now().toEpochDay()).coerceAtLeast(0L)
+                        val label = stringResource(when (currentPlan.examTag) {
+                            "ielts" -> R.string.sprinter_exam_ielts
+                            "toefl" -> R.string.sprinter_exam_toefl
+                            "torfl_patent" -> R.string.sprinter_exam_torfl
+                            else -> R.string.sprinter_exam_unknown
+                        })
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                stringResource(R.string.loc_learning_sprinter_fmt, sprinterExamTag, dailyPace, daysLeft),
+                                if (daysLeft == 0L) stringResource(R.string.sprinter_plan_expired_fmt, label)
+                                else stringResource(R.string.loc_learning_sprinter_fmt, label,
+                                    SettingsRepository.sprinterDailyPace(daysLeft), daysLeft),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
-                    } else {
+                    } else if (planTag != null) {
                         AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(14L to "14-day Sprint", 30L to "30-day Sprint").forEach { (days, title) ->
+                            listOf(14L, 30L).forEach { days ->
                                 FilterChip(
                                     selected = false,
+                                    enabled = !sprinterPending && sprinterMountCurrent(renderedSprinterPlan),
                                     onClick = {
-                                        val activeTag = if (studyMode.partner == com.shohlabs.langlearn.domain.model.Language.RUSSIAN) {
-                                            "torfl_patent"
-                                        } else {
-                                            "ielts"
-                                        }
-                                        scope.launch {
-                                            settings.setSprinterPlan(activeTag, java.time.LocalDate.now().toEpochDay() + days)
-                                        }
+                                        changeSprinterPlan(renderedSprinterPlan,
+                                            SprinterPlanValue(planTag, java.time.LocalDate.now().toEpochDay() + days))
                                     },
-                                    label = { Text(title) },
+                                    label = { Text(stringResource(R.string.sprinter_duration_fmt, days)) },
                                 )
                             }
                         }
+                    }
+                    if (sprinterFailed && renderedSprinterPlan != null) {
+                        Text(stringResource(R.string.sprinter_plan_save_unconfirmed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

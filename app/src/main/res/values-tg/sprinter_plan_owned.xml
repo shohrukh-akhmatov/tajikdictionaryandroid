@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sprinter_exam_ielts">IELTS Academic</string>
+    <string name="sprinter_exam_toefl">TOEFL Core</string>
+    <string name="sprinter_exam_torfl">ТРКИ / патенти корӣ</string>
+    <string name="sprinter_exam_unknown">Имтиҳон</string>
+    <string name="sprinter_duration_fmt">Машқи пуршиддат: %1$d рӯз</string>
+    <string name="sprinter_pack_fmt">%1$s · %2$s</string>
+    <string name="sprinter_plan_expired_fmt">Машқи пуршиддат (%1$s): муҳлат гузашт (0 рӯз мондааст). Нақшаро пок кунед, то нақшаи нав созед.</string>
+    <string name="sprinter_plan_unavailable">Нақшаи машқи пуршиддат дастрас нест. Бахши омӯзишро аз нав кушоед.</string>
+    <string name="sprinter_plan_save_unconfirmed">Тасдиқи нақша муяссар нашуд. Пеш аз кӯшиши такрорӣ онро санҷед.</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sprinter_exam_ielts">IELTS Academic</string>
+    <string name="sprinter_exam_toefl">TOEFL Core</string>
+    <string name="sprinter_exam_torfl">ТРКИ / патент на работу</string>
+    <string name="sprinter_exam_unknown">Экзамен</string>
+    <string name="sprinter_duration_fmt">Интенсив: %1$d дн.</string>
+    <string name="sprinter_pack_fmt">%1$s · %2$s</string>
+    <string name="sprinter_plan_expired_fmt">Интенсив (%1$s): срок истёк (осталось 0 дней). Очистите план, чтобы создать новый.</string>
+    <string name="sprinter_plan_unavailable">План интенсивной подготовки недоступен. Откройте раздел обучения снова.</string>
+    <string name="sprinter_plan_save_unconfirmed">Не удалось подтвердить план. Проверьте его перед повторной попыткой.</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sprinter_exam_ielts">IELTS Academic</string>
+    <string name="sprinter_exam_toefl">TOEFL Core</string>
+    <string name="sprinter_exam_torfl">TRKI / ishlash patenti</string>
+    <string name="sprinter_exam_unknown">Imtihon</string>
+    <string name="sprinter_duration_fmt">%1$d kunlik intensiv mashq</string>
+    <string name="sprinter_pack_fmt">%1$s · %2$s</string>
+    <string name="sprinter_plan_expired_fmt">Intensiv mashq (%1$s): muddat tugadi (0 kun qoldi). Yangi reja tuzish uchun rejani tozalang.</string>
+    <string name="sprinter_plan_unavailable">Intensiv mashq rejasi mavjud emas. O‘rganish bo‘limini qayta oching.</string>
+    <string name="sprinter_plan_save_unconfirmed">Rejani tasdiqlab bo‘lmadi. Qayta urinishdan oldin uni tekshiring.</string>
+</resources>
