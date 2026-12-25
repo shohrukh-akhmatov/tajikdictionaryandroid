@@ -121,6 +121,8 @@ class FirebaseRankedQueueServiceTest {
         assertEquals(before, f.sent.size)
         assertEquals(RankedQueueReply.Unconfirmed, adapter.observe(key) { true }) // genuine status can expose reservation
         f.next = ticket("cancelled")
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.cancel(key) { true }) // reservation cannot become a cancelled queue pointer
+        assertEquals(RankedQueueReply.Unconfirmed, adapter.observe(key) { true })
         assertEquals(RankedQueueReply.Unconfirmed, adapter.declineExplicitly(key) { true })
         f.next = ticket("declined", other)
         assertEquals(RankedQueueReply.Unconfirmed, adapter.declineExplicitly(key) { true })

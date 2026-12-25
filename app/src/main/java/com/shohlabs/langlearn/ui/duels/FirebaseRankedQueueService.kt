@@ -167,6 +167,7 @@ internal class FirebaseRankedQueueService(private val transport: RankedQueueTran
             entry.ticketExpiry != value.expiresAtMs) return false
         val previous = entry.reservation
         if (previous != null && value is RankedServerReceipt.Queued) return false
+        if (previous != null && value is RankedServerReceipt.Terminal && value.status != "declined") return false
         if (previous != null && value is RankedServerReceipt.Reservation &&
             (previous.reservationId != value.reservationId || previous.expiresAtMs != value.expiresAtMs ||
                 previous.opponentAlias != value.opponentAlias || (previous.yourReady && !value.yourReady) ||
