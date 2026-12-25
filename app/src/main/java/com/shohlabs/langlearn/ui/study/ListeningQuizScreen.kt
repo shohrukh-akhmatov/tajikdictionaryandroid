@@ -283,6 +283,10 @@ internal class ListeningLocalPlayer(private val context: Context) {
     }
 }
 
+/** Raw UTF-8 admission precedes whitespace scan and grading. Keep the edit itself recoverable. */
+internal fun listeningTypedAnswerAdmitted(text: String): Boolean =
+    WordGameTypingAdmission.fits(text) && text.isNotBlank()
+
 /** Immutable local draft; changing any input or generation invalidates the queued result. */
 internal data class ListeningAnswerDraft(
     val generation: Any, val mode: String, val text: String, val tiles: List<Int>,
@@ -388,7 +392,11 @@ internal fun ListeningQuizCard(
         onDispose { localPlayer.stop() }
     }
 
-    fun draft() = ListeningAnswerDraft(draftGeneration, inputMode.name, typedInput, pickedTileIndices.toList())
+    fun draft() = ListeningAnswerDraft(
+        draftGeneration, inputMode.name,
+        if (inputMode == QuizInputMode.CLOZE) typedInput else "",
+        if (inputMode == QuizInputMode.TILES) pickedTileIndices.toList() else emptyList(),
+    )
     fun canEdit() = current() && !isSubmitted && pendingAnswer == null
     fun edit(action: () -> Unit) {
         if (!canEdit()) return
@@ -435,9 +443,10 @@ internal fun ListeningQuizCard(
 
     fun checkAnswer() {
         if (!current() || isSubmitted || clipBusy || !clipCompleted || !evidence.canGrade() || pendingAnswer != null) return
+        // Refuse an oversized draft before snapshotting or synchronously grading.
+        if (inputMode == QuizInputMode.CLOZE && !listeningTypedAnswerAdmitted(typedInput)) return
         val captured = draft()
-        val hasInput = if (captured.mode == QuizInputMode.CLOZE.name) captured.text.isNotBlank() else captured.tiles.isNotEmpty()
-        if (!hasInput) return
+        if (captured.mode != QuizInputMode.CLOZE.name && captured.tiles.isEmpty()) return
         val attempt = Any()
         pendingAnswer = attempt // reserve at tap, before any suspended admission
         val match = if (captured.mode == QuizInputMode.CLOZE.name) {
@@ -607,6 +616,13 @@ internal fun ListeningQuizCard(
                             }
                         }
 
+                        if (!isSubmitted && !WordGameTypingAdmission.fits(typedInput)) {
+                            Text(
+                                stringResource(R.string.sentence_check_too_long),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         SpecialCharKeyboardBar(
                             targetLanguage = audioLang,
                             onInsert = { value -> edit { typedInput += value } },
@@ -753,7 +769,7 @@ internal fun ListeningQuizCard(
 
             if (!isSubmitted) {
                 val canSubmit = if (inputMode == QuizInputMode.CLOZE) {
-                    typedInput.isNotBlank()
+                    listeningTypedAnswerAdmitted(typedInput)
                 } else {
                     pickedTileIndices.isNotEmpty()
                 }
