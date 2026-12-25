@@ -41,4 +41,10 @@ class AppLanguageTest {
         assertEquals(AppLanguage.ENGLISH, AppLanguage.resolveSupported("en-GB"))
         assertNull(AppLanguage.resolveSupported("de"))
     }
+
+    @Test
+    fun `invalidateCache is safe and idempotent`() {
+        AppLanguage.invalidateCache()
+        AppLanguage.invalidateCache()
+    }
 }

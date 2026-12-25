@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -55,6 +56,11 @@ class MainActivity : AppCompatActivity() {
         } == true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // The app has no credential sign-in forms; disable autofill to prevent Samsung Pass
+        // prompts on dictionary search and word-duel inputs.
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        // Refresh cached per-app locale in case Android Settings changed it while backgrounded.
+        AppLanguage.invalidateCache()
         val container = (application as TajikDictionaryApp).container
         val initialSeq = if (savedInstanceState == null && !coldPrivate) 1L else 0L
         if (coldPrivate && savedInstanceState == null && initialSeq == 0L) {

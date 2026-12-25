@@ -5,11 +5,13 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.ambient.FcmRegistration
 import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
+import com.shohlabs.langlearn.ui.components.TtsSpeaker
 import com.shohlabs.langlearn.data.cloud.FirebaseAuthSession
 import com.shohlabs.langlearn.data.dictionary.DictionaryDatabase
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
@@ -59,8 +61,14 @@ class AppContainer(
 
     val dictionary: DictionaryRepository by lazy { sharedDictionary?.invoke() ?: DictionaryRepository(DictionaryDatabase(appContext)) }
     val wordImages: WordImageCatalog by lazy { sharedWordImages?.invoke() ?: WordImageCatalog.fromAssets(appContext) }
-    val sentenceAudio: PrebundledAudioCatalog by lazy { PrebundledAudioCatalog.fromAssets(appContext) }
-    val sentenceAudioPlayer: SentenceAudioPlayer by lazy { SentenceAudioPlayer(appContext, sentenceAudio) }
+    @Volatile private var loadedSentenceAudio: PrebundledAudioCatalog? = null
+    val sentenceAudio: PrebundledAudioCatalog by lazy {
+        PrebundledAudioCatalog.fromAssets(appContext).also { loadedSentenceAudio = it }
+    }
+    val sentenceAudioPlayer: SentenceAudioPlayer by lazy {
+        SentenceAudioPlayer(appContext) { loadedSentenceAudio }
+    }
+    val sharedTtsSpeaker: TtsSpeaker by lazy { TtsSpeaker(appContext, sentenceAudioPlayer) }
     val grammar: GrammarRepository by lazy { GrammarRepository.fromAssets(appContext) }
     val mediaCatalog: MediaCatalogRepository by lazy { MediaCatalogRepository.fromAssets(appContext) }
     val duelEngine: DuelWordEngine by lazy { DuelWordEngine.fromAssets(appContext) }
@@ -78,14 +86,24 @@ class AppContainer(
     init {
         FirebaseAuthSession.attachContext(appContext)
         FcmRegistration.ensureChannel(appContext)
-        userData.attachDictionary(dictionary)
+        val attachDictionaryJob = appScope.launch {
+            userData.attachDictionary(dictionary)
+        }
+        appScope.launch(Dispatchers.IO) {
+            runCatching { sentenceAudio }
+            delay(1_500L)
+            runCatching { wordImages }
+            runCatching { duelEngine }
+        }
         appScope.launch {
+            attachDictionaryJob.join()
             settings.activeProfileId.collectLatest { profileId ->
                 userData.switchProfile(profileId)
                 // Preserve saved data until a dictionary upgrade can prove sense identity.
             }
         }
         appScope.launch {
+            attachDictionaryJob.join()
             val lexicon = runCatching { dictionary.lexiconStats() }.getOrDefault(LexiconStats.FALLBACK)
             // Observe exact mounted table invalidations, not duplicate ambient
             // row values. The refresh reads its own admitted summary inputs.

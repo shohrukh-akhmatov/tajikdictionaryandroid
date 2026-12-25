@@ -172,7 +172,9 @@ object AmbientLessonScheduler {
     fun retireLegacyLessonNotification(context: Context) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_ID)
+            if (nm.activeNotifications.any { it.id == NOTIFICATION_ID }) {
+                nm.cancel(NOTIFICATION_ID)
+            }
         }
         val lookupFlags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         for ((requestCode, action) in listOf(NOTIFICATION_ID + 1 to ACTION_KNOW, NOTIFICATION_ID + 2 to ACTION_REVEAL)) {

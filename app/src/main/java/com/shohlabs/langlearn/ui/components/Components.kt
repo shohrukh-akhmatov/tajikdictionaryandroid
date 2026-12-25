@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.util.UUID
+import java.util.concurrent.Executors
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -567,35 +568,64 @@ internal fun <T> confirmsInstalledOfflineVoice(
     preferred.language.isNotBlank() && observed.locale.language == preferred.language &&
     observed.name == expected.name && observed.locale == expected.locale
 
+private val ttsInitExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "TtsSpeakerInit").apply { isDaemon = true }
+}
+
 @Stable
 class TtsSpeaker(
-    private val context: Context,
+    context: Context,
     private val audioPlayer: SentenceAudioPlayer? = null,
 ) {
+    private val appContext = context.applicationContext
     var isReady by mutableStateOf(false)
         private set
     private var offlineLanguages by mutableStateOf<Set<Language>>(emptySet())
     val hasTajikVoice: Boolean get() = Language.TAJIK in offlineLanguages
     val hasUzbekVoice: Boolean get() = Language.UZBEK in offlineLanguages
 
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val speakerId = UUID.randomUUID().toString()
     private var focusRequest: AudioFocusRequest? = null
     private var speakToken = 0L
     private var activeUtteranceId: String? = null
-    private var isShutDown = false
+    private val ttsLock = Any()
+    @Volatile private var isShutDown = false
+    @Volatile private var tts: TextToSpeech? = null
 
-    private val tts: TextToSpeech? = try {
-        TextToSpeech(context) { status ->
-        // The engine can finish initializing after disposal. Serialize setup
-        // with the UI-owned speaking state, after the TTS field is initialized.
-        mainHandler.post {
-            if (isShutDown) return@post
-            val engine = ttsInstance
-            isReady = status == TextToSpeech.SUCCESS && engine != null
-            if (isReady && engine != null) {
-                val listenerInstalled = try { engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+    init {
+        ttsInitExecutor.execute {
+            if (isShutDown) return@execute
+            val created = try {
+                TextToSpeech(appContext) { status -> onEngineInit(status) }
+            } catch (_: RuntimeException) { null }
+            val shouldShutdown = synchronized(ttsLock) {
+                if (isShutDown) {
+                    true
+                } else {
+                    tts = created
+                    false
+                }
+            }
+            if (shouldShutdown) {
+                try { created?.shutdown() } catch (_: RuntimeException) { }
+            }
+        }
+    }
+
+    private fun onEngineInit(status: Int) {
+        // The engine can finish initializing after disposal. Keep listener setup
+        // and Binder voice enumeration off the main thread.
+        ttsInitExecutor.execute {
+            if (isShutDown) return@execute
+            val engine = synchronized(ttsLock) { tts } ?: return@execute
+            if (status != TextToSpeech.SUCCESS) {
+                mainHandler.post { if (!isShutDown) isReady = false }
+                return@execute
+            }
+            val listenerInstalled = try {
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) { finishTts(utteranceId) }
                     override fun onStop(utteranceId: String?, interrupted: Boolean) { finishTts(utteranceId) }
@@ -604,13 +634,21 @@ class TtsSpeaker(
                     override fun onError(utteranceId: String?, errorCode: Int) {
                         finishTts(utteranceId, failed = true, errorCode = errorCode)
                     }
-                }) == TextToSpeech.SUCCESS } catch (_: RuntimeException) { false }
-                isReady = listenerInstalled
-                if (listenerInstalled) updateOfflineLanguages(readVoiceCatalog(engine))
+                }) == TextToSpeech.SUCCESS
+            } catch (_: RuntimeException) { false }
+            if (listenerInstalled) {
+                val voices = readVoiceCatalog(engine)
+                mainHandler.post {
+                    if (!isShutDown) {
+                        updateOfflineLanguages(voices)
+                        isReady = true
+                    }
+                }
+            } else {
+                mainHandler.post { if (!isShutDown) isReady = false }
             }
         }
-        }
-    } catch (_: RuntimeException) { null }
+    }
 
     // Engine callbacks may arrive on arbitrary threads, including after a
     // queue flush. Only the exact current utterance can release its focus.
@@ -781,14 +819,19 @@ class TtsSpeaker(
             mainHandler.post { shutdown() }
             return
         }
-        if (isShutDown) return
-        isShutDown = true
+        val engine = synchronized(ttsLock) {
+            if (isShutDown) return
+            isShutDown = true
+            val existing = tts
+            tts = null
+            existing
+        }
         speakToken += 1
         retireTtsFocus()
         isReady = false
-        try { tts?.stop() } catch (_: RuntimeException) { }
+        try { engine?.stop() } catch (_: RuntimeException) { }
         offlineLanguages = emptySet()
-        try { tts?.shutdown() } catch (_: RuntimeException) { }
+        try { engine?.shutdown() } catch (_: RuntimeException) { }
         audioPlayer?.stop()
     }
 
@@ -798,8 +841,14 @@ class TtsSpeaker(
 fun rememberTtsSpeaker(): TtsSpeaker {
     val context = LocalContext.current
     val appContainer = (context.applicationContext as? TajikDictionaryApp)?.container
-    val audioPlayer = appContainer?.sentenceAudioPlayer
-    val speaker = remember(context, audioPlayer) { TtsSpeaker(context, audioPlayer) }
+    if (appContainer != null) {
+        val speaker = appContainer.sharedTtsSpeaker
+        DisposableEffect(speaker) {
+            onDispose { speaker.stop() }
+        }
+        return speaker
+    }
+    val speaker = remember(context) { TtsSpeaker(context, null) }
     DisposableEffect(speaker) {
         onDispose { speaker.shutdown() }
     }

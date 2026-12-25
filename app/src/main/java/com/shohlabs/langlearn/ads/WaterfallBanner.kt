@@ -144,6 +144,16 @@ fun InlineBanner(
         if (!mount.admitWidth(availableWidth)) return@BoxWithConstraints
         val widthDp = availableWidth
 
+        // Avoid thrashing native ad views when scrolling past or back to a LazyColumn slot.
+        val pacingAllowed = remember(mount, placement) { BannerLoadPacing.shouldAllowLoad(placement) }
+        if (!pacingAllowed) return@BoxWithConstraints
+        var settled by remember(mount, placement) { mutableStateOf(false) }
+        LaunchedEffect(mount, placement) {
+            delay(BannerLoadPacing.MOUNT_DEBOUNCE_MILLIS)
+            if (mount.current()) settled = true
+        }
+        if (!settled) return@BoxWithConstraints
+
         fun eligible(provider: BannerProvider): Boolean =
             AdsAvailability.shouldTryAds() && AdsAvailability.shouldTry(provider) &&
                 AdsManager.providerReady(provider) &&
@@ -250,7 +260,10 @@ fun InlineBanner(
                         adUnitId = ids.google,
                         widthDp = widthDp,
                         modifier = bannerModifier,
-                        onDispatched = { dispatchEvent(BannerWaterfallEvent.GoogleDispatched(attemptId)) },
+                        onDispatched = {
+                            BannerLoadPacing.recordDispatched(placement)
+                            dispatchEvent(BannerWaterfallEvent.GoogleDispatched(attemptId))
+                        },
                         onSkipped = { dispatchEvent(BannerWaterfallEvent.GoogleSkipped(attemptId)) },
                         onLoaded = { dispatchEvent(BannerWaterfallEvent.GoogleLoaded(attemptId)) },
                         onFailed = { error ->
@@ -264,7 +277,10 @@ fun InlineBanner(
                         adUnitId = ids.yandex,
                         widthDp = widthDp,
                         modifier = bannerModifier,
-                        onDispatched = { dispatchEvent(BannerWaterfallEvent.YandexDispatched(attemptId)) },
+                        onDispatched = {
+                            BannerLoadPacing.recordDispatched(placement)
+                            dispatchEvent(BannerWaterfallEvent.YandexDispatched(attemptId))
+                        },
                         onSkipped = { dispatchEvent(BannerWaterfallEvent.YandexSkipped(attemptId)) },
                         onLoaded = { dispatchEvent(BannerWaterfallEvent.YandexLoaded(attemptId)) },
                         onFailed = { error ->

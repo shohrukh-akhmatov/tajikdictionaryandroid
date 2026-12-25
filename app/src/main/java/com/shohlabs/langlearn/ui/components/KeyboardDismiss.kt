@@ -19,9 +19,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /** Inserts [ch] at the caret (replacing any selection) and places the caret right after it. */
 fun TextFieldValue.insertAtCaret(ch: Char): TextFieldValue = insertAtCaret(ch.toString())
@@ -62,12 +65,13 @@ fun KeyboardDismissRoot(modifier: Modifier = Modifier, content: @Composable (Mod
     val registry = remember { KeyboardDismissRegistry() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val rootCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val dismissModifier = modifier
         .onGloballyPositioned { rootCoords[0] = it }
-        .pointerInput(registry, focusManager, keyboard, touchSlop) {
+        .pointerInput(registry, focusManager, keyboard, view, touchSlop) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val origin = rootCoords[0]?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
@@ -76,8 +80,12 @@ fun KeyboardDismissRoot(modifier: Modifier = Modifier, content: @Composable (Mod
                 fun dismiss() {
                     if (dismissed) return
                     dismissed = true
+                    val imeVisible = ViewCompat.getRootWindowInsets(view)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == true
                     focusManager.clearFocus()
-                    keyboard?.hide()
+                    if (imeVisible) {
+                        keyboard?.hide()
+                    }
                 }
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)

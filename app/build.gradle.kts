@@ -149,6 +149,8 @@ android {
         // The bundled dictionary is copied to internal storage on first launch; keep it uncompressed.
         noCompress += "sqlite"
         localeFilters += listOf("en", "ru", "tg", "uz")
+        // duel_lexicon_v1.json (4.1 MB) in shared/dist is superseded by duel_lexicon_v2.json on Android.
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:!*duel_lexicon_v1.json"
     }
 
     bundle {

@@ -51,8 +51,13 @@ internal fun retireBundledAudio(player: MediaPlayer, lifetime: DeferredAudioLife
 @MainThread
 class SentenceAudioPlayer(
     private val context: Context,
-    private val catalog: PrebundledAudioCatalog,
+    private val catalogProvider: () -> PrebundledAudioCatalog?,
 ) {
+    constructor(
+        context: Context,
+        catalog: PrebundledAudioCatalog,
+    ) : this(context, { catalog })
+
     private companion object {
         const val TAG = "SentenceAudioPlayer"
     }
@@ -71,10 +76,10 @@ class SentenceAudioPlayer(
     private var focusRequest: AudioFocusRequest? = null
 
     fun hasAudioFor(language: Language, text: String): Boolean =
-        catalog.hasAudioFor(language, text)
+        catalogProvider()?.hasAudioFor(language, text) == true
 
     fun hasAudioForEntry(entryId: Long): Boolean =
-        catalog.audioAssetForEntry(entryId) != null
+        catalogProvider()?.audioAssetForEntry(entryId) != null
 
     fun playSentence(
         language: Language,
@@ -83,7 +88,7 @@ class SentenceAudioPlayer(
         onFailure: (() -> Unit)? = null,
         admitPlayback: () -> Boolean = { true },
     ): Boolean {
-        val assetPath = catalog.audioAssetFor(language, text) ?: return false
+        val assetPath = catalogProvider()?.audioAssetFor(language, text) ?: return false
         return playAsset(assetPath, speed, onFailure, admitPlayback)
     }
 
@@ -93,7 +98,7 @@ class SentenceAudioPlayer(
         onFailure: (() -> Unit)? = null,
         admitPlayback: () -> Boolean = { true },
     ): Boolean {
-        val assetPath = catalog.audioAssetForEntry(entryId) ?: return false
+        val assetPath = catalogProvider()?.audioAssetForEntry(entryId) ?: return false
         return playAsset(assetPath, speed, onFailure, admitPlayback)
     }
 

@@ -21,6 +21,15 @@ object AppLanguage {
 
     val supportedCodes: List<String> = listOf(RUSSIAN, TAJIK, ENGLISH, UZBEK)
 
+    @Volatile private var cachedAppLocaleLoaded: Boolean = false
+    @Volatile private var cachedAppLocale: String? = null
+
+    /** Clears the cached per-app locale so the next [currentActive] reads fresh platform state. */
+    internal fun invalidateCache() {
+        cachedAppLocaleLoaded = false
+        cachedAppLocale = null
+    }
+
     private fun normalizePrimarySubtag(languageOrTag: String?): String? =
         languageOrTag
             ?.trim()
@@ -82,17 +91,22 @@ object AppLanguage {
      * explicit per-app locale if set, otherwise [defaultForSystem].
      */
     fun currentActive(): String {
-        val appLocale = runCatching {
-            val locales = AppCompatDelegate.getApplicationLocales()
-            if (!locales.isEmpty) locales[0]?.language else null
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (!cachedAppLocaleLoaded) {
+            cachedAppLocale = runCatching {
+                val locales = AppCompatDelegate.getApplicationLocales()
+                if (!locales.isEmpty) locales[0]?.language else null
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            cachedAppLocaleLoaded = true
+        }
 
-        return resolveSupported(appLocale) ?: defaultForSystem()
+        return resolveSupported(cachedAppLocale) ?: defaultForSystem()
     }
 
     /** Applies [code] (`"ru"`, `"tg"`, or `"en"`) as the per-app UI locale. */
     fun apply(code: String) {
         val resolved = resolveSupported(code) ?: RUSSIAN
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(resolved))
+        cachedAppLocale = resolved
+        cachedAppLocaleLoaded = true
     }
 }
