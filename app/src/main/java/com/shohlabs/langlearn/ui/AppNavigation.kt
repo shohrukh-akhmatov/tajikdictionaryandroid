@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
@@ -180,6 +181,43 @@ internal fun LaunchRequest.localNavigationOnly(): LaunchRequest =
         this
     }
 
+/**
+ * One explicit positive-sequence external search is delivered only once in
+ * this Activity composition. Observe every newer request, even non-search
+ * navigation, so a departed or delayed Dictionary effect cannot revive it.
+ * Android reserves sequence zero for recreation; it has no new authority.
+ */
+internal class ExternalSearchDelivery {
+    private var newestSequence = 0L
+    private var pending: LaunchRequest? = null
+
+    private fun isSearch(request: LaunchRequest): Boolean =
+        request.query.isNotBlank() && request.entryId?.let { it > 0L } != true &&
+            request.grammarTargetId.isBlank() && request.watchLessonId.isBlank() &&
+            !request.openPractice && request.localNavigationOnly() == request
+
+    fun observe(request: LaunchRequest) {
+        when {
+            request.seq > newestSequence -> {
+                newestSequence = request.seq
+                pending = request.takeIf(::isSearch)
+            }
+            request.seq == newestSequence && pending != null && pending != request -> {
+                // A sequence identifies one immutable delivery, not a new input.
+                pending = null
+            }
+        }
+    }
+
+    fun take(rendered: LaunchRequest, current: LaunchRequest, dictionaryCurrent: Boolean): String? {
+        observe(current)
+        if (!dictionaryCurrent || current.seq <= 0L || current.seq != newestSequence ||
+            rendered != current || pending != current) return null
+        pending = null
+        return current.query
+    }
+}
+
 internal enum class WordGameLaunchFeedback { CALLBACK, UNAVAILABLE, SILENT }
 
 /** No generic launch error may appear on a departed route or successor learner. */
@@ -198,6 +236,9 @@ internal fun TajikDictionaryRoot(
     privateCallIngress: PrivateCallIngress<PrivateCallMountedOwner>? = null,
 ) {
     val localLaunchRequest = launchRequest.localNavigationOnly()
+    val latestLocalLaunchRequest by rememberUpdatedState(localLaunchRequest)
+    val externalSearchDelivery = remember { ExternalSearchDelivery() }
+    SideEffect { externalSearchDelivery.observe(localLaunchRequest) }
     val navController = rememberNavController()
     val context = LocalContext.current
     val wordGameTickets = remember { WordGameLaunchTickets() }
@@ -762,13 +803,17 @@ internal fun TajikDictionaryRoot(
                         dictionary = container.dictionary,
                         userData = container.userData,
                         settings = container.settings,
-                        initialQuery = localLaunchRequest.query,
+                        // Search state belongs to this ViewModel. Only the mounted
+                        // one-use receipt below may inject an external query.
+                        initialQuery = "",
                     ),
                 )
-                LaunchedEffect(localLaunchRequest.seq) {
-                    if (localLaunchRequest.seq > 0L && localLaunchRequest.query.isNotBlank()) {
-                        vm.onQueryChange(localLaunchRequest.query)
-                    }
+                LaunchedEffect(localLaunchRequest.seq, backStackEntry) {
+                    externalSearchDelivery.take(
+                        rendered = localLaunchRequest,
+                        current = latestLocalLaunchRequest,
+                        dictionaryCurrent = navController.currentBackStackEntry === entry,
+                    )?.let(vm::onQueryChange)
                 }
                 SearchScreen(
                     viewModel = vm,
