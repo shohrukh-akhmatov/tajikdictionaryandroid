@@ -3325,7 +3325,7 @@ class UserDataRepository(
             lexiconStats = lexicon,
             placementLevel = expected.placementLevel,
             placementBaselineWords = expected.placementBaselineWords,
-        )
+        ) ?: return@withLock false
         val snapshot = ProfileStatsSnapshot(
             profileId = mounted.profileId,
             currentStreakDays = summary.currentStreakDays,
@@ -3371,7 +3371,7 @@ class UserDataRepository(
             lexiconStats = lexicon,
             placementLevel = placementLvl,
             placementBaselineWords = cfg.placementBaselineWords,
-        )
+        ) ?: return // Keep previous summary; imported rows remain untouched.
         val latestDateKey = logs.filter { it.wordsReviewed > 0 }.maxByOrNull { it.dateKey }?.dateKey
         val currentWeek = WeeklyChallengeEngine.weekForLocalDate(Date())
         val weekly = targetDb.weeklyChallenges().get(currentWeek.key)

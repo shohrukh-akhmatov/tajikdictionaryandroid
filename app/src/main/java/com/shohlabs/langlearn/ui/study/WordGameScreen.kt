@@ -473,7 +473,7 @@ private fun AdmittedWordGameScreen(
         newlyLearnedInRound = 0
         resetCardInputs()
 
-        val completedRoundsNow = fresh.rows.dailyStats.sumOf { it.roundsCompleted }
+        val completedRoundsNow = WordGameEngine.checkedCompletedRounds(fresh.rows.dailyStats.map { it.toSnapshot() })
         val resolvedRoundSize = if (roundVersion == 0 && roundSize != null) {
             roundSize
         } else {
@@ -482,7 +482,7 @@ private fun AdmittedWordGameScreen(
                 profileKind = fresh.settings.profile.kind,
             )
         }
-        val preferStarter = (roundVersion == 0 && isStarterRound) || completedRoundsNow == 0
+        val preferStarter = completedRoundsNow != null && ((roundVersion == 0 && isStarterRound) || completedRoundsNow == 0)
 
         val progressEntities = fresh.rows.flashcards
         val progressMap = progressEntities.associate { it.entryId to it.toSnapshot() }
@@ -1156,7 +1156,9 @@ private fun AdmittedWordGameScreen(
                         placementBaselineWords = placementBaselineWords,
                     )
                 }
-                val completedRoundsNow = remember(dailyStats) { dailyStats.sumOf { it.roundsCompleted } }
+                val completedRoundsNow = remember(dailyStats) {
+                    WordGameEngine.checkedCompletedRounds(dailyStats.map { it.toSnapshot() })
+                }
                 val nextSize = remember(completedRoundsNow, activeProfile.kind) {
                     WordGameEngine.recommendedRoundSize(completedRoundsNow, activeProfile.kind)
                 }
@@ -1216,15 +1218,17 @@ private fun AdmittedWordGameScreen(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(14.dp))
-                    val weeklyHabit = remember(dailyStats, weeklyGoalDays) {
-                        ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
+                    if (summary != null) {
+                        val weeklyHabit = remember(dailyStats, weeklyGoalDays) {
+                            ZeroWillpowerEngine.computeWeeklyHabit(dailyStats.map { it.toSnapshot() }, weeklyGoalDays)
+                        }
+                        Text(
+                            stringResource(R.string.weekly_goal_days, weeklyHabit.completedDaysThisWeek, weeklyHabit.goalDays),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LocalExtendedColors.current.success,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    Text(
-                        stringResource(R.string.weekly_goal_days, weeklyHabit.completedDaysThisWeek, weeklyHabit.goalDays),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LocalExtendedColors.current.success,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                     Spacer(Modifier.height(20.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1232,14 +1236,21 @@ private fun AdmittedWordGameScreen(
                     ) {
                         SummaryStatTile("+$sessionXp", "XP", Modifier.weight(1f))
                         SummaryStatTile("$accuracy%", stringResource(R.string.game_accuracy), Modifier.weight(1f))
-                        SummaryStatTile(stringResource(R.string.days_short, summary.currentStreakDays), stringResource(R.string.game_streak), Modifier.weight(1f))
+                        if (summary != null) {
+                            SummaryStatTile(stringResource(R.string.days_short, summary.currentStreakDays),
+                                stringResource(R.string.game_streak), Modifier.weight(1f))
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
+                    if (summary == null) {
+                        Text(stringResource(R.string.progress_snapshot_unavailable),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (summary.todayReviewed >= dailyGoal) {
+                        if (summary != null && summary.todayReviewed >= dailyGoal) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = LocalExtendedColors.current.successContainer,

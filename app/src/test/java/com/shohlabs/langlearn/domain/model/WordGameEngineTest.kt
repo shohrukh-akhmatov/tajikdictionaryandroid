@@ -180,13 +180,13 @@ class WordGameEngineTest {
                 nextReviewAtMs = nowMs + 14 * WordGameEngine.DAY_MS,
             ),
         )
-        val summary = WordGameEngine.computeSummary(
+        val summary = requireNotNull(WordGameEngine.computeSummary(
             progress = progress,
             logs = logs,
             dailyGoal = 10,
             nowMs = nowMs,
             zoneId = ZoneOffset.UTC,
-        )
+        ))
         assertEquals(2, summary.currentStreakDays)
         assertEquals(170, summary.totalXp)
         assertEquals(2, summary.level)
@@ -247,7 +247,7 @@ class WordGameEngineTest {
             DailyStudySnapshot(today.toString(), 10, 4, 120, 1, studySeconds = 300, correctReviews = 8),
             DailyStudySnapshot(today.minusDays(1).toString(), 6, 2, 70, 0, studySeconds = 180, correctReviews = 4),
         )
-        val summary = WordGameEngine.computeSummary(
+        val summary = requireNotNull(WordGameEngine.computeSummary(
             progress = emptyList(),
             logs = logs,
             dailyGoal = 10,
@@ -256,7 +256,7 @@ class WordGameEngineTest {
             nowMs = nowMs,
             zoneId = ZoneOffset.UTC,
             locale = Locale.US,
-        )
+        ))
         assertEquals(480, summary.totalStudySeconds)
         assertEquals(2, summary.activeDaysCount)
         assertEquals(75, summary.overallAccuracyPercent)

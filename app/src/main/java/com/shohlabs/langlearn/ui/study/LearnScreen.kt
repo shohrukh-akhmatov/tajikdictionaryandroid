@@ -282,21 +282,26 @@ internal fun LearnScreen(
         if (landingVisitCurrent()) onOpenLearningOptions()
     }
 
-    val completedRounds = sourceSnapshot?.rows?.dailyStats?.sumOf { it.roundsCompleted } ?: 0
+    val completedRounds = remember(sourceSnapshot) {
+        sourceSnapshot?.rows?.dailyStats?.let { logs -> WordGameEngine.checkedCompletedRounds(logs.map { it.toSnapshot() }) }
+    }
+    val mayChooseRoundSize = completedRounds != null && completedRounds >= 3
     var preferredRoundSize by rememberSaveable { mutableStateOf<Int?>(null) }
     val sourceProfileKind = sourceSnapshot?.settings?.profile?.kind ?: activeProfile.kind
     val activeRoundSize = remember(completedRounds, sourceProfileKind, preferredRoundSize) {
         WordGameEngine.recommendedRoundSize(
             completedRounds = completedRounds,
             profileKind = sourceProfileKind,
-            preferredSize = if (sourceProfileKind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD && completedRounds >= 3) preferredRoundSize else null,
+            preferredSize = if (sourceProfileKind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD && mayChooseRoundSize) preferredRoundSize else null,
         )
     }
     val landingDate = java.time.LocalDate.now()
     val landingHabit = remember(minimalLanding, sourceSnapshot, landingDate) {
         if (minimalLanding) sourceSnapshot?.let {
-            ZeroWillpowerEngine.computeWeeklyHabit(it.rows.dailyStats.map { day -> day.toSnapshot() },
-                it.settings.weeklyGoalDays, landingDate)
+            val logs = it.rows.dailyStats.map { day -> day.toSnapshot() }
+            if (WordGameEngine.isDailyHistorySummarizable(logs))
+                ZeroWillpowerEngine.computeWeeklyHabit(logs, it.settings.weeklyGoalDays, landingDate)
+            else null
         } else null
     }
     // Existing independently reviewed You evidence separates explicit known
@@ -535,8 +540,13 @@ internal fun LearnScreen(
             )
             return@Scaffold
         }
-        val fullSummary = checkNotNull(summary)
-        val levelTitle = levelTitle(fullSummary.level)
+        val fullSummary = summary
+        // Due practice does not depend on valid lifetime counters. A missing
+        // owned source exposes no invented count and leaves Smart Mix usable.
+        val dueNowCount = fullSummary?.dueNowCount ?: sourceSnapshot?.rows?.flashcards?.let { cards ->
+            val now = System.currentTimeMillis()
+            cards.count { it.isSuspended == 0 && !it.isKnownSkipped && it.lastReviewedAt != null && it.nextReviewAt <= now }
+        } ?: 0
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -550,110 +560,119 @@ internal fun LearnScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Streak & Level Card
-            AppCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+            if (fullSummary != null) {
+                val levelTitle = levelTitle(fullSummary.level)
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    ),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    Icons.Filled.LocalFireDepartment,
-                                    contentDescription = null,
-                                    tint = if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.size(24.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.LocalFireDepartment,
+                                        contentDescription = null,
+                                        tint = if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                            Column {
+    
+                            Spacer(Modifier.weight(1f))
+                            if (!activeProfile.isChild) {
+                                ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
+                            }
+    
+                            Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    "${fullSummary.totalXp} XP",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-
-                        Spacer(Modifier.weight(1f))
-                        if (!activeProfile.isChild) {
-                            ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
-                        }
-
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+    
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    stringResource(R.string.game_todays_goal),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (fullSummary.todayReviewed >= fullSummary.dailyGoal) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { min(fullSummary.todayReviewed, fullSummary.dailyGoal).toFloat() / max(1, fullSummary.dailyGoal).toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             )
-                            Text(
-                                "${fullSummary.totalXp} XP",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        }
+    
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    stringResource(R.string.game_level_progress),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { fullSummary.xpInCurrentLevel.toFloat() / max(1, fullSummary.xpForNextLevel).toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             )
                         }
                     }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                stringResource(R.string.game_todays_goal),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fullSummary.todayReviewed >= fullSummary.dailyGoal) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { min(fullSummary.todayReviewed, fullSummary.dailyGoal).toFloat() / max(1, fullSummary.dailyGoal).toFloat() },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                stringResource(R.string.game_level_progress),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { fullSummary.xpInCurrentLevel.toFloat() / max(1, fullSummary.xpForNextLevel).toFloat() },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        )
-                    }
+                }
+    
+            } else {
+                AppCard {
+                    Text(stringResource(R.string.progress_snapshot_unavailable), modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -677,8 +696,8 @@ internal fun LearnScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (fullSummary.dueNowCount > 0) {
-                                    stringResource(R.string.game_due_reviews, fullSummary.dueNowCount)
+                                if (dueNowCount > 0) {
+                                    stringResource(R.string.game_due_reviews, dueNowCount)
                                 } else {
                                     stringResource(R.string.game_trainer_sub)
                                 },
@@ -686,13 +705,13 @@ internal fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (fullSummary.dueNowCount > 0) {
+                        if (dueNowCount > 0) {
                             Surface(
                                 color = LocalExtendedColors.current.accentAmber,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
-                                    "${fullSummary.dueNowCount}",
+                                    "${dueNowCount}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
@@ -715,11 +734,11 @@ internal fun LearnScreen(
                                 onClick = { selectedSource = GameDeckSource.SmartMix },
                             )
                         }
-                        if (fullSummary.dueNowCount > 0) {
+                        if (dueNowCount > 0) {
                             item(key = "due_reviews") {
                                 TrainerDeckChip(
                                     selected = selectedSource == GameDeckSource.DueReviews,
-                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${fullSummary.dueNowCount})",
+                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${dueNowCount})",
                                     onClick = { selectedSource = GameDeckSource.DueReviews },
                                 )
                             }
@@ -752,7 +771,7 @@ internal fun LearnScreen(
                         }
                     }
 
-                    if (!activeProfile.isChild && completedRounds >= 3) {
+                    if (!activeProfile.isChild && mayChooseRoundSize) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -777,7 +796,7 @@ internal fun LearnScreen(
                     }
 
                     val isWarmUp = WordGameEngine.isStarterWarmUp(completedRounds)
-                    val startLabel = if (isWarmUp) {
+                    val startLabel = if (isWarmUp && completedRounds != null) {
                         when {
                             completedRounds <= 0 -> stringResource(R.string.game_start_warmup_quick, activeRoundSize)
                             completedRounds == 1 -> stringResource(R.string.game_start_warmup_next, activeRoundSize)
@@ -786,7 +805,7 @@ internal fun LearnScreen(
                     } else {
                         stringResource(R.string.game_start_round_n, activeRoundSize)
                     }
-                    val startCaption = if (isWarmUp) {
+                    val startCaption = if (isWarmUp && completedRounds != null) {
                         when {
                             completedRounds <= 0 -> stringResource(R.string.game_warmup_caption_1)
                             completedRounds == 1 -> stringResource(R.string.game_warmup_caption_2)
@@ -983,7 +1002,7 @@ internal fun LearnScreen(
             }
 
             // Multi-user Family & Learners Board (only when multi-profile is active)
-            if (profileLimit > 1) FamilyLearnersCard(
+            if (profileLimit > 1 && fullSummary != null) FamilyLearnersCard(
                 profiles = profiles,
                 activeProfile = activeProfile,
                 activeSummary = fullSummary,
@@ -1010,15 +1029,16 @@ internal fun LearnScreen(
                 )
             }
 
-            val unlocked = fullSummary.badges.count { it.unlocked }
-            val estimatedWords = stringResource(
-                R.string.learn_teaser_estimated_word_count,
-                fullSummary.estimatedKnownWords.toString(),
-            )
+            val progressSubtitle = if (fullSummary != null) {
+                val unlocked = fullSummary.badges.count { it.unlocked }
+                val estimatedWords = stringResource(R.string.learn_teaser_estimated_word_count,
+                    fullSummary.estimatedKnownWords.toString())
+                "${estimatedWords} · \uD83C\uDFC5 $unlocked/${fullSummary.badges.size}"
+            } else stringResource(R.string.progress_snapshot_unavailable)
             LearnLinkRow(
                 icon = Icons.Filled.BarChart,
                 title = stringResource(R.string.progress_link_title),
-                subtitle = "${estimatedWords} · \uD83C\uDFC5 $unlocked/${fullSummary.badges.size}",
+                subtitle = progressSubtitle,
                 onClick = onOpenProgress,
             )
 
@@ -1231,7 +1251,7 @@ internal fun rememberGamificationSummary(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-): GamificationSummary {
+): GamificationSummary? {
     val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
     val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
     return rememberGamificationSummaryFromRows(dictionary, settings, flashcards, dailyStats)
@@ -1243,7 +1263,7 @@ private fun rememberGamificationSummaryFromRows(
     settings: SettingsRepository,
     flashcards: List<FlashcardEntity>,
     dailyStats: List<DailyStatsEntity>,
-): GamificationSummary {
+): GamificationSummary? {
     val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
     val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
     val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)

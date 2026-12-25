@@ -597,13 +597,15 @@ object WordGameEngine {
 
     /** Short starter training ramp to help beginners build the daily habit effortlessly. */
     fun recommendedRoundSize(
-        completedRounds: Int,
+        completedRounds: Int?,
         profileKind: ProfileKind,
         preferredSize: Int? = null,
     ): Int {
         if (preferredSize != null) {
             return preferredSize.coerceIn(3, 20)
         }
+        // Unknown history is not evidence of a beginner session; keep practice usable.
+        if (completedRounds == null) return 5
         return when (profileKind) {
             ProfileKind.ADULT -> when {
                 completedRounds <= 0 -> 3
@@ -619,7 +621,7 @@ object WordGameEngine {
         }
     }
 
-    fun isStarterWarmUp(completedRounds: Int): Boolean = completedRounds < 3
+    fun isStarterWarmUp(completedRounds: Int?): Boolean = completedRounds != null && completedRounds < 3
 
     /** Parses a cloze template containing a single `{{target}}` marker into `(prefix, target, suffix)`. */
     fun parseClozeTemplate(template: String): Triple<String, String, String>? {
@@ -1248,6 +1250,63 @@ object WordGameEngine {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().toString()
 
+    /** All locally written daily keys use canonical Gregorian yyyy-MM-dd. */
+    private fun canonicalDailyDate(key: String): LocalDate? {
+        if (key.length != 10) return null
+        val day = runCatching { LocalDate.parse(key) }.getOrNull() ?: return null
+        return day.takeIf { it.year in 1..9999 && it.toString() == key }
+    }
+
+    /** Round sizing depends on rounds, not on lifetime XP/review statistics. */
+    fun checkedCompletedRounds(logs: List<DailyStudySnapshot>): Int? {
+        val seen = HashSet<String>()
+        var result = 0L
+        for (row in logs) {
+            if (canonicalDailyDate(row.dateKey) == null || !seen.add(row.dateKey) || row.roundsCompleted < 0) return null
+            result += row.roundsCompleted.toLong()
+            if (result > Int.MAX_VALUE) return null
+        }
+        return result.toInt()
+    }
+
+    private data class CheckedDailyAggregate(
+        val byKey: Map<String, DailyStudySnapshot>,
+        val activeDates: Set<LocalDate>,
+        val xp: Int,
+        val seconds: Int,
+        val reviews: Int,
+        val correct: Int,
+    )
+
+    /** Refuse ambiguous/overflowed aggregate data; never normalize or repair stored rows. */
+    private fun checkedDailyAggregate(logs: List<DailyStudySnapshot>): CheckedDailyAggregate? {
+        val byKey = HashMap<String, DailyStudySnapshot>()
+        val activeDates = HashSet<LocalDate>()
+        var xp = 0L
+        var seconds = 0L
+        var reviews = 0L
+        var correct = 0L
+        var rounds = 0L
+        for (row in logs) {
+            val date = canonicalDailyDate(row.dateKey) ?: return null
+            if (byKey.put(row.dateKey, row) != null || row.wordsReviewed < 0 || row.wordsLearned < 0 ||
+                row.xpEarned < 0 || row.studySeconds < 0 || row.roundsCompleted < 0 ||
+                row.correctReviews !in 0..row.wordsReviewed) return null
+            xp += row.xpEarned.toLong()
+            seconds += row.studySeconds.toLong()
+            reviews += row.wordsReviewed.toLong()
+            correct += row.correctReviews.toLong()
+            rounds += row.roundsCompleted.toLong()
+            if (xp > Int.MAX_VALUE || seconds > Int.MAX_VALUE || reviews > Int.MAX_VALUE ||
+                correct > Int.MAX_VALUE || rounds > Int.MAX_VALUE) return null
+            if (row.wordsReviewed > 0) activeDates += date
+        }
+        return CheckedDailyAggregate(byKey, activeDates, xp.toInt(), seconds.toInt(), reviews.toInt(), correct.toInt())
+    }
+
+    /** For weekly presentation without constructing an unrelated lifetime summary. */
+    fun isDailyHistorySummarizable(logs: List<DailyStudySnapshot>): Boolean = checkedDailyAggregate(logs) != null
+
     fun computeSummary(
         progress: List<WordProgressSnapshot>,
         logs: List<DailyStudySnapshot>,
@@ -1258,15 +1317,16 @@ object WordGameEngine {
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
         locale: Locale = Locale.getDefault(),
-    ): GamificationSummary {
-        val totalXp = logs.sumOf { it.xpEarned }
+    ): GamificationSummary? {
+        val aggregate = checkedDailyAggregate(logs) ?: return null
+        if (placementBaselineWords < 0 || lexiconStats.totalTajik < 0 || lexiconStats.tier90Count < 0 ||
+            lexiconStats.tier80Count < 0 || lexiconStats.tier70Count < 0 || lexiconStats.tierOtherCount < 0) return null
+        val totalXp = aggregate.xp
         val levelStep = 100
         val level = max(1, (totalXp / levelStep) + 1)
         val xpInCurrentLevel = totalXp % levelStep
 
-        val activeDates = logs.filter { it.wordsReviewed > 0 }
-            .mapNotNull { runCatching { LocalDate.parse(it.dateKey) }.getOrNull() }
-            .toSet()
+        val activeDates = aggregate.activeDates
 
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         val yesterday = today.minusDays(1)
@@ -1290,12 +1350,12 @@ object WordGameEngine {
         }
 
         val todayKey = today.toString()
-        val todayLog = logs.firstOrNull { it.dateKey == todayKey }
+        val todayLog = aggregate.byKey[todayKey]
         val todayReviewed = todayLog?.wordsReviewed ?: 0
         val todayLearned = todayLog?.wordsLearned ?: 0
-        val totalStudySeconds = logs.sumOf { it.studySeconds }
-        val totalReviews = logs.sumOf { it.wordsReviewed }
-        val totalCorrect = logs.sumOf { it.correctReviews }
+        val totalStudySeconds = aggregate.seconds
+        val totalReviews = aggregate.reviews
+        val totalCorrect = aggregate.correct
         val accuracyPct = if (totalReviews > 0) {
             ((totalCorrect.toDouble() / totalReviews.toDouble()) * 100.0).roundToInt()
         } else {
@@ -1320,6 +1380,8 @@ object WordGameEngine {
             }
         }
         val effectiveKnown = placementBaselineWords.toDouble() + weightedActiveKnown
+        if (!effectiveKnown.isFinite() || effectiveKnown < 0.0 ||
+            effectiveKnown >= Int.MAX_VALUE.toDouble() + 0.5) return null
         val estimatedKnownWords = effectiveKnown.roundToInt()
         val coveragePct = textRecognitionPercent(effectiveKnown)
 
@@ -1354,7 +1416,7 @@ object WordGameEngine {
             FrequencyTierProgress("t40", "tier_40_label", tOtherKnown, lexiconStats.tierOtherCount),
         )
 
-        val logByKey = logs.associateBy { it.dateKey }
+        val logByKey = aggregate.byKey
         val safeGoal = max(1, dailyGoal)
         val recent7 = (6 downTo 0).map { offset ->
             val day = today.minusDays(offset.toLong())
