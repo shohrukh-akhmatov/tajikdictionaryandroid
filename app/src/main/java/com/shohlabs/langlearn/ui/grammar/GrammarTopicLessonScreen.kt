@@ -98,6 +98,7 @@ fun GrammarTopicLessonScreen(
     onBack: () -> Unit,
     onOpenExercise: (scope: String, targetId: String) -> Unit,
     onOpenTopic: (String) -> Unit = {},
+    onReopen: ((Int) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
@@ -264,6 +265,45 @@ fun GrammarTopicLessonScreen(
     val renderedRevision = stepRevision
     val scope = rememberCoroutineScope()
     val canNavigate = visibleVisit != null && renderedBackTicket != null
+    // A pause permanently retires the old stage receipt. Recovery is an explicit
+    // route replacement, never a new receipt or replay inside this retired visit.
+    var reopenOperation by remember(escapeGate) { mutableStateOf<Any?>(null) }
+    var reopenRequiresBack by remember(escapeGate) { mutableStateOf(false) }
+    val recoveryReceipt = stageVisit?.receipt
+    val showRecovery = stageRetired && !canNavigate && topic != null && resumed &&
+        renderedBackTicket != null && lookupWord == null
+    val canReopen = onReopen != null && !reopenRequiresBack &&
+        recoveryReceipt != null && ownerObserved.second == recoveryReceipt.settingsOwner &&
+        frame === settings.practicePresentation.value && frame.allows(recoveryReceipt.settingsOwner)
+    fun reopenLesson() {
+        val receipt = recoveryReceipt ?: return
+        val dispatch = onReopen ?: return
+        if (!showRecovery || !canReopen || reopenOperation != null ||
+            !escapeGate.isCurrent(renderedBackTicket)) return
+        val token = Any()
+        reopenOperation = token
+        fun current(): Boolean = reopenOperation === token && stageRetired && resumed && lookupWord == null &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            escapeGate.isCurrent(renderedBackTicket) && stepRevision === renderedRevision && stepIndex == renderedStep &&
+            ownerObserved.second == receipt.settingsOwner && frame === settings.practicePresentation.value &&
+            frame.allows(receipt.settingsOwner)
+        scope.launch {
+            try {
+                var dispatched = false
+                userData.withCurrentLearnOwnerReceipt(receipt) {
+                    if (current()) {
+                        dispatched = escapeGate.dispatchReopen(renderedBackTicket) { dispatch(renderedStep) }
+                    }
+                }
+                if (!dispatched && current()) reopenRequiresBack = true
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (current()) reopenRequiresBack = true
+            } finally {
+                if (reopenOperation === token) reopenOperation = null
+            }
+        }
+    }
     fun navigateFromRead(kind: UserDataRepository.GrammarLessonNavigationKind, target: String) {
         val visit = visibleVisit ?: return
         val ready = loaded ?: return
@@ -335,7 +375,28 @@ fun GrammarTopicLessonScreen(
         },
         bottomBar = {
             val detail = topic
-            if (stepIndex == lessonSteps.lastIndex && detail != null &&
+            if (showRecovery) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(stringResource(if (canReopen) R.string.grammar_topic_reopen_detail
+                            else R.string.grammar_topic_reopen_back_detail), style = MaterialTheme.typography.bodySmall)
+                        Button(
+                            enabled = reopenOperation == null,
+                            onClick = {
+                                if (canReopen) reopenLesson()
+                                else closeCurrentRoute(renderedBackTicket) { reads.close() }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(if (canReopen) R.string.grammar_topic_reopen
+                                else R.string.back))
+                        }
+                    }
+                }
+            } else if (stepIndex == lessonSteps.lastIndex && detail != null &&
                 grammarMasteryTarget(detail, topicId) == topicId
             ) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
@@ -823,6 +884,14 @@ internal class GrammarRouteEscapeGate {
     fun consume(expected: Any?): Boolean {
         if (!isCurrent(expected)) return false
         retire()
+        return true
+    }
+
+    // The parent validates the exact resumed NavBackStackEntry and replaces it.
+    // Keep Back available if navigation failed; never retire a newer ticket.
+    fun dispatchReopen(expected: Any?, dispatch: () -> Boolean): Boolean {
+        if (!isCurrent(expected) || !dispatch()) return false
+        consume(expected)
         return true
     }
 }

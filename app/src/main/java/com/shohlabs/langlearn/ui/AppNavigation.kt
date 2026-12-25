@@ -1185,6 +1185,26 @@ internal fun TajikDictionaryRoot(
                     onOpenTopic = { linkedTopicId ->
                         navController.navigate("grammar_topic/${Uri.encode(linkedTopicId)}?step=0")
                     },
+                    onReopen = { reopenStep ->
+                        if (navController.currentBackStackEntry !== entry ||
+                            !entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                            reopenStep !in 0..3) {
+                            false
+                        } else {
+                            try {
+                                // Explicit fresh route: no old read/visit/ticket is retained.
+                                navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=$reopenStep") {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                }
+                                navController.currentBackStackEntry?.let { next ->
+                                    next !== entry && next.arguments?.getString("topicId") == topicId &&
+                                        next.arguments?.getInt("step") == reopenStep
+                                } == true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    },
                 )
             }
             composable(

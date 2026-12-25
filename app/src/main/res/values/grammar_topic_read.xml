@@ -2,4 +2,7 @@
 <resources>
     <string name="grammar_topic_read_failed">Could not load this grammar lesson.</string>
     <string name="grammar_topic_retry">Retry</string>
+    <string name="grammar_topic_reopen">Reopen lesson</string>
+    <string name="grammar_topic_reopen_detail">Your study session ended. Reopen the lesson to continue from this step.</string>
+    <string name="grammar_topic_reopen_back_detail">Return to the previous screen, then reopen this lesson to continue.</string>
 </resources>
