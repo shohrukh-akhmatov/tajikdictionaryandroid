@@ -76,6 +76,7 @@ import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.dictionary.DictionaryRepository
 import com.shohlabs.langlearn.data.grammar.GrammarRepository
 import com.shohlabs.langlearn.data.settings.EnglishPracticeRead
+import com.shohlabs.langlearn.data.settings.EnglishPracticeDraftExpectation
 import com.shohlabs.langlearn.data.settings.EnglishPracticeReportOutcome
 import com.shohlabs.langlearn.data.settings.EnglishPracticeReportPlan
 import com.shohlabs.langlearn.data.settings.EnglishPracticeReportState
@@ -127,6 +128,14 @@ internal fun cefrTitle(level: CefrLevel): String = when (level) {
 
 enum class DiagnosticTestPhase { LAUNCHER, INTERACTIVE, REPORT }
 private enum class PracticeReportAction { SAVE, CHECK, RETRY }
+private enum class PlacementInitialStart { READY, SAVING, DENIED, UNCONFIRMED }
+
+/** A reserved stepper is not a usable round until its initial durable draft is acknowledged. */
+internal fun admitsInitialPlacementPublication(
+    save: EnglishPracticeSave, ownerAndVisitCurrent: Boolean, mutationCurrent: Boolean,
+    stillLaunching: Boolean, exactFreshDraft: Boolean,
+): Boolean = save == EnglishPracticeSave.SAVED && ownerAndVisitCurrent && mutationCurrent &&
+    stillLaunching && exactFreshDraft
 
 internal const val PLACEMENT_ANSWER_MAX_BYTES = 4_000
 
@@ -212,6 +221,7 @@ fun PlacementTestScreen(
         settings.refreshPracticePresentation()
     }
     var activeAttempt by remember(visit) { mutableStateOf(visit.initialAttempt) }
+    var initialStart by remember(visit) { mutableStateOf(PlacementInitialStart.READY) }
     val renderedAttempt = activeAttempt
     var phase by remember(visit) { mutableStateOf(DiagnosticTestPhase.LAUNCHER) }
     var payload by remember(visit) { mutableStateOf<DiagnosticPayload?>(null) }
@@ -250,25 +260,81 @@ fun PlacementTestScreen(
     fun saveDraft(
         attempt: EnglishPracticeVisit.Attempt,
         activeStepper: DiagnosticPlacementEngine.AdaptiveStepper,
-        initialPreimage: PlacementDraftPreimage? = null,
     ) {
         val expected = owner ?: return
         val fingerprint = bankFingerprint ?: return
-        fun admitted(): Boolean = ownsAttempt(attempt) &&
-            (initialPreimage == null || observedSnapshot()?.draft == initialPreimage.raw)
-        if (!admitted()) return
+        // Initial attempts are saved and acknowledged separately before an
+        // interactive stepper can be published. Only an owned active round can edit.
+        if (!ownsAttempt(attempt) || phase != DiagnosticTestPhase.INTERACTIVE ||
+            stepper !== activeStepper || initialStart != PlacementInitialStart.READY) return
         val mutation = visit.issue(attempt) ?: return
         val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor,
             activeStepper.recordedResponses(), completedListeningIds).encode()
         scope.launch {
             val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
-                admitted()
+                ownsAttempt(attempt) && phase == DiagnosticTestPhase.INTERACTIVE && stepper === activeStepper
             }
             if (result == EnglishPracticeSave.UNCONFIRMED) {
                 settings.withOwnedEnglishPractice(expected) {
                     if (ownsAttempt(attempt) && visit.admits(mutation)) {
                         Toast.makeText(context, context.getString(R.string.loc_learning_check_save_unconfirmed), Toast.LENGTH_SHORT).show()
                     }
+                }
+            }
+        }
+    }
+
+    fun startPractice(
+        attempted: EnglishPracticeVisit.Attempt,
+        loaded: DiagnosticPayload,
+        diagMode: DiagnosticMode,
+        anchor: DiagnosticAnchor,
+        renderedDraft: String?,
+    ) {
+        val expected = owner ?: return
+        val fingerprint = bankFingerprint ?: return
+        if (phase != DiagnosticTestPhase.LAUNCHER || initialStart != PlacementInitialStart.READY ||
+            !ownsAttempt(attempted) || observedSnapshot()?.draft != renderedDraft) return
+        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, anchor)
+        val firstItem = newStepper.nextItem() ?: return
+        val attempt = advanceAttempt(attempted) ?: return
+        val mutation = visit.issue(attempt) ?: return
+        val value = PracticeDraft(fingerprint, diagMode, anchor, newStepper.recordedResponses()).encode()
+        initialStart = PlacementInitialStart.SAVING
+        fun stillLaunching(): Boolean = ownsAttempt(attempt) && visit.admits(mutation) &&
+            phase == DiagnosticTestPhase.LAUNCHER && initialStart == PlacementInitialStart.SAVING
+        scope.launch {
+            var outcome = EnglishPracticeSave.UNCONFIRMED
+            var published = false
+            try {
+                outcome = settings.saveOwnedEnglishPracticeDraft(
+                    expected, visit, mutation, value, EnglishPracticeDraftExpectation.Exact(renderedDraft),
+                ) { stillLaunching() }
+                currentCoroutineContext().ensureActive()
+                if (outcome == EnglishPracticeSave.SAVED && stillLaunching()) {
+                    settings.withOwnedEnglishPractice(expected) { fresh ->
+                        if (admitsInitialPlacementPublication(
+                                outcome, ownsAttempt(attempt), visit.admits(mutation), stillLaunching(), fresh.draft == value,
+                            )) {
+                            activeAnchor = anchor
+                            stepper = newStepper
+                            itemsCompleted = 0
+                            listeningSkipped = false
+                            completedListeningIds = emptySet()
+                            listeningReceipt = null
+                            currentItem = firstItem
+                            initialStart = PlacementInitialStart.READY
+                            phase = DiagnosticTestPhase.INTERACTIVE
+                            published = true
+                        }
+                    }
+                }
+            } finally {
+                // An uncertain attempt cannot advance or retry a write merely
+                // because an observer happens to show matching content.
+                if (!published && stillLaunching()) {
+                    initialStart = if (outcome == EnglishPracticeSave.DENIED) PlacementInitialStart.DENIED
+                    else PlacementInitialStart.UNCONFIRMED
                 }
             }
         }
@@ -398,41 +464,37 @@ fun PlacementTestScreen(
         val storedDraft = snapshot.draft
         // A live round already owns its stepper. Do not decode/replay every
         // newly saved draft merely because its DataStore observer emits.
-        val draftAdmission = remember(loadedPayload, storedDraft, bankFingerprint, phase) {
-            if (phase == DiagnosticTestPhase.INTERACTIVE) PlacementDraftAdmission.Absent
+        val draftAdmission = remember(loadedPayload, storedDraft, bankFingerprint, phase, initialStart) {
+            if (phase == DiagnosticTestPhase.INTERACTIVE || initialStart == PlacementInitialStart.SAVING) PlacementDraftAdmission.Absent
             else admitPlacementDraft(storedDraft, bankFingerprint, loadedPayload)
         }
         val draftUnavailable = draftAdmission is PlacementDraftAdmission.Unavailable
         val restored = draftAdmission as? PlacementDraftAdmission.Ready
+        val startEnabled = !draftUnavailable && initialStart == PlacementInitialStart.READY
+        val startStatus = when {
+            initialStart == PlacementInitialStart.SAVING -> null
+            initialStart == PlacementInitialStart.UNCONFIRMED -> stringResource(R.string.loc_learning_save_close_restart)
+            draftUnavailable -> stringResource(R.string.placement_draft_unavailable_preserved)
+            initialStart == PlacementInitialStart.DENIED -> stringResource(R.string.loc_learning_learner_practice_unavailable)
+            else -> null
+        }
         when (phase) {
             DiagnosticTestPhase.LAUNCHER -> {
                 DiagnosticLauncher(
                     modifier = Modifier.padding(padding),
                     legacyDataWithheld = snapshot.hasLegacyData && snapshot.draft == null && snapshot.report == null,
-                    startEnabled = !draftUnavailable,
+                    startEnabled = startEnabled,
+                    startStatus = startStatus,
+                    startPending = initialStart == PlacementInitialStart.SAVING,
                     onStart = start@{ diagMode, anchor ->
-                        if (phase != DiagnosticTestPhase.LAUNCHER || draftUnavailable) return@start
-                        openRetained(renderedAttempt) startFresh@{ fresh ->
-                            // Never overwrite an identified unsafe historic draft or a newer
-                            // draft that arrived since the launcher was rendered.
-                            if (fresh.draft != storedDraft || observedSnapshot()?.draft != storedDraft) return@startFresh
-                            val attempt = advanceAttempt(renderedAttempt) ?: return@startFresh
-                            val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loadedPayload, diagMode, anchor)
-                            activeAnchor = anchor
-                            stepper = newStepper
-                            itemsCompleted = 0
-                            listeningSkipped = false
-                            completedListeningIds = emptySet()
-                            listeningReceipt = null
-                            currentItem = newStepper.nextItem()
-                            phase = DiagnosticTestPhase.INTERACTIVE
-                            saveDraft(attempt, newStepper, PlacementDraftPreimage(storedDraft))
-                        }
+                        if (!startEnabled || phase != DiagnosticTestPhase.LAUNCHER) return@start
+                        startPractice(renderedAttempt, loadedPayload, diagMode, anchor, storedDraft)
                     },
                     onSkip = ::closePractice,
-                    onResume = restored?.let { (draft, restoredStepper) -> {
+                    onResume = restored?.takeIf { startEnabled }?.let { (draft, restoredStepper) -> {
                         openRetained(renderedAttempt) retained@{ fresh ->
-                            if (fresh.draft != storedDraft || advanceAttempt(renderedAttempt) == null) return@retained
+                            if (initialStart != PlacementInitialStart.READY || fresh.draft != storedDraft ||
+                                advanceAttempt(renderedAttempt) == null) return@retained
                             activeAnchor = draft.anchor
                             stepper = restoredStepper
                             itemsCompleted = draft.responses.size
@@ -443,9 +505,9 @@ fun PlacementTestScreen(
                             phase = DiagnosticTestPhase.INTERACTIVE
                         }
                     } },
-                    onViewLast = snapshot.report?.let { renderedReport -> {
+                    onViewLast = snapshot.report?.takeIf { initialStart != PlacementInitialStart.SAVING }?.let { renderedReport -> {
                         openRetained(renderedAttempt) retained@{ fresh ->
-                            if (fresh.report != renderedReport) return@retained
+                            if (initialStart == PlacementInitialStart.SAVING || fresh.report != renderedReport) return@retained
                             val result = runCatching { ObservedPractice.decode(renderedReport) }.getOrNull() ?: return@retained
                             if (advanceAttempt(renderedAttempt) == null) return@retained
                             diagnosticReport = result
@@ -551,12 +613,12 @@ fun PlacementTestScreen(
                         Text(stringResource(R.string.loc_learning_vocab_guidance, report.vocabulary.guidance()))
                         Text(stringResource(R.string.loc_learning_listen_guidance, report.listeningGuidance()))
                         Button(onClick = ::closePractice) { Text(stringResource(R.string.game_done)) }
-                        if (draftUnavailable) {
-                            Text(stringResource(R.string.placement_draft_unavailable_preserved),
+                        if (!startEnabled) {
+                            Text(startStatus ?: stringResource(R.string.loc_learning_learner_practice_unavailable),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             TextButton(onClick = restart@{
-                                if (observedSnapshot()?.draft != storedDraft ||
+                                if (initialStart != PlacementInitialStart.READY || observedSnapshot()?.draft != storedDraft ||
                                     advanceAttempt(renderedAttempt) == null) return@restart
                                 diagnosticReport = null
                                 pendingReport = null
@@ -577,8 +639,6 @@ fun PlacementTestScreen(
     }
 }
 
-
-private data class PlacementDraftPreimage(val raw: String?)
 
 internal sealed interface PlacementDraftAdmission {
     data object Absent : PlacementDraftAdmission
@@ -736,6 +796,8 @@ fun DiagnosticLauncher(
     onResume: (() -> Unit)? = null,
     legacyDataWithheld: Boolean = false,
     startEnabled: Boolean = true,
+    startStatus: String? = null,
+    startPending: Boolean = false,
 ) {
     var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
 
@@ -799,8 +861,10 @@ fun DiagnosticLauncher(
         Spacer(Modifier.height(12.dp))
         if (onResume != null) Button(onClick = onResume) { Text(stringResource(R.string.loc_learning_practice_resume)) }
         if (onViewLast != null) TextButton(onClick = onViewLast) { Text(stringResource(R.string.loc_learning_practice_previous)) }
-        if (!startEnabled) {
-            Text(stringResource(R.string.placement_draft_unavailable_preserved),
+        if (startPending) {
+            CircularProgressIndicator()
+        } else if (!startEnabled) {
+            Text(startStatus ?: stringResource(R.string.loc_learning_learner_practice_unavailable),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (legacyDataWithheld) {
             Text(stringResource(R.string.loc_learning_practice_previous_unverified))
