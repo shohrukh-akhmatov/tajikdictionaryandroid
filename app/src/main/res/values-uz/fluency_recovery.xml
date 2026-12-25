@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fluency_restart_unavailable">Bu mahalliy raund tugadi. Yangi raundni boshlang yoki ortga qayting.</string>
+    <string name="fluency_saved_direction_notice">Saqlangan ma’nolar boshqa tilda bo‘lishi mumkin.</string>
+</resources>

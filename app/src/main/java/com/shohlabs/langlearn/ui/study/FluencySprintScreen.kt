@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +78,59 @@ import kotlin.random.Random
  * must not authorize a previously rendered private task. */
 internal fun fluencyExactPhysicalWitness(expected: Any?, observed: Any?, physical: Any?): Boolean =
     expected != null && observed === expected && physical === expected
+
+/** Retain one original learner/frame/store across explicit fresh local rounds.
+ * Retired callbacks cannot affect a replacement ticket or reopen a changed source. */
+internal class FluencyRouteRecoveryFence<Owner : Any> {
+    private var ticket = Any()
+    private var originalOwner: Owner? = null
+    private var originalFrame: Any? = null
+    private var originalWitness: Any? = null
+    private var retired = false
+    private var closed = false
+
+    @Synchronized fun ticket(): Any = ticket
+    @Synchronized fun isActive(candidate: Any): Boolean = candidate === ticket && !retired && !closed
+    private fun matches(owner: Owner?, frame: Any?, witness: Any?): Boolean =
+        originalOwner != null && originalOwner == owner && originalFrame === frame && originalWitness === witness
+
+    @Synchronized fun permitsOffer(candidate: Any, owner: Owner, frame: Any, witness: Any): Boolean =
+        isActive(candidate) && (originalOwner == null || matches(owner, frame, witness))
+
+    @Synchronized fun pin(candidate: Any, owner: Owner, frame: Any, witness: Any): Boolean {
+        if (!permitsOffer(candidate, owner, frame, witness)) return false
+        if (originalOwner == null) {
+            originalOwner = owner
+            originalFrame = frame
+            originalWitness = witness
+        }
+        return true
+    }
+
+    @Synchronized fun observe(candidate: Any, owner: Owner?, frame: Any?, witness: Any?): Boolean {
+        if (candidate !== ticket || closed) return false
+        if (originalOwner != null && !matches(owner, frame, witness)) {
+            retired = true
+            closed = true
+        }
+        return !closed
+    }
+
+    @Synchronized fun retire(candidate: Any, owner: Owner?, frame: Any?, witness: Any?, recoverable: Boolean) {
+        if (candidate !== ticket || closed) return
+        retired = true
+        if (!recoverable || !matches(owner, frame, witness)) closed = true
+    }
+
+    @Synchronized fun canRetry(candidate: Any, owner: Owner?, frame: Any?, witness: Any?, foreground: Boolean): Boolean =
+        candidate === ticket && retired && !closed && foreground && matches(owner, frame, witness)
+
+    @Synchronized fun restart(candidate: Any, owner: Owner?, frame: Any?, witness: Any?, foreground: Boolean): Any? {
+        if (!canRetry(candidate, owner, frame, witness, foreground)) return null
+        retired = false
+        return Any().also { ticket = it }
+    }
+}
 
 internal data class FluencyLocalItem(
     val entryId: Long,
@@ -188,7 +242,6 @@ fun FluencySprintScreen(
     storeIncarnation: String? = null,
     checkpointStore: FluencyCheckpointStore? = null,
 ) {
-    val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val observedOwner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val observedFrame by settings.practicePresentation.collectAsStateWithLifecycle()
@@ -198,7 +251,10 @@ fun FluencySprintScreen(
     val latestOwnerId by rememberUpdatedState(ownerId)
     val latestIncarnation by rememberUpdatedState(storeIncarnation)
     val latestPracticeAvailable by rememberUpdatedState(normalPracticeAvailable)
-    val mount = remember(userData, settings, lifecycle) { Any() }
+    val recovery = remember(userData, settings, lifecycle) { FluencyRouteRecoveryFence<PracticeOwnership>() }
+    var activeMount by remember(recovery) { mutableStateOf(recovery.ticket()) }
+    val mount = activeMount
+    val scope = key(mount) { rememberCoroutineScope() }
     var disposed by remember(mount) { mutableStateOf(false) }
     var foreground by remember(mount) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
     var retired by remember(mount) { mutableStateOf(false) }
@@ -217,7 +273,8 @@ fun FluencySprintScreen(
     // original pre-navigation receipt. Never read private rows on arrival.
     fun canOffer(owner: PracticeOwnership?, frame: PracticePresentation, witness: Any?): Boolean {
         return owner != null && (owner.registered || owner.admitsAdultFeature) && witness != null && !captureAttempted &&
-            !disposed && !retired && foreground && lifecycle.currentState == Lifecycle.State.RESUMED &&
+            !disposed && !retired && activeMount === mount && recovery.permitsOffer(mount, owner, frame, witness) &&
+            foreground && lifecycle.currentState == Lifecycle.State.RESUMED &&
             settings.practicePresentation.value === frame && frame.allows(owner) && latestOwner == owner &&
             latestOwnerId == owner.learner.profileId && latestIncarnation == owner.learner.epoch &&
             fluencyExactPhysicalWitness(witness, latestObservedWitness, userData.currentLearnStoreWitness())
@@ -227,7 +284,8 @@ fun FluencySprintScreen(
         val owner = frozenOwner ?: return false
         val frame = frozenFrame ?: return false
         val witness = frozenWitness ?: return false
-        if (disposed || retired || !foreground || lifecycle.currentState != Lifecycle.State.RESUMED ||
+        if (disposed || retired || activeMount !== mount || !recovery.isActive(mount) ||
+            !foreground || lifecycle.currentState != Lifecycle.State.RESUMED ||
             settings.practicePresentation.value !== frame || !frame.allows(owner) || latestOwner != owner ||
             latestOwnerId != owner.learner.profileId || latestIncarnation != owner.learner.epoch ||
             !fluencyExactPhysicalWitness(witness, latestObservedWitness, userData.currentLearnStoreWitness())) return false
@@ -239,7 +297,13 @@ fun FluencySprintScreen(
             userData.isCurrentReaderLibraryMount(receipt, frame, witness)
     }
 
-    fun retire() {
+    fun retire(recoverable: Boolean = true) {
+        val attached = frozenReceipt?.settingsAttachment?.isCurrent?.value != false
+        // The physical source must remain exact, even if the route is no longer
+        // foreground. No retry if the owner/store or its attachment changed.
+        val physical = userData.currentLearnStoreWitness()
+        recovery.retire(mount, latestOwner, settings.practicePresentation.value, physical,
+            recoverable && attached && physical === latestObservedWitness)
         retired = true
         busy = false
         snapshot = null
@@ -248,28 +312,61 @@ fun FluencySprintScreen(
         frozenReceipt = null
     }
 
+    fun canRetry(): Boolean {
+        val owner = latestOwner ?: return false
+        val frame = settings.practicePresentation.value
+        val witness = userData.currentLearnStoreWitness() ?: return false
+        return !disposed && activeMount === mount && retired && !busy && foreground &&
+            lifecycle.currentState == Lifecycle.State.RESUMED && frame.allows(owner) &&
+            latestOwnerId == owner.learner.profileId && latestIncarnation == owner.learner.epoch &&
+            fluencyExactPhysicalWitness(witness, latestObservedWitness, userData.currentLearnStoreWitness()) &&
+            recovery.canRetry(mount, owner, frame, witness, foreground = true)
+    }
+
+    fun restart() {
+        if (!canRetry()) return
+        val owner = latestOwner ?: return
+        val frame = settings.practicePresentation.value
+        val witness = userData.currentLearnStoreWitness() ?: return
+        val successor = recovery.restart(mount, owner, frame, witness,
+            foreground = lifecycle.currentState == Lifecycle.State.RESUMED) ?: return
+        // Retire the old key synchronously. Its canceled work cannot publish
+        // into the fresh mounted state, which still needs an explicit Start.
+        activeMount = successor
+    }
+
     fun back() {
-        if (disposed || lifecycle.currentState != Lifecycle.State.RESUMED) return
-        retire()
+        if (disposed || activeMount !== mount || lifecycle.currentState != Lifecycle.State.RESUMED) return
+        retire(recoverable = false)
         onBack()
     }
 
     DisposableEffect(mount) {
         val observer = LifecycleEventObserver { _, event ->
             foreground = lifecycle.currentState == Lifecycle.State.RESUMED
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
-                event == Lifecycle.Event.ON_DESTROY) retire()
+            if (event == Lifecycle.Event.ON_DESTROY) retire(recoverable = false)
+            else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) retire()
         }
         lifecycle.addObserver(observer)
         onDispose {
             disposed = true
-            retire()
+            retire(recoverable = false)
             lifecycle.removeObserver(observer)
         }
     }
 
     LaunchedEffect(mount, observedOwner, observedFrame, observedWitness, ownerId, storeIncarnation, foreground) {
-        if (captureAttempted && !retired && !currentMount()) retire()
+        // Even while a retry is offered, a changed or lost original source
+        // closes the route. A later observation cannot remint that authority.
+        val actualFrame = settings.practicePresentation.value
+        val physical = userData.currentLearnStoreWitness()
+        val coherent = observedFrame === actualFrame && observedWitness === physical &&
+            observedOwner?.let { ownerId == it.learner.profileId && storeIncarnation == it.learner.epoch } == true
+        if (!recovery.observe(mount, observedOwner.takeIf { coherent }, actualFrame, physical)) {
+            retire(recoverable = false)
+        } else if (captureAttempted && !retired && !currentMount()) {
+            retire()
+        }
     }
     val admittedReceipt = frozenReceipt
     LaunchedEffect(mount, admittedReceipt) {
@@ -283,6 +380,7 @@ fun FluencySprintScreen(
         if (!canOffer(renderedOwner, renderedFrame, renderedWitness) || busy) return
         val owner = renderedOwner ?: return
         val witness = renderedWitness ?: return
+        if (!recovery.pin(mount, owner, renderedFrame, witness)) return
         // Reserve this exact new explicit visit synchronously, before the
         // first asynchronous capture or read. No later owner can remint it.
         captureAttempted = true
@@ -391,7 +489,7 @@ fun FluencySprintScreen(
                     ready = currentMount() && snapshot === source && sprintDeck.isEmpty() && latestPracticeAvailable
                 }
                 if (admitted && ready && currentMount() && latestPracticeAvailable) {
-                    retire()
+                    retire(recoverable = false)
                     onStartNormalPractice() // parent independently checks its own captured launch snapshot
                 } else retire()
             } catch (cancelled: CancellationException) {
@@ -442,7 +540,7 @@ fun FluencySprintScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.fluency_title), fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(R.string.fluency_local_saved_drill_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = { back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -453,7 +551,7 @@ fun FluencySprintScreen(
     ) { padding ->
         // The unadmitted screen never reveals a private count, word or score.
         // It only offers a fresh explicit local drill; no old route resumes.
-        if (!captureAttempted && !retired) {
+        if (!captureAttempted && !retired && recovery.isActive(mount)) {
             val renderedOwner = observedOwner
             val renderedFrame = observedFrame
             val renderedWitness = observedWitness
@@ -469,6 +567,8 @@ fun FluencySprintScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.fluency_local_saved_drill_body), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.fluency_saved_direction_notice), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(20.dp))
                 Button(onClick = { freshStart(renderedOwner, renderedFrame, renderedWitness) },
                     enabled = canOffer(renderedOwner, renderedFrame, renderedWitness) && !busy,
@@ -495,23 +595,35 @@ fun FluencySprintScreen(
                 Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = stringResource(R.string.fluency_title),
+                    text = stringResource(R.string.fluency_local_saved_drill_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = stringResource(if (snapshot != null && currentMount()) R.string.fluency_local_saved_unavailable
-                        else R.string.fluency_local_saved_drill_body),
+                    text = stringResource(when {
+                        snapshot != null && currentMount() -> R.string.fluency_local_saved_unavailable
+                        canRetry() -> R.string.fluency_restart_unavailable
+                        else -> R.string.wordgame_session_unavailable
+                    }),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(20.dp))
                 val renderedSource = snapshot
-                Button(onClick = { regularPractice(renderedSource) }, enabled = currentMount() && snapshot != null && !busy && latestPracticeAvailable, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.fluency_practice_deck))
+                if (canRetry()) {
+                    Button(onClick = { restart() }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.search_retry))
+                    }
+                } else if (currentMount() && renderedSource != null && latestPracticeAvailable) {
+                    Button(onClick = { regularPractice(renderedSource) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.fluency_practice_deck))
+                    }
+                }
+                OutlinedButton(onClick = { back() }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.back))
                 }
             }
             return@Scaffold
@@ -566,7 +678,7 @@ fun FluencySprintScreen(
                             tint = LocalExtendedColors.current.success,
                             modifier = Modifier.size(56.dp),
                         )
-                        Text(stringResource(R.string.fluency_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.fluency_local_saved_drill_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(stringResource(R.string.fluency_local_saved_drill_body),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center)
@@ -625,6 +737,9 @@ fun FluencySprintScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text(stringResource(R.string.fluency_saved_direction_notice),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center)
                     }
                 }
 

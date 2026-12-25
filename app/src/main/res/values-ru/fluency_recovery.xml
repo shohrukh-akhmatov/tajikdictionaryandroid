@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fluency_restart_unavailable">Этот раунд завершён. Начните новый или вернитесь назад.</string>
+    <string name="fluency_saved_direction_notice">Сохранённые значения могут быть на другом языке.</string>
+</resources>
