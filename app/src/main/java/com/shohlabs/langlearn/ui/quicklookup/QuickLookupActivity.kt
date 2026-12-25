@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
@@ -64,8 +65,12 @@ import com.shohlabs.langlearn.domain.model.Example
 import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.ui.components.LanguageTag
+import com.shohlabs.langlearn.ui.components.InstalledTtsVoice
+import com.shohlabs.langlearn.ui.components.chooseInstalledOfflineVoice
+import com.shohlabs.langlearn.ui.components.confirmsInstalledOfflineVoice
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.theme.TajikDictionaryTheme
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Bounds the actual text without truncating it into a different lookup. */
@@ -108,6 +113,18 @@ internal fun quickLookupDetailMatches(row: SearchResult, detail: EntryDetail, mo
 
 internal fun quickLookupOfflineVoice(languageCode: String, voiceLanguage: String, needsNetwork: Boolean): Boolean =
     !needsNetwork && languageCode == voiceLanguage
+
+/** The engine must report a voice feature set without a download requirement. */
+internal fun quickLookupVoiceInstalled(features: Set<String>?): Boolean =
+    features != null && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features
+
+private fun quickLookupVoiceMetadata(voice: Voice?): InstalledTtsVoice<Voice>? {
+    if (voice == null) return null
+    val name = voice.name ?: return null
+    val locale = voice.locale ?: return null
+    return InstalledTtsVoice(voice, name, locale, voice.isNetworkConnectionRequired,
+        quickLookupVoiceInstalled(voice.features))
+}
 
 /** This receipt is minted only at the original external intent delivery. A
  * later composition cannot substitute its owner, mode, repository or store. */
@@ -346,14 +363,14 @@ class QuickLookupActivity : AppCompatActivity() {
                                 if (tts !== initialized || !stillCurrent() || !admit(rendered.source) || !stillCurrent()) return@voice
                                 val spoken = runCatching {
                                     if (status != TextToSpeech.SUCCESS) return@runCatching false
-                                    val voice = initialized.voices.orEmpty()
-                                        .filter { quickLookupOfflineVoice(language.code, it.locale.language, it.isNetworkConnectionRequired) }
-                                        .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
-                                        .firstOrNull() ?: return@runCatching false
-                                    if (!stillCurrent() || initialized.setVoice(voice) != TextToSpeech.SUCCESS) return@runCatching false
-                                    val selected = initialized.voice ?: return@runCatching false
-                                    if (selected.name != voice.name ||
-                                        !quickLookupOfflineVoice(language.code, selected.locale.language, selected.isNetworkConnectionRequired) ||
+                                    val locale = if (language == Language.ENGLISH) Locale.US else Locale.forLanguageTag(language.code)
+                                    val candidates = initialized.voices.orEmpty()
+                                        .mapNotNull(::quickLookupVoiceMetadata)
+                                        .filter { quickLookupOfflineVoice(language.code, it.locale.language, it.networkRequired) }
+                                    val voice = chooseInstalledOfflineVoice(locale, candidates) ?: return@runCatching false
+                                    if (!stillCurrent() || initialized.setVoice(voice.native) != TextToSpeech.SUCCESS) return@runCatching false
+                                    val selected = quickLookupVoiceMetadata(initialized.voice)
+                                    if (!confirmsInstalledOfflineVoice(voice, selected, locale) ||
                                         !stillCurrent()) return@runCatching false
                                     initialized.speak(word, TextToSpeech.QUEUE_FLUSH, null, "quick_lookup") == TextToSpeech.SUCCESS
                                 }.getOrDefault(false)
