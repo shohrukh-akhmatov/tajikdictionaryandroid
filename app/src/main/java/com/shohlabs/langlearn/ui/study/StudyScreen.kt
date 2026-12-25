@@ -392,7 +392,7 @@ fun StudyScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 title = {
-                    StudyLanguageTitle(deckTitle, settings)
+                    ReadOnlyStudyLanguageTitle(deckTitle, mode)
                 },
                 navigationIcon = {
                     IconButton(onClick = { visit.revoke(); onBack() }) {
