@@ -267,6 +267,10 @@ data class LeaderboardPeerEntity(
     val importedAtMs: Long,
 )
 
+// Only rows corresponding to the bounded visible lookup history; deterministic
+// ordering keeps unrelated saved-word updates from changing the projection.
+private const val HISTORY_FAVORITES_SQL = "SELECT favorites.* FROM favorites WHERE entryId IN (SELECT entryId FROM history ORDER BY viewedAt DESC, entryId ASC LIMIT ${HistoryDao.MAX_HISTORY}) ORDER BY entryId ASC"
+
 @Dao
 interface FavoritesDao {
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
@@ -274,6 +278,12 @@ interface FavoritesDao {
 
     @Query("SELECT * FROM favorites")
     suspend fun getAll(): List<FavoriteEntity>
+
+    @Query(HISTORY_FAVORITES_SQL)
+    fun observeForRecentHistory(): Flow<List<FavoriteEntity>>
+
+    @Query(HISTORY_FAVORITES_SQL)
+    suspend fun getForRecentHistory(): List<FavoriteEntity>
 
     @Query("SELECT * FROM favorites WHERE entryId = :entryId")
     suspend fun get(entryId: Long): FavoriteEntity?
@@ -299,6 +309,10 @@ interface HistoryDao {
     @Query("SELECT * FROM history")
     suspend fun getAll(): List<HistoryEntity>
 
+    // The extra row is an overflow witness, never silently dropped by an owned read.
+    @Query("SELECT * FROM history ORDER BY viewedAt DESC, entryId ASC LIMIT $MAX_HISTORY_ADMISSION_ROWS")
+    suspend fun getForAdmission(): List<HistoryEntity>
+
     @Query("SELECT * FROM history WHERE entryId = :entryId")
     suspend fun get(entryId: Long): HistoryEntity?
 
@@ -317,6 +331,7 @@ interface HistoryDao {
 
     companion object {
         const val MAX_HISTORY = 200
+        const val MAX_HISTORY_ADMISSION_ROWS = MAX_HISTORY + 1
     }
 }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
@@ -20,7 +21,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,9 +81,9 @@ internal suspend fun applyHistoryRemoval(
     val exact = historySnapshot(expected) ?: return false
     if (!current() || exact.isEmpty() || (!all && exact.size != 1)) return false
     if (all) {
-        if (historySnapshot(dao.getAll()) != exact || !current()) return false
+        if (historySnapshot(dao.getForAdmission()) != exact || !current()) return false
         dao.clear()
-        check(current() && dao.getAll().isEmpty() && current())
+        check(current() && dao.getForAdmission().isEmpty() && current())
     } else {
         val row = exact.single()
         if (dao.get(row.entryId) != row || !current()) return false
@@ -107,7 +107,7 @@ internal suspend fun removeOwnedHistory(
         // A separate owned read after commit; no inference from a pending or
         // newer row, and no false success after owner retirement.
         val absent = userData.withOwnedWordGameTransaction(receipt) { database ->
-            if (!current()) false else if (all) database.history().getAll().isEmpty() && current()
+            if (!current()) false else if (all) database.history().getForAdmission().isEmpty() && current()
             else expected.size == 1 && database.history().get(expected.single().entryId) == null && current()
         } == true
         if (absent && current()) HistoryRemovalOutcome.CONFIRMED else HistoryRemovalOutcome.UNCONFIRMED
@@ -194,7 +194,7 @@ internal fun HistoryPane(
     }
     // Ambient flows are invalidation signals only, never owner-proven displayed rows.
     val historySignal: List<HistoryEntity>? by userData.history.collectAsStateWithLifecycle(initialValue = null)
-    val favoriteSignal: List<FavoriteEntity>? by userData.favorites.collectAsStateWithLifecycle(initialValue = null)
+    val favoriteSignal: List<FavoriteEntity>? by userData.historyFavorites.collectAsStateWithLifecycle(initialValue = null)
     val witnessState = userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     val witness = witnessState.value // freeze this rendered witness in the effect
     val signalsReady = historySignal != null && favoriteSignal != null
@@ -242,9 +242,9 @@ internal fun HistoryPane(
             captured.install(ticket)
             val owned = userData.withOwnedWordGameTransaction(receipt) { database ->
                 check(captured.current(ticket))
-                val rows = requireNotNull(historySnapshot(database.history().getAll()))
+                val rows = requireNotNull(historySnapshot(database.history().getForAdmission()))
                     .sortedWith(compareByDescending<HistoryEntity> { it.viewedAt }.thenBy { it.entryId })
-                val favorites = database.favorites().getAll()
+                val favorites = database.favorites().getForRecentHistory()
                 check(captured.current(ticket))
                 HistoryDisplay(captured, ticket, receipt, rows, favorites)
             }
@@ -361,55 +361,46 @@ internal fun HistoryPane(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(key = "history_card") {
+                items(history, key = { "history_row_${it.entryId}" }) { item ->
                     AppCard {
-                        history.forEachIndexed { idx, item ->
-                            val favorite = byId[item.entryId]?.singleOrNull()
-                            val isSaved = favorite != null && favorite.lang == item.lang && favorite.headword == item.headword && favorite.preview == item.preview
-                            WordRow(
-                                language = Language.fromCode(item.lang),
-                                headword = if (item.lookupCount >= 2) "${item.headword}  ·  ${item.lookupCount}×" else item.headword,
-                                preview = item.preview,
-                                onClick = { searchCurrentDictionary(rendered, item) },
-                                trailing = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(enabled = !busy && onSearchCurrentWord != null,
-                                            onClick = { searchCurrentDictionary(rendered, item) }) {
-                                            Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.qualified_saved_search),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        // The legacy favorite/tombstone write is not an
-                                        // owned qualified writer. Keep the exact read label,
-                                        // but do not dispatch an unverified numeric action.
-                                        IconButton(enabled = false, onClick = {}) {
-                                            Icon(
-                                                if (isSaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                                contentDescription = stringResource(
-                                                    if (isSaved) R.string.entry_remove_saved_word_action
-                                                    else R.string.entry_save_word_action,
-                                                ),
-                                                tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        IconButton(enabled = !busy && !unconfirmed,
-                                            onClick = { remove(rendered, listOf(item), all = false) }) {
-                                            Icon(
-                                                Icons.Filled.Close,
-                                                contentDescription = stringResource(R.string.remove),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
+                        val favorite = byId[item.entryId]?.singleOrNull()
+                        val isSaved = favorite != null && favorite.lang == item.lang && favorite.headword == item.headword && favorite.preview == item.preview
+                        WordRow(
+                            language = Language.fromCode(item.lang),
+                            headword = if (item.lookupCount >= 2) "${item.headword}  ·  ${item.lookupCount}×" else item.headword,
+                            preview = item.preview,
+                            onClick = { searchCurrentDictionary(rendered, item) },
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(enabled = !busy && onSearchCurrentWord != null,
+                                        onClick = { searchCurrentDictionary(rendered, item) }) {
+                                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.qualified_saved_search),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                },
-                            )
-                            if (idx < history.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
-                        }
+                                    // The legacy favorite/tombstone write is not an
+                                    // owned qualified writer. Keep the exact read label,
+                                    // but do not dispatch an unverified numeric action.
+                                    IconButton(enabled = false, onClick = {}) {
+                                        Icon(
+                                            if (isSaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                            contentDescription = stringResource(
+                                                if (isSaved) R.string.entry_remove_saved_word_action
+                                                else R.string.entry_save_word_action,
+                                            ),
+                                            tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(enabled = !busy && !unconfirmed,
+                                        onClick = { remove(rendered, listOf(item), all = false) }) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.remove),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
                 if (!busy && confirmClear == null && !unconfirmed && !failed) {
