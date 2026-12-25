@@ -15,7 +15,9 @@ import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.domain.model.Language
 import java.util.concurrent.Executors
 
-// Share one bounded release worker even for ephemeral Quick Lookup players.
+// A single release worker serves both playback paths. The shared allocation
+// budget includes queued and executing native release work, so the executor
+// can never accumulate more independent native players than the hard bound.
 private val audioReleaseExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "BundledAudioRelease").apply { isDaemon = true }
 }
@@ -25,13 +27,20 @@ private val audioReleaseExecutor = Executors.newSingleThreadExecutor { runnable 
 @MainThread
 internal fun retireBundledAudio(player: MediaPlayer, lifetime: DeferredAudioLifetime) {
     lifetime.retire {
+        val allocation = lifetime.takeAllocation()
         runCatching { player.setOnPreparedListener(null) }
         runCatching { player.setOnCompletionListener(null) }
         runCatching { player.setOnErrorListener(null) }
         // Silence even if stop is unavailable for a transitional player state.
         runCatching { player.setVolume(0f, 0f) }
         runCatching { if (player.isPlaying) player.stop() }
-        audioReleaseExecutor.execute { runCatching { player.release() } }
+        audioReleaseExecutor.execute {
+            // Never return capacity on an uncertain native release. A failed
+            // release safely reduces future admission instead of permitting
+            // unbounded native resource growth.
+            if (runCatching { player.release() }.isSuccess) allocation?.confirmReleased()
+            else Log.w("BundledAudioRelease", "Native audio release failed")
+        }
     }
 }
 
@@ -130,6 +139,7 @@ class SentenceAudioPlayer(
         val lifetime = DeferredAudioLifetime(admitPlayback)
         if (!lifetime.isCurrent()) return false
         stop()
+        if (!lifetime.reserveAllocation()) return false
         playbackToken += 1
         val token = playbackToken
         activeOnFailure = onFailure
@@ -215,7 +225,7 @@ class SentenceAudioPlayer(
             true
         }.getOrElse { err ->
             Log.w(TAG, "Native audio preparation failed: ${err.javaClass.simpleName}")
-            created?.let { retireBundledAudio(it, lifetime) }
+            created?.let { retireBundledAudio(it, lifetime) } ?: lifetime.retireUnconstructed()
             abandonTransientFocus()
             mediaPlayer = null
             activeLifetime = null
