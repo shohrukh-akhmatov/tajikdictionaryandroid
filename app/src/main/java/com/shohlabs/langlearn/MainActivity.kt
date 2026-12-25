@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.core.AppLinks
 import com.shohlabs.langlearn.core.AppLinkTarget
 import com.shohlabs.langlearn.core.PrivateChallengeCapability
+import com.shohlabs.langlearn.data.dictionary.DictionarySearchBudget
 import com.shohlabs.langlearn.data.settings.AppLanguage
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.ui.LaunchRequest
@@ -167,13 +168,19 @@ class MainActivity : AppCompatActivity() {
             ?.takeIf { it > 0L }
         var openPractice = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_PRACTICE"
         var openSearch = intent?.action == "com.shohlabs.langlearn.ACTION_OPEN_SEARCH"
-        var query = when (intent?.action) {
-            Intent.ACTION_PROCESS_TEXT ->
-                intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
-            Intent.ACTION_SEND ->
-                intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-            else -> ""
+        val externalText = when (intent?.action) {
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            else -> null
         }
+        val admittedText = DictionarySearchBudget.externalText(externalText)
+        if (admittedText == null) {
+            // Reject before copying/trimming an oversized external selection.
+            // The user can return to the sending app and select a shorter text.
+            android.widget.Toast.makeText(this, R.string.search_query_too_long, android.widget.Toast.LENGTH_SHORT).show()
+            openSearch = true
+        }
+        var query = admittedText.orEmpty()
         var grammarTargetId = ""
         var watchLessonId = ""
         if (intent?.action == Intent.ACTION_VIEW) {
