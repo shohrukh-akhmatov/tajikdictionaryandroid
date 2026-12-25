@@ -13,6 +13,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.shohlabs.langlearn.domain.model.DictionaryMode
+import com.shohlabs.langlearn.domain.model.StudyPlan
 import com.shohlabs.langlearn.ui.study.StudyLanguageSelectionGate
 
 /** `studyMode` (Learn) is a separate setting from the dictionary/search mode; same rules as iOS `SettingsStore`. */
@@ -87,6 +88,7 @@ class StudyModeSettingsTest {
 
     @Test
     fun staleProfileAndWrongFrameCannotChangeAnotherLearner() = runBlocking {
+        settings.updatePurchases(StudyPlan.PRO, false)
         val original = settings.generalLearningOwnership.first()!!
         val firstFrame = settings.practicePresentation.value
         val replacement = settings.addProfile("Other", "", "")!!
