@@ -54,6 +54,7 @@ import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.domain.model.ProfileStatsSnapshot
 import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
+import com.shohlabs.langlearn.domain.model.SentenceCheck
 import com.shohlabs.langlearn.domain.model.StudyPlan
 import java.io.IOException
 import java.io.StringReader
@@ -290,6 +291,72 @@ internal class ReaderSentenceVisit(
 }
 
 internal enum class ReaderTranslationAllowance { ADMITTED, LIMIT, STALE, UNCONFIRMED }
+
+/** Exact settings-only authority for an advisory checker (no Room data is needed). */
+internal data class SentenceCheckAccess(
+    val owner: PracticeOwnership,
+    val plan: StudyPlan,
+    val planEpoch: String,
+    val frame: PracticePresentation,
+)
+
+/** Current draft generation and at most one final allowance admission per attempt. */
+internal class SentenceCheckVisit(val access: SentenceCheckAccess) {
+    internal class Attempt internal constructor(val draft: String, internal val visit: SentenceCheckVisit) {
+        internal var admitted = false
+        internal var debitStarted = false
+        internal var confirmed = false
+        internal var published = false
+    }
+
+    private var retired = false
+    private var current: Attempt? = null
+    private val mutableUnconfirmed = MutableStateFlow(false)
+    val unconfirmed = mutableUnconfirmed.asStateFlow()
+
+    @Synchronized fun begin(draft: String): Attempt? {
+        if (retired || mutableUnconfirmed.value || draft.isBlank()) return null
+        if (current?.let { !it.published } == true) return null
+        return Attempt(draft, this).also { current = it }
+    }
+
+    @Synchronized fun isCurrent(attempt: Attempt): Boolean =
+        !retired && !mutableUnconfirmed.value && current === attempt && !attempt.published
+
+    /** Edit admission is serialized with explicit draft/lifecycle revocations. */
+    @Synchronized fun admit(attempt: Attempt, action: () -> Unit): Boolean {
+        if (!isCurrent(attempt) || attempt.admitted) return false
+        attempt.admitted = true
+        action()
+        return true
+    }
+
+    @Synchronized fun confirmAdmitted(attempt: Attempt): Boolean {
+        if (!isCurrent(attempt) || !attempt.admitted) return false
+        attempt.confirmed = true
+        return true
+    }
+
+    @Synchronized fun publish(attempt: Attempt, requireConfirmed: Boolean, action: () -> Unit): Boolean {
+        if (!isCurrent(attempt) || (requireConfirmed && !attempt.confirmed)) return false
+        attempt.published = true
+        action()
+        return true
+    }
+
+    @Synchronized fun invalidateDraft() { current = null }
+
+    @Synchronized fun markUnconfirmed(attempt: Attempt): Boolean {
+        if (attempt.visit !== this || !attempt.debitStarted) return false
+        current = null
+        mutableUnconfirmed.value = true
+        return true
+    }
+
+    @Synchronized fun revoke() { retired = true; current = null }
+}
+
+internal enum class SentenceCheckAllowance { ADMITTED, LIMIT, STALE, UNCONFIRMED }
 
 /** Owner-qualified fields used when assembling an actual WordGame round. No draft/report bytes. */
 internal data class WordGameLaunchSettings(
@@ -2269,6 +2336,109 @@ class SettingsRepository internal constructor(
             }
         }
         return published
+    }
+
+    private fun resolveSentenceCheckAccess(prefs: Preferences, frame: PracticePresentation): SentenceCheckAccess? {
+        val owner = admittedGeneralLearningOwner(prefs) ?: return null
+        if (!frame.allows(owner)) return null
+        return SentenceCheckAccess(owner, plan(prefs), prefs[paidWritingPlanEpochKey].orEmpty(), frame)
+    }
+
+    internal val sentenceCheckAccess: Flow<SentenceCheckAccess?> = store.data
+        .combine(practicePresentation) { prefs, frame ->
+            runCatching { resolveSentenceCheckAccess(prefs, frame) }.getOrNull()
+        }.combine(paidWritingPlanUnconfirmed) { access, unconfirmed ->
+            access?.takeUnless { unconfirmed || paidWritingPlanUnconfirmed.value ||
+                it.frame !== practicePresentation.value }
+        }.catch { failure -> if (failure is IOException) emit(null) else throw failure }
+        .distinctUntilChanged()
+
+    private fun permitsSentenceCheckAccess(expected: SentenceCheckAccess): Boolean =
+        !paidWritingPlanUnconfirmed.value && !practiceRestoreUnconfirmed &&
+            expected.owner.settingsIdentity === practiceSettingsIdentity &&
+            expected.owner.learner.epoch != unavailableRestoreEpoch &&
+            expected.frame === mutablePracticePresentation.value && expected.frame.allows(expected.owner)
+
+    /**
+     * Charge only a complete current advisory result. Unlimited Android remains
+     * a read-only admission, not a Preferences write or allowance counter tick.
+     * If an admitted debit loses its acknowledgement, never replay it.
+     */
+    internal suspend fun consumeSentenceCheckForOwner(
+        visit: SentenceCheckVisit,
+        attempt: SentenceCheckVisit.Attempt,
+        count: Int,
+        resultsCount: Int,
+        todayEpoch: Long = java.time.LocalDate.now().toEpochDay(),
+        enforceQuota: Boolean = !StudyAccessPolicy.isStudyUnlimited,
+    ): SentenceCheckAllowance = savedRowsTransitionFence.withLock {
+        val expected = visit.access
+        val caller = currentCoroutineContext()
+        if (visit.unconfirmed.value) return@withLock SentenceCheckAllowance.UNCONFIRMED
+        if (count !in 1..4000 || count != resultsCount || !permitsSentenceCheckAccess(expected) ||
+            !visit.isCurrent(attempt) || !SentenceCheck.withinBudget(attempt.draft) ||
+            SentenceCheck.sentences(attempt.draft).size != count) return@withLock SentenceCheckAllowance.STALE
+        var outcome = SentenceCheckAllowance.STALE
+        try {
+            if (!enforceQuota || expected.plan.includesPlus) {
+                val prefs = store.data.first()
+                caller.ensureActive()
+                if (permitsSentenceCheckAccess(expected) &&
+                    resolveSentenceCheckAccess(prefs, expected.frame) == expected) {
+                    visit.admit(attempt) { outcome = SentenceCheckAllowance.ADMITTED }
+                }
+            } else {
+                store.edit { prefs ->
+                    caller.ensureActive()
+                    if (!permitsSentenceCheckAccess(expected) ||
+                        resolveSentenceCheckAccess(prefs, expected.frame) != expected) return@edit
+                    visit.admit(attempt) {
+                        caller.ensureActive()
+                        val allowance = StudyAllowance.SENTENCES
+                        if (computeRemaining(prefs, allowance, todayEpoch) < count) {
+                            outcome = SentenceCheckAllowance.LIMIT
+                        } else {
+                            attempt.debitStarted = true
+                            if (prefs[studyUsageDayKey] != todayEpoch) {
+                                prefs[studyUsageDayKey] = todayEpoch
+                                prefs[studyUsageSentencesKey] = 0
+                                prefs[studyUsageTranslationsKey] = 0
+                            }
+                            val key = usageKey(allowance)
+                            prefs[key] = (prefs[key] ?: 0) + count
+                            outcome = SentenceCheckAllowance.ADMITTED
+                        }
+                    }
+                }
+            }
+            caller.ensureActive()
+            if (outcome == SentenceCheckAllowance.ADMITTED && !visit.confirmAdmitted(attempt))
+                SentenceCheckAllowance.STALE else outcome
+        } catch (cancelled: CancellationException) {
+            visit.markUnconfirmed(attempt)
+            throw cancelled
+        } catch (_: Exception) {
+            if (visit.markUnconfirmed(attempt)) SentenceCheckAllowance.UNCONFIRMED else SentenceCheckAllowance.STALE
+        }
+    }
+
+    /** Final current owner + exact draft generation publication, no quota mutation. */
+    internal suspend fun withCurrentSentenceCheckVisit(
+        visit: SentenceCheckVisit,
+        attempt: SentenceCheckVisit.Attempt,
+        requireConfirmed: Boolean = false,
+        action: () -> Unit,
+    ): Boolean = savedRowsTransitionFence.withLock {
+        val expected = visit.access
+        if (!permitsSentenceCheckAccess(expected)) return@withLock false
+        val current = try {
+            resolveSentenceCheckAccess(store.data.first(), expected.frame)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { return@withLock false }
+        if (!permitsSentenceCheckAccess(expected) || current != expected) return@withLock false
+        currentCoroutineContext().ensureActive()
+        visit.publish(attempt, requireConfirmed, action)
     }
 
     val referralCode: Flow<String> = store.data.map { prefs -> prefs[referralCodeKey].orEmpty() }

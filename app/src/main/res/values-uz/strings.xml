@@ -863,4 +863,7 @@
     <string name="search_retry">Qayta urinish</string>
     <string name="grammar_roadmap_progress_unavailable">Grammatika bo‘yicha natijalaringiz hozir mavjud emas. Darslar va testlarni ochishingiz mumkin.</string>
     <string name="grammar_roadmap_unit_public_stats_fmt">%1$d mavzu · ~%2$d daq</string>
+    <string name="sentence_check_failed_retry">Grammatika tekshiruvini yakunlab bo‘lmadi. Qayta urinib ko‘ring.</string>
+    <string name="sentence_check_unconfirmed">Tekshiruv limiti tasdiqlanmadi. Yangi tekshiruvdan oldin bu ekranni yoping va qayta oching.</string>
+    <string name="sentence_check_owner_unavailable">Joriy profil yoki o‘quv seansi mavjud emas. Bu ekranni yoping va qayta oching.</string>
 </resources>

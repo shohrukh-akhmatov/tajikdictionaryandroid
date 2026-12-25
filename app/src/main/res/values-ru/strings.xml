@@ -863,4 +863,7 @@
     <string name="search_retry">Повторить</string>
     <string name="grammar_roadmap_progress_unavailable">Ваш прогресс по грамматике сейчас недоступен. Уроки и тесты по-прежнему доступны.</string>
     <string name="grammar_roadmap_unit_public_stats_fmt">%1$d тем · ~%2$d мин</string>
+    <string name="sentence_check_failed_retry">Не удалось завершить проверку грамматики. Попробуйте ещё раз.</string>
+    <string name="sentence_check_unconfirmed">Не удалось подтвердить использование лимита. Закройте этот экран и откройте его снова перед новой проверкой.</string>
+    <string name="sentence_check_owner_unavailable">Текущий профиль или учебный сеанс недоступны. Закройте и снова откройте этот экран.</string>
 </resources>

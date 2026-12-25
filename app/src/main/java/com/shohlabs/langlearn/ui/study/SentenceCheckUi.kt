@@ -22,6 +22,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,11 +34,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
+import com.shohlabs.langlearn.data.settings.SentenceCheckAllowance
+import com.shohlabs.langlearn.data.settings.SentenceCheckVisit
 import com.shohlabs.langlearn.domain.model.HarperGrammarBridge
-import com.shohlabs.langlearn.domain.model.LearnerProfile
 import com.shohlabs.langlearn.domain.model.SentenceCheck
 import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
@@ -46,6 +52,9 @@ import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,20 +65,91 @@ fun SentenceCheckCard(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val rawRemaining by settings.remainingAllowanceFlow(StudyAllowance.SENTENCES)
-        .collectAsStateWithLifecycle(initialValue = StudyAllowance.SENTENCES.dailyBaseLimit)
-    val remaining = if (StudyAccessPolicy.isStudyUnlimited) Int.MAX_VALUE else rawRemaining
-    val activeProfile by settings.activeProfile
-        .collectAsStateWithLifecycle(initialValue = LearnerProfile.defaultProfile())
-
+    // No quota ticker or allowance observation on the currently unlimited Android build.
+    val remaining = if (StudyAccessPolicy.isStudyUnlimited) Int.MAX_VALUE else {
+        remember(settings) { settings.remainingAllowanceFlow(StudyAllowance.SENTENCES) }
+            .collectAsStateWithLifecycle(initialValue = null).value
+    }
+    val access by settings.sentenceCheckAccess.collectAsStateWithLifecycle(initialValue = null)
+    val frame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
+    var visit by remember { mutableStateOf<SentenceCheckVisit?>(null) }
+    var ownerRetired by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var checked by remember { mutableStateOf<List<Pair<String, List<WritingIssue>>>>(emptyList()) }
-    var isChecking by remember { mutableStateOf(false) }
+    var activeAttempt by remember { mutableStateOf<SentenceCheckVisit.Attempt?>(null) }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var needsBatchUnlock by remember { mutableStateOf(false) }
 
+    fun invalidateDraft() {
+        visit?.invalidateDraft()
+        activeAttempt = null
+        checkJob?.cancel()
+        checkJob = null
+        checked = emptyList()
+        message = null
+        needsBatchUnlock = false
+    }
+    fun retireOwner() {
+        ownerRetired = true
+        visit?.revoke()
+        invalidateDraft()
+    }
+    fun ownerCurrent(currentVisit: SentenceCheckVisit): Boolean =
+        visit === currentVisit && !ownerRetired && resumed &&
+            lifecycle.currentState == Lifecycle.State.RESUMED &&
+            access == currentVisit.access && frame === currentVisit.access.frame &&
+            settings.practicePresentation.value === currentVisit.access.frame &&
+            currentVisit.access.frame.allows(currentVisit.access.owner)
+
+    LaunchedEffect(settings, frame) { settings.refreshPracticePresentation() }
+    LaunchedEffect(access, frame) {
+        val latest = access
+        val original = visit
+        if (original == null && !ownerRetired && latest != null &&
+            latest.frame === frame && settings.practicePresentation.value === frame && frame.allows(latest.owner)) {
+            visit = SentenceCheckVisit(latest)
+        } else if (original != null && (latest != original.access || frame !== original.access.frame ||
+                settings.practicePresentation.value !== original.access.frame)) {
+            retireOwner() // No A -> B -> A re-admission in the same sheet.
+        }
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    resumed = false
+                    // Preserve the text for this same owner, never replay a check.
+                    invalidateDraft()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            resumed = false
+            ownerRetired = true
+            visit?.revoke()
+            invalidateDraft()
+        }
+    }
+
+    val renderedVisit = visit
+    if (renderedVisit == null || !ownerCurrent(renderedVisit)) {
+        Text(stringResource(R.string.sentence_check_owner_unavailable),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier)
+        return
+    }
+    val unconfirmed by renderedVisit.unconfirmed.collectAsStateWithLifecycle()
+    val isChecking = activeAttempt != null
+    val withinBudget = remember(draft) { SentenceCheck.withinBudget(draft) }
     val tooLongMsg = stringResource(R.string.sentence_check_too_long)
     val enterEnglishMsg = stringResource(R.string.sentence_check_enter_english)
+    val retryMsg = stringResource(R.string.sentence_check_failed_retry)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -105,61 +185,100 @@ fun SentenceCheckCard(
         OutlinedTextField(
             value = draft,
             onValueChange = {
-                draft = it
-                checked = emptyList()
-                message = null
-                needsBatchUnlock = false
+                if (ownerCurrent(renderedVisit)) {
+                    invalidateDraft() // Every edit, including A -> B -> A, retires the old attempt.
+                    draft = it
+                }
             },
             modifier = Modifier.fillMaxWidth(),
             minLines = 2,
             maxLines = 6,
             placeholder = { Text(stringResource(R.string.sentence_check_placeholder)) },
         )
-        Text(
+        if (remaining != null) Text(
             text = if (remaining == Int.MAX_VALUE) stringResource(R.string.plan_unlimited) else stringResource(R.string.sentence_check_left_fmt, remaining),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
-        if (remaining == 0) {
+        if (!withinBudget) Text(tooLongMsg, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (unconfirmed) Text(stringResource(R.string.sentence_check_unconfirmed),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!unconfirmed && remaining == 0) {
             StudyGateCard(
                 title = stringResource(R.string.sentence_check_limit_title),
                 message = stringResource(R.string.sentence_check_limit_body),
                 settings = settings,
             )
-        } else {
+        } else if (!unconfirmed) {
             val batchTemplate = stringResource(R.string.sentence_check_batch_too_large_fmt)
             Button(
-                enabled = draft.isNotBlank() && checked.isEmpty() && !isChecking,
+                enabled = withinBudget && draft.isNotBlank() && checked.isEmpty() && !isChecking && remaining != null,
                 onClick = {
-                    if (checked.isNotEmpty() || isChecking) return@Button
-                    if (draft.toByteArray(Charsets.UTF_8).size > 4000) {
-                        message = tooLongMsg
-                        needsBatchUnlock = false
-                        return@Button
-                    }
+                    if (!ownerCurrent(renderedVisit) || checked.isNotEmpty() || isChecking ||
+                        renderedVisit.unconfirmed.value || !SentenceCheck.withinBudget(draft)) return@Button
                     val sentences = SentenceCheck.sentences(draft)
                     if (sentences.isEmpty()) {
                         message = enterEnglishMsg
                         needsBatchUnlock = false
                         return@Button
                     }
-                    val draftSnapshot = draft
-                    isChecking = true
-                    scope.launch {
-                        if (StudyAccessPolicy.isStudyUnlimited || settings.consumeAllowance(StudyAllowance.SENTENCES, count = sentences.size)) {
-                            message = null
-                            needsBatchUnlock = false
+                    if (remaining == null) return@Button
+                    if (sentences.size > remaining) {
+                        message = String.format(batchTemplate, sentences.size)
+                        needsBatchUnlock = true
+                        return@Button
+                    }
+                    val attempt = renderedVisit.begin(draft) ?: return@Button
+                    activeAttempt = attempt
+                    message = null
+                    needsBatchUnlock = false
+                    fun current() = ownerCurrent(renderedVisit) && activeAttempt === attempt &&
+                        renderedVisit.isCurrent(attempt) && draft == attempt.draft
+                    checkJob = scope.launch {
+                        var acceptedResult = false
+                        suspend fun publish(requireConfirmed: Boolean = false, action: () -> Unit): Boolean =
+                            settings.withCurrentSentenceCheckVisit(renderedVisit, attempt, requireConfirmed) {
+                                if (ownerCurrent(renderedVisit) && activeAttempt === attempt && draft == attempt.draft) action()
+                            }
+                        try {
+                            if (!current()) return@launch
                             val results = withContext(HarperGrammarBridge.grammarDispatcher) {
-                                sentences.map { it to SentenceCheck.issues(it) }
+                                sentences.map {
+                                    coroutineContext.ensureActive()
+                                    it to SentenceCheck.issues(it)
+                                }
                             }
-                            if (draft == draftSnapshot) {
-                                checked = results
+                            if (!current()) return@launch
+                            when (settings.consumeSentenceCheckForOwner(renderedVisit, attempt, sentences.size, results.size)) {
+                                SentenceCheckAllowance.ADMITTED -> {
+                                    acceptedResult = true
+                                    if (!publish(requireConfirmed = true) { checked = results } && current()) retireOwner()
+                                }
+                                SentenceCheckAllowance.LIMIT -> {
+                                    if (!publish {
+                                            message = String.format(batchTemplate, sentences.size)
+                                            needsBatchUnlock = true
+                                        } && current()) retireOwner()
+                                }
+                                SentenceCheckAllowance.STALE -> {
+                                    if (current() && !publish { message = retryMsg }) retireOwner()
+                                }
+                                SentenceCheckAllowance.UNCONFIRMED -> Unit // sticky visit signal; no retry
                             }
-                        } else {
-                            message = String.format(batchTemplate, sentences.size)
-                            needsBatchUnlock = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // A completed debit followed by a failed presentation is
+                            // not a clean pre-charge failure that may be retried.
+                            if (!(acceptedResult && renderedVisit.markUnconfirmed(attempt)) &&
+                                current() && !publish { message = retryMsg }) retireOwner()
+                        } finally {
+                            if (activeAttempt === attempt) {
+                                activeAttempt = null
+                                checkJob = null
+                            }
                         }
-                        isChecking = false
                     }
                 },
                 shape = RoundedCornerShape(12.dp),
@@ -182,7 +301,8 @@ fun SentenceCheckCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (needsBatchUnlock && remaining in 1 until Int.MAX_VALUE && !activeProfile.isChild) {
+        if (!unconfirmed && needsBatchUnlock && remaining != null && remaining in 1 until Int.MAX_VALUE &&
+            renderedVisit.access.owner.kind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD) {
             StudyGateCard(
                 title = stringResource(R.string.sentence_check_limit_title),
                 message = stringResource(R.string.sentence_check_limit_body),
