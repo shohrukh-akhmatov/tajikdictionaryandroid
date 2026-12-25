@@ -367,6 +367,11 @@
     <string name="progress_title">Progress</string>
     <string name="ad_label">Advertisement</string>
     <string name="settings_privacy">Privacy settings</string>
+    <string name="settings_ad_privacy">Ad privacy settings</string>
+    <string name="settings_ad_privacy_not_required">No ad privacy options are required.</string>
+    <string name="settings_ad_privacy_unavailable">Ad privacy settings are currently unavailable.</string>
+    <string name="settings_ad_privacy_retry">Could not open ad privacy settings. Try again.</string>
+    <string name="settings_ad_privacy_cancel">Cancel privacy check</string>
     <string name="profile_default_name">Me</string>
     <string name="profile_who_is_learning">Who\'s learning?</string>
     <string name="profile_who_is_learning_sub">Tap a profile to switch streaks, progress and saved words.</string>

@@ -367,6 +367,11 @@
     <string name="progress_title">Taraqqiyot</string>
     <string name="ad_label">Reklama</string>
     <string name="settings_privacy">Maxfiylik sozlamalari</string>
+    <string name="settings_ad_privacy">Reklama maxfiyligi sozlamalari</string>
+    <string name="settings_ad_privacy_not_required">Reklama maxfiyligi sozlamalari talab qilinmaydi.</string>
+    <string name="settings_ad_privacy_unavailable">Reklama maxfiyligi sozlamalari hozir mavjud emas.</string>
+    <string name="settings_ad_privacy_retry">Reklama maxfiyligi sozlamalarini ochib bo‘lmadi. Qayta urinib ko‘ring.</string>
+    <string name="settings_ad_privacy_cancel">Maxfiylik tekshiruvini bekor qilish</string>
     <string name="profile_default_name">Men</string>
     <string name="profile_who_is_learning">Kim oʻrganmoqda?</string>
     <string name="profile_who_is_learning_sub">Profilni tanlang: har kimning oʻz seriyasi, natijalari va saqlangan soʻzlari bor.</string>

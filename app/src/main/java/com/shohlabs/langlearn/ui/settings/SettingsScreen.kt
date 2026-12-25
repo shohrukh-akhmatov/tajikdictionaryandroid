@@ -363,6 +363,12 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val privacyVisit = remember(settings) { com.shohlabs.langlearn.ads.PrivacyOnlyVisit() }
+    var privacyActive by remember(settings) { mutableStateOf(false) }
+    fun retirePrivacy() { privacyVisit.retire(); privacyActive = false }
+    fun finishPrivacy(ticket: Any) {
+        if (privacyVisit.finish(ticket)) privacyActive = false
+    }
     val plan by settings.studyPlan.collectAsStateWithLifecycle(initialValue = StudyPlan.FREE)
     val profileLimit = StudyAccessPolicy.effectiveProfileLimit(plan)
     var showProfileSwitcher by remember { mutableStateOf(false) }
@@ -379,6 +385,7 @@ fun SettingsScreen(
         if (profileEditorLaunch != null) return
         scope.launch {
             if (!settings.confirmProfileEditor(receipt) || profileEditorLaunch != null) return@launch
+            retirePrivacy()
             profileEditorLaunch = receipt
             if (closeSwitcher) showProfileSwitcher = false
             editingProfile = receipt.target
@@ -389,6 +396,7 @@ fun SettingsScreen(
     var showSupportDialog by remember { mutableStateOf(false) }
     var parentGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val guardAdultAction: (() -> Unit) -> Unit = { action ->
+        retirePrivacy()
         if (activeProfile.isChild) parentGateAction = action else action()
     }
 
@@ -396,6 +404,7 @@ fun SettingsScreen(
         val receipt = original ?: return
         scope.launch {
             if (!settings.confirmProfileSwitch(receipt)) return@launch
+            retirePrivacy()
             val action: () -> Unit = {
                 scope.launch {
                     if (settings.switchProfileFromSheet(receipt, parentConfirmed = receipt.needsParent) && closeSwitcher)
@@ -425,16 +434,30 @@ fun SettingsScreen(
     DisposableEffect(externalLifecycle, externalGate) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
-                event == Lifecycle.Event.ON_DESTROY) externalGate.retire()
+                event == Lifecycle.Event.ON_DESTROY) { externalGate.retire(); retirePrivacy() }
         }
         externalLifecycle.addObserver(observer)
         onDispose {
             externalLifecycle.removeObserver(observer)
             externalGate.retire()
+            retirePrivacy()
+        }
+    }
+    val privacyView = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(privacyView, privacyVisit) {
+        val windowObserver = privacyView.viewTreeObserver
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (!focused) retirePrivacy()
+        }
+        windowObserver.addOnWindowFocusChangeListener(listener)
+        onDispose {
+            if (windowObserver.isAlive) windowObserver.removeOnWindowFocusChangeListener(listener)
+            retirePrivacy()
         }
     }
     LaunchedEffect(settings, externalFrame) { settings.refreshPracticePresentation() }
-    LaunchedEffect(renderedExternalOwner, parentGateAction, appLanguage) {
+    LaunchedEffect(renderedExternalOwner, externalFrame, parentGateAction, appLanguage) {
+        retirePrivacy()
         externalGate.retireIfOwnerChanged(renderedExternalOwner)
         // This observation is not the dispatch check; it only dismisses an old challenge.
         externalGate.parentRequest?.let { if (it.language != appLanguage) externalGate.retire() }
@@ -444,8 +467,14 @@ fun SettingsScreen(
     fun externalResumed(): Boolean =
         externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && parentGateAction == null
 
-    fun processExternal(request: SettingsExternalRequest, parentConfirmed: Boolean) {
+    fun processExternal(
+        request: SettingsExternalRequest,
+        parentConfirmed: Boolean,
+        privacyTicket: Any? = null,
+        privacyAllowed: () -> Boolean = { false },
+    ) {
         scope.launch {
+            var privacyDispatched = false
             try {
                 // Re-read committed language, not the stale Compose value. The mounted
                 // setter retires the visit before suspension, and active locale is
@@ -466,14 +495,42 @@ fun SettingsScreen(
                     val activeLanguage = AppLanguage.currentActive()
                     if (request.owner.kind == ProfileKind.CHILD && !parentConfirmed) {
                         externalGate.awaitParent(request, current, liveFrame, activeLanguage, externalResumed())
-                    } else if (externalGate.consume(request, current, liveFrame, activeLanguage, externalResumed())) {
+                    } else if ((request.target != SettingsExternalTarget.AD_PRIVACY ||
+                            (privacyTicket != null && privacyVisit.current(privacyTicket) && privacyAllowed())) &&
+                        externalGate.consume(request, current, liveFrame, activeLanguage, externalResumed())) {
                         // No identity, user data, arbitrary URI or delayed action is sent.
                         // Consume the receipt before the synchronous external dispatch.
                         if (request.target == SettingsExternalTarget.AD_PRIVACY) {
                             val activity = externalActivity
                             if (current.kind == ProfileKind.ADULT && activity != null &&
-                                !activity.isFinishing && !activity.isDestroyed && AdsManager.isPrivacyOptionsRequired.value
-                            ) runCatching { AdsManager.presentPrivacyOptions(activity) }
+                                !activity.isFinishing && !activity.isDestroyed
+                            ) runCatching {
+                                privacyDispatched = true
+                                AdsManager.presentPrivacyOptions(
+                                    activity,
+                                    stillRequested = {
+                                        privacyTicket != null && privacyVisit.current(privacyTicket) && privacyAllowed() &&
+                                            externalGate.visit === request.visit &&
+                                            settings.practicePresentation.value === request.frame &&
+                                            externalResumed() && AppLanguage.currentActive() == request.language
+                                    },
+                                    onResult = result@{ result ->
+                                        if (privacyTicket == null || !privacyVisit.current(privacyTicket)) return@result
+                                        val showResult = privacyAllowed() && externalGate.visit === request.visit &&
+                                            settings.practicePresentation.value === request.frame &&
+                                            externalResumed() && AppLanguage.currentActive() == request.language
+                                        finishPrivacy(privacyTicket)
+                                        if (!showResult) return@result
+                                        val message = when (result) {
+                                            AdsManager.PrivacyOnlyResult.SHOWN -> null
+                                            AdsManager.PrivacyOnlyResult.NOT_REQUIRED -> R.string.settings_ad_privacy_not_required
+                                            AdsManager.PrivacyOnlyResult.UNAVAILABLE -> R.string.settings_ad_privacy_unavailable
+                                            AdsManager.PrivacyOnlyResult.FAILED -> R.string.settings_ad_privacy_retry
+                                        }
+                                        message?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+                                    },
+                                )
+                            }.onFailure { privacyTicket?.let { finishPrivacy(it) } }
                         } else {
                             request.target.url(request.language)?.let { url ->
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -485,16 +542,20 @@ fun SettingsScreen(
                 // Release only this attempt. A displayed parent challenge stays
                 // pending until its exact success, cancellation or retirement.
                 externalGate.cancelUnlessWaiting(request)
+                if (!privacyDispatched) privacyTicket?.let { finishPrivacy(it) }
             }
         }
     }
 
-    fun beginExternal(target: SettingsExternalTarget, language: String) {
-        if (language != AppLanguage.currentActive()) return
+    fun beginExternal(target: SettingsExternalTarget, language: String, privacyAllowed: () -> Boolean = { false }) {
+        if (target == SettingsExternalTarget.AD_PRIVACY && privacyActive) { retirePrivacy(); return }
+        if (language != AppLanguage.currentActive() || (target == SettingsExternalTarget.AD_PRIVACY && !privacyAllowed())) return
         val request = externalGate.begin(
             renderedExternalOwner, renderedExternalVisit, externalFrame, target, language, externalResumed(),
         ) ?: return
-        processExternal(request, parentConfirmed = false)
+        retirePrivacy()
+        val privacyTicket = if (target == SettingsExternalTarget.AD_PRIVACY) privacyVisit.begin().also { privacyActive = true } else null
+        processExternal(request, parentConfirmed = false, privacyTicket = privacyTicket, privacyAllowed = privacyAllowed)
     }
 
     var reminderIntent by remember { mutableStateOf(Any()) }
@@ -522,6 +583,7 @@ fun SettingsScreen(
         val owner = observedExternalOwner ?: return null
         if (!externalResumed() || settings.practicePresentation.value !== externalFrame ||
             !externalFrame.allows(owner)) return null
+        retirePrivacy()
         val intent = Any()
         reminderIntent = intent
         return ReminderPermissionRequest(choice, owner, externalFrame, intent)
@@ -758,6 +820,7 @@ fun SettingsScreen(
             settings.practicePresentation.value !== externalFrame || !externalFrame.allows(owner) ||
             !binding.receipt.settingsAttachment.isCurrent.value ||
             !userData.isCurrentReaderLibraryMount(binding.receipt, binding.frame, binding.witness)) return
+        retirePrivacy()
         val request = SettingsBackupPickerRequest(SettingsBackupPickerLease(kind), owner,
             binding.frame, binding.witness, activity, registry, backupMount, binding.receipt)
         backupPickerRecovery = null
@@ -823,7 +886,7 @@ fun SettingsScreen(
                 title = { Text(stringResource(R.string.tab_settings), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     if (onBack != null) {
-                        androidx.compose.material3.IconButton(onClick = onBack) {
+                        androidx.compose.material3.IconButton(onClick = { retirePrivacy(); onBack() }) {
                             Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                         }
                     }
@@ -861,6 +924,7 @@ fun SettingsScreen(
                                 onClick = {
                                     if (appLanguage != code) {
                                         val change = externalGate.beginLocaleChange()
+                                        if (change != null) { retirePrivacy() }
                                         if (change != null) scope.launch {
                                             try {
                                                 settings.setAppLanguage(code)
@@ -892,7 +956,7 @@ fun SettingsScreen(
                         themes.forEachIndexed { index, item ->
                             SegmentedButton(
                                 selected = item == theme,
-                                onClick = { scope.launch { settings.setTheme(item) } },
+                                onClick = { retirePrivacy(); scope.launch { settings.setTheme(item) } },
                                 shape = SegmentedButtonDefaults.itemShape(index, themes.size),
                                 colors = segmentedColors,
                             ) {
@@ -917,7 +981,7 @@ fun SettingsScreen(
                         scales.forEachIndexed { index, item ->
                             SegmentedButton(
                                 selected = item == fontScale,
-                                onClick = { scope.launch { settings.setFontScale(item) } },
+                                onClick = { retirePrivacy(); scope.launch { settings.setFontScale(item) } },
                                 shape = SegmentedButtonDefaults.itemShape(index, scales.size),
                                 colors = segmentedColors,
                             ) {
@@ -942,7 +1006,7 @@ fun SettingsScreen(
                         speeds.forEachIndexed { index, (rate, label) ->
                             SegmentedButton(
                                 selected = kotlin.math.abs(speechRate - rate) < 0.05f,
-                                onClick = { scope.launch { settings.setSpeechRate(rate) } },
+                                onClick = { retirePrivacy(); scope.launch { settings.setSpeechRate(rate) } },
                                 shape = SegmentedButtonDefaults.itemShape(index, speeds.size),
                                 colors = segmentedColors,
                             ) { Text(label) }
@@ -1000,7 +1064,7 @@ fun SettingsScreen(
                     var goalMenuOpen by remember(activeProfile.id, menuOrigin) { mutableStateOf(false) }
                     Box {
                         OutlinedButton(
-                            onClick = { goalMenuOpen = true },
+                            onClick = { retirePrivacy(); goalMenuOpen = true },
                             enabled = menuOrigin != null,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("${stringResource(R.string.settings_daily_goal)}: $dailyGoal") }
@@ -1009,6 +1073,7 @@ fun SettingsScreen(
                                 DropdownMenuItem(
                                     text = { Text("$goal") },
                                     onClick = {
+                                        retirePrivacy()
                                         goalMenuOpen = false
                                         menuOrigin?.let { expected ->
                                             scope.launch {
@@ -1032,7 +1097,7 @@ fun SettingsScreen(
                         weeklyOptions.forEachIndexed { index, days ->
                             SegmentedButton(
                                 selected = days == weeklyGoalDays,
-                                onClick = { scope.launch { settings.setWeeklyGoalDays(days) } },
+                                onClick = { retirePrivacy(); scope.launch { settings.setWeeklyGoalDays(days) } },
                                 shape = SegmentedButtonDefaults.itemShape(index, weeklyOptions.size),
                                 colors = segmentedColors,
                             ) { Text("$days") }
@@ -1145,7 +1210,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(onClick = onOpenPlacement),
+                    modifier = Modifier.clickable { retirePrivacy(); onOpenPlacement() },
                     leadingContent = { Icon(Icons.Filled.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.placement_title)) },
                     supportingContent = {
@@ -1168,7 +1233,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(onClick = onOpenStudy),
+                    modifier = Modifier.clickable { retirePrivacy(); onOpenStudy() },
                     leadingContent = { Icon(Icons.Filled.Style, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.study_flashcards)) },
                     supportingContent = { Text(stringResource(R.string.study_flashcards_sub)) },
@@ -1183,7 +1248,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(onClick = onOpenGrammarGuide),
+                    modifier = Modifier.clickable { retirePrivacy(); onOpenGrammarGuide() },
                     leadingContent = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.grammar_guide_title)) },
                     supportingContent = { Text(stringResource(R.string.grammar_guide_sub)) },
@@ -1294,7 +1359,7 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable { showSupportDialog = true },
+                    modifier = Modifier.clickable { retirePrivacy(); showSupportDialog = true },
                     leadingContent = { Icon(Icons.Filled.Feedback, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.settings_report_mistake)) },
                     supportingContent = { Text(stringResource(R.string.settings_report_mistake_sub)) },
@@ -1349,8 +1414,9 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
                 // GDPR: lets users in regions that need it change their ad consent (UMP privacy options).
-                val privacyRequired by AdsManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
-                if (privacyRequired && externalActivity != null && renderedExternalOwner?.kind == ProfileKind.ADULT) {
+                // Generic explicit privacy management remains accessible before any ads
+                // have started (also for ad-free adults). The tap refreshes UMP only.
+                if (externalActivity != null && renderedExternalOwner?.kind == ProfileKind.ADULT) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -1359,10 +1425,17 @@ fun SettingsScreen(
                     ListItem(
                         colors = transparentRow,
                         modifier = Modifier.clickable(
-                            enabled = !externalGate.busy && parentGateAction == null,
-                        ) { beginExternal(SettingsExternalTarget.AD_PRIVACY, renderedLanguage) },
+                            enabled = (privacyActive || !externalGate.busy) && parentGateAction == null,
+                        ) {
+                            beginExternal(SettingsExternalTarget.AD_PRIVACY, renderedLanguage) {
+                                !showSupportDialog && !showProfileSwitcher && !showAddProfileDialog &&
+                                    editingProfile == null && profileEditorLaunch == null && parentGateAction == null &&
+                                    backupRequest == null && reminderPermissionRequest == null && !reminderPermissionOutstanding &&
+                                    externalActivity.hasWindowFocus()
+                            }
+                        },
                         leadingContent = { Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        headlineContent = { Text(stringResource(R.string.settings_privacy)) },
+                        headlineContent = { Text(stringResource(if (privacyActive) R.string.settings_ad_privacy_cancel else R.string.settings_ad_privacy)) },
                     )
                 }
             }

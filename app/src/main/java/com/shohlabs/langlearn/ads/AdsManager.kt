@@ -97,7 +97,7 @@ object AdsManager {
         }
     }
 
-    private enum class ConsentPhase { UPDATE, FORM, PRIVACY }
+    private enum class ConsentPhase { UPDATE, FORM, PRIVACY_UPDATE, PRIVACY_LOAD, PRIVACY_SHOW }
     private class ConsentAttempt(val authority: AdultAuthority, var phase: ConsentPhase) {
         var timedOut = false
     }
@@ -111,6 +111,7 @@ object AdsManager {
     private var privacyFormShowing = false
     private var privacyFormWatchdog: Job? = null
     private var googleRequestConfig: RequestConfiguration? = null
+    private var yandexStartupDefaultsApplied = false
     private val yandexConsent = YandexConsentLatch()
 
     /** Process-local, exact mounted adult owner. The predicate must synchronously fence role,
@@ -236,11 +237,13 @@ object AdsManager {
         confirmedConsent = null
         val attempt = ConsentAttempt(authority, ConsentPhase.UPDATE)
         consentAttempt = attempt
-        if (!::appContext.isInitialized) {
-            appContext = activity.applicationContext
-            // Conservative defaults before either SDK can start.
+        if (!::appContext.isInitialized) appContext = activity.applicationContext
+        if (!yandexStartupDefaultsApplied) {
+            // Explicit privacy-only management may already have set appContext without
+            // touching either ad SDK. Conservative defaults still precede browse startup.
             YandexAds.setUserConsent(false)
             YandexAds.setLocationTracking(false)
+            yandexStartupDefaultsApplied = true
         }
 
         // Held weakly: UMP may call back after a rotation, and this object outlives every Activity.
@@ -304,10 +307,6 @@ object AdsManager {
     private fun completeConsentAttempt(attempt: ConsentAttempt, phase: ConsentPhase, success: Boolean) {
         if (consentAttempt !== attempt || attempt.phase != phase) return
         consentAttempt = null
-        if (phase == ConsentPhase.PRIVACY) {
-            privacyFormWatchdog?.cancel()
-            privacyFormWatchdog = null
-        }
         if (!current(attempt.authority)) {
             // Do not publish stale consent. Signal the current owner's own fresh admission path.
             if (adultAuthority?.let { current(it) } == true) _consentDrainGeneration.value++
@@ -326,31 +325,190 @@ object AdsManager {
         finishConsentFlow(attempt)
     }
 
-    /** Opens the UMP privacy options form; every banner is torn down while it is up. */
+    internal enum class PrivacyOnlyResult { SHOWN, NOT_REQUIRED, UNAVAILABLE, FAILED }
+
+    /**
+     * Explicit Settings-only UMP flow. It may refresh/show privacy forms, but it
+     * must never authorize SDK startup or a banner request, even on success.
+     * The next admitted browse slot obtains its own fresh proof.
+     */
     @MainThread
-    fun presentPrivacyOptions(activity: Activity) {
-        val authority = adultAuthority ?: return
-        if (!BuildConfig.ADS_ENABLED || !admitsAdSdkStart(authority) || !::appContext.isInitialized ||
-            consentAttempt != null || activity.isDestroyed || activity.isFinishing || !activity.hasWindowFocus()) return
-        val attempt = ConsentAttempt(authority, ConsentPhase.PRIVACY)
+    internal fun presentPrivacyOptions(
+        activity: Activity,
+        stillRequested: () -> Boolean,
+        onResult: (PrivacyOnlyResult) -> Unit,
+    ) {
+        val authority = adultAuthority ?: run { onResult(PrivacyOnlyResult.FAILED); return }
+        fun requestCurrent(): Boolean = admitsAdSdkStart(authority) &&
+            runCatching(stillRequested).getOrDefault(false)
+        if (!requestCurrent() || activity.isDestroyed || activity.isFinishing || !activity.hasWindowFocus()) {
+            onResult(PrivacyOnlyResult.FAILED)
+            return
+        }
+        if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000")) {
+            onResult(PrivacyOnlyResult.UNAVAILABLE)
+            return
+        }
+        if (consentAttempt != null) {
+            onResult(PrivacyOnlyResult.FAILED)
+            return
+        }
+        // Preparing UMP's local configuration is not a physical request. A
+        // failure here must never reserve a fence waiting for a nonexistent callback.
+        val prepared = try {
+            if (!::appContext.isInitialized) appContext = activity.applicationContext
+            val info = consentInfo
+            val params = ConsentRequestParameters.Builder().apply {
+                val debuggable = appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+                if (debuggable && AdConfig.forceEeaGeography) {
+                    setConsentDebugSettings(
+                        ConsentDebugSettings.Builder(activity)
+                            .setDebugGeography(ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA)
+                            .build(),
+                    )
+                }
+            }.build()
+            info to params
+        } catch (_: Exception) {
+            Log.w(TAG, "Privacy-only request preparation failed")
+            if (requestCurrent()) onResult(PrivacyOnlyResult.FAILED)
+            return
+        }
+        if (!requestCurrent() || consentAttempt != null) {
+            if (requestCurrent()) onResult(PrivacyOnlyResult.FAILED)
+            return
+        }
+        val (privacyInfo, params) = prepared
+        val attempt = ConsentAttempt(authority, ConsentPhase.PRIVACY_UPDATE)
         consentAttempt = attempt
         confirmedConsent = null
+        consentUpdateStarted = false
+        startupAdmission = null
         privacyFormShowing = true
         _canShowAds.value = false
         revokeYandexConsentIfGranted()
 
+        val activityRef = WeakReference(activity)
+        fun presenter(): Activity? = activityRef.get()?.takeUnless {
+            it.isDestroyed || it.isFinishing || !it.hasWindowFocus()
+        }?.takeIf { requestCurrent() && !attempt.timedOut }
+
+        fun finish(phase: ConsentPhase, result: PrivacyOnlyResult) {
+            if (consentAttempt !== attempt || attempt.phase != phase) return
+            consentAttempt = null
+            privacyFormWatchdog?.cancel()
+            privacyFormWatchdog = null
+            if (current(authority)) {
+                privacyFormShowing = false
+                // No confirmedConsent or SDK readiness publication from Settings.
+                val reportedResult = try {
+                    updatePrivacyRequirement()
+                    result
+                } catch (_: Exception) {
+                    // The physical callback has drained; status-read failure is
+                    // not an ambiguous dispatch. No proof/readiness is published.
+                    _isPrivacyOptionsRequired.value = false
+                    Log.w(TAG, "Privacy-only completion status unavailable")
+                    PrivacyOnlyResult.FAILED
+                }
+                if (!attempt.timedOut && requestCurrent()) onResult(reportedResult)
+            }
+            // A stale physical operation has drained; wake a genuinely admitted
+            // browse slot later, never a Settings/ad-free caller.
+            _consentDrainGeneration.value++
+        }
+
+        fun dispatchBoundary(phase: ConsentPhase, dispatch: () -> Unit) {
+            if (consentAttempt !== attempt || attempt.phase != phase || attempt.timedOut) return
+            if (!requestCurrent()) {
+                finish(phase, PrivacyOnlyResult.FAILED)
+                return
+            }
+            try { dispatch() } catch (_: Exception) {
+                // The SDK might have started physical work before throwing. Keep its
+                // fence until the exact callback drains; never grant or retry it.
+                if (consentAttempt === attempt && attempt.phase == phase) {
+                    attempt.timedOut = true
+                    Log.w(TAG, "Privacy-only dispatch outcome unknown")
+                    if (requestCurrent()) onResult(PrivacyOnlyResult.FAILED)
+                }
+            }
+        }
         privacyFormWatchdog?.cancel()
         privacyFormWatchdog = scope.launch {
             delay(PRIVACY_FORM_TIMEOUT_MILLIS)
-            if (consentAttempt === attempt && attempt.phase == ConsentPhase.PRIVACY) {
+            if (consentAttempt === attempt && !attempt.timedOut) {
                 attempt.timedOut = true
-                // No fresh consent proof: retain the physical operation fence and do not publish.
-                if (current(authority)) _canShowAds.value = false
+                if (requestCurrent()) onResult(PrivacyOnlyResult.FAILED)
+                // Physical callback ownership remains fenced until its real return.
             }
         }
-        UserMessagingPlatform.showPrivacyOptionsForm(activity) { error ->
-            if (error != null) Log.w(TAG, "Privacy options form could not complete: ${error.message}")
-            completeConsentAttempt(attempt, ConsentPhase.PRIVACY, error == null)
+        dispatchBoundary(ConsentPhase.PRIVACY_UPDATE) {
+        privacyInfo.requestConsentInfoUpdate(activity, params, {
+            if (consentAttempt !== attempt || attempt.phase != ConsentPhase.PRIVACY_UPDATE) return@requestConsentInfoUpdate
+            val currentPresenter = presenter()
+            if (currentPresenter == null) {
+                finish(ConsentPhase.PRIVACY_UPDATE, PrivacyOnlyResult.FAILED)
+                return@requestConsentInfoUpdate
+            }
+            // A successful update callback has definitely drained. If local
+            // status inspection throws, finish that exact phase rather than leave
+            // a phantom physical fence or try to present an unclassified form.
+            val nextAction = try {
+                val consentStatus = privacyInfo.consentStatus
+                privacyOnlyNextAction(
+                    consentStatus == ConsentInformation.ConsentStatus.REQUIRED,
+                    consentStatus != ConsentInformation.ConsentStatus.UNKNOWN,
+                    when (privacyInfo.privacyOptionsRequirementStatus) {
+                        ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED -> PrivacyOptionsStatus.REQUIRED
+                        ConsentInformation.PrivacyOptionsRequirementStatus.NOT_REQUIRED -> PrivacyOptionsStatus.NOT_REQUIRED
+                        else -> PrivacyOptionsStatus.UNKNOWN
+                    },
+                )
+            } catch (_: Exception) {
+                Log.w(TAG, "Privacy-only update status unavailable")
+                finish(ConsentPhase.PRIVACY_UPDATE, PrivacyOnlyResult.FAILED)
+                return@requestConsentInfoUpdate
+            }
+            when (nextAction) {
+                PrivacyOnlyAction.CONSENT_FORM -> {
+                    attempt.phase = ConsentPhase.PRIVACY_LOAD
+                    dispatchBoundary(ConsentPhase.PRIVACY_LOAD) {
+                    UserMessagingPlatform.loadConsentForm(currentPresenter, { form ->
+                        if (consentAttempt === attempt && attempt.phase == ConsentPhase.PRIVACY_LOAD) {
+                            val livePresenter = presenter()
+                            if (livePresenter == null) {
+                                finish(ConsentPhase.PRIVACY_LOAD, PrivacyOnlyResult.FAILED)
+                            } else {
+                                attempt.phase = ConsentPhase.PRIVACY_SHOW
+                                dispatchBoundary(ConsentPhase.PRIVACY_SHOW) {
+                                form.show(livePresenter) { error ->
+                                    finish(ConsentPhase.PRIVACY_SHOW,
+                                        if (error == null) PrivacyOnlyResult.SHOWN else PrivacyOnlyResult.FAILED)
+                                }
+                                }
+                            }
+                        }
+                    }, {
+                        finish(ConsentPhase.PRIVACY_LOAD, PrivacyOnlyResult.FAILED)
+                    })
+                    }
+                }
+                PrivacyOnlyAction.PRIVACY_OPTIONS -> {
+                    attempt.phase = ConsentPhase.PRIVACY_SHOW
+                    dispatchBoundary(ConsentPhase.PRIVACY_SHOW) {
+                    UserMessagingPlatform.showPrivacyOptionsForm(currentPresenter) { error ->
+                        finish(ConsentPhase.PRIVACY_SHOW,
+                            if (error == null) PrivacyOnlyResult.SHOWN else PrivacyOnlyResult.FAILED)
+                    }
+                    }
+                }
+                PrivacyOnlyAction.UNAVAILABLE -> finish(ConsentPhase.PRIVACY_UPDATE, PrivacyOnlyResult.UNAVAILABLE)
+                PrivacyOnlyAction.NOT_REQUIRED -> finish(ConsentPhase.PRIVACY_UPDATE, PrivacyOnlyResult.NOT_REQUIRED)
+            }
+        }, {
+            finish(ConsentPhase.PRIVACY_UPDATE, PrivacyOnlyResult.FAILED)
+        })
         }
     }
 
