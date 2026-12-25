@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,11 +69,37 @@ import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.domain.model.Language
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 
 private const val STEP_COUNT = 4
+
+/** One mounted visit. An explicit fresh retry is allowed only before the
+ * first submit, even when the old visit was retired by a pause. */
+internal class OnboardingVisit {
+    private var active = true
+    private var submitted = false
+    private var replaced = false
+
+    @Synchronized fun isActive(): Boolean = active && !replaced
+
+    @Synchronized fun beginSubmission(): Boolean {
+        if (!active || submitted || replaced) return false
+        submitted = true
+        return true
+    }
+
+    @Synchronized fun retire() { active = false }
+
+    @Synchronized fun canRetryBeforeSubmission(): Boolean = !submitted && !replaced
+
+    @Synchronized fun replaceBeforeSubmission(): Boolean {
+        if (!canRetryBeforeSubmission()) return false
+        replaced = true
+        active = false
+        return true
+    }
+}
 
 private data class OnboardingMount(
     val receipt: LearnOwnerReceipt,
@@ -91,14 +118,19 @@ fun OnboardingScreen(
     userData: UserDataRepository,
     onFinish: (startPlacement: Boolean) -> Unit,
 ) {
-    val pagerState = rememberPagerState(pageCount = { STEP_COUNT })
-    val step = pagerState.currentPage.coerceAtMost(STEP_COUNT - 1)
     val scope = rememberCoroutineScope()
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val observedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val visit = remember(settings, userData, lifecycle) { AtomicBoolean(true) }
+    var activeVisit by remember(settings, userData, lifecycle) { mutableStateOf(OnboardingVisit()) }
+    val visit = activeVisit
+    // A fresh visit always starts at page one, with none of the old draft.
+    val pagerState = key(visit) { rememberPagerState(pageCount = { STEP_COUNT }) }
+    val step = pagerState.currentPage.coerceAtMost(STEP_COUNT - 1)
+    var resumed by remember(visit, lifecycle) {
+        mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED)
+    }
     var mounted by remember(visit) { mutableStateOf<OnboardingMount?>(null) }
     var captureFailed by remember(visit) { mutableStateOf(false) }
     var saving by remember(visit) { mutableStateOf(false) }
@@ -110,15 +142,20 @@ fun OnboardingScreen(
 
     DisposableEffect(visit, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                visit.set(false)
-                if (!finished) {
-                    if (saving) unknown = true else captureFailed = true
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    resumed = false
+                    visit.retire()
+                    if (!finished) {
+                        if (saving) unknown = true else captureFailed = true
+                    }
                 }
+                else -> Unit
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { visit.set(false); lifecycle.removeObserver(observer) }
+        onDispose { visit.retire(); lifecycle.removeObserver(observer) }
     }
 
     val original = mounted
@@ -126,12 +163,12 @@ fun OnboardingScreen(
     // The physical witness survives our own intentional study-mode epoch change.
     // Durable Settings admission checks the original/new frame in the writer.
     fun physicalCurrent(receipt: LearnOwnerReceipt, witness: Any): Boolean =
-        visit.get() && receipt.settingsAttachment.isCurrent.value &&
+        visit.isActive() && receipt.settingsAttachment.isCurrent.value &&
             userData.currentLearnStoreWitness() === witness
 
     LaunchedEffect(owner, frame, observedWitness, visit) {
         // Never remint a changed owner/store into the old onboarding screen.
-        if (mounted != null || captureFailed || !visit.get()) return@LaunchedEffect
+        if (mounted != null || captureFailed || !visit.isActive()) return@LaunchedEffect
         val expected = owner ?: return@LaunchedEffect
         val witness = observedWitness ?: return@LaunchedEffect
         val initialFrame = frame
@@ -171,7 +208,8 @@ fun OnboardingScreen(
             settings.practicePresentation.value === captured.origin.presentation &&
             userData.isCurrentReaderLibraryMount(captured.receipt, captured.origin.presentation, captured.witness) &&
             physicalCurrent(captured.receipt, captured.witness) &&
-            (!startPlacement || (selectedMode ?: captured.origin.dictionary.owner.mode).partner == Language.ENGLISH)
+            (!startPlacement || (selectedMode ?: captured.origin.dictionary.owner.mode).partner == Language.ENGLISH) &&
+            activeVisit === visit && visit.beginSubmission()
         ) {
             val draft = SettingsRepository.OnboardingDraft(selectedMode, selectedAnchor, selectedLanguage, startPlacement)
             saving = true
@@ -218,8 +256,28 @@ fun OnboardingScreen(
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             if (unknown || captureFailed || (!saving && original != null && !originalCurrent)) {
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(if (unknown) R.string.onboarding_save_unconfirmed else R.string.onboarding_setup_unavailable),
-                        textAlign = TextAlign.Center)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(stringResource(if (unknown) R.string.onboarding_save_unconfirmed else R.string.onboarding_setup_unavailable),
+                            textAlign = TextAlign.Center)
+                        // A retired or failed pre-save visit cannot borrow a new
+                        // owner. Explicit Retry discards its draft, disables the
+                        // old visit synchronously, and acquires a fresh read.
+                        if (!unknown && !saving && !finished && visit.canRetryBeforeSubmission()) {
+                            Button(
+                                enabled = resumed,
+                                onClick = {
+                                    if (activeVisit === visit && resumed &&
+                                        lifecycle.currentState == Lifecycle.State.RESUMED &&
+                                        !unknown && !saving && !finished && visit.replaceBeforeSubmission()) {
+                                        activeVisit = OnboardingVisit()
+                                    }
+                                },
+                            ) { Text(stringResource(R.string.search_retry)) }
+                        }
+                    }
                 }
                 return@Column
             }
