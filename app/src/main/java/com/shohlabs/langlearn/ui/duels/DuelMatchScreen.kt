@@ -106,6 +106,7 @@ import com.shohlabs.langlearn.domain.model.duelTurnSeconds
 import com.shohlabs.langlearn.domain.model.duelMinimumAfterSequence
 import com.shohlabs.langlearn.domain.model.duelMinimumForAcceptedEvent
 import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
+import com.shohlabs.langlearn.ui.study.WordGameTypingAdmission
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
 import com.shohlabs.langlearn.ui.share.Preview
@@ -184,6 +185,19 @@ internal class DuelObservedHistory {
         current = scope
         for (move in moves) observed.getOrPut(move.turnSeq) { move }
         return true
+    }
+}
+
+/** Bound a local typed word before trimming, normalization or dictionary validation. */
+internal object LocalDuelInputAdmission {
+    fun fits(raw: String): Boolean = WordGameTypingAdmission.fits(raw)
+
+    fun canSubmit(raw: String): Boolean = fits(raw) && raw.isNotBlank()
+
+    fun submittedWord(raw: String, language: String): String? {
+        if (!fits(raw)) return null
+        val input = if (language == "en") stripSingleTrailingAsciiSpace(raw) else raw.trim()
+        return input.takeIf { it.isNotEmpty() }
     }
 }
 
@@ -555,8 +569,7 @@ internal fun DuelMatchScreen(
         if (renderedDeadlineRound != botRestartNonce || renderedDeadlineTurn != turnSeq ||
             renderedPlayerDeadline != botTurnDeadlineMs || renderedPlayerLives != myLives
         ) return
-        val raw = if (duelLanguage == "en") stripSingleTrailingAsciiSpace(typedWord) else typedWord.trim()
-        if (raw.isEmpty()) return
+        val raw = LocalDuelInputAdmission.submittedWord(typedWord, duelLanguage) ?: return
         // An expired original tap is never reinterpreted as a submission for
         // the next life, even when adjudication renews the player's deadline.
         if (consumeLocalPlayerDeadline(System.currentTimeMillis())) return
@@ -1124,6 +1137,25 @@ internal fun DuelMatchScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (!LocalDuelInputAdmission.fits(typedWord)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.sentence_check_too_long),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = {
+                                if (renderedDeadlineRound == botRestartNonce && renderedDeadlineTurn == turnSeq &&
+                                    renderedPlayerDeadline == botTurnDeadlineMs && renderedPlayerLives == myLives &&
+                                    isMyTurn && !isBotThinking && !isSubmitting && matchEndedReason == null
+                                ) typedWord = ""
+                            }) { Text(stringResource(R.string.clear)) }
+                        }
+                    }
                     SpecialCharKeyboardBar(
                         targetLanguage = targetLanguageObj,
                         onInsert = { tok -> typedWord += tok },
@@ -1158,7 +1190,7 @@ internal fun DuelMatchScreen(
                         Spacer(Modifier.width(8.dp))
                         IconButton(
                             onClick = { submitMove() },
-                            enabled = isMyTurn && typedWord.isNotBlank() && !isBotThinking && !isSubmitting && matchEndedReason == null,
+                            enabled = isMyTurn && LocalDuelInputAdmission.canSubmit(typedWord) && !isBotThinking && !isSubmitting && matchEndedReason == null,
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.duel_send_move), tint = MaterialTheme.colorScheme.primary)
                         }
