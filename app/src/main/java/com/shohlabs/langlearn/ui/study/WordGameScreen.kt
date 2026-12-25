@@ -200,6 +200,15 @@ private fun LocalWordPracticePanel(
     }
 }
 
+/** Transient input/explanation taps never migrate to a different mounted exercise. */
+internal fun admitsWordGameTransientCardAction(
+    renderedPhase: Any, currentPhase: Any,
+    renderedFrame: Any, currentFrame: Any,
+    gradeCurrent: Boolean, mountedCurrent: Boolean,
+    gradePending: Boolean, permittedPhase: Boolean,
+): Boolean = renderedPhase === currentPhase && renderedFrame === currentFrame &&
+    gradeCurrent && mountedCurrent && !gradePending && permittedPhase
+
 private sealed interface CardPhase {
     data object Answering : CardPhase
     data object Revealed : CardPhase
@@ -1361,10 +1370,24 @@ private fun AdmittedWordGameScreen(
             else -> {
                 val item = queue.first()
                 val renderedGrade = shownGrade
-                LaunchedEffect(item.card.entryId, cardPhase) {
-                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && !cardPhase.isFinished) {
+                val renderedPhase = cardPhase
+                @Suppress("StateFlowValueCalledInComposition")
+                val renderedInteractionFrame = settings.practicePresentation.value
+                val renderedWitness = ticket.snapshot.receipt.mountedStore.witness
+                fun currentInteraction(permittedPhase: Boolean): Boolean =
+                    admitsWordGameTransientCardAction(
+                        renderedPhase, cardPhase, renderedInteractionFrame, settings.practicePresentation.value,
+                        isCurrentGradeExercise(renderedGrade, item),
+                        userData.isCurrentReaderLibraryMount(ticket.snapshot.receipt, renderedInteractionFrame, renderedWitness),
+                        gradePending, permittedPhase,
+                    )
+                fun currentAnswerInput(): Boolean =
+                    currentInteraction(renderedPhase == CardPhase.Answering || renderedPhase == CardPhase.Revealed)
+                fun currentExplanation(): Boolean = currentInteraction(renderedPhase == CardPhase.Revealed)
+                LaunchedEffect(renderedGrade, renderedPhase) {
+                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && !renderedPhase.isFinished) {
                         delay(80)
-                        runCatching { answerFocusRequester.requestFocus() }
+                        if (currentAnswerInput()) runCatching { answerFocusRequester.requestFocus() }
                     }
                 }
 
@@ -1445,14 +1468,10 @@ private fun AdmittedWordGameScreen(
                                     if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) {
                                         TextButton(
                                             onClick = {
-                                                if (renderedGrade != null && isCurrentGradeExercise(renderedGrade, item) &&
-                                                    !gradePending && cardPhase == CardPhase.Answering
-                                                ) {
+                                                if (renderedGrade != null && currentInteraction(renderedPhase == CardPhase.Answering)) {
                                                     scope.launch {
                                                         userData.withCurrentMountedGradeExercise(renderedGrade) {
-                                                            if (isCurrentGradeExercise(renderedGrade, item) &&
-                                                                !gradePending && cardPhase == CardPhase.Answering
-                                                            ) {
+                                                            if (currentInteraction(renderedPhase == CardPhase.Answering)) {
                                                                 val mutable = queue.toMutableList()
                                                                 mutable[0] = mutable[0].copy(
                                                                     challengeKind = ChallengeKind.MULTIPLE_CHOICE,
@@ -1472,8 +1491,13 @@ private fun AdmittedWordGameScreen(
                                     }
                                     TextButton(
                                         onClick = {
-                                            // Partial-session completion/award is not yet durable.
-                                            holdGradeSession()
+                                            if (currentInteraction(renderedPhase == CardPhase.Answering)) {
+                                                // Partial-session completion/award is not yet durable.
+                                                // Leave the round normally; never display an artificial error.
+                                                holdGradeSession()
+                                                hideKeyboard()
+                                                onBack()
+                                            }
                                         },
                                     ) { Text(stringResource(R.string.game_done)) }
                                 }
@@ -1678,9 +1702,7 @@ private fun AdmittedWordGameScreen(
                                         if (!revealedOrToggled && cardPhase == CardPhase.Answering) {
                                             TextButton(
                                                 onClick = {
-                                                    if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
-                                                        cardPhase == CardPhase.Answering
-                                                    ) {
+                                                    if (currentInteraction(renderedPhase == CardPhase.Answering)) {
                                                         showSentenceTranslation = true
                                                         usedHint = true
                                                     }
@@ -1738,9 +1760,7 @@ private fun AdmittedWordGameScreen(
                         ConfidenceSelector(
                             selected = selectedConfidence,
                             onSelect = {
-                                if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
-                                    cardPhase == CardPhase.Answering
-                                ) selectedConfidence = it
+                                if (currentInteraction(renderedPhase == CardPhase.Answering)) selectedConfidence = it
                             },
                         )
                     }
@@ -1763,8 +1783,8 @@ private fun AdmittedWordGameScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(enabled = selectedChoice == null && cardPhase == CardPhase.Answering && !gradePending) {
-                                            if (!isCurrentGradeExercise(renderedGrade, item) || gradePending ||
-                                                cardPhase != CardPhase.Answering
+                                            if (selectedChoice != null ||
+                                                !currentInteraction(renderedPhase == CardPhase.Answering)
                                             ) return@clickable
                                             selectedChoice = choice
                                             if (isRight) {
@@ -1787,6 +1807,7 @@ private fun AdmittedWordGameScreen(
                         if (cardPhase == CardPhase.Revealed) {
                             TextButton(
                                 onClick = {
+                                    if (!currentExplanation()) return@TextButton
                                     mistakeExplanation = WordGameEngine.diagnoseMistake(
                                         attempt = selectedChoice.orEmpty(),
                                         target = item.buildTarget,
@@ -1927,20 +1948,10 @@ private fun AdmittedWordGameScreen(
                             } else {
                                 stringResource(R.string.game_type_missing_word)
                             }
-                            if (cardPhase == CardPhase.Answering) {
-                                ConfidenceSelector(
-                                    selected = selectedConfidence,
-                                    onSelect = {
-                                if (!gradePending && isCurrentGradeExercise(renderedGrade, item) &&
-                                    cardPhase == CardPhase.Answering
-                                ) selectedConfidence = it
-                            },
-                                )
-                            }
                             AssessmentKeyboard {
                                 OutlinedTextField(
                                     value = typedField,
-                                    onValueChange = { typedField = it },
+                                    onValueChange = { if (currentAnswerInput()) typedField = it },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(answerFocusRequester)
@@ -1961,7 +1972,7 @@ private fun AdmittedWordGameScreen(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onDone = {
-                                            if (hasInput) {
+                                            if (currentAnswerInput() && typedField.text.isNotBlank()) {
                                                 if (cardPhase == CardPhase.Revealed) {
                                                     submitRevealedSpelling(typedField.text, item, renderedGrade)
                                                 } else {
@@ -1975,7 +1986,9 @@ private fun AdmittedWordGameScreen(
 
                             SpecialCharKeyboardBar(
                                 targetLanguage = mode.partner,
-                                onInsert = { tok -> typedField = typedField.insertAtCaret(tok) },
+                                onInsert = { tok ->
+                                    if (currentAnswerInput()) typedField = typedField.insertAtCaret(tok)
+                                },
                             )
 
                             if (progressiveHintText != null) {
@@ -2075,6 +2088,7 @@ private fun AdmittedWordGameScreen(
                             if (cardPhase == CardPhase.Revealed) {
                                 TextButton(
                                     onClick = {
+                                        if (!currentExplanation()) return@TextButton
                                         mistakeExplanation = WordGameEngine.diagnoseMistake(
                                             attempt = lastAttempt,
                                             target = item.buildTarget,
@@ -2160,10 +2174,12 @@ private fun AdmittedWordGameScreen(
                                 } else {
                                     Button(
                                         onClick = {
-                                            if (cardPhase == CardPhase.Revealed) {
-                                                submitRevealedSpelling(typedField.text, item, renderedGrade)
-                                            } else {
-                                                submitText(typedField.text, item, renderedGrade)
+                                            if (currentAnswerInput()) {
+                                                if (renderedPhase == CardPhase.Revealed) {
+                                                    submitRevealedSpelling(typedField.text, item, renderedGrade)
+                                                } else {
+                                                    submitText(typedField.text, item, renderedGrade)
+                                                }
                                             }
                                         },
                                         enabled = hasInput,
