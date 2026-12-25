@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saved_export_too_large">This selection is too large to share. Narrow the filter or export a local backup.</string>
+    <string name="saved_export_share_failed">Could not open the share menu.</string>
+</resources>

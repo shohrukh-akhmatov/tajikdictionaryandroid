@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saved_export_too_large">Bu tanlov ulashish uchun juda katta. Filtrni toraytiring yoki mahalliy zaxira nusxasini eksport qiling.</string>
+    <string name="saved_export_share_failed">Ulashish menyusini ochib bo‘lmadi.</string>
+</resources>
