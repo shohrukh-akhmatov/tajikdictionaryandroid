@@ -27,7 +27,6 @@ import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.settings.PracticePresentation
-import com.shohlabs.langlearn.data.user.HistoryEntity
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.DictionaryMode
 import com.shohlabs.langlearn.domain.model.Entry
@@ -144,9 +143,6 @@ class SearchViewModel(
 
     val speechRate: StateFlow<Float> = settings.speechRate
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1.0f)
-
-    val recent: StateFlow<List<HistoryEntity>> = userData.history
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     internal val immersionLevel = settings.immersionLevel
 

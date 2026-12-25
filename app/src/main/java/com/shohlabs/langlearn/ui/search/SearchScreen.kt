@@ -122,6 +122,18 @@ enum class DictionarySegment {
     HISTORY,
 }
 
+/** Read-only shortcut: no cached history count, row, or entry ID is needed.
+ * A stale Explore action cannot change the active search/segment. */
+internal fun canOpenExploreHistoryShortcut(
+    renderedSegment: DictionarySegment,
+    currentSegment: DictionarySegment,
+    renderedQuery: String,
+    currentQuery: String,
+    editorText: String,
+): Boolean = renderedSegment == DictionarySegment.EXPLORE &&
+    currentSegment == renderedSegment && renderedQuery.isBlank() &&
+    currentQuery == renderedQuery && editorText == renderedQuery
+
 private enum class SearchViewState {
     HOME,
     LOADING,
@@ -152,7 +164,6 @@ internal fun SearchScreen(
     val searchOrigin by viewModel.voiceDictionaryOrigin.collectAsStateWithLifecycle()
     val searchResult = completedSearch?.takeIf { it.request.matches(query, mode, searchRevision, searchOrigin?.dictionaryModeEpoch) }
     val outcome = searchResult?.outcome ?: SearchOutcome.Empty
-    val recent by viewModel.recent.collectAsStateWithLifecycle()
     val speechRate by viewModel.speechRate.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
     val speaker = rememberTtsSpeaker()
@@ -429,36 +440,22 @@ internal fun SearchScreen(
                                         }
                                     }
 
-                                    if (recent.isNotEmpty()) {
-                                        val recentItems = recent.take(5)
-                                        item(key = "recent_header") {
-                                            SectionHeader(
-                                                title = stringResource(R.string.recent_searches),
-                                                actionLabel = stringResource(R.string.see_all),
-                                                onAction = { changeSegment(DictionarySegment.HISTORY) },
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                            )
-                                            Spacer(Modifier.height(4.dp))
-                                        }
-                                        item(key = "recent_card") {
-                                            AppCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                                recentItems.forEachIndexed { idx, item ->
-                                                    WordRow(
-                                                        language = Language.fromCode(item.lang),
-                                                        headword = item.headword,
-                                                        preview = item.preview,
-                                                        onClick = { navigateToEntry(item.entryId) },
-                                                    )
-                                                    if (idx < recentItems.lastIndex) {
-                                                        HorizontalDivider(
-                                                            thickness = 0.5.dp,
-                                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
+                                    // Never expose cached, unqualified learner history here.
+                                    // The History pane owns row admission, exact receipt, and
+                                    // fresh text search rather than legacy numeric entry IDs.
+                                    item(key = "recent_header") {
+                                        SectionHeader(
+                                            title = stringResource(R.string.recent_searches),
+                                            actionLabel = stringResource(R.string.see_all),
+                                            onAction = {
+                                                if (canOpenExploreHistoryShortcut(
+                                                        renderedSegment, activeSegment, renderedQuery,
+                                                        viewModel.query.value, fieldValue.text,
+                                                    )) changeSegment(DictionarySegment.HISTORY)
+                                            },
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                        Spacer(Modifier.height(4.dp))
                                     }
                                 }
                             }

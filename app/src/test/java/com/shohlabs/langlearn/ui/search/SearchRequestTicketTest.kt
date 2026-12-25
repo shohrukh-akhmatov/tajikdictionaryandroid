@@ -58,4 +58,22 @@ class SearchRequestTicketTest {
         assertTrue(confirmsPendingMode(first, first, DictionaryMode.UZ_EN, null))
         assertFalse(confirmsPendingMode(successor, first, DictionaryMode.UZ_EN, DictionaryMode.UZ_EN))
     }
+
+    @Test fun exploreHistoryShortcutNeedsOnlyCurrentBlankExploreSurface() {
+        val explore = DictionarySegment.EXPLORE
+        assertTrue(canOpenExploreHistoryShortcut(explore, explore, "", "", ""))
+        assertTrue(canOpenExploreHistoryShortcut(explore, explore, " ", " ", " "))
+        assertFalse(canOpenExploreHistoryShortcut(explore, DictionarySegment.HISTORY, "", "", ""))
+        assertFalse(canOpenExploreHistoryShortcut(explore, DictionarySegment.SAVED, "", "", ""))
+        assertFalse(canOpenExploreHistoryShortcut(DictionarySegment.HISTORY, DictionarySegment.HISTORY, "", "", ""))
+    }
+
+    @Test fun lateExploreHistoryShortcutDoesNotReplaceAnInProgressSearch() {
+        val explore = DictionarySegment.EXPLORE
+        // Query/editor updates may precede recomposition in either order.
+        assertFalse(canOpenExploreHistoryShortcut(explore, explore, "", "book", ""))
+        assertFalse(canOpenExploreHistoryShortcut(explore, explore, "", "", "book"))
+        assertFalse(canOpenExploreHistoryShortcut(explore, explore, "", "book", "book"))
+        assertFalse(canOpenExploreHistoryShortcut(explore, explore, "book", "book", "book"))
+    }
 }
