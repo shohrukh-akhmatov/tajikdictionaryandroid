@@ -149,9 +149,10 @@ class OfflinePracticeBotEngine(
 internal fun validatePlannedPracticeBotReply(
     engine: DuelWordEngine, lang: String, reply: DuelLexiconEntry, requiredLetter: String,
     usedLemmaIds: Set<Long>, minLength: Int, topicFilter: String,
+    nextMinLength: Int = minLength,
 ): DuelValidationResult.Accepted? {
     if (reply.start != requiredLetter.lowercase() || engine.findById(lang, reply.id) != reply) return null
-    val validated = (engine.validateLocalMove(lang, reply.norm, requiredLetter, usedLemmaIds, minLength, topicFilter)
+    val validated = (engine.validateLocalMove(lang, reply.norm, requiredLetter, usedLemmaIds, minLength, topicFilter, nextMinLength)
         as? DuelValidationResult.Accepted) ?: return null
     return validated.takeIf {
         !it.isInflectedForm && it.lemmaEntryId == reply.id && it.normWord == reply.norm

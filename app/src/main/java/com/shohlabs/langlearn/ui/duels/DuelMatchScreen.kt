@@ -103,6 +103,8 @@ import com.shohlabs.langlearn.domain.model.localBotMissOutcome
 import com.shohlabs.langlearn.domain.model.validatePlannedPracticeBotReply
 import com.shohlabs.langlearn.domain.model.canApplyLocalBotReply
 import com.shohlabs.langlearn.domain.model.duelTurnSeconds
+import com.shohlabs.langlearn.domain.model.duelMinimumAfterSequence
+import com.shohlabs.langlearn.domain.model.duelMinimumForAcceptedEvent
 import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
@@ -439,7 +441,7 @@ internal fun DuelMatchScreen(
             // A conflicting or incomplete history cannot become verified merely
             // because the same sequence number was seen earlier.
             if (!isMine && chainVerified) {
-                val peerCheck = if (isOpaqueWire && localResolved == null) {
+                val peerCheck = if (m.turnSeq <= 0 || (isOpaqueWire && localResolved == null)) {
                     PeerVerifyResult.Invalid(com.shohlabs.langlearn.domain.model.DuelRejectReason.NOT_IN_LEXICON.name)
                 } else {
                     engine.verifyPeerMove(
@@ -449,8 +451,7 @@ internal fun DuelMatchScreen(
                         claimedLemmaEntryId = m.lemmaEntryId,
                         claimedNextLetter = m.nextLetter,
                         usedLemmaIds = runningUsed,
-                        minLength = if (match.matchFormat == "escalating" && m.turnSeq >= 24) 5
-                        else if (match.matchFormat == "escalating" && m.turnSeq >= 12) 4 else 2,
+                        minLength = duelMinimumForAcceptedEvent(match.matchFormat, m.turnSeq),
                         topicFilter = match.topicFilter,
                     )
                 }
@@ -564,7 +565,14 @@ internal fun DuelMatchScreen(
         // Offline taps may arrive before a new composition observes the bot's last
         // move. Freeze the actual current chain, never yesterday's rendered set.
         val currentUsed = if (config.isOnline) usedLemmaIds else chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
-        when (val check = engine.validateLocalMove(duelLanguage, raw, requiredLetter, currentUsed, minWordLength, topicFilter)) {
+        // The submitted word uses the current minimum; only the next local
+        // player's fallback letter must have a legal candidate at the new minimum.
+        val acceptedSeq = turnSeq + 1
+        val nextLocalMinimum = if (config.isOnline) minWordLength
+            else duelMinimumAfterSequence(matchFormat, acceptedSeq)
+        when (val check = engine.validateLocalMove(
+            duelLanguage, raw, requiredLetter, currentUsed, minWordLength, topicFilter, nextLocalMinimum,
+        )) {
             is DuelValidationResult.Rejected -> {
                 localError = when (check.reason) {
                     com.shohlabs.langlearn.domain.model.DuelRejectReason.WRONG_START_LETTER ->
@@ -587,7 +595,7 @@ internal fun DuelMatchScreen(
                 typedWord = ""
 
                 if (!config.isOnline) {
-                    val newSeq = turnSeq + 1
+                    val newSeq = acceptedSeq
                     chainMoves.add(
                         BoardChainMove(
                             turnSeq = newSeq,
@@ -602,13 +610,7 @@ internal fun DuelMatchScreen(
                     )
                     turnSeq = newSeq
                     requiredLetter = check.nextLetter
-                    if (matchFormat == "escalating") {
-                        minWordLength = when {
-                            newSeq >= 24 -> 5
-                            newSeq >= 12 -> 4
-                            else -> 2
-                        }
-                    }
+                    minWordLength = nextLocalMinimum
                     botTurnDeadlineMs = 0L
                     isMyTurn = false
                     isBotThinking = true
@@ -616,6 +618,8 @@ internal fun DuelMatchScreen(
                     val expectedPlayerMove = chainMoves.last()
                     val replyLetter = requiredLetter
                     val replyMinLength = minWordLength
+                    val expectedBotSeq = newSeq + 1
+                    val nextBotMinimum = duelMinimumAfterSequence(matchFormat, expectedBotSeq)
                     val replyUsed = currentUsed + check.lemmaEntryId
                     val replyLanguage = duelLanguage
                     val replyTopic = topicFilter
@@ -670,6 +674,7 @@ internal fun DuelMatchScreen(
                             // into an invented accepted word or a false lexical win.
                             val validated = if (plan.exhausted) null else validatePlannedPracticeBotReply(
                                 engine, replyLanguage, reply, replyLetter, replyUsed, replyMinLength, replyTopic,
+                                nextMinLength = nextBotMinimum,
                             )
                             if (validated == null) {
                                 isBotThinking = false
@@ -678,7 +683,7 @@ internal fun DuelMatchScreen(
                                 showPostMatchSheet = true
                                 return@launch
                             }
-                            val botSeq = turnSeq + 1
+                            val botSeq = expectedBotSeq
                             // validateLocalMove already resolved the legal fallback
                             // against these frozen round inputs; do not reject or
                             // re-resolve a valid alternate next letter.
@@ -696,6 +701,7 @@ internal fun DuelMatchScreen(
                                 ),
                             )
                             turnSeq = botSeq
+                            minWordLength = nextBotMinimum
                             requiredLetter = botNext
                             localError = null
                             val baseDur = localPracticeTurnDurationMs(matchFormat, timerPolicy, botSeq)
