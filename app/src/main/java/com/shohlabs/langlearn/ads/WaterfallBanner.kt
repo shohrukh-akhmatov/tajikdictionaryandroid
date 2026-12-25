@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -305,6 +306,10 @@ private fun GoogleInlineAdaptiveBanner(
                 return@AndroidView FrameLayout(activity)
             }
             AdView(activity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
                 val adSize = AdSize.getInlineAdaptiveBannerAdSize(widthDp, MAX_INLINE_BANNER_HEIGHT_DP)
                 val request = BannerAdRequest.Builder(adUnitId, adSize).build()
                 onDispatched() // exact native load boundary; no timer before this.
@@ -345,6 +350,10 @@ private fun YandexInlineAdaptiveBanner(
                 return@AndroidView FrameLayout(context)
             }
             BannerAdView(context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
                 setAdSize(BannerAdSize.inline(context, widthDp, MAX_INLINE_BANNER_HEIGHT_DP))
                 setBannerAdEventListener(
                     object : BannerAdEventListener {
