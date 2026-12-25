@@ -84,6 +84,7 @@ object AdsManager {
         }
     }
     private val googleInit = SdkInitLeg()
+    private var googleInitRestricted = false
     private val yandexInit = SdkInitLeg()
     private val sdkInitComplete get() = googleInit.acknowledged || yandexInit.acknowledged
 
@@ -91,7 +92,7 @@ object AdsManager {
         val proof = confirmedConsent ?: return false
         if (!consentAllowsSdk(proof)) return false
         return when (provider) {
-            BannerProvider.GOOGLE -> googleInit.acknowledged
+            BannerProvider.GOOGLE -> googleInit.acknowledged && proof.googlePrivacyApplied
             BannerProvider.YANDEX -> yandexInit.acknowledged && currentSignalsAllowYandex()
             BannerProvider.EXHAUSTED -> false
         }
@@ -100,10 +101,23 @@ object AdsManager {
     private enum class ConsentPhase { UPDATE, FORM, PRIVACY_UPDATE, PRIVACY_LOAD, PRIVACY_SHOW }
     private class ConsentAttempt(val authority: AdultAuthority, var phase: ConsentPhase) {
         var timedOut = false
+        var adConsent: AdConsentSnapshot? = null
+        var googlePrivacyApplied = false
+        var googleCookieRestriction: Int? = null
     }
     // Do not start another UMP operation while a prior physical callback is outstanding.
     private var consentAttempt: ConsentAttempt? = null
+    private val _adConsentGeneration = MutableStateFlow(0L)
+    internal val adConsentGeneration = _adConsentGeneration.asStateFlow()
+    internal fun isConsentGenerationCurrent(generation: Long): Boolean =
+        _adConsentGeneration.value == generation
     private var confirmedConsent: ConsentAttempt? = null
+        set(value) {
+            if (field !== value) {
+                field = value
+                _adConsentGeneration.value++
+            }
+        }
     private var activeSdkFlow: ConsentAttempt? = null
     private val _consentDrainGeneration = MutableStateFlow(0L)
     /** A stale physical consent operation returned. Root may re-evaluate the fresh mounted adult. */
@@ -163,11 +177,14 @@ object AdsManager {
     /** Banner factories use the exact captured adult ticket, not a cached Boolean. */
     @MainThread
     internal fun captureAdLoadTicket(): AdultAuthority? =
-        adultAuthority?.takeIf { admitsAdSdkStart(it) && _canShowAds.value && !isAdsSuppressed }
+        adultAuthority?.takeIf { admitsAdSdkStart(it) && _canShowAds.value && !isAdsSuppressed &&
+            confirmedConsent?.let(::consentAllowsSdk) == true
+        }
 
     @MainThread
     internal fun isAdLoadCurrent(ticket: AdultAuthority): Boolean =
-        current(ticket) && _canShowAds.value && !isAdsSuppressed
+        current(ticket) && _canShowAds.value && !isAdsSuppressed &&
+            confirmedConsent?.let { it.authority === ticket && consentAllowsSdk(it) } == true
 
     @MainThread
     internal fun mayDispatchAdLoad(ticket: AdultAuthority): Boolean =
@@ -320,6 +337,25 @@ object AdsManager {
             updatePrivacyRequirement()
             return
         }
+        val snapshot = currentConsentSnapshot()
+        if (snapshot == null || snapshot.mode() == AdConsentSnapshot.Mode.DENIED) {
+            confirmedConsent = null
+            consentUpdateStarted = false
+            _canShowAds.value = false
+            revokeYandexConsentIfGranted()
+            updatePrivacyRequirement()
+            return
+        }
+        if (snapshot.mode() == AdConsentSnapshot.Mode.LIMITED && !enforceLimitedRestriction(snapshot)) {
+            // Keep the logical gate closed even if an SDK configuration call
+            // had an ambiguous outcome. The restrictive cookie value is never erased.
+            confirmedConsent = null
+            consentUpdateStarted = false
+            _canShowAds.value = false
+            updatePrivacyRequirement()
+            return
+        }
+        attempt.adConsent = snapshot
         consentUpdateStarted = true
         confirmedConsent = attempt
         finishConsentFlow(attempt)
@@ -402,8 +438,15 @@ object AdsManager {
                 privacyFormShowing = false
                 // No confirmedConsent or SDK readiness publication from Settings.
                 val reportedResult = try {
+                    // A successful exact current form may change the process-global
+                    // CMP before another browse slot mounts. Restrict already started
+                    // SDKs now; this never starts a provider or publishes ad readiness.
+                    val snapshot = if (!attempt.timedOut && result == PrivacyOnlyResult.SHOWN &&
+                        consentInfo.canRequestAds()) currentConsentSnapshot() else null
+                    val restricted = snapshot == null || snapshot.mode() != AdConsentSnapshot.Mode.LIMITED ||
+                        enforceLimitedRestriction(snapshot)
                     updatePrivacyRequirement()
-                    result
+                    if (restricted) result else PrivacyOnlyResult.FAILED
                 } catch (_: Exception) {
                     // The physical callback has drained; status-read failure is
                     // not an ambiguous dispatch. No proof/readiness is published.
@@ -525,19 +568,88 @@ object AdsManager {
             ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
     }
 
+    private const val GOOGLE_COOKIE_RESTRICTION_KEY = "gad_has_consent_for_cookies"
+
     @MainThread
-    private fun applyPrivacySignals() {
-        val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
-        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
-        val config = requestConfigurationFor(signals.allowsPersonalization(consentNotRequired))
-        googleRequestConfig = config
-        // Before initialisation the config goes in through InitializationConfig instead.
-        if (googleInit.acknowledged) MobileAds.setRequestConfiguration(config)
-        yandexConsent.applyConsent(
-            signals.allowsYandex(consentNotRequired) && signals.allowsPersonalization(consentNotRequired),
-            YandexAds::setUserConsent,
+    private fun currentConsentSnapshot(): AdConsentSnapshot? = runCatching {
+        val values = tcfPrefs.all
+        val status = consentInfo.consentStatus
+        AdConsentSnapshot(
+            TcfConsentSignals.fromStoredValues(values),
+            values["IABTCF_TCString"] as? String,
+            status == ConsentInformation.ConsentStatus.OBTAINED,
+            status == ConsentInformation.ConsentStatus.NOT_REQUIRED,
         )
-        YandexAds.setLocationTracking(false)
+    }.getOrNull()
+
+    /**
+     * A restriction-only change for an exact accepted current CMP refusal.
+     * Never clear the flag or start an SDK here. A dispatched/unknown leg may
+     * have started physical work, so apply disabled PPT even before acknowledgement.
+     */
+    @MainThread
+    private fun enforceLimitedRestriction(snapshot: AdConsentSnapshot): Boolean = runCatching {
+        if (snapshot.mode() != AdConsentSnapshot.Mode.LIMITED ||
+            snapshot != currentConsentSnapshot() || !consentInfo.canRequestAds()) return false
+        revokeYandexConsentIfGranted()
+        tcfPrefs.edit().putInt(GOOGLE_COOKIE_RESTRICTION_KEY, 0).apply()
+        if (tcfPrefs.all[GOOGLE_COOKIE_RESTRICTION_KEY] != 0) return false
+        val restrictedConfig = requestConfigurationFor(false)
+        googleRequestConfig = restrictedConfig
+        when (googleInit.state) {
+            SdkInitLeg.State.DISPATCHED, SdkInitLeg.State.ACKNOWLEDGED, SdkInitLeg.State.UNKNOWN ->
+                MobileAds.setRequestConfiguration(restrictedConfig)
+            SdkInitLeg.State.UNDISPATCHED, SdkInitLeg.State.SKIPPED -> Unit
+        }
+        true
+    }.getOrElse {
+        Log.w(TAG, "Limited ad restriction unavailable")
+        false
+    }
+
+    @MainThread
+    private fun applyPrivacySignals(proof: ConsentAttempt): Boolean {
+        val snapshot = proof.adConsent ?: return false
+        if (!consentAllowsStartup(proof)) return false
+        val limited = snapshot.mode() == AdConsentSnapshot.Mode.LIMITED
+        // Google's documented publisher restriction. Never write a grant (1) or
+        // remove a zero that could belong to the CMP or another owner. A later
+        // storage grant may therefore leave Google conservatively restricted
+        // until SDK/CMP ownership and clearing behavior have been verified.
+        return runCatching {
+            if (limited && !enforceLimitedRestriction(snapshot)) return false
+            val values = tcfPrefs.all
+            val cookieRestriction = values[GOOGLE_COOKIE_RESTRICTION_KEY]
+            if (values.containsKey(GOOGLE_COOKIE_RESTRICTION_KEY) &&
+                (cookieRestriction !is Int || cookieRestriction !in 0..1)) return false
+            if (limited && cookieRestriction != 0) return false
+            val config = requestConfigurationFor(
+                !limited && cookieRestriction != 0 &&
+                    snapshot.signals.allowsPersonalization(snapshot.notRequired),
+            )
+            googleRequestConfig = config
+            // Before initialisation the config goes in through InitializationConfig instead.
+            if (!limited && googleInit.acknowledged) MobileAds.setRequestConfiguration(config)
+            if (limited && googleInit.state != SdkInitLeg.State.UNDISPATCHED && !googleInitRestricted) {
+                // A previously started unrestricted process may have cached or
+                // preloaded requests. Do not resume Google until a clean process.
+                return false
+            }
+            if (!limited) {
+                yandexConsent.applyConsent(
+                    snapshot.signals.allowsYandex(snapshot.notRequired) &&
+                        snapshot.signals.allowsPersonalization(snapshot.notRequired),
+                    YandexAds::setUserConsent,
+                )
+                YandexAds.setLocationTracking(false)
+            }
+            proof.googleCookieRestriction = cookieRestriction as? Int
+            proof.googlePrivacyApplied = true
+            true
+        }.getOrElse {
+            Log.w(TAG, "Ad privacy configuration unavailable")
+            false
+        }
     }
 
     /** Revoke process-global consent synchronously, but never touch the SDK for an
@@ -549,8 +661,9 @@ object AdsManager {
     }
 
     private fun currentSignalsAllowYandex(): Boolean {
-        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
-        return signals.allowsYandex(consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED)
+        val snapshot = currentConsentSnapshot() ?: return false
+        return snapshot.mode() == AdConsentSnapshot.Mode.STANDARD &&
+            snapshot.signals.allowsYandex(snapshot.notRequired)
     }
 
     // ---- SDK initialisation ---------------------------------------------------------------------
@@ -558,10 +671,25 @@ object AdsManager {
     @MainThread
     private fun consentAllowsSdk(proof: ConsentAttempt): Boolean {
         if (isAdsSuppressed || !admitsAdSdkStart(proof.authority) || confirmedConsent !== proof || privacyFormShowing ||
-            consentAttempt != null || !consentInfo.canRequestAds()) return false
-        val consentNotRequired = consentInfo.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
-        val signals = TcfConsentSignals.fromStoredValues(tcfPrefs.all)
-        return signals.allowsStorage(consentNotRequired)
+            consentAttempt != null) return false
+        val snapshot = proof.adConsent ?: return false
+        val flagStillCurrent = !proof.googlePrivacyApplied || runCatching {
+            val values = tcfPrefs.all
+            if (proof.googleCookieRestriction == null) !values.containsKey(GOOGLE_COOKIE_RESTRICTION_KEY)
+            else values[GOOGLE_COOKIE_RESTRICTION_KEY] == proof.googleCookieRestriction
+        }.getOrDefault(false)
+        if (!runCatching { consentInfo.canRequestAds() }.getOrDefault(false) ||
+            snapshot != currentConsentSnapshot() || !flagStillCurrent) {
+            // A changed CMP/flag state invalidates the logical receipt immediately.
+            // The physical SDK initialization retains its own process-level fence.
+            confirmedConsent = null
+            consentUpdateStarted = false
+            _canShowAds.value = false
+            revokeYandexConsentIfGranted()
+            _consentDrainGeneration.value++
+            return false
+        }
+        return snapshot.mode() != AdConsentSnapshot.Mode.DENIED
     }
 
     @MainThread
@@ -575,7 +703,7 @@ object AdsManager {
         scope.launch {
             try {
                 if (!consentAllowsStartup(proof)) return@launch
-                applyPrivacySignals()
+                if (!applyPrivacySignals(proof) || !consentAllowsStartup(proof)) return@launch
                 // Await process-wide actual acknowledgements; only fresh current consent can
                 // launch an as-yet undispatched leg or publish readiness.
                 if (BuildConfig.ADMOB_APP_ID.isBlank() || BuildConfig.ADMOB_APP_ID.contains("0000000000000000") ||
@@ -585,6 +713,7 @@ object AdsManager {
                 awaitSdkLeg(googleInit, proof) {
                     val builder = InitializationConfig.Builder(BuildConfig.ADMOB_APP_ID)
                     googleRequestConfig?.let { builder.setRequestConfiguration(it) }
+                    googleInitRestricted = proof.googleCookieRestriction == 0
                     MobileAds.initialize(appContext, builder.build()) {
                         scope.launch { googleInit.finish(true) }
                     }

@@ -93,6 +93,7 @@ fun InlineBanner(
     val canShowAds by AdsManager.canShowAds.collectAsState()
     val suppressed by AdsManager.suppression.collectAsState()
     val drainGeneration by AdsManager.consentDrainGeneration.collectAsState()
+    val consentGeneration = AdsManager.adConsentGeneration.collectAsState().value
     if (!runCatching { rootAdmits(placement) && surfaceAdmits() }.getOrDefault(false) ||
         suppressed) return
     val context = LocalContext.current
@@ -130,9 +131,10 @@ fun InlineBanner(
         val authority = AdsManager.captureAdLoadTicket() ?: return@BoxWithConstraints
         // Only mint after eligibility is established. An observed denial permanently
         // retires this generation, even if the same surface becomes idle again.
-        val mount = remember(rootAdmits, placement, authority) {
+        val mount = remember(rootAdmits, placement, authority, consentGeneration) {
             InlineBannerMount {
-                rootAdmits(placement) && surfaceAdmits() && AdsManager.mayDispatchAdLoad(authority)
+                AdsManager.isConsentGenerationCurrent(consentGeneration) &&
+                    rootAdmits(placement) && surfaceAdmits() && AdsManager.mayDispatchAdLoad(authority)
             }
         }
         DisposableEffect(mount) { onDispose { mount.retire() } }

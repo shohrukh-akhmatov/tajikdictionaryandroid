@@ -111,4 +111,30 @@ class TcfConsentSignalsTest {
             assertFalse(TcfConsentSignals(1, "1011", denied).allowsYandex(false))
         }
     }
+
+    @Test
+    fun `limited mode requires a fresh explicit valid purpose one refusal`() {
+        val deniedStorage = TcfConsentSignals(1, "0000", "1~1033")
+        val eligible = AdConsentSnapshot(deniedStorage, "Csample.valid", obtained = true, notRequired = false)
+        assertTrue(eligible.mode() == AdConsentSnapshot.Mode.LIMITED)
+        assertFalse(eligible.signals.allowsStorage(false))
+        assertFalse(eligible.signals.allowsYandex(false))
+        assertFalse(eligible.signals.allowsPersonalization(false))
+        for (invalidTc in listOf(null, "", " ", "abc", "Cabc..def", "Ca?b", ".abc")) {
+            assertTrue(eligible.copy(tcString = invalidTc).mode() == AdConsentSnapshot.Mode.DENIED)
+        }
+        assertTrue(eligible.copy(obtained = false).mode() == AdConsentSnapshot.Mode.DENIED)
+        assertTrue(eligible.copy(notRequired = true).mode() == AdConsentSnapshot.Mode.DENIED)
+        assertTrue(eligible.copy(signals = deniedStorage.copy(gdprApplies = null)).mode() == AdConsentSnapshot.Mode.DENIED)
+        assertTrue(eligible.copy(signals = deniedStorage.copy(purposeConsents = "0x")).mode() == AdConsentSnapshot.Mode.DENIED)
+    }
+
+    @Test
+    fun `standard mode does not manufacture storage or personalization consent`() {
+        val outside = AdConsentSnapshot(TcfConsentSignals(null, null, null), null, obtained = false, notRequired = true)
+        assertTrue(outside.mode() == AdConsentSnapshot.Mode.STANDARD)
+        val nonpersonalized = AdConsentSnapshot(TcfConsentSignals(1, "1000", null), "Csample", obtained = true, notRequired = false)
+        assertTrue(nonpersonalized.mode() == AdConsentSnapshot.Mode.STANDARD)
+        assertFalse(nonpersonalized.signals.allowsPersonalization(false))
+    }
 }

@@ -80,3 +80,29 @@ internal data class TcfConsentSignals(
         private const val YANDEX_ADDITIONAL_CONSENT_ID = 1033
     }
 }
+
+/** The fresh CMP receipt, not a locally created or decoded TC string, establishes eligibility. */
+internal data class AdConsentSnapshot(
+    val signals: TcfConsentSignals,
+    val tcString: String?,
+    val obtained: Boolean,
+    val notRequired: Boolean,
+) {
+    enum class Mode { DENIED, STANDARD, LIMITED }
+
+    fun mode(): Mode {
+        if (obtained == notRequired) return Mode.DENIED
+        if (signals.allowsStorage(notRequired)) return Mode.STANDARD
+        val purposes = signals.purposeConsents
+        // Ask Google for restricted delivery only on a clear Purpose 1 refusal.
+        // Google must validate TC transparency and vendor eligibility; no local
+        // assertion of consent, and no Yandex fallback on this mode.
+        return if (obtained && signals.gdprApplies == 1 &&
+            purposes != null && purposes.startsWith("0") &&
+            purposes.all { it == '0' || it == '1' } &&
+            tcString != null && tcString.startsWith("C") && tcString.split('.').all { segment ->
+                segment.isNotEmpty() && segment.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+            }
+        ) Mode.LIMITED else Mode.DENIED
+    }
+}
