@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wordgame_answer_too_long">The answer was too long. Please shorten it or clear the field.</string>
+</resources>

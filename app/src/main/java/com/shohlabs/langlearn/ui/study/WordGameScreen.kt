@@ -171,7 +171,7 @@ private fun LocalWordPracticePanel(
             Text(stringResource(R.string.wordgame_local_finished))
             Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.game_done)) }
         } else {
-            var input by remember(item, practice.index) { mutableStateOf("") }
+            var input by remember(item, practice.index) { mutableStateOf(WordGameTypingDraft("")) }
             val prompt = item.clozePrompt
             Text(if (prompt == null) item.card.headword else prompt.prefix + "_____" + prompt.suffix,
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -188,15 +188,24 @@ private fun LocalWordPracticePanel(
                 }
             } else {
                 AssessmentKeyboard {
-                    OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), value = input, onValueChange = { input = it }, enabled = !busy,
+                    OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), value = input.value,
+                        onValueChange = { if (!busy) input = input.replace(it) { text -> text } }, enabled = !busy,
                         label = { Text(stringResource(R.string.wordgame_local_answer)) }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                 }
-                Button(enabled = !busy && input.isNotBlank(), onClick = {
-                    val answer = input
-                    applyChange { it.check(answer) }
+                if (input.rejected) {
+                    Text(stringResource(R.string.wordgame_answer_too_long), color = MaterialTheme.colorScheme.error)
+                    TextButton(enabled = !busy, onClick = { input = WordGameTypingDraft("") }) {
+                        Text(stringResource(R.string.clear))
+                    }
+                }
+                Button(enabled = !busy && input.submittedText { it } != null, onClick = {
+                    val answer = input.submittedText { it }
+                    if (!busy && answer != null) applyChange { it.check(answer) }
                 }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.game_check)) }
-                TextButton(enabled = !busy, onClick = { applyChange { it.reveal() } }) {
+                TextButton(enabled = !busy && !input.rejected, onClick = {
+                    if (!busy && !input.rejected) applyChange { it.reveal() }
+                }) {
                     Text(stringResource(R.string.game_show_answer))
                 }
             }
@@ -352,7 +361,7 @@ private fun AdmittedWordGameScreen(
 
 
     var cardPresentedAtMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var typedField by remember { mutableStateOf(TextFieldValue("")) }
+    var typedDraft by remember { mutableStateOf(WordGameTypingDraft(TextFieldValue(""))) }
     var selectedChoice by remember { mutableStateOf<String?>(null) }
     var usedHint by remember { mutableStateOf(false) }
     var hintsUsedOnCard by remember { mutableIntStateOf(0) }
@@ -407,7 +416,7 @@ private fun AdmittedWordGameScreen(
             }
         }
         shownGrade = null
-        typedField = TextFieldValue("")
+        typedDraft = WordGameTypingDraft(TextFieldValue(""))
         selectedChoice = null
         usedHint = false
         hintsUsedOnCard = 0
@@ -870,6 +879,8 @@ private fun AdmittedWordGameScreen(
         alreadyCountedAttempt: Boolean = false,
     ) {
         if (gradePending || !isCurrentGradeExercise(exercise, item) || cardPhase != CardPhase.Answering) return
+        if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE &&
+            (typedDraft.rejected || !WordGameTypingAdmission.fits(typedDraft.value.text))) return
         val attemptedText = lastAttempt.ifBlank { selectedChoice.orEmpty() }
         hideKeyboard()
         submitOwnedGrade(
@@ -883,7 +894,7 @@ private fun AdmittedWordGameScreen(
             consecutiveMisses += 1
             cardPhase = CardPhase.Revealed
             positiveFeedback = false
-            if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) typedField = TextFieldValue("")
+            if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE) typedDraft = WordGameTypingDraft(TextFieldValue(""))
         }
     }
 
@@ -1005,8 +1016,8 @@ private fun AdmittedWordGameScreen(
         exercise: UserDataRepository.WordGameGradeExercise?,
     ) {
         if (!isCurrentGradeExercise(exercise, item) || gradePending || cardPhase != CardPhase.Answering) return
-        val trimmed = input.trim()
-        if (trimmed.isEmpty()) return
+        if (typedDraft.rejected) return
+        val trimmed = WordGameTypingAdmission.submittedText(input) ?: return
         when (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers)) {
             AnswerCheckResult.Exact -> completeImmediate(exercise, item, trimmed, usedHintOrNearMiss = false)
             is AnswerCheckResult.TajikLetterNearMiss -> {
@@ -1036,8 +1047,8 @@ private fun AdmittedWordGameScreen(
         if (exercise == null || !isCurrentGradeExercise(exercise, item) ||
             cardPhase != CardPhase.Revealed || gradePending
         ) return
-        val trimmed = input.trim()
-        if (trimmed.isEmpty()) return
+        if (typedDraft.rejected) return
+        val trimmed = WordGameTypingAdmission.submittedText(input) ?: return
         if (WordGameEngine.checkTypedAnswer(trimmed, item.buildTarget, item.acceptedAnswers) == AnswerCheckResult.Exact) {
             hideKeyboard()
             var accepted = false
@@ -1510,13 +1521,14 @@ private fun AdmittedWordGameScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val canOfferChoice = remember(item) { WordGameEngine.canPresentMultipleChoice(item) }
-                                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && canOfferChoice) {
+                                    if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && canOfferChoice && !typedDraft.rejected) {
                                         TextButton(
                                             onClick = {
-                                                if (renderedGrade != null && currentInteraction(renderedPhase == CardPhase.Answering)) {
+                                                if (renderedGrade != null && !typedDraft.rejected &&
+                                                    currentInteraction(renderedPhase == CardPhase.Answering)) {
                                                     scope.launch {
                                                         userData.withCurrentMountedGradeExercise(renderedGrade) {
-                                                            if (currentInteraction(renderedPhase == CardPhase.Answering) &&
+                                                            if (currentInteraction(renderedPhase == CardPhase.Answering) && !typedDraft.rejected &&
                                                                 WordGameEngine.canPresentMultipleChoice(item)) {
                                                                 val mutable = queue.toMutableList()
                                                                 mutable[0] = WordGameEngine.asMultipleChoiceIfReady(mutable[0]).copy(
@@ -1635,7 +1647,7 @@ private fun AdmittedWordGameScreen(
                                 val baseSize = MaterialTheme.typography.titleLarge
                                 ClozeSentenceDisplay(
                                     prompt = prompt,
-                                    typedText = typedField.text,
+                                    typedText = if (typedDraft.rejected) "" else typedDraft.value.text,
                                     phase = cardPhase,
                                     fontScale = fontScale.scale,
                                     baseFontSize = baseSize.fontSize,
@@ -1933,7 +1945,7 @@ private fun AdmittedWordGameScreen(
                                 }
                             }
                         } else {
-                            val hasInput = typedField.text.isNotBlank()
+                            val hasInput = typedDraft.submittedText { it.text } != null
                             if (cardPhase == CardPhase.Revealed) {
                                 Surface(
                                     color = Color(0xFFFF6D00).copy(alpha = 0.12f),
@@ -1952,7 +1964,8 @@ private fun AdmittedWordGameScreen(
                                         )
                                         if (lastAttempt.isNotEmpty()) {
                                             Text(
-                                                text = buildDiffAnnotatedString(lastAttempt, item.buildTarget),
+                                                text = buildDiffAnnotatedString(lastAttempt, item.buildTarget,
+                                                    stringResource(R.string.wordgame_answer_too_long)),
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
@@ -1980,7 +1993,8 @@ private fun AdmittedWordGameScreen(
                                             color = Color(0xFFE65100),
                                         )
                                         Text(
-                                            text = buildDiffAnnotatedString(lastAttempt, item.buildTarget),
+                                            text = buildDiffAnnotatedString(lastAttempt, item.buildTarget,
+                                                    stringResource(R.string.wordgame_answer_too_long)),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
@@ -1995,8 +2009,10 @@ private fun AdmittedWordGameScreen(
                             }
                             AssessmentKeyboard {
                                 OutlinedTextField(
-                                    value = typedField,
-                                    onValueChange = { if (currentAnswerInput()) typedField = it },
+                                    value = typedDraft.value,
+                                    onValueChange = {
+                                        if (currentAnswerInput()) typedDraft = typedDraft.replace(it) { field -> field.text }
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(answerFocusRequester)
@@ -2017,11 +2033,11 @@ private fun AdmittedWordGameScreen(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onDone = {
-                                            if (currentAnswerInput() && typedField.text.isNotBlank()) {
+                                            if (currentAnswerInput() && typedDraft.submittedText { it.text } != null) {
                                                 if (cardPhase == CardPhase.Revealed) {
-                                                    submitRevealedSpelling(typedField.text, item, renderedGrade)
+                                                    submitRevealedSpelling(typedDraft.value.text, item, renderedGrade)
                                                 } else {
-                                                    submitText(typedField.text, item, renderedGrade)
+                                                    submitText(typedDraft.value.text, item, renderedGrade)
                                                 }
                                             }
                                         },
@@ -2032,9 +2048,18 @@ private fun AdmittedWordGameScreen(
                             SpecialCharKeyboardBar(
                                 targetLanguage = mode.partner,
                                 onInsert = { tok ->
-                                    if (currentAnswerInput()) typedField = typedField.insertAtCaret(tok)
+                                    if (currentAnswerInput() && !typedDraft.rejected) {
+                                        typedDraft = typedDraft.replace(typedDraft.value.insertAtCaret(tok)) { it.text }
+                                    }
                                 },
                             )
+
+                            if (typedDraft.rejected) {
+                                Text(stringResource(R.string.wordgame_answer_too_long), color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = {
+                                    if (currentAnswerInput()) typedDraft = WordGameTypingDraft(TextFieldValue(""))
+                                }) { Text(stringResource(R.string.clear)) }
+                            }
 
                             if (progressiveHintText != null) {
                                 Surface(
@@ -2062,6 +2087,7 @@ private fun AdmittedWordGameScreen(
                                 val renderedHintFrame = settings.practicePresentation.value
                                 fun isCurrentHintExercise(): Boolean =
                                     progressiveHintMounted && !launchUnavailable && !isLoading && !roundFinished && !gradePending &&
+                                        !typedDraft.rejected && WordGameTypingAdmission.fits(typedDraft.value.text) &&
                                         isCurrentGradeExercise(renderedGrade, item) && cardPhase == CardPhase.Answering && roundGeneration == renderedHintRound &&
                                         roundVersion == renderedHintVersion && progressiveHintExercise === renderedHintExercise &&
                                         progressiveHintProgress === renderedHintProgress &&
@@ -2108,21 +2134,21 @@ private fun AdmittedWordGameScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
-                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.CATEGORY),
+                                        enabled = !typedDraft.rejected && progressiveHintProgress.canReveal(ProgressiveHintTier.CATEGORY),
                                         onClick = { revealProgressiveHint(ProgressiveHintTier.CATEGORY) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     ) { Text(stringResource(R.string.hint_tier_1), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.COLLOCATION),
+                                        enabled = !typedDraft.rejected && progressiveHintProgress.canReveal(ProgressiveHintTier.COLLOCATION),
                                         onClick = { revealProgressiveHint(ProgressiveHintTier.COLLOCATION) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     ) { Text(stringResource(R.string.hint_tier_2), style = MaterialTheme.typography.labelSmall, maxLines = 1) }
 
                                     OutlinedButton(
-                                        enabled = progressiveHintProgress.canReveal(ProgressiveHintTier.FORM),
+                                        enabled = !typedDraft.rejected && progressiveHintProgress.canReveal(ProgressiveHintTier.FORM),
                                         onClick = { revealProgressiveHint(ProgressiveHintTier.FORM) },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
@@ -2133,7 +2159,8 @@ private fun AdmittedWordGameScreen(
                             if (cardPhase == CardPhase.Revealed) {
                                 TextButton(
                                     onClick = {
-                                        if (!currentExplanation()) return@TextButton
+                                        if (!currentExplanation() || typedDraft.rejected ||
+                                            !WordGameTypingAdmission.fits(lastAttempt)) return@TextButton
                                         mistakeExplanation = WordGameEngine.diagnoseMistake(
                                             attempt = lastAttempt,
                                             target = item.buildTarget,
@@ -2144,6 +2171,7 @@ private fun AdmittedWordGameScreen(
                                             example = item.clozePrompt?.fullSentence ?: item.card.examplePartner,
                                         )
                                     },
+                                    enabled = !typedDraft.rejected && WordGameTypingAdmission.fits(lastAttempt),
                                 ) { Text(stringResource(R.string.loc_learning_why_wrong)) }
                                 if (mistakeExplanation != null) {
                                     Surface(
@@ -2176,9 +2204,10 @@ private fun AdmittedWordGameScreen(
                                 }
                             }
 
-                            val canHint = !gradePending && isCurrentGradeExercise(renderedGrade, item) &&
+                            val canHint = !typedDraft.rejected && WordGameTypingAdmission.fits(typedDraft.value.text) &&
+                                !gradePending && isCurrentGradeExercise(renderedGrade, item) &&
                                 cardPhase == CardPhase.Answering && WordGameEngine.canUseHint(
-                                currentInput = typedField.text,
+                                currentInput = typedDraft.value.text,
                                 target = item.buildTarget,
                                 hintsUsed = hintsUsedOnCard,
                             )
@@ -2188,17 +2217,20 @@ private fun AdmittedWordGameScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        if (canHint && !gradePending && isCurrentGradeExercise(renderedGrade, item) &&
-                                            cardPhase == CardPhase.Answering
+                                        if (canHint && !typedDraft.rejected &&
+                                            WordGameTypingAdmission.fits(typedDraft.value.text) && !gradePending &&
+                                            isCurrentGradeExercise(renderedGrade, item) && cardPhase == CardPhase.Answering
                                         ) {
-                                            usedHint = true
                                             val nextHint = WordGameEngine.nextHintText(
-                                                currentInput = typedField.text,
+                                                currentInput = typedDraft.value.text,
                                                 target = item.buildTarget,
                                                 hintsUsed = hintsUsedOnCard,
                                             )
-                                            hintsUsedOnCard += 1
-                                            typedField = TextFieldValue(nextHint, TextRange(nextHint.length))
+                                            if (WordGameTypingAdmission.fits(nextHint)) {
+                                                usedHint = true
+                                                hintsUsedOnCard += 1
+                                                typedDraft = WordGameTypingDraft(TextFieldValue(nextHint, TextRange(nextHint.length)))
+                                            }
                                         }
                                     },
                                     enabled = canHint,
@@ -2207,7 +2239,7 @@ private fun AdmittedWordGameScreen(
                                     Spacer(Modifier.size(6.dp))
                                     Text(stringResource(R.string.game_hint))
                                 }
-                                if (cardPhase == CardPhase.Answering && !hasInput) {
+                                if (cardPhase == CardPhase.Answering && !hasInput && !typedDraft.rejected) {
                                     Button(
                                         onClick = { revealAnswer(renderedGrade, item) },
                                         modifier = Modifier.weight(1f),
@@ -2219,11 +2251,11 @@ private fun AdmittedWordGameScreen(
                                 } else {
                                     Button(
                                         onClick = {
-                                            if (currentAnswerInput()) {
+                                            if (currentAnswerInput() && typedDraft.submittedText { it.text } != null) {
                                                 if (renderedPhase == CardPhase.Revealed) {
-                                                    submitRevealedSpelling(typedField.text, item, renderedGrade)
+                                                    submitRevealedSpelling(typedDraft.value.text, item, renderedGrade)
                                                 } else {
-                                                    submitText(typedField.text, item, renderedGrade)
+                                                    submitText(typedDraft.value.text, item, renderedGrade)
                                                 }
                                             }
                                         },
@@ -2280,7 +2312,7 @@ private fun ClozeSentenceDisplay(
         append(prompt.prefix)
         when (phase) {
             CardPhase.Answering -> {
-                val blankDisplay = typedText.ifEmpty { "_____" }
+                val blankDisplay = WordGameTypingAdmission.clozeEcho(typedText)
                 withStyle(
                     SpanStyle(
                         fontWeight = FontWeight.Bold,
@@ -2324,7 +2356,15 @@ private fun ClozeSentenceDisplay(
     )
 }
 
-private fun buildDiffAnnotatedString(typed: String, correct: String): androidx.compose.ui.text.AnnotatedString {
+private fun buildDiffAnnotatedString(typed: String, correct: String, unavailable: String): androidx.compose.ui.text.AnnotatedString {
+    if (!WordGameTypingAdmission.fits(typed) || !WordGameTypingAdmission.fits(correct)) {
+        return androidx.compose.ui.text.AnnotatedString(unavailable)
+    }
+    if (!WordGameTypingAdmission.shouldRenderDetailedDiff(typed, correct)) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = Color(0xFFE65100))) { append(typed) }
+        }
+    }
     val cells = WordGameEngine.diffCharacters(typed, correct)
     return buildAnnotatedString {
         for (cell in cells) {
