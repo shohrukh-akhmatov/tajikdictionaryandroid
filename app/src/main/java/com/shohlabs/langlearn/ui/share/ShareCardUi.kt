@@ -85,6 +85,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -681,6 +684,32 @@ fun ShareCardIconButton(
     gate.Preview()
 }
 
+/** A failed render is distinct from a pending render and from cancellation. */
+internal sealed interface ShareCardRenderState<out T> {
+    data object Loading : ShareCardRenderState<Nothing>
+    data object Failed : ShareCardRenderState<Nothing>
+    data class Ready<T>(val value: T) : ShareCardRenderState<T>
+}
+
+internal suspend fun <T : Any> resolveShareCardRender(render: suspend () -> T): ShareCardRenderState<T> =
+    try {
+        currentCoroutineContext().ensureActive()
+        val value = render()
+        currentCoroutineContext().ensureActive()
+        ShareCardRenderState.Ready(value)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Rendering is optional; keep the existing sharing guarantees intact.
+        currentCoroutineContext().ensureActive()
+        ShareCardRenderState.Failed
+    } catch (_: OutOfMemoryError) {
+        // A preview allocation can fail on low-memory devices. No image was
+        // published; the user can retry or close the sheet.
+        currentCoroutineContext().ensureActive()
+        ShareCardRenderState.Failed
+    }
+
 /** Preview of the rendered card plus theme/format/privacy controls and Share / Copy buttons. */
 @Composable
 private fun ShareCardDialog(
@@ -742,7 +771,14 @@ private fun ShareCardDialog(
     }
 
     val symbolPainter = rememberVectorPainter(effectiveContent.symbol)
-    var card by remember(effectiveContent) { mutableStateOf<Bitmap?>(null) }
+    val cta = stringResource(R.string.share_dock_cta)
+    var retryToken by remember(presentation, effectiveContent, cta) { mutableStateOf(Any()) }
+    val renderRequest = remember(presentation, effectiveContent, cta, retryToken) { Any() }
+    var renderState by remember(renderRequest) {
+        mutableStateOf<ShareCardRenderState<Bitmap>>(ShareCardRenderState.Loading)
+    }
+    val currentRenderRequest by rememberUpdatedState(renderRequest)
+    val card = (renderState as? ShareCardRenderState.Ready<Bitmap>)?.value
     val currentContent by rememberUpdatedState(effectiveContent)
     val currentCard by rememberUpdatedState(card)
     val currentProfile by rememberUpdatedState(profile)
@@ -750,17 +786,21 @@ private fun ShareCardDialog(
         currentContent == expected && selectedTheme == expected.theme && selectedFormat == expected.format &&
             currentProfile == profile && effectiveShowName == (showNameOverride ?: storedShowName)
 
-    val cta = stringResource(R.string.share_dock_cta)
-
-    LaunchedEffect(effectiveContent) {
-        val accentTint = when (effectiveContent.theme) {
-            ShareTheme.PAMIR_MIDNIGHT -> ComposeColor(0xFF6FD8AC)
-            ShareTheme.EMERALD_PRIDE, ShareTheme.NAVRUZ_SUNRISE -> ComposeColor(0xFFF5C451)
+    LaunchedEffect(renderRequest) {
+        val result = resolveShareCardRender {
+            val accentTint = when (effectiveContent.theme) {
+                ShareTheme.PAMIR_MIDNIGHT -> ComposeColor(0xFF6FD8AC)
+                ShareTheme.EMERALD_PRIDE, ShareTheme.NAVRUZ_SUNRISE -> ComposeColor(0xFFF5C451)
+            }
+            val symbol = symbolPainter.rasterize(120, accentTint)
+            val brand = rasterizeAppLogo(context, 128)
+            withContext(Dispatchers.Default) {
+                ShareCards.render(effectiveContent, cta, symbol, brand)
+            }
         }
-        val symbol = symbolPainter.rasterize(120, accentTint)
-        val brand = rasterizeAppLogo(context, 128)
-        card = withContext(Dispatchers.Default) {
-            runCatching { ShareCards.render(effectiveContent, cta, symbol, brand) }.getOrNull()
+        if (currentRenderRequest === renderRequest && gate.isCurrent(presentation) &&
+            payloadIsCurrent(effectiveContent)) {
+            renderState = result
         }
     }
 
@@ -819,6 +859,22 @@ private fun ShareCardDialog(
                                 contentDescription = effectiveContent.shareText(context),
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        } else if (renderState == ShareCardRenderState.Failed) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(stringResource(R.string.share_failed))
+                                OutlinedButton(
+                                    onClick = {
+                                        if (currentRenderRequest === renderRequest &&
+                                            gate.isCurrent(presentation) && payloadIsCurrent(effectiveContent)) {
+                                            retryToken = Any()
+                                        }
+                                    },
+                                ) { Text(stringResource(R.string.search_retry)) }
+                            }
                         } else {
                             CircularProgressIndicator()
                         }
@@ -926,7 +982,8 @@ private fun ShareCardDialog(
                             val expectedCard = card
                             gate.perform(presentation) {
                                 if (gate.isCurrent(presentation) && expectedCard != null &&
-                                    currentCard === expectedCard && payloadIsCurrent(effectiveContent)) {
+                                    currentRenderRequest === renderRequest && currentCard === expectedCard &&
+                                    payloadIsCurrent(effectiveContent)) {
                                     ShareCards.share(context, effectiveContent, expectedCard)
                                 }
                             }
