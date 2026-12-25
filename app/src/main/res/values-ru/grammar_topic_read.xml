@@ -5,4 +5,6 @@
     <string name="grammar_topic_reopen">Открыть урок заново</string>
     <string name="grammar_topic_reopen_detail">Сеанс обучения завершён. Откройте урок заново, чтобы продолжить с этого шага.</string>
     <string name="grammar_topic_reopen_back_detail">Вернитесь на предыдущий экран и снова откройте этот урок, чтобы продолжить.</string>
+    <string name="grammar_lookup_failed">Не удалось выполнить поиск в словаре.</string>
+    <string name="grammar_lookup_save_unavailable">Сохранение из этого окна недоступно. Откройте слово в словаре, чтобы сохранить его.</string>
 </resources>

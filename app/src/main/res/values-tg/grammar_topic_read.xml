@@ -5,4 +5,6 @@
     <string name="grammar_topic_reopen">Дарсро аз нав кушодан</string>
     <string name="grammar_topic_reopen_detail">Ҷаласаи омӯзиш ба охир расид. Барои идома аз ҳамин қадам дарсро аз нав кушоед.</string>
     <string name="grammar_topic_reopen_back_detail">Ба саҳифаи пешина баргардед ва барои идома ин дарсро аз нав кушоед.</string>
+    <string name="grammar_lookup_failed">Ҷустуҷӯ дар луғат иҷро нашуд.</string>
+    <string name="grammar_lookup_save_unavailable">Захиракунӣ аз ин равзана дастнорас аст. Барои захира кардан калимаро дар луғат кушоед.</string>
 </resources>

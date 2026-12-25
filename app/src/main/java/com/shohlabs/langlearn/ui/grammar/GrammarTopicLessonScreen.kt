@@ -110,9 +110,15 @@ fun GrammarTopicLessonScreen(
         mutableStateOf<UserDataRepository.GrammarLessonStageVisit?>(null)
     }
     var acceptedTicket by remember(topicId, grammar, userData, settings) { mutableStateOf<Any?>(null) }
+    var lookupWord by remember(topicId, grammar, userData, settings) { mutableStateOf<GrammarLookupModal?>(null) }
+    fun openLookup(word: String) {
+        lookupWord?.revoke()
+        lookupWord = GrammarLookupModal(word)
+    }
     fun revokeStageVisit() {
         stageRetired = true
         stageVisit?.revoke()
+        lookupWord?.revoke()
         acceptedTicket = null
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -247,7 +253,6 @@ fun GrammarTopicLessonScreen(
     val studyMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = DictionaryMode.TJ_EN)
 
     var stepIndex by rememberSaveable(topicId, initialStep) { mutableIntStateOf(initialStep.coerceIn(0, 3)) }
-    var lookupWord by remember { mutableStateOf<String?>(null) }
 
     var stepRevision by remember(reads) { mutableStateOf(Any()) }
     fun chooseStep(next: Int) {
@@ -545,7 +550,7 @@ fun GrammarTopicLessonScreen(
                                 )
                                 GrammarMarkdownSection(
                                     markdown = detail.sections["Discover"].orEmpty(),
-                                    onWordTap = { lookupWord = it },
+                                    onWordTap = ::openLookup,
                                 )
                             }
                         }
@@ -559,7 +564,7 @@ fun GrammarTopicLessonScreen(
                                 Text(stringResource(R.string.grammar_meaning_use), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 GrammarMarkdownSection(
                                     markdown = detail.sections["Meaning and Use"].orEmpty(),
-                                    onWordTap = { lookupWord = it },
+                                    onWordTap = ::openLookup,
                                 )
                             }
                         }
@@ -573,7 +578,7 @@ fun GrammarTopicLessonScreen(
                                 Text(stringResource(R.string.grammar_form_heading), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 GrammarMarkdownSection(
                                     markdown = detail.sections["Form"].orEmpty(),
-                                    onWordTap = { lookupWord = it },
+                                    onWordTap = ::openLookup,
                                 )
                             }
                         }
@@ -621,7 +626,7 @@ fun GrammarTopicLessonScreen(
                             AppCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(stringResource(R.string.grammar_examples_heading), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    GrammarMarkdownSection(markdown = exMd, onWordTap = { lookupWord = it })
+                                    GrammarMarkdownSection(markdown = exMd, onWordTap = ::openLookup)
                                 }
                             }
                         }
@@ -863,13 +868,29 @@ fun GrammarTopicLessonScreen(
         }
     }
 
-    lookupWord?.let { w ->
+    lookupWord?.let { modal ->
+        val lessonVisit = visibleVisit
+        val lessonRead = loaded
         InlineWordLookupSheet(
-            word = w,
+            modal = modal,
             dictionary = dictionary,
             userData = userData,
+            settings = settings,
             studyMode = studyMode,
-            onDismiss = { lookupWord = null },
+            parentReceipt = lessonVisit?.receipt,
+            parentCurrent = {
+                lookupWord === modal && modal.isCurrent() && lessonVisit != null && lessonRead != null &&
+                    resumed && !stageRetired && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    escapeGate.isCurrent(renderedBackTicket) && stageVisit === lessonVisit &&
+                    acceptedTicket === lessonRead.ticket && reads.canAward(lessonRead) &&
+                    stepRevision === renderedRevision && stepIndex == renderedStep &&
+                    ownerObserved.second == lessonVisit.receipt.settingsOwner &&
+                    settings.practicePresentation.value === frame && frame.allows(lessonVisit.receipt.settingsOwner)
+            },
+            onDismiss = {
+                modal.revoke()
+                if (lookupWord === modal) lookupWord = null
+            },
         )
     }
 }
