@@ -30,6 +30,8 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,12 +44,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
 import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.shohlabs.langlearn.domain.model.WritingStudioAnalysisBudget
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.cloud.AiAssistantResponse
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
@@ -68,6 +73,10 @@ internal fun admitsAiReportUnavailableNotice(
     originalOrigin.owner.admitsAdultFeature &&
     originalFrame === renderedFrame && renderedFrame === currentFrame &&
     currentFrame.allows(originalOrigin.owner) && sameDetail && hasLocalResponse && resumed
+
+internal fun admitsAiFeedbackPublication(
+    requestedRevision: Any, liveRevision: Any, ownerCurrent: Boolean, contextCurrent: Boolean,
+): Boolean = requestedRevision === liveRevision && ownerCurrent && contextCurrent
 
 private class AiReportNoticeOrigin(
     val origin: DictionaryStudyOrigin,
@@ -100,6 +109,13 @@ fun AiExplainSheet(
     var turnIndex by remember { mutableStateOf(0) }
     var response by remember { mutableStateOf<AiAssistantResponse?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var feedbackRevision by remember { mutableStateOf<Any>(Any()) }
+    var retired by remember { mutableStateOf(false) }
+    fun invalidateFeedback() { feedbackRevision = Any(); response = null }
+    fun retireAndDismiss() { retired = true; invalidateFeedback(); onDismiss() }
+    val latestDetail by rememberUpdatedState(detail)
+    val latestStudyMode by rememberUpdatedState(studyMode)
+    val latestRoleplayUnlocked by rememberUpdatedState(roleplayUnlocked)
     val reportOrigin by settings.dictionaryStudyOrigin.collectAsStateWithLifecycle(initialValue = null)
     val reportFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     val reportLifecycle = LocalLifecycleOwner.current.lifecycle
@@ -111,6 +127,23 @@ fun AiExplainSheet(
                 originalReportOrigin = AiReportNoticeOrigin(it, reportFrame, detail)
             }
         }
+    }
+
+    val latestOrigin by rememberUpdatedState(reportOrigin)
+    val latestFrame by rememberUpdatedState(reportFrame)
+    val latestContext by rememberUpdatedState(listOf(appLanguage, learnerLevel, learnerGoal, aiMemoryEnabled.toString(), preferredLanguage.code))
+    fun admitsFeedback(): Boolean {
+        val original = originalReportOrigin ?: return false
+        return !retired && original.origin == latestOrigin && original.frame === latestFrame &&
+            original.frame === settings.practicePresentation.value && original.frame.allows(original.origin.owner) &&
+            original.detail === latestDetail && reportLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+    DisposableEffect(reportLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) invalidateFeedback()
+        }
+        reportLifecycle.addObserver(observer)
+        onDispose { reportLifecycle.removeObserver(observer); invalidateFeedback() }
     }
 
     val translations = remember(detail, preferredLanguage) {
@@ -126,53 +159,69 @@ fun AiExplainSheet(
     }
 
     fun runQuery(action: String) {
-        if (action == "roleplay" && !roleplayUnlocked) return
-        if (action == "explain" || action == "compare" || action == "explain_mistake") {
+        if (!admitsFeedback() || selectedAction != action || (action == "roleplay" && !roleplayUnlocked)) return
+        val reply = userInput.takeIf { action == "roleplay" }
+        val comparison = compareWith.takeIf { action == "compare" }
+        if (listOfNotNull(reply, comparison).any { !WritingStudioAnalysisBudget.admits(it) }) return
+        val target = if (action == "roleplay") (studyMode?.partner?.code ?: return) else detail.entry.language.code
+        val capturedScenario = scenario
+        val capturedContext = latestContext
+        val capturedMode = studyMode
+        // A new request invalidates prior output, but cannot free a physical
+        // analyzer slot before the earlier suspended invocation returns.
+        if (action == "roleplay" && !reply.isNullOrBlank()) {
+            if (isLoading || !latestRoleplayUnlocked) return
+            turnIndex += 1
+        }
+        val capturedTurn = turnIndex
+        invalidateFeedback()
+        val revision = feedbackRevision
+        if (action != "roleplay" || reply.isNullOrBlank()) {
             response = SupabaseSyncClient.offlineGroundedFallback(
-                action = action,
-                headword = detail.entry.headword,
-                pos = detail.entry.pos?.label,
-                translations = translations,
-                example = example,
-                baseLang = appLanguage,
-                targetLang = detail.entry.language.code,
+                action = action, headword = detail.entry.headword, pos = detail.entry.pos?.label,
+                translations = translations, example = example, baseLang = appLanguage, targetLang = target,
                 learnerLevel = learnerLevel.ifBlank { "A1" },
                 learnerGoal = if (aiMemoryEnabled) learnerGoal.ifBlank { "everyday" } else "general",
-                userInput = null,
-                compareWith = compareWith.takeIf { action == "compare" },
+                userInput = null, compareWith = comparison, scenario = capturedScenario,
             )
-            isLoading = false
             return
         }
         isLoading = true
         scope.launch {
-            response = SupabaseSyncClient.offlineStudyFeedback(
-                action = action,
-                headword = detail.entry.headword,
-                targetLang = if (action == "roleplay") studyMode?.partner?.code ?: "en" else detail.entry.language.code,
-                baseLang = appLanguage,
-                pos = detail.entry.pos?.label,
-                translations = translations,
-                example = example,
-                learnerLevel = learnerLevel.ifBlank { "A1" },
-                learnerGoal = if (aiMemoryEnabled) learnerGoal.ifBlank { "everyday" } else "general",
-                userInput = userInput.takeIf { action == "correct" || action == "roleplay" },
-                compareWith = compareWith.takeIf { action == "compare" },
-                scenario = scenario.takeIf { action == "roleplay" },
-                turnIndex = if (action == "roleplay") turnIndex else 0,
-            )
-            isLoading = false
+            try {
+                val result = SupabaseSyncClient.offlineStudyFeedback(
+                    action = action, headword = detail.entry.headword, targetLang = target,
+                    baseLang = appLanguage, pos = detail.entry.pos?.label, translations = translations,
+                    example = example, learnerLevel = learnerLevel.ifBlank { "A1" },
+                    learnerGoal = if (aiMemoryEnabled) learnerGoal.ifBlank { "everyday" } else "general",
+                    userInput = reply, scenario = capturedScenario, turnIndex = capturedTurn,
+                )
+                if (admitsAiFeedbackPublication(revision, feedbackRevision, admitsFeedback(),
+                    latestRoleplayUnlocked && selectedAction == action && scenario == capturedScenario &&
+                    turnIndex == capturedTurn && userInput == reply && latestContext == capturedContext &&
+                    latestStudyMode == capturedMode)) {
+                    response = result
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the draft editable; a later explicit Send can retry.
+            } finally {
+                isLoading = false
+            }
         }
     }
 
-    LaunchedEffect(roleplayUnlocked) {
-        if (selectedAction == "roleplay" && roleplayUnlocked) runQuery("roleplay")
+    LaunchedEffect(originalReportOrigin, roleplayUnlocked) {
+        if (originalReportOrigin != null && selectedAction == "explain") runQuery("explain")
+        if (selectedAction == "roleplay" && !roleplayUnlocked) invalidateFeedback()
     }
-    LaunchedEffect(detail.entry.id) {
-        runQuery("explain")
+    LaunchedEffect(studyMode, appLanguage, learnerLevel, learnerGoal, aiMemoryEnabled, preferredLanguage) {
+        invalidateFeedback()
+        if (selectedAction == "explain") runQuery("explain")
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = ::retireAndDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -224,19 +273,21 @@ fun AiExplainSheet(
                 )
                 FilterChip(
                     selected = selectedAction == "compare",
-                    onClick = { selectedAction = "compare" },
+                    onClick = { selectedAction = "compare"; invalidateFeedback() },
                     label = { Text(stringResource(R.string.ai_action_compare)) },
                 )
                 FilterChip(
                     selected = selectedAction == "correct",
-                    onClick = { selectedAction = "correct" },
+                    onClick = { selectedAction = "correct"; invalidateFeedback() },
                     label = { Text(stringResource(R.string.ai_action_correct)) },
                 )
                 FilterChip(
                     selected = selectedAction == "roleplay",
                     onClick = {
                         selectedAction = "roleplay"
+                        invalidateFeedback()
                         turnIndex = 0
+                        userInput = ""
                         if (roleplayUnlocked) {
                             runQuery("roleplay")
                         }
@@ -248,7 +299,7 @@ fun AiExplainSheet(
             if (selectedAction == "compare") {
                 OutlinedTextField(
                     value = compareWith,
-                    onValueChange = { compareWith = it },
+                    onValueChange = { compareWith = it; invalidateFeedback() },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = {
@@ -261,10 +312,12 @@ fun AiExplainSheet(
                     trailingIcon = {
                         Button(
                             onClick = { if (compareWith.isNotBlank()) runQuery("compare") },
+                            enabled = WritingStudioAnalysisBudget.admits(compareWith),
                             shape = RoundedCornerShape(10.dp),
                         ) { Text(stringResource(R.string.loc_learning_go)) }
                     },
                 )
+                if (!WritingStudioAnalysisBudget.admits(compareWith)) Text(stringResource(R.string.sentence_check_too_long))
             } else if (selectedAction == "correct") {
                 SentenceCheckCard(settings = settings, word = detail.entry.headword)
             } else if (selectedAction == "roleplay") {
@@ -302,7 +355,7 @@ fun AiExplainSheet(
                 }
                 OutlinedTextField(
                     value = userInput,
-                    onValueChange = { userInput = it },
+                    onValueChange = { userInput = it; invalidateFeedback() },
                     modifier = Modifier.fillMaxWidth(),
                     label = {
                         Text(
@@ -313,19 +366,17 @@ fun AiExplainSheet(
                     },
                     trailingIcon = {
                         Button(
-                            enabled = userInput.isNotBlank() && !isLoading,
-                            onClick = {
-                                turnIndex += 1
-                                runQuery("roleplay")
-                            },
+                            enabled = userInput.isNotBlank() && !isLoading && WritingStudioAnalysisBudget.admits(userInput),
+                            onClick = { runQuery("roleplay") },
                             shape = RoundedCornerShape(10.dp),
                         ) { Text(stringResource(R.string.loc_learning_send)) }
                     },
                 )
+                if (!WritingStudioAnalysisBudget.admits(userInput)) Text(stringResource(R.string.sentence_check_too_long))
                 }
             }
 
-            val showResponseCard = selectedAction != "correct" &&
+            val showResponseCard = admitsFeedback() && selectedAction != "correct" &&
                 (selectedAction != "roleplay" || roleplayUnlocked)
             if (showResponseCard) {
             Surface(
@@ -384,7 +435,7 @@ fun AiExplainSheet(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = ::retireAndDismiss) {
                     Text(stringResource(R.string.game_done))
                 }
             }
