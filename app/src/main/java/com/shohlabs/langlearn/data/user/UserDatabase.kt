@@ -571,6 +571,26 @@ interface GrammarTopicProgressDao {
     """)
     suspend fun getRoadmapProgress(): List<GrammarRoadmapTopicProgress>
 
+    // Same conservative earned-mastery projection as the roadmap, but only
+    // for the displayed topic. Never hydrate historical attempt payloads.
+    @Query("""
+        SELECT p.topicId, p.unitId, p.levelId, p.lessonStageMask,
+          CASE WHEN p.testedOut = 1 THEN COALESCE(t.bestScorePct, 0) ELSE p.bestScorePct END AS bestScorePct,
+          CASE WHEN p.testedOut = 1 THEN COALESCE(t.passed, 0) ELSE p.passed END AS passed,
+          CASE WHEN p.testedOut = 1 AND COALESCE(t.passed, 0) = 0 AND p.repetitions = 0
+            THEN 0 ELSE p.nextReviewAtMs END AS nextReviewAtMs
+        FROM grammar_topic_progress p
+        LEFT JOIN (
+          SELECT targetId, MAX(scorePct) AS bestScorePct, MAX(passed) AS passed
+          FROM grammar_test_attempts
+          WHERE targetId = :topicId AND scope = 'topic' AND totalCount > 0
+            AND correctCount BETWEEN 0 AND totalCount AND scorePct BETWEEN 0 AND 100
+          GROUP BY targetId
+        ) t ON t.targetId = p.topicId
+        WHERE p.topicId = :topicId
+    """)
+    suspend fun getRoadmapProgressForTopic(topicId: String): GrammarRoadmapTopicProgress?
+
     @Query("SELECT * FROM grammar_topic_progress WHERE passed = 1 AND nextReviewAtMs > 0 AND nextReviewAtMs <= :nowMs ORDER BY nextReviewAtMs ASC")
     suspend fun getDue(nowMs: Long): List<GrammarTopicProgressEntity>
 

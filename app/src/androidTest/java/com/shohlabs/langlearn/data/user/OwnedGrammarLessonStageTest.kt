@@ -87,6 +87,60 @@ class OwnedGrammarLessonStageTest {
         } finally { db.close() }
     }
 
+    @Test fun lessonBadgeUsesActualTopicTestsNotLegacyTestedOutAndKeepsRawRow() = runBlocking {
+        val db = database()
+        try {
+            val original = GrammarTopicProgressEntity(
+                topicId = topic.index.id, unitId = topic.index.unitId, levelId = topic.index.level,
+                lessonStageMask = 16, testedOut = true, passed = true, bestScorePct = 100,
+                nextReviewAtMs = 5_000L,
+            )
+            db.grammarTopicProgress().upsert(original)
+            val settings = SettingsRepository(MemoryStore())
+            val user = UserDataRepository(db, initialSettings = settings)
+            val receipt = mount(user, settings)
+            val (visit, ticket) = ready(receipt)
+            val signal = GrammarRoadmapInvalidation(receipt.mountedStore.witness)
+            suspend fun read(): GrammarRoadmapTopicProgress {
+                var badge: GrammarRoadmapTopicProgress? = null
+                assertTrue(user.withCurrentGrammarLessonBadge(visit, ticket, topic.index.id, signal) { badge = it })
+                return requireNotNull(badge)
+            }
+            val absent = read()
+            assertFalse(absent.passed)
+            assertEquals(0, absent.bestScorePct)
+            assertEquals(0L, absent.nextReviewAtMs)
+            assertEquals(original.lessonStageMask, absent.lessonStageMask)
+            val attempts = db.grammarTestAttempts()
+            attempts.upsert(GrammarTestAttemptEntity("bad", "topic", topic.index.id,
+                100, 0, 0, true, createdAtMs = 1L))
+            attempts.upsert(GrammarTestAttemptEntity("wrong-topic", "topic", "elsewhere",
+                100, 1, 1, true, createdAtMs = 2L))
+            attempts.upsert(GrammarTestAttemptEntity("wrong-scope", "unit", topic.index.id,
+                100, 1, 1, true, createdAtMs = 3L))
+            assertFalse(read().passed)
+            assertEquals(0, read().bestScorePct)
+            attempts.upsert(GrammarTestAttemptEntity("failed", "topic", topic.index.id,
+                50, 1, 2, false, createdAtMs = 4L))
+            val failed = read()
+            assertFalse(failed.passed)
+            assertEquals(50, failed.bestScorePct)
+            attempts.upsert(GrammarTestAttemptEntity("earned", "topic", topic.index.id,
+                100, 2, 2, true, createdAtMs = 5L))
+            val earned = read()
+            assertTrue(earned.passed)
+            assertEquals(100, earned.bestScorePct)
+            assertEquals(original.nextReviewAtMs, earned.nextReviewAtMs)
+            assertEquals(original, db.grammarTopicProgress().get(topic.index.id))
+            assertFalse(user.withCurrentGrammarLessonBadge(visit, ticket, topic.index.id,
+                GrammarRoadmapInvalidation(Any())) { error("foreign store signal") })
+            settings.setStudyMode(DictionaryMode.TJ_RU)
+            assertFalse(user.withCurrentGrammarLessonBadge(visit, ticket, topic.index.id, signal) {
+                error("stale owner")
+            })
+        } finally { db.close() }
+    }
+
     @Test fun monotonicStageOnlyCommitPreservesExistingMasteryAndDuplicateDoesNotWrite() = runBlocking {
         val db = database()
         try {

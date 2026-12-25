@@ -4093,6 +4093,33 @@ class UserDataRepository(
         published
     }
 
+    /** Presentation-only earned badge. Keep the unmodified stored row for the writer.
+     * Same learner, topic receipt and physical witness as the opaque signal. */
+    internal suspend fun withCurrentGrammarLessonBadge(
+        visit: GrammarLessonStageVisit, ticket: Any, topicId: String,
+        invalidation: GrammarRoadmapInvalidation,
+        action: (GrammarRoadmapTopicProgress?) -> Unit,
+    ): Boolean = writeMutex.withLock {
+        if (invalidation.storeWitness !== visit.receipt.mountedStore.witness ||
+            !visit.withRead(ticket, topicId) {} || !withCurrentLearnOwnerReceiptLocked(visit.receipt) {})
+            return@withLock false
+        val row = try {
+            visit.receipt.mountedStore.database.grammarTopicProgress().getRoadmapProgressForTopic(topicId)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock false }
+        currentCoroutineContext().ensureActive()
+        var published = false
+        withCurrentLearnOwnerReceiptLocked(visit.receipt) {
+            visit.withRead(ticket, topicId) { current ->
+                if (row == null || (row.unitId == current.index.unitId && row.levelId == current.index.level)) {
+                    action(row)
+                    published = true
+                }
+            }
+        }
+        published
+    }
+
     suspend fun recordGrammarLessonStage(
         topicId: String,
         unitId: String,
