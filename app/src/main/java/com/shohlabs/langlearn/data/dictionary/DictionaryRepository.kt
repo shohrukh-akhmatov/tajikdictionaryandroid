@@ -553,20 +553,8 @@ class DictionaryRepository(
         val maxDist = maxDistanceOverride ?: if (key.length >= 5) 2 else 1
         val minLen = (key.length - maxDist).coerceAtLeast(2)
         val maxLen = key.length + maxDist
-        val placeholders = languages.joinToString(",") { "?" }
-        val sql = """
-            SELECT e.id, e.lang, e.headword, e.pos, e.search_key, e.frequency,
-                   ${previewColumn("e", 4)} AS preview
-            FROM entries e
-            WHERE e.lang IN ($placeholders)
-              AND length(e.search_key) BETWEEN $minLen AND $maxLen
-            ORDER BY e.frequency DESC
-            LIMIT 1500
-        """.trimIndent()
-        val args = buildList {
-            add(mode.partner.code)
-            languages.forEach { add(it.code) }
-        }.toTypedArray()
+        val sql = fuzzySearchSql(languages.size, minLen, maxLen, mode.base.code)
+        val args = fuzzySearchArgs(languages, mode)
 
         data class Scored(val dist: Int, val freq: Int, val result: SearchResult)
         val scored = ArrayList<Scored>()
@@ -1655,6 +1643,22 @@ class DictionaryRepository(
             languages.sortedBy { it.code }.forEach { add(it.code) }
             if (excludingId != null) add(excludingId.toString())
         }.toTypedArray()
+
+        internal fun fuzzySearchSql(langCount: Int, minLen: Int, maxLen: Int, baseCode: String): String = """
+            SELECT e.id, e.lang, e.headword, e.pos, e.search_key, e.frequency,
+                   ${previewColumn("e", 4, baseCode = baseCode)} AS preview
+            FROM entries e
+            WHERE e.lang IN (${List(langCount) { "?" }.joinToString(",")})
+              AND length(e.search_key) BETWEEN $minLen AND $maxLen
+            ORDER BY e.frequency DESC
+            LIMIT 1500
+        """.trimIndent()
+
+        internal fun fuzzySearchArgs(languages: Set<Language>, mode: DictionaryMode): Array<String> =
+            buildList {
+                add(mode.partner.code)
+                languages.forEach { add(it.code) }
+            }.toTypedArray()
 
         internal fun prefixSearchSql(langCount: Int, limit: Int, baseCode: String = "tg"): String = """
             SELECT e.id, e.lang, e.headword, e.pos,
