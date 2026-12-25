@@ -5,8 +5,9 @@ import org.junit.Test
 
 class WordGameClozeChoiceTest {
     private fun card(id: Long, preview: String, en: String? = null, ru: String? = null,
-                     acceptedEn: List<String> = emptyList(), acceptedRu: List<String> = emptyList()) =
-        WordCardCandidate(entryId = id, language = Language.TAJIK, headword = "калима $id",
+                     acceptedEn: List<String> = emptyList(), acceptedRu: List<String> = emptyList(),
+                     language: Language = Language.TAJIK) =
+        WordCardCandidate(entryId = id, language = language, headword = "калима $id",
             preview = preview, pos = PartOfSpeech.VERB, frequency = 90, topic = null, exampleTg = null,
             examplePartner = null, clozeEn = en, clozeRu = ru,
             clozeAcceptedEn = acceptedEn, clozeAcceptedRu = acceptedRu)
@@ -83,6 +84,50 @@ class WordGameClozeChoiceTest {
         assertTrue(WordGameEngine.canPresentMultipleChoice(russian))
     }
 
+    @Test fun reverseAndMixedDirectionPoolCannotLeakForeignDistractors() {
+        val selected = card(1, "калима", language = Language.RUSSIAN)
+        val reverse = item(selected, listOf(card(2, "дом", language = Language.TAJIK),
+            card(3, "китоб", language = Language.RUSSIAN),
+            card(4, "мактаб", language = Language.RUSSIAN), card(5, "", language = Language.RUSSIAN).copy(headword = "хато")),
+            DictionaryMode.TJ_RU,
+            fallback = listOf("вода", "foreign phrase", "дигар"))
+        assertEquals(setOf("калима", "китоб", "мактаб"), reverse.choices.toSet())
+        assertTrue(WordGameEngine.canPresentMultipleChoice(reverse))
+        val reverseUzbek = item(card(5, "kitob", language = Language.ENGLISH),
+            listOf(card(6, "water", language = Language.UZBEK)), DictionaryMode.UZ_EN,
+            fallback = listOf("house", "other"))
+        assertEquals(listOf("kitob"), reverseUzbek.choices)
+        assertFalse(WordGameEngine.canPresentMultipleChoice(reverseUzbek))
+    }
+
+    @Test fun reverseDictionaryClozeStillUsesExactPartnerTemplateLanguage() {
+        val selected = card(1, "рафтан", en = "He {{walked}} home.", language = Language.ENGLISH)
+        val actual = item(selected, listOf(card(2, "китоб", language = Language.ENGLISH)),
+            DictionaryMode.TJ_EN, fallback = listOf("китоб", "foreign option"))
+        assertEquals("walked", actual.targetAnswer)
+        assertTrue("walked" in actual.choices)
+        assertTrue("house" in actual.choices)
+        assertFalse("китоб" in actual.choices)
+        assertFalse("foreign option" in actual.choices)
+        assertTrue(WordGameEngine.canPresentMultipleChoice(actual))
+    }
+
+    @Test fun unknownDirectionMissingPreviewAndUnsupportedMixedScriptsStayTyping() {
+        val unknown = item(card(1, "house", language = Language.UZBEK),
+            listOf(card(2, "book"), card(3, "water")), DictionaryMode.TJ_EN,
+            fallback = listOf("school"))
+        assertEquals(listOf("house"), unknown.choices)
+        assertFalse(WordGameEngine.canPresentMultipleChoice(unknown))
+        val missing = item(card(2, ""), listOf(card(3, "book"), card(4, "water")))
+        assertFalse(WordGameEngine.canPresentMultipleChoice(missing))
+        val uzbek = item(card(3, "oʻqish", language = Language.ENGLISH),
+            listOf(card(5, "kitob", language = Language.ENGLISH), card(6, "maktab", language = Language.ENGLISH)),
+            DictionaryMode.UZ_EN)
+        assertTrue(WordGameEngine.canPresentMultipleChoice(uzbek))
+        assertEquals(setOf("oʻqish", "kitob", "maktab"), uzbek.choices.toSet())
+        assertFalse(WordGameEngine.canPresentMultipleChoice(uzbek.copy(choices = listOf("oʻqish", "kitob漢", "maktab"))))
+    }
+
     @Test fun missingDuplicateAndAmbiguousChoicesAreNeverConvertible() {
         val selected = card(1, "go, travel", en = "Yesterday I {{went}} home.", acceptedEn = listOf("walked"))
         val actual = item(selected, listOf(card(2, "slept"), card(3, "ate"), card(4, "worked")))
@@ -90,7 +135,8 @@ class WordGameClozeChoiceTest {
         for (choices in listOf(listOf("go", "slept", "ate"), listOf("went", "WENT", "ate"),
             listOf("went", "walked", "ate"), listOf("went", "travel", "ate"),
             listOf("went", "ate", "to ate"), listOf("went", "ate"),
-            listOf("went", "ате", "slept"))) {
+            listOf("went", "ате", "slept"), listOf("went", "book漢", "slept"),
+            listOf("went", "bоok", "slept"), listOf("went", "123", "slept"))) {
             val invalid = actual.copy(choices = choices)
             assertFalse("Invalid choices: $choices", WordGameEngine.canPresentMultipleChoice(invalid))
             assertSame(invalid, WordGameEngine.asMultipleChoiceIfReady(invalid))
