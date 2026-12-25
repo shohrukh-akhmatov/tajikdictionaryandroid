@@ -450,6 +450,11 @@ private fun DetailContent(
         }
     }
 
+    val hasLearnerGloss = remember(detail, baseLanguage, preferredLanguage) {
+        detail.learnerDetail?.senses?.any { sense ->
+            selectedLearnerGloss(sense.glosses, baseLanguage, preferredLanguage) != null
+        } == true
+    }
     var translationsRevealed by remember(detail.entry.id, immersionMode) {
         mutableStateOf(immersionMode == ImmersionMode.SUPPORT)
     }
@@ -681,10 +686,8 @@ private fun DetailContent(
                                 )
                             }
                             if (translationsRevealed) {
-                                val l1Gloss = s.glosses[baseLanguage.code]
-                                    ?: s.glosses[preferredLanguage.code]
-                                    ?: s.glosses.values.firstOrNull()
-                                if (!l1Gloss.isNullOrBlank()) {
+                                val l1Gloss = selectedLearnerGloss(s.glosses, baseLanguage, preferredLanguage)
+                                if (l1Gloss != null) {
                                     Text(
                                         text = l1Gloss,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -735,7 +738,7 @@ private fun DetailContent(
         }
 
         // Language-grouped Translations (1-tap reveal in Bridge / Immersion modes)
-        if (senseGroups.isNotEmpty()) {
+        if (showsTranslationCard(senseGroups.isNotEmpty(), hasLearnerGloss, translationsRevealed)) {
             item(key = "senses_card") {
                 AppCard {
                     if (!translationsRevealed) {
@@ -1242,6 +1245,21 @@ private fun DetailContent(
         item { Spacer(Modifier.height(16.dp)) }
     }
 }
+
+// Keep the original exact selected gloss, including its precedence and blank handling.
+internal fun selectedLearnerGloss(
+    glosses: Map<String, String>,
+    baseLanguage: Language,
+    preferredLanguage: Language,
+): String? = (glosses[baseLanguage.code]
+    ?: glosses[preferredLanguage.code]
+    ?: glosses.values.firstOrNull())?.takeIf { it.isNotBlank() }
+
+internal fun showsTranslationCard(
+    hasOrdinaryGroups: Boolean,
+    hasLearnerGloss: Boolean,
+    translationsRevealed: Boolean,
+): Boolean = hasOrdinaryGroups || (hasLearnerGloss && !translationsRevealed)
 
 @Composable
 private fun CompactActionPill(
