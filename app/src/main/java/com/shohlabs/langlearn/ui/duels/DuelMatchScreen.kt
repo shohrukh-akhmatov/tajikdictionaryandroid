@@ -56,6 +56,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,6 +65,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +111,8 @@ import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -181,6 +185,24 @@ internal class DuelObservedHistory {
     }
 }
 
+/** Exact chain contents, not just count; rematches may replace one opener with another. */
+internal fun duelCurrentLemmaIds(ids: List<Long?>): Set<Long> = ids.filterNotNull().toSet()
+
+internal data class DuelGlossRequest(
+    val dictionary: Any,
+    val mode: DictionaryMode,
+    val online: Boolean,
+    val localRound: Int,
+    val matchId: String?,
+    val visibleIds: List<Long>,
+) {
+    /** A completed local read belongs only to the still-rendered exact direction and chain. */
+    fun admits(current: DuelGlossRequest, id: Long): Boolean =
+        dictionary === current.dictionary && mode == current.mode && online == current.online &&
+            localRound == current.localRound && matchId == current.matchId &&
+            visibleIds == current.visibleIds && id > 0L && id in visibleIds
+}
+
 data class DuelLaunchConfig(
     val isOnline: Boolean,
     val language: String,
@@ -222,7 +244,6 @@ internal fun DuelMatchScreen(
 
     val bot = remember(engine) { OfflinePracticeBotEngine(engine) }
     val chainMoves = remember { mutableStateListOf<BoardChainMove>() }
-    val glossCache = remember { mutableStateMapOf<Long, String>() }
     val listState = rememberLazyListState()
 
     var myInstallId by remember { mutableStateOf("") }
@@ -279,22 +300,46 @@ internal fun DuelMatchScreen(
         }
     }
 
-    val usedLemmaIds = remember(chainMoves.size) {
-        chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
+    // A same-size replacement changes the visible lemma IDs (and the exact
+    // used-word set), even when the old and new chains have the same count.
+    val chainLemmaIds by remember {
+        derivedStateOf { chainMoves.map { it.lemmaEntryId } }
+    }
+    val usedLemmaIds = remember(chainLemmaIds, botRestartNonce, activeMatch?.id) {
+        duelCurrentLemmaIds(chainLemmaIds)
+    }
+    val glossIds = remember(chainLemmaIds) { chainLemmaIds.filterNotNull().filter { it > 0L }.distinct() }
+    val glossRequest = DuelGlossRequest(dictionary, glossMode, config.isOnline,
+        botRestartNonce, activeMatch?.id, glossIds)
+    val latestGlossRequest by rememberUpdatedState(glossRequest)
+    val glossCache = remember(dictionary, glossMode, config.isOnline, botRestartNonce, activeMatch?.id) {
+        mutableStateMapOf<Long, String>()
     }
     val observedHistory = remember { DuelObservedHistory() }
 
-    // Fetch local preview glosses for played words
-    LaunchedEffect(chainMoves.size, glossMode) {
-        if (chainMoves.isNotEmpty()) {
-            listState.animateScrollToItem(chainMoves.lastIndex)
-        }
-        for (mv in chainMoves) {
-            val id = mv.lemmaEntryId ?: continue
-            if (id > 0L && id !in glossCache) {
-                val p = runCatching { dictionary.preview(id, glossMode) }.getOrNull()
-                if (!p.isNullOrBlank()) glossCache[id] = p
+    LaunchedEffect(chainMoves.size) {
+        if (chainMoves.isNotEmpty()) listState.animateScrollToItem(chainMoves.lastIndex)
+    }
+    // One local READONLY dictionary lookup per id/direction/round. Empty
+    // successful previews are cached too; cancellation or failure is not a
+    // negative result. Removed IDs cannot accumulate across the visible chain.
+    LaunchedEffect(glossRequest) {
+        if (glossRequest.visibleIds != latestGlossRequest.visibleIds) return@LaunchedEffect
+        val visible = glossRequest.visibleIds.toSet()
+        glossCache.keys.toList().filterNot { it in visible }.forEach { glossCache.remove(it) }
+        for (id in glossRequest.visibleIds) {
+            if (!glossRequest.admits(latestGlossRequest, id)) return@LaunchedEffect
+            if (id in glossCache) continue
+            val preview = try {
+                dictionary.preview(id, glossRequest.mode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                continue
             }
+            currentCoroutineContext().ensureActive()
+            if (!glossRequest.admits(latestGlossRequest, id)) return@LaunchedEffect
+            glossCache[id] = preview
         }
     }
 
