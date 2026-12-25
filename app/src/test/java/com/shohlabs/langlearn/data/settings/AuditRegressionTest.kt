@@ -53,7 +53,7 @@ class AuditRegressionTest {
         assertEquals(listOf(3L), queue.map { it.entryId })
         val due = WordGameEngine.buildDueRoundQueue(pool, progress, nowMs = now, roundSize = 5)
         assertEquals(listOf(3L), due.map { it.entryId })
-        val summary = WordGameEngine.computeSummary(progress.values.toList(), emptyList(), dailyGoal = 10, nowMs = now)
+        val summary = requireNotNull(WordGameEngine.computeSummary(progress.values.toList(), emptyList(), dailyGoal = 10, nowMs = now))
         // Suspended card 1 is excluded; known-skipped card 2 still counts as known/encountered.
         assertEquals(2, summary.encounteredCount)
         assertEquals(1, summary.dueNowCount)

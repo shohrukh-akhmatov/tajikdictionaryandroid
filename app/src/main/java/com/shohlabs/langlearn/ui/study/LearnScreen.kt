@@ -94,7 +94,6 @@ import com.shohlabs.langlearn.data.settings.PracticePresentation
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.data.user.FlashcardEntity
-import com.shohlabs.langlearn.data.user.DailyStatsEntity
 import com.shohlabs.langlearn.data.user.WordGameLaunchSnapshot
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.toSnapshot
@@ -140,7 +139,18 @@ internal fun admitsLearnLandingVisit(rendered: Any?, current: Any?, resumed: Boo
 internal fun learnLandingDataReady(settingsReady: Boolean, sourceReady: Boolean): Boolean =
     settingsReady && sourceReady
 
-/** Legacy advanced-deck presentation hint; this is not a launch admission. */
+/** Both Learn presentations require the exact current source owner and physical mount. */
+internal fun admitsLearnSourcePresentation(
+    renderedOwner: PracticeOwnership?, snapshotOwner: PracticeOwnership, receiptOwner: PracticeOwnership,
+    frame: PracticePresentation, currentFrame: PracticePresentation,
+    receiptWitness: Any, observedWitness: Any?, actualWitness: Any?,
+    attachmentCurrent: Boolean, mountCurrent: Boolean,
+): Boolean = renderedOwner != null && renderedOwner == snapshotOwner && renderedOwner == receiptOwner &&
+    frame === currentFrame && frame.allows(renderedOwner) &&
+    admitsProgressPhysicalMount(receiptWitness, observedWitness, receiptWitness, actualWitness,
+        attachmentCurrent, mountCurrent)
+
+/** Advanced-deck presentation hint from the admitted source; this is not a launch admission. */
 internal fun learnOptionsWeakWordCount(cards: List<FlashcardEntity>): Int = cards.count {
     !it.isKnownSkipped && (it.lapses > 0 || (it.lastReviewedAt != null && it.masteryStage <= 1) || it.stabilityDays < 2.0)
 }
@@ -177,18 +187,7 @@ internal fun LearnScreen(
     fluencyCheckpointStore: FluencyCheckpointStore? = null,
     fluencyStoreIncarnation: String? = null,
 ) {
-    // The primary landing uses only the admitted launch-source snapshot.
-    // Keep the advanced options' existing presentation hints/summary even if
-    // that source is temporarily unavailable, but subscribe to each row list once.
-    val optionCards = if (minimalLanding) emptyList() else
-        userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList()).value
-    val optionLogs = if (minimalLanding) emptyList() else
-        userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList()).value
-    val optionHasSaved = if (minimalLanding) false else
-        userData.favorites.collectAsStateWithLifecycle(initialValue = emptyList()).value.isNotEmpty()
-    val optionWeakCount = if (minimalLanding) 0 else remember(optionCards) {
-        learnOptionsWeakWordCount(optionCards)
-    }
+    // Both Learn presentations use one exact mounted launch-source snapshot.
     val placementSnapshot by settings.hasCompletedPlacement.collectAsStateWithLifecycle(initialValue = null)
     val hasCompletedPlacement = placementSnapshot ?: true
     val profilesSnapshot by settings.profiles.collectAsStateWithLifecycle(initialValue = null)
@@ -233,16 +232,17 @@ internal fun LearnScreen(
     val attachmentCurrent = if (received == null) false else
         received.settingsAttachment.isCurrent.collectAsStateWithLifecycle().value
 
-    fun landingCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean {
+    fun sourceMountCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean {
         val receipt = snapshot.receipt
         val witness = observedWitness ?: return false
-        return originalLandingReceipt === receipt &&
-            receipt.settingsAttachment.isCurrent.value &&
-            settings.practicePresentation.value === expectedFrame &&
-            admitsProgressPhysicalMount(receipt.mountedStore.witness, witness, receipt.mountedStore.witness,
-                userData.currentLearnStoreWitness(), receipt.settingsAttachment.isCurrent.value,
-                userData.isCurrentReaderLibraryMount(receipt, expectedFrame, witness))
+        return admitsLearnSourcePresentation(renderedOwner, snapshot.settings.owner, receipt.settingsOwner,
+            expectedFrame, settings.practicePresentation.value, receipt.mountedStore.witness, witness,
+            userData.currentLearnStoreWitness(), attachmentCurrent && receipt.settingsAttachment.isCurrent.value,
+            userData.isCurrentReaderLibraryMount(receipt, expectedFrame, witness))
     }
+
+    fun landingCurrent(snapshot: WordGameLaunchSnapshot, expectedFrame: PracticePresentation): Boolean =
+        originalLandingReceipt === snapshot.receipt && sourceMountCurrent(snapshot, expectedFrame)
 
     LaunchedEffect(minimalLanding, candidateSnapshot, observedWitness, renderedOwner, presentation, attachmentCurrent) {
         val snapshot = candidateSnapshot ?: return@LaunchedEffect
@@ -271,9 +271,12 @@ internal fun LearnScreen(
     }
     val renderedLandingVisit = landingVisit
     val sourceSnapshot = candidateSnapshot?.takeIf {
-        !minimalLanding || (renderedLandingVisit != null && attachmentCurrent &&
-            it.settings.owner == renderedOwner && landingCurrent(it, presentation))
+        sourceMountCurrent(it, presentation) &&
+            (!minimalLanding || (renderedLandingVisit != null && landingCurrent(it, presentation)))
     }
+    val optionCards = if (minimalLanding) emptyList() else sourceSnapshot?.rows?.flashcards.orEmpty()
+    val optionHasSaved = !minimalLanding && sourceSnapshot?.rows?.savedFavorites?.isNotEmpty() == true
+    val optionWeakCount = remember(optionCards) { learnOptionsWeakWordCount(optionCards) }
     fun landingVisitCurrent(): Boolean = admitsLearnLandingVisit(renderedLandingVisit, landingVisit,
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     fun openLandingOptions() {
@@ -282,21 +285,26 @@ internal fun LearnScreen(
         if (landingVisitCurrent()) onOpenLearningOptions()
     }
 
-    val completedRounds = sourceSnapshot?.rows?.dailyStats?.sumOf { it.roundsCompleted } ?: 0
+    val completedRounds = remember(sourceSnapshot) {
+        sourceSnapshot?.rows?.dailyStats?.let { logs -> WordGameEngine.checkedCompletedRounds(logs.map { it.toSnapshot() }) }
+    }
+    val mayChooseRoundSize = completedRounds != null && completedRounds >= 3
     var preferredRoundSize by rememberSaveable { mutableStateOf<Int?>(null) }
     val sourceProfileKind = sourceSnapshot?.settings?.profile?.kind ?: activeProfile.kind
     val activeRoundSize = remember(completedRounds, sourceProfileKind, preferredRoundSize) {
         WordGameEngine.recommendedRoundSize(
             completedRounds = completedRounds,
             profileKind = sourceProfileKind,
-            preferredSize = if (sourceProfileKind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD && completedRounds >= 3) preferredRoundSize else null,
+            preferredSize = if (sourceProfileKind != com.shohlabs.langlearn.domain.model.ProfileKind.CHILD && mayChooseRoundSize) preferredRoundSize else null,
         )
     }
     val landingDate = java.time.LocalDate.now()
     val landingHabit = remember(minimalLanding, sourceSnapshot, landingDate) {
         if (minimalLanding) sourceSnapshot?.let {
-            ZeroWillpowerEngine.computeWeeklyHabit(it.rows.dailyStats.map { day -> day.toSnapshot() },
-                it.settings.weeklyGoalDays, landingDate)
+            val logs = it.rows.dailyStats.map { day -> day.toSnapshot() }
+            if (WordGameEngine.isDailyHistorySummarizable(logs))
+                ZeroWillpowerEngine.computeWeeklyHabit(logs, it.settings.weeklyGoalDays, landingDate)
+            else null
         } else null
     }
     // Existing independently reviewed You evidence separates explicit known
@@ -317,7 +325,7 @@ internal fun LearnScreen(
         if (!minimalLanding) value = dictionary.topics(studyMode)
     }
     val summary = if (minimalLanding) null else
-        rememberGamificationSummaryFromRows(dictionary, settings, optionCards, optionLogs)
+        rememberGamificationSummaryFromSource(dictionary, sourceSnapshot)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -432,12 +440,13 @@ internal fun LearnScreen(
 
     fun startLearning(source: GameDeckSource) {
         val owner = renderedOwner ?: return
-        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner &&
+        val snapshot = sourceSnapshot?.takeIf { it.settings.owner == owner && sourceMountCurrent(it, presentation) &&
             (!minimalLanding || (landingVisitCurrent() && landingCurrent(it, presentation))) } ?: return
         val offer = LearnPracticeOffer(snapshot, source, activeRoundSize, completedRounds == 0)
         val offerPracticeCheck = placementOwner == owner && !hasCompletedPlacement &&
             offer.starter && skippedPlacementOwner != owner
         withRenderedOwner(owner, practiceCheck = offerPracticeCheck) {
+            if (!sourceMountCurrent(offer.snapshot, presentation)) return@withRenderedOwner null
             if (minimalLanding && requiresProfileConfirmation()) {
                 showProfileSwitcher = true
                 null
@@ -445,7 +454,8 @@ internal fun LearnScreen(
                 trainingPlacementPrompt = offer
                 null
             } else {
-                { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+                { if (sourceMountCurrent(offer.snapshot, presentation))
+                    onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
             }
         }
     }
@@ -535,8 +545,13 @@ internal fun LearnScreen(
             )
             return@Scaffold
         }
-        val fullSummary = checkNotNull(summary)
-        val levelTitle = levelTitle(fullSummary.level)
+        val fullSummary = summary
+        // Due practice does not depend on valid lifetime counters. A missing
+        // owned source exposes no invented count and leaves Smart Mix usable.
+        val dueNowCount = fullSummary?.dueNowCount ?: sourceSnapshot?.rows?.flashcards?.let { cards ->
+            val now = System.currentTimeMillis()
+            cards.count { it.isSuspended == 0 && !it.isKnownSkipped && it.lastReviewedAt != null && it.nextReviewAt <= now }
+        } ?: 0
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -550,110 +565,119 @@ internal fun LearnScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Streak & Level Card
-            AppCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+            if (fullSummary != null) {
+                val levelTitle = levelTitle(fullSummary.level)
+                AppCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    ),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    Icons.Filled.LocalFireDepartment,
-                                    contentDescription = null,
-                                    tint = if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.size(24.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.LocalFireDepartment,
+                                        contentDescription = null,
+                                        tint = if (fullSummary.currentStreakDays > 0) LocalExtendedColors.current.accentAmber else MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                            Column {
+    
+                            Spacer(Modifier.weight(1f))
+                            if (!activeProfile.isChild) {
+                                ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
+                            }
+    
+                            Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    "${fullSummary.totalXp} XP",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-
-                        Spacer(Modifier.weight(1f))
-                        if (!activeProfile.isChild) {
-                            ShareCardIconButton(content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) })
-                        }
-
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+    
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    stringResource(R.string.game_todays_goal),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (fullSummary.todayReviewed >= fullSummary.dailyGoal) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { min(fullSummary.todayReviewed, fullSummary.dailyGoal).toFloat() / max(1, fullSummary.dailyGoal).toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             )
-                            Text(
-                                "${fullSummary.totalXp} XP",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        }
+    
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    stringResource(R.string.game_level_progress),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { fullSummary.xpInCurrentLevel.toFloat() / max(1, fullSummary.xpForNextLevel).toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             )
                         }
                     }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                stringResource(R.string.game_todays_goal),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fullSummary.todayReviewed >= fullSummary.dailyGoal) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { min(fullSummary.todayReviewed, fullSummary.dailyGoal).toFloat() / max(1, fullSummary.dailyGoal).toFloat() },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                stringResource(R.string.game_level_progress),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { fullSummary.xpInCurrentLevel.toFloat() / max(1, fullSummary.xpForNextLevel).toFloat() },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        )
-                    }
+                }
+    
+            } else {
+                AppCard {
+                    Text(stringResource(R.string.progress_snapshot_unavailable), modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -677,8 +701,8 @@ internal fun LearnScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (fullSummary.dueNowCount > 0) {
-                                    stringResource(R.string.game_due_reviews, fullSummary.dueNowCount)
+                                if (dueNowCount > 0) {
+                                    stringResource(R.string.game_due_reviews, dueNowCount)
                                 } else {
                                     stringResource(R.string.game_trainer_sub)
                                 },
@@ -686,13 +710,13 @@ internal fun LearnScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (fullSummary.dueNowCount > 0) {
+                        if (dueNowCount > 0) {
                             Surface(
                                 color = LocalExtendedColors.current.accentAmber,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
-                                    "${fullSummary.dueNowCount}",
+                                    "${dueNowCount}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
@@ -715,11 +739,11 @@ internal fun LearnScreen(
                                 onClick = { selectedSource = GameDeckSource.SmartMix },
                             )
                         }
-                        if (fullSummary.dueNowCount > 0) {
+                        if (dueNowCount > 0) {
                             item(key = "due_reviews") {
                                 TrainerDeckChip(
                                     selected = selectedSource == GameDeckSource.DueReviews,
-                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${fullSummary.dueNowCount})",
+                                    label = "${stringResource(R.string.game_due_reviews_chip)} (${dueNowCount})",
                                     onClick = { selectedSource = GameDeckSource.DueReviews },
                                 )
                             }
@@ -752,7 +776,7 @@ internal fun LearnScreen(
                         }
                     }
 
-                    if (!activeProfile.isChild && completedRounds >= 3) {
+                    if (!activeProfile.isChild && mayChooseRoundSize) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -777,7 +801,7 @@ internal fun LearnScreen(
                     }
 
                     val isWarmUp = WordGameEngine.isStarterWarmUp(completedRounds)
-                    val startLabel = if (isWarmUp) {
+                    val startLabel = if (isWarmUp && completedRounds != null) {
                         when {
                             completedRounds <= 0 -> stringResource(R.string.game_start_warmup_quick, activeRoundSize)
                             completedRounds == 1 -> stringResource(R.string.game_start_warmup_next, activeRoundSize)
@@ -786,7 +810,7 @@ internal fun LearnScreen(
                     } else {
                         stringResource(R.string.game_start_round_n, activeRoundSize)
                     }
-                    val startCaption = if (isWarmUp) {
+                    val startCaption = if (isWarmUp && completedRounds != null) {
                         when {
                             completedRounds <= 0 -> stringResource(R.string.game_warmup_caption_1)
                             completedRounds == 1 -> stringResource(R.string.game_warmup_caption_2)
@@ -983,7 +1007,7 @@ internal fun LearnScreen(
             }
 
             // Multi-user Family & Learners Board (only when multi-profile is active)
-            if (profileLimit > 1) FamilyLearnersCard(
+            if (profileLimit > 1 && fullSummary != null) FamilyLearnersCard(
                 profiles = profiles,
                 activeProfile = activeProfile,
                 activeSummary = fullSummary,
@@ -1010,15 +1034,16 @@ internal fun LearnScreen(
                 )
             }
 
-            val unlocked = fullSummary.badges.count { it.unlocked }
-            val estimatedWords = stringResource(
-                R.string.learn_teaser_estimated_word_count,
-                fullSummary.estimatedKnownWords.toString(),
-            )
+            val progressSubtitle = if (fullSummary != null) {
+                val unlocked = fullSummary.badges.count { it.unlocked }
+                val estimatedWords = stringResource(R.string.learn_teaser_estimated_word_count,
+                    fullSummary.estimatedKnownWords.toString())
+                "${estimatedWords} · \uD83C\uDFC5 $unlocked/${fullSummary.badges.size}"
+            } else stringResource(R.string.progress_snapshot_unavailable)
             LearnLinkRow(
                 icon = Icons.Filled.BarChart,
                 title = stringResource(R.string.progress_link_title),
-                subtitle = "${estimatedWords} · \uD83C\uDFC5 $unlocked/${fullSummary.badges.size}",
+                subtitle = progressSubtitle,
                 onClick = onOpenProgress,
             )
 
@@ -1027,7 +1052,7 @@ internal fun LearnScreen(
     }
 
     val offer = trainingPlacementPrompt
-    if (offer != null && offer.owner == placementOwner) {
+    if (offer != null && offer.owner == placementOwner && sourceMountCurrent(offer.snapshot, presentation)) {
         AlertDialog(
             onDismissRequest = { trainingPlacementPrompt = null },
             title = { Text(stringResource(R.string.learn_progress_english_practice_check)) },
@@ -1052,10 +1077,13 @@ internal fun LearnScreen(
                     enabled = !startPending,
                     onClick = {
                         withRenderedOwner(offer.owner, practiceCheck = true) {
-                            if (trainingPlacementPrompt == offer) {
+                            if (trainingPlacementPrompt == offer && sourceMountCurrent(offer.snapshot, presentation)) {
                                 trainingPlacementPrompt = null
                                 skippedPlacementOwner = offer.owner
-                                val continuation: () -> Unit = { onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter) }
+                                val continuation: () -> Unit = {
+                                    if (sourceMountCurrent(offer.snapshot, presentation))
+                                        onStartGame(offer.snapshot, offer.source, offer.roundSize, offer.starter)
+                                }
                                 continuation
                             } else null
                         }
@@ -1225,39 +1253,40 @@ private fun LearnLandingContent(
     }
 }
 
-/** Streak, XP and today's goal from the user's progress; shared by the Learn and Progress screens. */
+/** Streak, XP and today's goal from an exact admitted source. */
 @Composable
 internal fun rememberGamificationSummary(
     dictionary: DictionaryRepository,
     userData: UserDataRepository,
     settings: SettingsRepository,
-): GamificationSummary {
-    val flashcards by userData.flashcards.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dailyStats by userData.dailyStats.collectAsStateWithLifecycle(initialValue = emptyList())
-    return rememberGamificationSummaryFromRows(dictionary, settings, flashcards, dailyStats)
-}
+): GamificationSummary? = rememberGamificationSummaryFromSource(
+    dictionary, rememberWordGameSourceSnapshot(userData, settings),
+)
 
 @Composable
-private fun rememberGamificationSummaryFromRows(
+private fun rememberGamificationSummaryFromSource(
     dictionary: DictionaryRepository,
-    settings: SettingsRepository,
-    flashcards: List<FlashcardEntity>,
-    dailyStats: List<DailyStatsEntity>,
-): GamificationSummary {
-    val dailyGoal by settings.dailyGoal.collectAsStateWithLifecycle(initialValue = 10)
-    val placementLevel by settings.placementLevel.collectAsStateWithLifecycle(initialValue = null)
-    val placementBaselineWords by settings.placementBaselineWords.collectAsStateWithLifecycle(initialValue = 0)
-    val lexiconStats by produceState(initialValue = LexiconStats.FALLBACK, dictionary) {
-        value = dictionary.lexiconStats()
+    snapshot: WordGameLaunchSnapshot?,
+): GamificationSummary? {
+    val lexiconStats by produceState<LexiconStats?>(initialValue = null, dictionary) {
+        value = try {
+            dictionary.lexiconStats()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
-    return remember(flashcards, dailyStats, dailyGoal, lexiconStats, placementLevel, placementBaselineWords) {
-        WordGameEngine.computeSummary(
-            progress = flashcards.map { it.toSnapshot() },
-            logs = dailyStats.map { it.toSnapshot() },
-            dailyGoal = dailyGoal,
-            lexiconStats = lexiconStats,
-            placementLevel = placementLevel,
-            placementBaselineWords = placementBaselineWords,
+    return remember(snapshot, lexiconStats) {
+        val source = snapshot ?: return@remember null
+        computeOwnedProgressSummary(
+            progress = source.rows.flashcards.map { it.toSnapshot() },
+            logs = source.rows.dailyStats.map { it.toSnapshot() },
+            dailyGoal = source.settings.dailyGoal,
+            lexicon = lexiconStats,
+            placementLevel = source.settings.placementLevel,
+            // This launch input is the admitted mode-qualified placement baseline.
+            placementBaselineWords = source.settings.placementStartOffset,
         )
     }
 }
