@@ -84,23 +84,32 @@ fun Modifier.bringIntoViewOnKeyboard(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     var isFocused by remember { mutableStateOf(false) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    LaunchedEffect(isFocused, imeBottomPx, triggerKey) {
-        if (isFocused && imeBottomPx > 0) {
-            val extraPx = with(density) { extraBottomDp.toPx() }
-            requester.bringIntoView(
-                Rect(
-                    left = 0f,
-                    top = 0f,
-                    right = boxSize.width.toFloat(),
-                    bottom = boxSize.height.toFloat() + extraPx,
-                ),
-            )
+    val extraPx = with(density) { extraBottomDp.toPx() }
+    // Late measurement or multiline growth must refresh the target even when
+    // focus, keyboard height and the caller's item key have not changed.
+    LaunchedEffect(isFocused, imeBottomPx, triggerKey, boxSize, extraPx) {
+        keyboardBringIntoViewRect(isFocused, imeBottomPx, boxSize, extraPx)?.let {
+            requester.bringIntoView(it)
         }
     }
     this
         .onSizeChanged { boxSize = it }
         .bringIntoViewRequester(requester)
         .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+        // Focused input gestures must not be treated as outside keyboard taps.
+        .keyboardDismissExempt()
+}
+
+/** The measured field is required; the optional action-row margin must be finite. */
+internal fun keyboardBringIntoViewRect(
+    focused: Boolean,
+    imeBottomPx: Int,
+    size: IntSize,
+    extraPx: Float,
+): Rect? {
+    if (!focused || imeBottomPx <= 0 || size.width <= 0 || size.height <= 0) return null
+    val margin = extraPx.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    return Rect(0f, 0f, size.width.toFloat(), size.height.toFloat() + margin)
 }
 
 /**
