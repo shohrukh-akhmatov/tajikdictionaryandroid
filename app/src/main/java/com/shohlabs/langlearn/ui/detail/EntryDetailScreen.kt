@@ -125,8 +125,9 @@ import com.shohlabs.langlearn.ui.share.WordSpotlight
 
 /** This is a public dictionary-word prefill, not a feedback submission. */
 internal object ContributionLink {
-    const val blankUrl = "https://jahon.web.app/contributions/"
+    private const val baseUrl = "https://jahon.web.app/contributions/"
     private val languages = setOf("en", "ru", "tg", "uz")
+    fun blankUrl(uiLanguage: String): String = "$baseUrl?lang=${uiLanguage.takeIf { it in languages } ?: "ru"}"
     fun admitsPublicRoute(renderedVisit: Any?, currentVisit: Any?, renderedFrame: Any,
                          currentFrame: Any, sameDetailAndMode: Boolean, resumed: Boolean): Boolean =
         renderedVisit != null && renderedVisit === currentVisit && renderedFrame === currentFrame &&
@@ -139,7 +140,7 @@ internal object ContributionLink {
             cp in 0xFE00..0xFE0F || cp == 0xFEFF || cp == 0xFFA0 || cp in 0xFFF0..0xFFF8 ||
             cp in 0x1BCA0..0x1BCA3 || cp in 0x1D173..0x1D17A || cp in 0xE0000..0xE0FFF
 
-    fun url(word: String, source: String, target: String): String? {
+    fun url(word: String, source: String, target: String, uiLanguage: String): String? {
         if (source !in languages || target !in languages || source == target ||
             word.isBlank() || word.length > 240 ||
             !java.text.Normalizer.isNormalized(word, java.text.Normalizer.Form.NFC)) return null
@@ -171,7 +172,7 @@ internal object ContributionLink {
                 else { append('%'); append(hex[b shr 4]); append(hex[b and 15]) }
             }
         }
-        return "https://jahon.web.app/contributions/#word=$encoded&source=$source&target=$target"
+        return "${blankUrl(uiLanguage)}#word=$encoded&source=$source&target=$target"
     }
 }
 
@@ -486,10 +487,18 @@ fun EntryDetailScreen(
                                 viewModel.admitsPublicContribution(detail, renderedContributionMode),
                                 suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
                             )) {
-                            val url = ContributionLink.url(detail.entry.headword, detail.entry.language.code, target.code)
-                                ?: ContributionLink.blankUrl
+                            val uiLanguage = context.resources.configuration.locales[0]?.language.orEmpty()
+                            val url = ContributionLink.url(detail.entry.headword, detail.entry.language.code, target.code, uiLanguage)
+                                ?: ContributionLink.blankUrl(uiLanguage)
                             try {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                // Resolve a browser, not one of our own verified app links.
+                                // The actual VIEW retains the public prefill fragment. Never
+                                // retry with an unrestricted VIEW if no browser is available.
+                                val browser = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                    selector = browser
+                                })
                             } catch (_: android.content.ActivityNotFoundException) {
                                 Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
                             } catch (_: SecurityException) {
