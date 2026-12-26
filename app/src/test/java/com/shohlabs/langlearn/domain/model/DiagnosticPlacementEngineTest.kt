@@ -291,6 +291,7 @@ class DiagnosticPlacementEngineTest {
                         assertEquals("LS-05", items[22].id)
                     }
                     assertEquals(null, session.nextItem())
+                    assertTrue(session.canFinish())
                 }
             }
         }
@@ -300,6 +301,8 @@ class DiagnosticPlacementEngineTest {
     fun sectionedBlankResetsStreakWithoutChangingAnchorAndListeningCanBeSkipped() {
         val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
         val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED)
+        assertFalse(session.skipListening())
+        assertFalse(session.canFinish())
         val first = session.nextItem() as DiagnosticDualClozeItem
         session.submitResponse(first, correctResponse(first))
         val second = session.nextItem() as DiagnosticDualClozeItem
@@ -317,7 +320,9 @@ class DiagnosticPlacementEngineTest {
             session.submitResponse(item, correctResponse(item))
         }
         assertTrue(session.nextItem() is DiagnosticListeningItem)
-        session.skipListening()
+        assertFalse(session.canFinish())
+        assertTrue(session.skipListening())
+        assertTrue(session.canFinish())
         assertEquals(null, session.nextItem())
         assertEquals(22, session.recordedResponses().size)
     }
@@ -338,5 +343,20 @@ class DiagnosticPlacementEngineTest {
             fresh.submitResponse(item, DiagnosticRecordedResponse(item.id))
         }
         assertTrue(fresh.nextItem() is DiagnosticVocabProbe)
+    }
+
+    @Test
+    fun sectionedNullNextNeverConfirmsSparseOrWrongSectionCompletion() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        val sparse = DiagnosticPlacementEngine.AdaptiveStepper(bank.copy(examVocabProbes = bank.examVocabProbes.take(4)),
+            DiagnosticMode.QUICK)
+        assertEquals(null, sparse.nextItem())
+        assertFalse(sparse.skipListening())
+        assertFalse(sparse.canFinish())
+        val malformed = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK)
+        bank.examVocabProbes.take(9).forEach { malformed.submitResponse(it, correctResponse(it)) }
+        assertEquals(null, malformed.nextItem())
+        assertFalse(malformed.canFinish())
+        assertFalse(malformed.skipListening())
     }
 }

@@ -736,8 +736,28 @@ object DiagnosticPlacementEngine {
         private val sectioned = routingPolicy == DiagnosticRoutingPolicy.SECTIONED
         val totalTargetItems: Int = if (mode == DiagnosticMode.QUICK) 9 else if (sectioned) 28 else 26
 
-        fun skipListening() {
+        fun skipListening(): Boolean {
+            if (sectioned && (mode != DiagnosticMode.FULL || !sectionCountsComplete() ||
+                    nextItem() !is DiagnosticListeningItem)) return false
             listeningSkipped = true
+            return true
+        }
+
+        private fun sectionCountsComplete(): Boolean {
+            val offered = responses.takeLast(stepsTaken)
+            val grammar = offered.count { it.itemId in payload.dualById || it.itemId in payload.morphById }
+            val vocab = offered.count { it.itemId in payload.vocabById }
+            val listening = offered.count { it.itemId in payload.listeningById }
+            return if (mode == DiagnosticMode.QUICK) grammar == 4 && vocab == 5 && listening == 0 && stepsTaken == 9
+                else grammar == 12 && vocab == 10 && listening in 0..6 && stepsTaken == 22 + listening
+        }
+
+        /** A missing next item is not proof that an approved diagnostic finished. */
+        fun canFinish(): Boolean {
+            if (!sectioned) return nextItem() == null
+            if (!sectionCountsComplete()) return false
+            return if (mode == DiagnosticMode.QUICK) true
+                else stepsTaken == totalTargetItems || listeningSkipped
         }
 
         fun recordedResponses(): List<DiagnosticRecordedResponse> = responses.toList()

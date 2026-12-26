@@ -588,11 +588,9 @@ fun PlacementTestScreen(
                             }
                         },
                         onSkipListening = skip@{
-                            if (!ownsAttempt(renderedAttempt) || stepper !== activeStepper || currentItem !== item ||
-                                pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
-                            ) return@skip
+                            if (!currentListening() || !activeStepper.skipListening() ||
+                                !activeStepper.canFinish()) return@skip
                             listeningSkipped = true
-                            activeStepper.skipListening()
                             finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), true,
                                 completedListeningIds))
                         },
@@ -613,12 +611,25 @@ fun PlacementTestScreen(
                             if (next != null) {
                                 currentItem = next
                                 saveDraft(renderedAttempt, activeStepper)
-                            } else {
+                            } else if (activeStepper.canFinish()) {
                                 finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped,
                                     completedListeningIds))
+                            } else {
+                                // Preserve the real answers in an incomplete draft;
+                                // a missing pool item is not a completed diagnostic.
+                                currentItem = null
+                                saveDraft(renderedAttempt, activeStepper)
                             }
                         },
                     )
+                } else {
+                    Column(
+                        Modifier.padding(padding).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(stringResource(R.string.loc_learning_questions_unavailable))
+                        Button(onClick = ::closePractice) { Text(stringResource(R.string.back)) }
+                    }
                 }
             }
 
