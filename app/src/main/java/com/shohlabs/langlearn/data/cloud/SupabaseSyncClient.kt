@@ -1647,6 +1647,44 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
+    data class MatchStateEnvelope(
+        val match: RemoteDuelMatch?,
+        val lastMove: RemoteDuelMove?,
+        val serverGeneration: String?,
+        val serverRevision: Long?,
+        val latestRevision: Long?,
+    )
+
+    suspend fun duelFetchMatchStateEnvelope(matchId: String): MatchStateEnvelope = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) {
+            return@withContext MatchStateEnvelope(null, null, null, null, null)
+        }
+        runCatching {
+            val raw = postFirebaseFunction("duelFetchMatchState", JSONObject().put("matchId", matchId))
+                ?: return@runCatching MatchStateEnvelope(null, null, null, null, null)
+            val o = JSONObject(raw)
+            if (o.optString("status") != "confirmed") {
+                return@runCatching MatchStateEnvelope(null, null, null, null, null)
+            }
+            val header = o.optJSONObject("match") ?: return@runCatching MatchStateEnvelope(null, null, null, null, null)
+            val match = parseMatchJson(header, matchId) ?: return@runCatching MatchStateEnvelope(null, null, null, null, null)
+            val gen = header.optString("g").takeIf { it.isNotBlank() } ?: matchId
+            val rev = if (header.has("r")) header.optLong("r") else null
+            val lastObj = o.optJSONObject("last")
+            val lastRev = if (lastObj != null && lastObj.has("r")) lastObj.optLong("r") else null
+            val lastMove = parseCompactLastMove(match, lastObj)
+            MatchStateEnvelope(match, lastMove, gen, rev, lastRev)
+        }.getOrElse { MatchStateEnvelope(null, null, null, null, null) }
+    }
+
+    suspend fun duelRawMatchmake(body: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
+        if (!isFirebaseFunctionsActive) return@withContext null
+        runCatching {
+            val raw = postFirebaseFunction("duelMatchmake", body) ?: return@runCatching null
+            JSONObject(raw)
+        }.getOrNull()
+    }
+
     suspend fun registerUserAccount(
         installId: String,
         appLang: String = "en",
@@ -1659,7 +1697,8 @@ object SupabaseSyncClient {
                 .put("platform", "android")
                 .put("appLang", appLang)
                 .put("isChild", isChild)
-            val raw = postFirebaseFunction("registerUserAccount", body) ?: return@runCatching false
+            val raw = postFirebaseFunction("registerUserAccount", body, requireOwnerEpoch = false)
+                ?: return@runCatching false
             val obj = JSONObject(raw)
             val ok = obj.optBoolean("ok", false)
             if (ok) {
@@ -1809,17 +1848,21 @@ object SupabaseSyncClient {
         }
     }
 
-    private fun postFirebaseFunction(functionName: String, data: JSONObject): String? {
+    private fun postFirebaseFunction(
+        functionName: String,
+        data: JSONObject,
+        requireOwnerEpoch: Boolean = true,
+    ): String? {
         if (!isFirebaseFunctionsActive) return null
         val nowMs = System.currentTimeMillis()
         if (nowMs < callableRateLimitUntilMs) return null
         val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
         val endpoint = approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) ?: return null
-        val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return null
+        val epoch = if (requireOwnerEpoch) FirebaseAuthSession.trustedOwnerEpoch() ?: return null else FirebaseAuthSession.trustedOwnerEpoch()
         val appCheckToken = FirebaseAuthSession.currentAppCheckToken() ?: return null
         val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
         fun current() = isFirebaseFunctionsActive && FirebaseAuthSession.trustedMountedUid() == uid &&
-            FirebaseAuthSession.trustedOwnerEpoch() == epoch &&
+            (!requireOwnerEpoch || FirebaseAuthSession.trustedOwnerEpoch() == epoch) &&
             approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) == endpoint
         if (!current()) return null
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {

@@ -208,9 +208,11 @@ dependencies {
     implementation(libs.google.mobile.ads)
     implementation(libs.google.ump)
     implementation(libs.play.billing.ktx)
-    // Firebase Cloud Messaging for duel challenges and server push notifications.
+    // Firebase Cloud Messaging + App Check for online duels.
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
+    implementation(libs.firebase.appcheck.playintegrity)
+    debugImplementation(libs.firebase.appcheck.debug)
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

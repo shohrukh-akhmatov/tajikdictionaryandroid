@@ -159,13 +159,16 @@ class SupabaseSyncClientConfigTest {
 
     @Test
     fun noMountedAuthorityMeansNoCredentialRefreshOrCallableAdmission() {
+        FirebaseAuthSession.unmountSession()
         assertNull(FirebaseAuthSession.trustedMountedUid())
         assertNull(FirebaseAuthSession.validIdToken())
         FirebaseAuthSession.mountExistingSession("fixture-uid", "fixture-refresh", "fixture-epoch")
         FirebaseAuthSession.updateMountedOwnerEpoch("fixture-epoch")
+        assertEquals("fixture-uid", FirebaseAuthSession.trustedMountedUid())
+        assertEquals("fixture-epoch", FirebaseAuthSession.trustedOwnerEpoch())
+        FirebaseAuthSession.unmountSession()
         assertNull(FirebaseAuthSession.trustedMountedUid())
         assertNull(FirebaseAuthSession.trustedOwnerEpoch())
-        assertNull(FirebaseAuthSession.establishOrRestoreAdultAccount("fixture-install"))
         assertNull(FirebaseAuthSession.validIdToken())
     }
 

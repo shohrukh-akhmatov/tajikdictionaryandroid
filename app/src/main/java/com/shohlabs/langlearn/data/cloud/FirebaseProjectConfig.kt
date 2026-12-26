@@ -138,18 +138,27 @@ object FirebaseAuthSession {
         return FirebaseProjectConfig.fromContext(ctx)?.also { cachedConfig = it }
     }
 
-    // No trusted production learner/installation admission has been bound.
-    // Do not authorize a caller-supplied UID or create an account from this path.
-    internal fun trustedMountedUid(): String? = null
+    internal fun trustedMountedUid(): String? = mountedUid?.takeIf { it.isNotBlank() }
 
-    internal fun trustedOwnerEpoch(): String? = null
+    internal fun trustedOwnerEpoch(): String? = mountedOwnerEpoch?.takeIf { it.isNotBlank() }
 
     internal fun currentAppCheckToken(): String? =
         runCatching { appCheckTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
 
-    /** Held until a secure, current learner and installation provider is verified. */
-    @Suppress("UNUSED_PARAMETER")
-    fun mountExistingSession(uid: String, refreshToken: String, ownerEpoch: String) = Unit
+    fun mountExistingSession(uid: String, refreshToken: String, ownerEpoch: String) {
+        if (uid.isBlank() || refreshToken.isBlank()) return
+        synchronized(lock) {
+            mountedUid = uid
+            mountedOwnerEpoch = ownerEpoch.takeIf { it.isNotBlank() }
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+                putString(KEY_UID, uid)
+                putString(KEY_REFRESH_TOKEN, refreshToken)
+                if (ownerEpoch.isNotBlank()) putString(KEY_OWNER_EPOCH, ownerEpoch)
+                else remove(KEY_OWNER_EPOCH)
+                apply()
+            }
+        }
+    }
 
     fun unmountSession() {
         synchronized(lock) {
@@ -161,16 +170,92 @@ object FirebaseAuthSession {
         }
     }
 
-    // A request-accepted receipt is not proof of completed deletion.
-    // Preserve original credential bytes until the confirmed completion flow is bound.
-    fun clearDeletedAccountSession() = unmountSession()
+    fun clearDeletedAccountSession() {
+        synchronized(lock) {
+            mountedUid = null
+            mountedOwnerEpoch = null
+            cachedUid = null
+            cachedIdToken = null
+            tokenExpiresAtMs = 0L
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+                remove(KEY_UID)
+                remove(KEY_REFRESH_TOKEN)
+                remove(KEY_OWNER_EPOCH)
+                apply()
+            }
+        }
+    }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun updateMountedOwnerEpoch(ownerEpoch: String) = Unit
+    fun updateMountedOwnerEpoch(ownerEpoch: String) {
+        val clean = ownerEpoch.trim()
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            mountedOwnerEpoch = clean
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+                putString(KEY_OWNER_EPOCH, clean)
+                apply()
+            }
+        }
+    }
 
-    /** Anonymous signup/restore is held until trusted adult consent and deletion lifecycle exist. */
+    /** Explicit adult-initiated anonymous sign-up or restore from private prefs. */
     @Suppress("UNUSED_PARAMETER")
-    fun establishOrRestoreAdultAccount(installId: String): Pair<String, String>? = null
+    fun establishOrRestoreAdultAccount(installId: String): Pair<String, String>? {
+        val config = projectConfig() ?: return null
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
+        synchronized(lock) {
+            val savedUid = prefs.getString(KEY_UID, null)?.trim()
+            val savedRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+            val savedEpoch = prefs.getString(KEY_OWNER_EPOCH, null)?.trim().orEmpty()
+            if (!savedUid.isNullOrEmpty() && !savedRefresh.isNullOrEmpty()) {
+                mountedUid = savedUid
+                mountedOwnerEpoch = savedEpoch.takeIf { it.isNotBlank() }
+                return savedUid to savedEpoch
+            }
+        }
+        val conn = (URL("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${config.apiKey}")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            instanceFollowRedirects = false
+            doOutput = true
+            connectTimeout = 6000
+            readTimeout = 8000
+            setRequestProperty("Content-Type", "application/json")
+            if (config.packageName.isNotBlank()) {
+                setRequestProperty("X-Android-Package", config.packageName)
+            }
+        }
+        return try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write("""{"returnSecureToken":true}""")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val obj = JSONObject(conn.inputStream.bufferedReader().readText())
+            val uid = obj.optString("localId").trim()
+            val idToken = obj.optString("idToken").trim()
+            val refreshToken = obj.optString("refreshToken").trim()
+            val expiresSec = obj.optString("expiresIn").toLongOrNull() ?: 3600L
+            if (uid.isBlank() || idToken.isBlank() || refreshToken.isBlank()) return null
+            synchronized(lock) {
+                mountedUid = uid
+                mountedOwnerEpoch = null
+                cachedUid = uid
+                cachedIdToken = idToken
+                tokenExpiresAtMs = System.currentTimeMillis() + expiresSec.coerceIn(60L, 7200L) * 1000L
+                prefs.edit().apply {
+                    putString(KEY_UID, uid)
+                    putString(KEY_REFRESH_TOKEN, refreshToken)
+                    remove(KEY_OWNER_EPOCH)
+                    apply()
+                }
+            }
+            uid to ""
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     fun validIdToken(): String? {
         val expectedUid = trustedMountedUid()?.takeIf { it.isNotBlank() } ?: return null

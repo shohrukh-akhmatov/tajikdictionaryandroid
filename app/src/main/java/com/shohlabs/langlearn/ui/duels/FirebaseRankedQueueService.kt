@@ -265,3 +265,228 @@ internal class FirebaseRankedQueueService(private val transport: RankedQueueTran
         value
     }
 }
+
+/** Live online reservation state displayed inside DuelsHubScreen. */
+internal data class OnlineReservationUiState(
+    val key: RankedQueueKey,
+    val ticketGeneration: String,
+    val reservationId: String,
+    val opponentAlias: String,
+    val yourReady: Boolean,
+    val opponentReady: Boolean,
+    val expiresAtMs: Long,
+    val startAuthorized: Boolean,
+)
+
+internal data class OnlineFriendInvite(
+    val code: String,
+    val expiresAtMs: Long,
+)
+
+/**
+ * Live Firebase matchmaking, reservation Ready/Decline, and friend-invite
+ * service wired into DuelsHubScreen for closed testing.
+ */
+internal object FirebaseOnlineDuelService : RankedQueueService {
+    private val ticketByGen = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val reservationByGen = java.util.concurrent.ConcurrentHashMap<String, OnlineReservationUiState>()
+    @Volatile private var installId: String = ""
+
+    fun setInstallId(id: String) {
+        installId = id
+    }
+
+    fun reservationFor(key: RankedQueueKey): OnlineReservationUiState? = reservationByGen[key.generation]
+
+    fun clearReservation(key: RankedQueueKey) {
+        reservationByGen.remove(key.generation)
+        ticketByGen.remove(key.generation)
+    }
+
+    override suspend fun enqueue(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply {
+        if (!admits() || installId.isBlank()) return RankedQueueReply.Unconfirmed
+        val body = org.json.JSONObject()
+            .put("action", "enqueue")
+            .put("installId", installId)
+            .put("opId", key.generation)
+            .put("language", "en")
+            .put("timerPolicy", "per_turn_30s")
+            .put("matchFormat", key.matchFormat)
+            .put("championship", false)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return RankedQueueReply.Unconfirmed
+        return handleReply(key, obj)
+    }
+
+    override suspend fun observe(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply {
+        val ticket = ticketByGen[key.generation] ?: return RankedQueueReply.Unconfirmed
+        if (!admits() || installId.isBlank()) return RankedQueueReply.Unconfirmed
+        val body = org.json.JSONObject()
+            .put("action", "status")
+            .put("installId", installId)
+            .put("ticketGeneration", ticket)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return RankedQueueReply.Unconfirmed
+        return handleReply(key, obj)
+    }
+
+    override suspend fun cancel(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply {
+        val ticket = ticketByGen[key.generation]
+        if (ticket.isNullOrBlank() || installId.isBlank()) {
+            clearReservation(key)
+            return RankedQueueReply.Cleared(key)
+        }
+        val body = org.json.JSONObject()
+            .put("action", "cancel")
+            .put("installId", installId)
+            .put("ticketGeneration", ticket)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return RankedQueueReply.Unconfirmed
+        val status = obj.optString("status")
+        if (status == "cancelled" || status == "declined") {
+            clearReservation(key)
+            return RankedQueueReply.Cleared(key)
+        }
+        return RankedQueueReply.Unconfirmed
+    }
+
+    override suspend fun recover(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply =
+        cancel(key, admits)
+
+    suspend fun sendReady(key: RankedQueueKey): RankedQueueReply {
+        val res = reservationByGen[key.generation] ?: return RankedQueueReply.Unconfirmed
+        if (installId.isBlank()) return RankedQueueReply.Unconfirmed
+        val body = org.json.JSONObject()
+            .put("action", "ready")
+            .put("installId", installId)
+            .put("ticketGeneration", res.ticketGeneration)
+            .put("reservationId", res.reservationId)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return RankedQueueReply.Unconfirmed
+        return handleReply(key, obj)
+    }
+
+    suspend fun sendDecline(key: RankedQueueKey): RankedQueueReply {
+        val res = reservationByGen[key.generation] ?: return RankedQueueReply.Cleared(key)
+        if (installId.isBlank()) return RankedQueueReply.Cleared(key)
+        val body = org.json.JSONObject()
+            .put("action", "decline")
+            .put("installId", installId)
+            .put("ticketGeneration", res.ticketGeneration)
+            .put("reservationId", res.reservationId)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return RankedQueueReply.Unconfirmed
+        if (obj.optString("status") == "declined") {
+            clearReservation(key)
+            return RankedQueueReply.Cleared(key)
+        }
+        return RankedQueueReply.Unconfirmed
+    }
+
+    private suspend fun handleReply(key: RankedQueueKey, obj: org.json.JSONObject): RankedQueueReply {
+        val status = obj.optString("status")
+        obj.optString("ticketGeneration").takeIf { it.isNotBlank() }?.let { ticketByGen[key.generation] = it }
+        return when (status) {
+            "queued" -> {
+                reservationByGen.remove(key.generation)
+                RankedQueueReply.Waiting(key)
+            }
+            "cancelled", "declined" -> {
+                clearReservation(key)
+                RankedQueueReply.Cleared(key)
+            }
+            "reservation", "both_ready" -> {
+                val ticket = obj.optString("ticketGeneration")
+                val resId = obj.optString("reservationId")
+                val alias = obj.optString("opponentAlias", "Opponent")
+                val yourReady = obj.optBoolean("yourReady", false)
+                val oppReady = obj.optBoolean("opponentReady", false)
+                val expires = obj.optLong("expiresAtMs", 0L)
+                val startAuth = obj.optBoolean("startAuthorized", false)
+                if (ticket.isBlank() || resId.isBlank()) return RankedQueueReply.Unconfirmed
+                reservationByGen[key.generation] = OnlineReservationUiState(
+                    key, ticket, resId, alias, yourReady, oppReady, expires, startAuth,
+                )
+                if (status == "both_ready" && startAuth) {
+                    val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(resId)
+                    if (env.match != null) {
+                        clearReservation(key)
+                        return RankedQueueReply.Matched(key, env.match)
+                    }
+                }
+                RankedQueueReply.Waiting(key)
+            }
+            else -> RankedQueueReply.Unconfirmed
+        }
+    }
+
+    suspend fun createFriendInvite(installId: String, format: String = "classic"): OnlineFriendInvite? {
+        val body = org.json.JSONObject()
+            .put("action", "create_friend_invite")
+            .put("installId", installId)
+            .put("matchFormat", format)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return null
+        if (obj.optString("status") != "waiting") return null
+        val code = obj.optString("code").takeIf { it.length == 6 } ?: return null
+        return OnlineFriendInvite(code, obj.optLong("expiresAtMs", 0L))
+    }
+
+    suspend fun pollFriendInvite(code: String): Pair<String, SupabaseSyncClient.RemoteDuelMatch?> {
+        val body = org.json.JSONObject()
+            .put("action", "preview_friend_invite")
+            .put("code", code)
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return "error" to null
+        val status = obj.optString("status", "error")
+        if (status == "matched") {
+            val matchId = obj.optString("matchId")
+            if (matchId.isNotBlank()) {
+                val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(matchId)
+                return "matched" to env.match
+            }
+        }
+        return status to null
+    }
+
+    suspend fun joinFriendInvite(installId: String, code: String): Pair<SupabaseSyncClient.RemoteDuelMatch?, String?> {
+        val body = org.json.JSONObject()
+            .put("action", "join_friend_invite")
+            .put("installId", installId)
+            .put("code", code.trim().uppercase())
+        val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return null to "Could not join invite right now."
+        val err = obj.optString("error").takeIf { it.isNotBlank() }
+        if (err != null) return null to err
+        if (obj.optString("status") != "matched") return null to "Invite is no longer available."
+        val matchId = obj.optString("matchId").takeIf { it.isNotBlank() } ?: return null to "Match is still starting."
+        val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(matchId)
+        return env.match to (if (env.match == null) "Match is still starting. Please try again." else null)
+    }
+
+    suspend fun cancelFriendInvite(code: String) {
+        SupabaseSyncClient.duelRawMatchmake(
+            org.json.JSONObject().put("action", "cancel_friend_invite").put("code", code),
+        )
+    }
+}
+
+/** Polling event adapter satisfying DuelsHubScreen's `publicDuelEvents` parameter. */
+internal object FirebaseOnlineDuelEventAdapter : PublicDuelMatchEventAdapter {
+    private val _binding = kotlinx.coroutines.flow.MutableStateFlow<PublicDuelMatchEventBinding?>(null)
+    override val binding: kotlinx.coroutines.flow.StateFlow<PublicDuelMatchEventBinding?> = _binding
+
+    override fun events(
+        binding: PublicDuelMatchEventBinding,
+        admit: suspend () -> Boolean,
+    ): kotlinx.coroutines.flow.Flow<PublicDuelMatchEvent> = kotlinx.coroutines.flow.flow {
+        var lastRev = -1L
+        while (admit()) {
+            val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(binding.scope.matchId)
+            val match = env.match
+            val rev = env.serverRevision
+            val gen = env.serverGeneration
+            if (match != null && rev != null && gen != null && rev != lastRev) {
+                lastRev = rev
+                val latest = env.lastMove?.let { move ->
+                    PublicDuelLatestEvent(gen, env.latestRevision ?: rev, move)
+                }
+                emit(PublicDuelMatchEvent(gen, rev, match, latest))
+                if (match.status == "finished" || match.status == "voided") break
+            }
+            kotlinx.coroutines.delay(1200L)
+        }
+    }
+}

@@ -1,0 +1,76 @@
+package com.shohlabs.langlearn.data.cloud
+
+import android.content.Context
+import com.shohlabs.langlearn.data.settings.SettingsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+/**
+ * Coordinates explicit adult (18+) consent, Anonymous Firebase Auth,
+ * App Check readiness, account registration, and deletion on Android.
+ */
+object FirebaseOnlineIdentityCoordinator {
+    private const val PREFS_NAME = "online_adult_consent_v1"
+
+    private fun consentKey(profileId: String): String = "consent_$profileId"
+
+    fun hasConfirmedAdultConsent(context: Context, profileId: String): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(consentKey(profileId), false)
+
+    fun setConfirmedAdultConsent(context: Context, profileId: String, confirmed: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(consentKey(profileId), confirmed)
+            .apply()
+    }
+
+    fun hasStoredAccount(): Boolean = FirebaseAuthSession.trustedMountedUid() != null
+
+    suspend fun ensureReadyForOnline(
+        context: Context,
+        settings: SettingsRepository,
+        profileId: String,
+        isChildProfile: Boolean,
+        appLang: String,
+    ): String? = withContext(Dispatchers.IO) {
+        if (isChildProfile) return@withContext null
+        // 1. Ensure fresh remote config with approved Firebase URLs
+        SupabaseSyncClient.fetchRemoteConfigCached(settings)
+        // 2. Ensure App Check token is available
+        if (FirebaseAuthSession.currentAppCheckToken().isNullOrBlank()) return@withContext null
+        // 3. Establish or restore anonymous Firebase identity
+        val installId = settings.getOrCreateInstallId()
+        val (uid, existingEpoch) = FirebaseAuthSession.establishOrRestoreAdultAccount(installId)
+            ?: return@withContext null
+        // 4. Register user account if ownerEpoch is missing
+        val currentEpoch = existingEpoch.ifBlank { FirebaseAuthSession.trustedOwnerEpoch().orEmpty() }
+        if (currentEpoch.isBlank()) {
+            val lang = appLang.ifBlank { settings.appLanguage.first() }.trim().ifBlank { "en" }
+            val ok = SupabaseSyncClient.registerUserAccount(installId, appLang = lang, isChild = false)
+            if (!ok) return@withContext null
+        }
+        uid
+    }
+
+    suspend fun deleteOnlineAccount(
+        context: Context,
+        settings: SettingsRepository,
+        profileId: String,
+        isChildProfile: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (isChildProfile) return@withContext false
+        val installId = settings.getOrCreateInstallId()
+        val uid = ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
+        if (uid == null) {
+            setConfirmedAdultConsent(context, profileId, false)
+            FirebaseAuthSession.clearDeletedAccountSession()
+            return@withContext false
+        }
+        val ok = SupabaseSyncClient.requestAccountDeletion(installId)
+        if (ok) {
+            setConfirmedAdultConsent(context, profileId, false)
+        }
+        ok
+    }
+}

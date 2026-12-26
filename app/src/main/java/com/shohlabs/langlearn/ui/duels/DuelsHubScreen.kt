@@ -8,11 +8,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalLayoutDirection
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -494,7 +499,15 @@ internal fun DuelsHubScreen(
     val selectedFormat = "classic"
     // Preserve the approved choices in compact action menus, not separate cards.
     var botDifficulty by rememberSaveable { mutableStateOf(BotDifficulty.MEDIUM) }
-    var selectedTimerPolicy by rememberSaveable { mutableStateOf("per_turn_45s") }
+    var selectedTimerPolicy by rememberSaveable { mutableStateOf("per_turn_30s") }
+    var showAdultConsentDialog by remember { mutableStateOf(false) }
+    var pendingOnlineAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var activeReservation by remember { mutableStateOf<OnlineReservationUiState?>(null) }
+    var isReadyBusy by remember { mutableStateOf(false) }
+    var friendInvite by remember { mutableStateOf<OnlineFriendInvite?>(null) }
+    var joinCodeInput by remember { mutableStateOf("") }
+    var isFriendBusy by remember { mutableStateOf(false) }
+    var isPreparingOnline by remember { mutableStateOf(false) }
     var timerMenuOpen by remember(renderedVisit) { mutableStateOf(false) }
     var difficultyMenuOpen by remember(renderedVisit) { mutableStateOf(false) }
     val turnLengthChoices = remember {
@@ -683,7 +696,8 @@ internal fun DuelsHubScreen(
         // Legacy callers cannot open an online screen without the exact
         // original mounted receipt. Offline bot and dismiss remain unchanged.
         if (next?.isOnline == true) {
-            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+            activePublicLaunch = null
+            if (hubVisit.beforeChange(activeDuelConfig, next)) activeDuelConfig = next
             return
         }
         activePublicLaunch = null
@@ -952,8 +966,10 @@ internal fun DuelsHubScreen(
                             rankedQueueLeases.cleared(key, searchAttempt, response.key)
                             break
                         }
-                        is RankedQueueReply.Waiting ->
+                        is RankedQueueReply.Waiting -> {
                             if (!rankedQueueLeases.waiting(key, searchAttempt, response.key, now)) break
+                            activeReservation = FirebaseOnlineDuelService.reservationFor(key)
+                        }
                         RankedQueueReply.Unconfirmed -> break
                     }
                     queueWaitSeconds = ((now - start) / 1_000L).toInt().coerceIn(0, 60)
@@ -1273,15 +1289,24 @@ internal fun DuelsHubScreen(
             )
         },
     ) { padding ->
+        val layout = LocalResponsiveLayout.current
+        val layoutDir = LocalLayoutDirection.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = padding.calculateStartPadding(layoutDir),
+                    end = padding.calculateEndPadding(layoutDir),
+                    top = padding.calculateTopPadding(),
+                )
+                .responsiveWidth(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 16.dp,
+                start = layout.screenHorizontalPadding,
+                end = layout.screenHorizontalPadding,
+                top = 12.dp,
                 bottom = padding.calculateBottomPadding() + 16.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             if (isQueueing || mountedRecovery != null) {
                 // A search/recovery owns the page until its exact lease is retired.
@@ -1322,9 +1347,12 @@ internal fun DuelsHubScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.weight(1f)) {
                                     TextButton(onClick = { timerMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(stringResource(turnLengthChoices.firstOrNull {
-                                            it.first == selectedTimerPolicy
-                                        }?.second ?: R.string.duels_length_standard_45s))
+                                        Text(
+                                            stringResource(turnLengthChoices.firstOrNull {
+                                                it.first == selectedTimerPolicy
+                                            }?.second ?: R.string.duels_length_standard_45s),
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
                                         Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                                     }
                                     DropdownMenu(expanded = timerMenuOpen, onDismissRequest = { timerMenuOpen = false }) {
@@ -1339,7 +1367,10 @@ internal fun DuelsHubScreen(
                                 }
                                 Box(Modifier.weight(1f)) {
                                     TextButton(onClick = { difficultyMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(stringResource(botDifficulty.labelRes()))
+                                        Text(
+                                            stringResource(botDifficulty.labelRes()),
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
                                         Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                                     }
                                     DropdownMenu(expanded = difficultyMenuOpen, onDismissRequest = { difficultyMenuOpen = false }) {
@@ -1353,12 +1384,140 @@ internal fun DuelsHubScreen(
                                     }
                                 }
                             }
-                            if (!isChildProfile) {
+                            val profileId = observedHubOwner?.learner?.profileId ?: "default"
+        fun runAfterAdultConsent(action: () -> Unit) {
+            if (com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasConfirmedAdultConsent(context, profileId)) {
+                action()
+            } else {
+                pendingOnlineAction = action
+                showAdultConsentDialog = true
+            }
+        }
+        if (showAdultConsentDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showAdultConsentDialog = false; pendingOnlineAction = null },
+                title = { Text("Online Duels (18+)") },
+                text = { Text("Confirm you are 18 or older to join online duels using a privacy-first anonymous account. You can delete it anytime in Settings.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.setConfirmedAdultConsent(context, profileId, true)
+                        val action = pendingOnlineAction
+                        showAdultConsentDialog = false
+                        pendingOnlineAction = null
+                        action?.invoke()
+                    }) { Text("I'm 18+, continue") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAdultConsentDialog = false; pendingOnlineAction = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+        activeReservation?.let { res ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Opponent found!") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(res.opponentAlias, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (res.yourReady) {
+                            Text("Waiting for opponent to tap Ready…")
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (!res.yourReady) {
+                        Button(
+                            enabled = !isReadyBusy,
+                            onClick = {
+                                isReadyBusy = true
+                                scope.launch {
+                                    try {
+                                        val reply = FirebaseOnlineDuelService.sendReady(res.key)
+                                        activeReservation = FirebaseOnlineDuelService.reservationFor(res.key)
+                                        if (reply is RankedQueueReply.Matched) {
+                                            activeReservation = null
+                                            setQueueing(false)
+                                            setActiveDuel(DuelLaunchConfig(
+                                                isOnline = true, language = reply.match.language,
+                                                matchFormat = reply.match.matchFormat,
+                                                timerPolicy = reply.match.timerPolicy,
+                                                topicFilter = reply.match.topicFilter,
+                                                initialMatch = reply.match,
+                                            ))
+                                        } else if (reply is RankedQueueReply.Cleared) {
+                                            activeReservation = null
+                                            setQueueing(false)
+                                        }
+                                    } finally { isReadyBusy = false }
+                                }
+                            },
+                        ) { Text("Ready") }
+                    }
+                },
+                dismissButton = {
+                    if (!res.yourReady) {
+                        TextButton(
+                            enabled = !isReadyBusy,
+                            onClick = {
+                                isReadyBusy = true
+                                scope.launch {
+                                    try {
+                                        FirebaseOnlineDuelService.sendDecline(res.key)
+                                        activeReservation = null
+                                        setQueueing(false)
+                                    } finally { isReadyBusy = false }
+                                }
+                            },
+                        ) { Text("Decline") }
+                    }
+                },
+            )
+        }
+        LaunchedEffect(friendInvite?.code) {
+            val inv = friendInvite ?: return@LaunchedEffect
+            while (friendInvite?.code == inv.code) {
+                delay(1500L)
+                val (status, match) = FirebaseOnlineDuelService.pollFriendInvite(inv.code)
+                if (status == "matched" && match != null) {
+                    friendInvite = null
+                    setActiveDuel(DuelLaunchConfig(
+                        isOnline = true, language = match.language,
+                        matchFormat = match.matchFormat, timerPolicy = match.timerPolicy,
+                        topicFilter = match.topicFilter, initialMatch = match,
+                    ))
+                    break
+                } else if (status == "expired" || status == "cancelled") {
+                    friendInvite = null
+                    break
+                }
+            }
+        }
+        // Main lobby list
+        if (!isChildProfile) {
                                 val rankedReady = permitsRankedHubStart(rankedQueueService != null,
                                     publicDuelEvents != null, renderedPublicOrigin != null)
                                 Button(
-                                    onClick = { startLiveSearch(selectedTimerPolicy) },
-                                    enabled = rankedReady,
+                                    onClick = {
+                                        runAfterAdultConsent {
+                                            if (isPreparingOnline) return@runAfterAdultConsent
+                                            isPreparingOnline = true
+                                            scope.launch {
+                                                try {
+                                                    val uid = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
+                                                        .ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
+                                                    if (uid != null) {
+                                                        FirebaseOnlineDuelService.setInstallId(settings.getOrCreateInstallId())
+                                                        startLiveSearch("per_turn_30s")
+                                                    } else {
+                                                        Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } finally { isPreparingOnline = false }
+                                            }
+                                        }
+                                    },
+                                    enabled = rankedReady && !isPreparingOnline,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1387,20 +1546,95 @@ internal fun DuelsHubScreen(
                                 Text(stringResource(R.string.duels_practice_with_bot))
                             }
                             if (!isChildProfile && (privateCallService == null || hallOwner == null) && invitation == null) {
-                                OutlinedButton(
-                                    onClick = {},
-                                    enabled = false,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.duels_challenge_friend))
+                                val inv = friendInvite
+                                if (inv != null) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Share code with friend: ${inv.code}", fontWeight = FontWeight.Bold)
+                                        OutlinedButton(
+                                            onClick = {
+                                                val code = inv.code
+                                                friendInvite = null
+                                                scope.launch { FirebaseOnlineDuelService.cancelFriendInvite(code) }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text(stringResource(R.string.cancel)) }
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runAfterAdultConsent {
+                                                if (isFriendBusy) return@runAfterAdultConsent
+                                                isFriendBusy = true
+                                                scope.launch {
+                                                    try {
+                                                        val uid = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
+                                                            .ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
+                                                        if (uid != null) {
+                                                            val created = FirebaseOnlineDuelService.createFriendInvite(
+                                                                settings.getOrCreateInstallId(), selectedFormat,
+                                                            )
+                                                            if (created != null) friendInvite = created
+                                                            else Toast.makeText(context, "Could not create invite code.", Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    } finally { isFriendBusy = false }
+                                                }
+                                            }
+                                        },
+                                        enabled = !isFriendBusy && activeDuelConfig == null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.duels_challenge_friend))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        androidx.compose.material3.OutlinedTextField(
+                                            value = joinCodeInput,
+                                            onValueChange = { joinCodeInput = it.uppercase().take(6) },
+                                            label = { Text("6-letter code") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Button(
+                                            enabled = !isFriendBusy && joinCodeInput.trim().length >= 6 && activeDuelConfig == null,
+                                            onClick = {
+                                                val code = joinCodeInput.trim().uppercase()
+                                                runAfterAdultConsent {
+                                                    isFriendBusy = true
+                                                    scope.launch {
+                                                        try {
+                                                            val uid = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
+                                                                .ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
+                                                            if (uid != null) {
+                                                                val (match, err) = FirebaseOnlineDuelService.joinFriendInvite(
+                                                                    settings.getOrCreateInstallId(), code,
+                                                                )
+                                                                if (match != null) {
+                                                                    joinCodeInput = ""
+                                                                    setActiveDuel(DuelLaunchConfig(
+                                                                        isOnline = true, language = match.language,
+                                                                        matchFormat = match.matchFormat,
+                                                                        timerPolicy = match.timerPolicy,
+                                                                        topicFilter = match.topicFilter,
+                                                                        initialMatch = match,
+                                                                    ))
+                                                                } else {
+                                                                    Toast.makeText(context, err ?: "Could not join invite.", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                        } finally { isFriendBusy = false }
+                                                    }
+                                                }
+                                            },
+                                        ) { Text("Join") }
+                                    }
                                 }
-                                Text(
-                                    stringResource(R.string.private_call_unavailable),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
                         }
                     }
@@ -1444,7 +1678,11 @@ internal fun DuelsHubScreen(
                                                 Text(latest.week, style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold)
                                                 latest.winners.forEachIndexed { index, alias ->
-                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Row(
+                                                        Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
                                                         Text(alias, modifier = Modifier.weight(1f),
                                                             style = MaterialTheme.typography.bodyMedium)
                                                         Text(stringResource(when (index) {
@@ -1477,8 +1715,10 @@ internal fun DuelsHubScreen(
                     // Exactly one bottom inline placement, separated from all game controls.
                     if (permitIdleDuelBanner()) {
                         item(key = "duel_idle_banner") {
-                            InlineBanner(AdPlacement.DUELS_LOBBY, modifier = Modifier.padding(vertical = 16.dp),
-                                admits = { permitIdleDuelBanner() })
+                            InlineBanner(
+                                AdPlacement.DUELS_LOBBY,
+                                admits = { permitIdleDuelBanner() },
+                            )
                         }
                     }
                 }

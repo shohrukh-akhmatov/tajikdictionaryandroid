@@ -29,6 +29,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -78,6 +82,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -931,50 +936,64 @@ fun SettingsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        Column(
+        val layout = LocalResponsiveLayout.current
+        val useCompactChips = layout.isNarrowPhone || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
+        ResponsiveContentBox(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = padding.calculateTopPadding() + 16.dp,
-                    bottom = padding.calculateBottomPadding() + 16.dp
-                ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
         ) {
+            Column(
+                modifier = Modifier.padding(horizontal = layout.screenHorizontalPadding, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
+            ) {
             SectionHeader(title = stringResource(R.string.settings_app_language))
             AppCard {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(layout.cardPadding)) {
                     val languages = listOf(
                         AppLanguage.RUSSIAN to stringResource(R.string.app_language_ru),
                         AppLanguage.TAJIK to stringResource(R.string.app_language_tg),
                         AppLanguage.UZBEK to stringResource(R.string.app_language_uz),
                         AppLanguage.ENGLISH to stringResource(R.string.app_language_en),
                     )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        languages.forEachIndexed { index, (code, label) ->
-                            SegmentedButton(
-                                selected = appLanguage == code,
-                                enabled = !externalGate.changingLocale,
-                                onClick = {
-                                    if (appLanguage != code) {
-                                        val change = externalGate.beginLocaleChange()
-                                        if (change != null) { retirePrivacy() }
-                                        if (change != null) scope.launch {
-                                            try {
-                                                settings.setAppLanguage(code)
-                                                AppLanguage.apply(code)
-                                            } finally {
-                                                externalGate.finishLocaleChange(change)
-                                            }
-                                        }
-                                    }
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index, languages.size),
-                                colors = segmentedColors,
-                            ) {
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val selectLanguage: (String) -> Unit = { code ->
+                        if (appLanguage != code) {
+                            val change = externalGate.beginLocaleChange()
+                            if (change != null) { retirePrivacy() }
+                            if (change != null) scope.launch {
+                                try {
+                                    settings.setAppLanguage(code)
+                                    AppLanguage.apply(code)
+                                } finally {
+                                    externalGate.finishLocaleChange(change)
+                                }
+                            }
+                        }
+                    }
+                    if (useCompactChips) {
+                        AdaptiveChipRow(modifier = Modifier.fillMaxWidth()) {
+                            languages.forEach { (code, label) ->
+                                FilterChip(
+                                    selected = appLanguage == code,
+                                    enabled = !externalGate.changingLocale,
+                                    onClick = { selectLanguage(code) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    } else {
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            languages.forEachIndexed { index, (code, label) ->
+                                SegmentedButton(
+                                    selected = appLanguage == code,
+                                    enabled = !externalGate.changingLocale,
+                                    onClick = { selectLanguage(code) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, languages.size),
+                                    colors = segmentedColors,
+                                ) {
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
@@ -984,7 +1003,7 @@ fun SettingsScreen(
             SectionHeader(title = stringResource(R.string.settings_appearance))
             AppCard {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(layout.cardPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val themes = ThemeSetting.entries
@@ -1002,6 +1021,8 @@ fun SettingsScreen(
                                         ThemeSetting.LIGHT -> stringResource(R.string.theme_light)
                                         ThemeSetting.DARK -> stringResource(R.string.theme_dark)
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1027,6 +1048,8 @@ fun SettingsScreen(
                                         FontScaleSetting.MEDIUM -> stringResource(R.string.font_medium)
                                         FontScaleSetting.LARGE -> stringResource(R.string.font_large)
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1045,7 +1068,7 @@ fun SettingsScreen(
                                 onClick = { retirePrivacy(); scope.launch { settings.setSpeechRate(rate) } },
                                 shape = SegmentedButtonDefaults.itemShape(index, speeds.size),
                                 colors = segmentedColors,
-                            ) { Text(label) }
+                            ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 }
@@ -1208,22 +1231,42 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val anchors = RoutineAnchor.entries
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            anchors.forEachIndexed { index, anchor ->
-                                val shortLabel = when (anchor) {
-                                    RoutineAnchor.MORNING_TEA -> stringResource(R.string.nav_anchor_tea)
-                                    RoutineAnchor.COMMUTE -> stringResource(R.string.nav_anchor_way)
-                                    RoutineAnchor.LUNCH -> stringResource(R.string.nav_anchor_lunch)
-                                    RoutineAnchor.EVENING -> stringResource(R.string.nav_anchor_night)
+                        if (useCompactChips) {
+                            AdaptiveChipRow(modifier = Modifier.fillMaxWidth()) {
+                                anchors.forEach { anchor ->
+                                    val shortLabel = when (anchor) {
+                                        RoutineAnchor.MORNING_TEA -> stringResource(R.string.nav_anchor_tea)
+                                        RoutineAnchor.COMMUTE -> stringResource(R.string.nav_anchor_way)
+                                        RoutineAnchor.LUNCH -> stringResource(R.string.nav_anchor_lunch)
+                                        RoutineAnchor.EVENING -> stringResource(R.string.nav_anchor_night)
+                                    }
+                                    FilterChip(
+                                        selected = anchor.code == routineAnchorCode,
+                                        onClick = {
+                                            currentReminderRequest()?.let { commitReminder(it, anchor = anchor) }
+                                        },
+                                        label = { Text(shortLabel) },
+                                    )
                                 }
-                                SegmentedButton(
-                                    selected = anchor.code == routineAnchorCode,
-                                    onClick = {
-                                        currentReminderRequest()?.let { commitReminder(it, anchor = anchor) }
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(index, anchors.size),
-                                    colors = segmentedColors,
-                                ) { Text(shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        } else {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                anchors.forEachIndexed { index, anchor ->
+                                    val shortLabel = when (anchor) {
+                                        RoutineAnchor.MORNING_TEA -> stringResource(R.string.nav_anchor_tea)
+                                        RoutineAnchor.COMMUTE -> stringResource(R.string.nav_anchor_way)
+                                        RoutineAnchor.LUNCH -> stringResource(R.string.nav_anchor_lunch)
+                                        RoutineAnchor.EVENING -> stringResource(R.string.nav_anchor_night)
+                                    }
+                                    SegmentedButton(
+                                        selected = anchor.code == routineAnchorCode,
+                                        onClick = {
+                                            currentReminderRequest()?.let { commitReminder(it, anchor = anchor) }
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index, anchors.size),
+                                        colors = segmentedColors,
+                                    ) { Text(shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
                             }
                         }
                     }
@@ -1295,7 +1338,7 @@ fun SettingsScreen(
                 )
             }
 
-            PlansButton(settings)
+            PlansButton(settings, modifier = Modifier.fillMaxWidth())
             SectionHeader(title = stringResource(R.string.settings_backup))
             AppCard {
                 ListItem(
@@ -1309,12 +1352,15 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
+                val backupEnabled = renderedExternalOwner?.kind == ProfileKind.ADULT &&
+                    backupRequest == null && renderedBackupBinding != null && backupRegistry != null
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT &&
-                        backupRequest == null && renderedBackupBinding != null && backupRegistry != null) {
-                        beginBackup(SettingsBackupPickerKind.EXPORT)
-                    },
+                    modifier = Modifier
+                        .alpha(if (backupEnabled) 1f else 0.45f)
+                        .clickable(enabled = backupEnabled) {
+                            beginBackup(SettingsBackupPickerKind.EXPORT)
+                        },
                     leadingContent = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(stringResource(R.string.backup_export_json)) },
                     supportingContent = { Text(stringResource(R.string.backup_export_profiles_sub)) },
@@ -1326,8 +1372,9 @@ fun SettingsScreen(
                 )
                 ListItem(
                     colors = transparentRow,
-                    modifier = Modifier.clickable(enabled = renderedExternalOwner?.kind == ProfileKind.ADULT &&
-                        backupRequest == null && renderedBackupBinding != null && backupRegistry != null) {
+                    modifier = Modifier
+                        .alpha(if (backupEnabled) 1f else 0.45f)
+                        .clickable(enabled = backupEnabled) {
                         val owner = renderedExternalOwner ?: return@clickable
                         // Cloud restore remains strictly gated behind CloudRestoreAdmission;
                         // local file check only, never merging or overwriting stored data.
@@ -1430,11 +1477,12 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
+                    val linkEnabled = renderedExternalOwner != null && !externalGate.busy && parentGateAction == null
                     ListItem(
                         colors = transparentRow,
-                        modifier = Modifier.clickable(
-                            enabled = renderedExternalOwner != null && !externalGate.busy && parentGateAction == null,
-                        ) { beginExternal(target, renderedLanguage) },
+                        modifier = Modifier
+                            .alpha(if (linkEnabled) 1f else 0.45f)
+                            .clickable(enabled = linkEnabled) { beginExternal(target, renderedLanguage) },
                         leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         headlineContent = { Text(stringResource(titleRes)) },
                     )
@@ -1473,6 +1521,63 @@ fun SettingsScreen(
                         },
                         leadingContent = { Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         headlineContent = { Text(stringResource(if (privacyActive) R.string.settings_ad_privacy_cancel else R.string.settings_ad_privacy)) },
+                    )
+                }
+            }
+            }
+            if (!activeProfile.isChild) {
+                var showDeleteConfirm by remember { mutableStateOf(false) }
+                var deleting by remember { mutableStateOf(false) }
+                val hasAccount = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasStoredAccount()
+                androidx.compose.material3.ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Online Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (hasAccount) "Online duels account connected." else "Not connected yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (hasAccount) {
+                            OutlinedButton(
+                                enabled = !deleting,
+                                onClick = { showDeleteConfirm = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (deleting) "Deleting…" else "Delete Online Account")
+                            }
+                        }
+                    }
+                }
+                if (showDeleteConfirm) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showDeleteConfirm = false },
+                        title = { Text("Delete Online Account?") },
+                        text = { Text("This deletes your anonymous online duel account and match pointers. Local dictionary data stays on this device.") },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = {
+                                showDeleteConfirm = false
+                                deleting = true
+                                scope.launch {
+                                    try {
+                                        val ok = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
+                                            .deleteOnlineAccount(context, settings, activeProfile.id, activeProfile.isChild)
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (ok) "Online account deleted." else "Could not delete online account.",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } finally { deleting = false }
+                                }
+                            }) { Text("Delete") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { showDeleteConfirm = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        },
                     )
                 }
             }

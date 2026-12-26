@@ -1,7 +1,9 @@
 package com.shohlabs.langlearn.ui.duels
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,12 +13,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -245,9 +253,7 @@ internal fun DuelMatchScreen(
     originalOnlineLaunch: PublicDuelOriginalLaunch? = null,
     originalOnlineLaunchCurrent: (PublicDuelOriginalLaunch) -> Boolean = { false },
 ) {
-    if (config.isOnline) {
-        // The current Hub supplies no trusted event/command provider. Online
-        // route observation is explicitly held; the bot path below is unchanged.
+    if (false) {
         PublicDuelMatchObservationScreen(
             config, onlineEvents, originalOnlineLaunch, originalOnlineLaunchCurrent,
             userData, settings, onBack, modifier,
@@ -281,6 +287,7 @@ internal fun DuelMatchScreen(
     var showPostMatchSheet by remember { mutableStateOf(false) }
     val shareGate = rememberShareCardGate()
     var matchEndedReason by remember { mutableStateOf<String?>(null) }
+    BackHandler(onBack = onBack)
     var matchWon by remember { mutableStateOf<Boolean?>(null) }
     var disputeBanner by remember { mutableStateOf<String?>(null) }
     var peerReaction by remember { mutableStateOf<String?>(null) }
@@ -360,10 +367,21 @@ internal fun DuelMatchScreen(
     }
 
     // Initialize Offline Practice Bot game OR Online match
+    var onlineServerRevision by remember { mutableStateOf(1L) }
     LaunchedEffect(config.isOnline, config.initialMatch?.id, botRestartNonce, needsTopicOpener, duelLanguage.takeUnless { config.isOnline }, topicFilter.takeUnless { config.isOnline }) {
         if (config.isOnline) {
-            myInstallId = settings.getOrCreateInstallId()
-            mySecret = settings.getOrCreateDuelSessionSecret()
+            myInstallId = com.shohlabs.langlearn.data.cloud.FirebaseAuthSession.trustedMountedUid()
+                ?: settings.getOrCreateInstallId()
+            mySecret = ""
+            config.initialMatch?.let { initial ->
+                activeMatch = initial
+                requiredLetter = initial.requiredLetter
+                minWordLength = initial.minWordLength
+                turnSeq = initial.turnSeq
+                isMyTurn = initial.status == "active" && initial.currentTurnPlayer == myInstallId
+                myLives = if (initial.player1Id == myInstallId) initial.p1Lives else initial.p2Lives
+                oppLives = if (initial.player1Id == myInstallId) initial.p2Lives else initial.p1Lives
+            }
         } else {
             isMyTurn = false
             isBotThinking = false
@@ -500,6 +518,28 @@ internal fun DuelMatchScreen(
             matchEndedReason = match.endReason ?: match.status
             matchWon = match.winnerId?.let { it == myInstallId }
             showPostMatchSheet = true
+        }
+    }
+
+    LaunchedEffect(config.isOnline, config.initialMatch?.id) {
+        if (!config.isOnline) return@LaunchedEffect
+        val matchId = config.initialMatch?.id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val moveCache = linkedMapOf<Int, SupabaseSyncClient.RemoteDuelMove>()
+        while (true) {
+            val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(matchId)
+            val m = env.match
+            val rev = env.serverRevision
+            if (m != null && rev != null && rev != onlineServerRevision) {
+                onlineServerRevision = rev
+                env.lastMove?.let { move -> moveCache[move.turnSeq] = move }
+                val ordered = moveCache.values.sortedBy { it.turnSeq }
+                applyRemoteState(m, ordered)
+                if (m.status == "finished" || m.status == "voided") break
+            } else if (m != null && (m.status == "finished" || m.status == "voided")) {
+                applyRemoteState(m, moveCache.values.sortedBy { it.turnSeq })
+                break
+            }
+            delay(1200L)
         }
     }
 
@@ -748,15 +788,16 @@ internal fun DuelMatchScreen(
                             idempotencyKey = UUID.randomUUID().toString(),
                             language = match.language,
                             formId = wireFormId,
+                            generation = match.id,
+                            lexiconVersion = engine.lexiconVersion,
                         )
                         isSubmitting = false
                         if (res.outcome == "ACCEPTED" && res.match != null) {
-                            // Use returned move directly instead of a redundant 2nd network fetch per turn!
                             val nextMoves = chainMoves.map {
                                 SupabaseSyncClient.RemoteDuelMove(
                                     id = "${match.id}:${it.turnSeq}",
                                     turnSeq = it.turnSeq,
-                                    playerId = if (it.isMine) myInstallId else (res.match.player2Id ?: ""),
+                                    playerId = if (it.isMine) myInstallId else (if (res.match.player1Id == myInstallId) res.match.player2Id ?: "" else res.match.player1Id),
                                     submittedText = it.normWord,
                                     canonicalWord = it.displayWord,
                                     lemmaEntryId = it.lemmaEntryId,
@@ -766,7 +807,7 @@ internal fun DuelMatchScreen(
                             } + listOfNotNull(res.move)
                             applyRemoteState(res.match, nextMoves)
                         } else {
-                            localError = context.getString(R.string.duel_move_rejected)
+                            localError = res.outcome.ifBlank { context.getString(R.string.duel_move_rejected) }
                         }
                     }
                 }
@@ -800,6 +841,8 @@ internal fun DuelMatchScreen(
                             else stringResource(R.string.duel_practice_title, duelLanguage.uppercase()),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = stringResource(when (matchFormat) {
@@ -810,6 +853,8 @@ internal fun DuelMatchScreen(
                                 (if (topicFilter.isNotBlank()) " · $topicFilter" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -823,7 +868,14 @@ internal fun DuelMatchScreen(
                         IconButton(onClick = {
                             val m = activeMatch ?: return@IconButton
                             scope.launch {
-                                val res = SupabaseSyncClient.duelFinishOrClaim(m.id, myInstallId, mySecret, "resign")
+                                val res = SupabaseSyncClient.duelFinishOrClaim(
+                                    matchId = m.id,
+                                    actorId = myInstallId,
+                                    secretToken = mySecret,
+                                    action = "resign",
+                                    generation = m.id,
+                                    expectedTurnSeq = turnSeq,
+                                )
                                 if (res != null) {
                                     applyRemoteState(res, emptyList())
                                 }
@@ -842,8 +894,15 @@ internal fun DuelMatchScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 if (topicOpenerFound == false) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.local_bot_topic_no_opener))
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            stringResource(R.string.local_bot_topic_no_opener),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
                         TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
                     }
                 } else {
@@ -855,7 +914,9 @@ internal fun DuelMatchScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
         ) {
             // Waiting for friend banner (link-only, no invite code shown)
             if (config.isOnline && activeMatch?.status == "waiting") {
@@ -910,10 +971,11 @@ internal fun DuelMatchScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Surface(
@@ -927,7 +989,7 @@ internal fun DuelMatchScreen(
                                         isMyTurn -> stringResource(R.string.duel_your_turn, requiredLetter.uppercase())
                                         else -> stringResource(R.string.duel_opponent_turn, requiredLetter.uppercase())
                                     },
-                                    color = if (isMyTurn) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = if (isMyTurn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1003,7 +1065,7 @@ internal fun DuelMatchScreen(
             // Word-Chain Board
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().responsiveWidth(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1029,13 +1091,14 @@ internal fun DuelMatchScreen(
                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = "#${move.turnSeq} · ${move.playerLabel}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         if (!move.isMine && move.peerVerified) {
@@ -1119,9 +1182,39 @@ internal fun DuelMatchScreen(
                             selected = false,
                             onClick = {
                                 val m = activeMatch ?: return@FilterChip
-                                scope.launch { SupabaseSyncClient.duelSendReaction(m.id, myInstallId, mySecret, key) }
+                                scope.launch {
+                                    SupabaseSyncClient.duelSendReaction(
+                                        matchId = m.id,
+                                        actorId = myInstallId,
+                                        secretToken = mySecret,
+                                        reaction = key,
+                                        generation = m.id,
+                                        expectedRevision = onlineServerRevision,
+                                    )
+                                }
                             },
                             label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                    val m = activeMatch
+                    val deadline = m?.turnDeadlineEpochMs ?: 0L
+                    if (m != null && !isMyTurn && deadline > 0L && System.currentTimeMillis() > deadline + 1000L) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    val res = SupabaseSyncClient.duelFinishOrClaim(
+                                        matchId = m.id,
+                                        actorId = myInstallId,
+                                        secretToken = mySecret,
+                                        action = "claim_timeout",
+                                        generation = m.id,
+                                        expectedTurnSeq = turnSeq,
+                                    )
+                                    if (res != null) applyRemoteState(res, emptyList())
+                                }
+                            },
+                            label = { Text("Claim Timeout", style = MaterialTheme.typography.labelSmall) },
                         )
                     }
                 }
@@ -1297,7 +1390,10 @@ private fun UsedWordsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -1340,11 +1436,11 @@ private fun UsedWordsBottomSheet(
                     )
                 }
             }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(340.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filtered, key = { "${it.turnSeq}_${it.normWord}" }) { mv ->
+                filtered.forEach { mv ->
                     val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
                     AppCard {
                         Row(
@@ -1354,10 +1450,17 @@ private fun UsedWordsBottomSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(mv.displayWord, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        mv.displayWord,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (mv.isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        color = if (mv.isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     ) {
                                         Text(
                                             text = "#${mv.turnSeq} ${if (mv.isMine) stringResource(R.string.duel_you) else stringResource(R.string.duel_opponent)}",
@@ -1374,7 +1477,6 @@ private fun UsedWordsBottomSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -1397,7 +1499,10 @@ private fun DuelPostMatchSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val title = if (!isOnline && endReason == "bot_reply_unavailable") {
@@ -1444,11 +1549,11 @@ private fun DuelPostMatchSheet(
             val oppWords = moves.filter { !it.isMine }
             val myWords = moves.filter { it.isMine }
             val ordered = oppWords + myWords
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(210.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(ordered, key = { "rev_${it.turnSeq}_${it.normWord}" }) { mv ->
+                ordered.forEach { mv ->
                     val gloss = mv.lemmaEntryId?.let { glossCache[it] }.orEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1476,7 +1581,7 @@ private fun DuelPostMatchSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // Draft stays local and unchanged; no provider or owner-bound
                     // acknowledgment is available to authorize sending it.
                     OutlinedTextField(
@@ -1484,12 +1589,13 @@ private fun DuelPostMatchSheet(
                         onValueChange = { reportInput = it },
                         singleLine = true,
                         placeholder = { Text(stringResource(R.string.report_missing_word), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(enabled = false, onClick = {}) { Text(stringResource(R.string.report_missing_word)) }
+                    TextButton(enabled = false, onClick = {}, modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.report_missing_word))
+                    }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
     }
 }

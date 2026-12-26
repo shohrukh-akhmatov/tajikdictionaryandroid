@@ -20,9 +20,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -56,8 +63,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
@@ -776,6 +788,9 @@ internal fun TajikDictionaryRoot(
         }
     }
 
+    val responsiveLayout = LocalResponsiveLayout.current
+    val useNavigationRail = showBottomBar && responsiveLayout.useNavigationRail
+
     Box(Modifier.fillMaxSize()) {
     KeyboardDismissRoot { dismissModifier ->
     Scaffold(
@@ -790,7 +805,9 @@ internal fun TajikDictionaryRoot(
                         val offered = visiblePrivateOffer
                         val owner = renderedPrivateOwner
                         val entry = renderedPrivateEntry
-                        Row {
+                        Row(
+                            modifier = if (useNavigationRail) Modifier.navigationBarsPadding() else Modifier,
+                        ) {
                             TextButton(onClick = {
                                 scope.launch {
                                     fun current(): Boolean = mountedPrivateCurrent(owner) && privateRouteCurrent(entry)
@@ -820,46 +837,48 @@ internal fun TajikDictionaryRoot(
                             }
                         }
                     }
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                    )
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        tonalElevation = 0.dp,
-                    ) {
-                        visibleTabs.forEach { tab ->
-                            val selected = backStackEntry?.destination?.hierarchy?.any { it.route == tab.route } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(tab.labelRes),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
+                    if (!useNavigationRail) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 0.dp,
+                        ) {
+                            visibleTabs.forEach { tab ->
+                                val selected = backStackEntry?.destination?.hierarchy?.any { it.route == tab.route } == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            stringResource(tab.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -868,12 +887,70 @@ internal fun TajikDictionaryRoot(
     ) { padding ->
         val openEntry: (Long) -> Unit = { id -> navController.navigate("entry/$id") }
         val openTopic: (String) -> Unit = { topic -> navController.navigate("topic/${Uri.encode(topic)}") }
+        val navigateBackOrHome: () -> Unit = {
+            if (!navController.popBackStack()) {
+                if (navController.currentDestination?.route != TopTab.DICTIONARY.route) {
+                    navController.navigate(TopTab.DICTIONARY.route) {
+                        popUpTo(navController.graph.id) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+            }
+        }
 
         CompositionLocalProvider(LocalInlineAdAdmission provides inlineAdmission) {
+        Row(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (useNavigationRail) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    visibleTabs.forEach { tab ->
+                        val selected = backStackEntry?.destination?.hierarchy?.any { it.route == tab.route } == true
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(tab.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = null,
+                                )
+                            },
+                            label = {
+                                Text(
+                                    stringResource(tab.labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                VerticalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                )
+            }
         NavHost(
             navController = navController,
             startDestination = TopTab.DICTIONARY.route,
-            modifier = Modifier.padding(padding),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             enterTransition = { fadeIn(animationSpec = tween(180)) },
             exitTransition = { fadeOut(animationSpec = tween(140)) },
         ) {
@@ -974,7 +1051,7 @@ internal fun TajikDictionaryRoot(
                     topic = topic,
                     dictionary = container.dictionary,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onEntryClick = openEntry,
                     dictionaryOrigin = dictOrigin,
                     practiceSnapshot = topicSource,
@@ -1026,7 +1103,7 @@ internal fun TajikDictionaryRoot(
                     },
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenProgress = { navController.navigate("progress") },
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             // Preserve the former route key for restored navigation state, but never mount Watch.
@@ -1037,7 +1114,7 @@ internal fun TajikDictionaryRoot(
                     settings = container.settings,
                     onOpenEntry = openEntry,
                     onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     tabRoot = true,
                     headerActions = {
                         HeaderProfileActions(
@@ -1065,6 +1142,8 @@ internal fun TajikDictionaryRoot(
                         }
                     },
                     weeklySprintAvailable = sourceSnapshot?.settings?.profile?.isChild == false,
+                    rankedQueueService = if (!activeProfile.isChild) com.shohlabs.langlearn.ui.duels.FirebaseOnlineDuelService else null,
+                    publicDuelEvents = if (!activeProfile.isChild) com.shohlabs.langlearn.ui.duels.FirebaseOnlineDuelEventAdapter else null,
                     onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(
@@ -1080,7 +1159,7 @@ internal fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     audioCatalog = container.sentenceAudio,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             listOf("reader", "reader_dictionary").forEach { readerRoute ->
@@ -1092,7 +1171,7 @@ internal fun TajikDictionaryRoot(
                     launchSource = if (readerRoute == "reader_dictionary") ReaderLaunchSource.DICTIONARY else ReaderLaunchSource.STUDY,
                     onOpenEntry = openEntry,
                     onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             }
@@ -1101,14 +1180,14 @@ internal fun TajikDictionaryRoot(
                     userData = container.userData,
                     settings = container.settings,
                     onOpenGrammarTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             composable("pronunciation_lab") {
                 PronunciationLabScreen(
                     audioCatalog = container.sentenceAudio,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             composable("fluency_sprint") { entry ->
@@ -1123,7 +1202,7 @@ internal fun TajikDictionaryRoot(
                     normalPracticeAvailable = sourceSnapshot != null,
                     ownerId = fluencyOwner?.profileId,
                     storeIncarnation = fluencyOwner?.epoch,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             listOf(TopTab.LEARN.route, LEARN_OPTIONS_ROUTE).forEach { learnRoute ->
@@ -1135,7 +1214,7 @@ internal fun TajikDictionaryRoot(
                         minimalLanding = learnRoute == TopTab.LEARN.route,
                         onOpenLearningOptions = { navController.navigate(LEARN_OPTIONS_ROUTE) { launchSingleTop = true } },
                         onBack = if (learnRoute == LEARN_OPTIONS_ROUTE) {
-                            { navController.popBackStack() }
+                            { navigateBackOrHome() }
                         } else null,
                         onStartGame = { snapshot, source, roundSize, isStarter ->
                             val deck = if (source is GameDeckSource.ExamPack && source.examTag == "torfl_patent") {
@@ -1168,14 +1247,14 @@ internal fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onOpenPlacement = { navController.navigate("placement") },
                     onOpenVocabulary = { navController.navigate("vocabulary") },
                 )
             }
             composable("settings") {
                 SettingsScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
@@ -1246,13 +1325,13 @@ internal fun TajikDictionaryRoot(
                         wordImages = container.wordImages,
                         onBack = {
                             visit.revoke()
-                            navController.popBackStack()
+                            navigateBackOrHome()
                         },
                     )
                 } else if (checked) {
                     Column(modifier = Modifier.padding(24.dp)) {
                         Text(stringResource(R.string.wordgame_session_unavailable))
-                        TextButton(onClick = { navController.popBackStack() }) {
+                        TextButton(onClick = { navigateBackOrHome() }) {
                             Text(stringResource(R.string.back))
                         }
                     }
@@ -1274,7 +1353,7 @@ internal fun TajikDictionaryRoot(
                     settings = container.settings,
                     initialTopic = entry.arguments?.getString("topic"),
                     wordImages = container.wordImages,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             composable(
@@ -1292,7 +1371,7 @@ internal fun TajikDictionaryRoot(
                     grammar = container.grammar,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onOpenTopic = { topicId -> navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=0") },
                     onOpenExercise = { scopeType, targetId ->
                         navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
@@ -1302,7 +1381,7 @@ internal fun TajikDictionaryRoot(
                 )
             }
             composable("grammar_guide") {
-                GrammarGuideScreen(onBack = { navController.popBackStack() })
+                GrammarGuideScreen(onBack = { navigateBackOrHome() })
             }
             composable(
                 route = "grammar_topic/{topicId}?step={step}",
@@ -1323,7 +1402,7 @@ internal fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onOpenExercise = { scopeType, targetId ->
                         navController.navigate("grammar_test/${Uri.encode(scopeType)}/${Uri.encode(targetId)}")
                     },
@@ -1367,7 +1446,7 @@ internal fun TajikDictionaryRoot(
                     grammar = container.grammar,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onOpenRemediationTopic = { topicId, step ->
                         navController.navigate("grammar_topic/${Uri.encode(topicId)}?step=$step")
                     },
@@ -1400,7 +1479,7 @@ internal fun TajikDictionaryRoot(
                     grammar = container.grammar,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                 )
             }
             composable("vocabulary") { entry ->
@@ -1409,7 +1488,7 @@ internal fun TajikDictionaryRoot(
                     dictionary = container.dictionary,
                     userData = container.userData,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onEntryClick = openEntry,
                     practiceSnapshot = sourceSnapshot,
                     onDrillWeak = { snapshot ->
@@ -1434,14 +1513,28 @@ internal fun TajikDictionaryRoot(
                 EntryDetailScreen(
                     viewModel = vm,
                     settings = container.settings,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navigateBackOrHome() },
                     onEntryClick = openEntry,
                     onTopicClick = openTopic,
                 )
             }
         }
         }
+        }
     }
+    }
+
+    val hasPreviousBackStack = remember(backStackEntry) { navController.previousBackStackEntry != null }
+    androidx.activity.compose.BackHandler(
+        enabled = !showOnboarding &&
+            currentRoute != null &&
+            currentRoute != TopTab.DICTIONARY.route &&
+            !hasPreviousBackStack,
+    ) {
+        navController.navigate(TopTab.DICTIONARY.route) {
+            popUpTo(navController.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
     }
 
     if (showOnboarding) {
