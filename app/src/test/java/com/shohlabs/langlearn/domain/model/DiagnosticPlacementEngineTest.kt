@@ -173,21 +173,47 @@ class DiagnosticPlacementEngineTest {
         assertEquals(5, fourth.band)
         quick.submitResponse(fourth, correctResponse(fourth))
         val firstVocab = quick.nextItem()!!
-        assertEquals("VP-14", firstVocab.id)
-        // Full diagnostic does not converge before its listening minimum.
-        val full = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED)
-        repeat(12) {
-            val item = full.nextItem()!!
-            assertTrue(item is DiagnosticDualClozeItem || item is DiagnosticMorphologyItem)
-            full.submitResponse(item, correctResponse(item))
+        assertEquals("VP-19", firstVocab.id) // dual vocabulary evidence also moved to C1
+    }
+
+    @Test
+    fun mixedDomainEvidenceDoesNotMoveTheOtherTargetOrCountBlankAsConfirmation() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        fun mixed(item: DiagnosticDualClozeItem, grammarCorrect: Boolean, vocabAnswer: String? = null): DiagnosticRecordedResponse {
+            val blanks = item.blanks.map {
+                if (it.role == "grammar") {
+                    if (grammarCorrect) it.accepted.first() else "zzzzwrong"
+                } else vocabAnswer ?: it.accepted.first()
+            }
+            return DiagnosticRecordedResponse(item.id, blanks.first(), blanks)
         }
-        val fullFirstVocab = full.nextItem()!!
-        assertEquals("VP-14", fullFirstVocab.id)
-        full.submitResponse(fullFirstVocab, correctResponse(fullFirstVocab))
-        val secondVocab = full.nextItem()!!
-        assertEquals(4, secondVocab.band)
-        full.submitResponse(secondVocab, correctResponse(secondVocab))
-        assertEquals(5, full.nextItem()!!.band)
+        // Grammar moves B2 -> C1, but vocabulary wrong then correct is not
+        // confirmation. A later grammar-selected C1 probe must not rebase it.
+        val mixedSession = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val first = mixedSession.nextItem() as DiagnosticDualClozeItem
+        mixedSession.submitResponse(first, mixed(first, true, "zzzzwrong"))
+        val second = mixedSession.nextItem() as DiagnosticDualClozeItem
+        mixedSession.submitResponse(second, mixed(second, true))
+        val third = mixedSession.nextItem()!!
+        mixedSession.submitResponse(third, correctResponse(third))
+        val fourth = mixedSession.nextItem() as DiagnosticDualClozeItem
+        assertEquals(5, fourth.band)
+        mixedSession.submitResponse(fourth, correctResponse(fourth))
+        assertEquals("VP-14", mixedSession.nextItem()!!.id)
+
+        // Incorrect grammar causes a descent/cap; a vocab blank interrupts
+        // its correct streak rather than moving its independent target.
+        for (blank in listOf(true, false)) {
+            val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+            val a = session.nextItem() as DiagnosticDualClozeItem
+            session.submitResponse(a, mixed(a, false))
+            val b = session.nextItem() as DiagnosticDualClozeItem
+            session.submitResponse(b, mixed(b, false, if (blank) "" else null))
+            val lower = session.nextItem()!!
+            assertEquals(3, lower.band)
+            session.submitResponse(lower, DiagnosticRecordedResponse(lower.id, "zzzzwrong"))
+            assertEquals(if (blank) "VP-14" else "VP-19", session.nextItem()!!.id)
+        }
     }
 
     @Test

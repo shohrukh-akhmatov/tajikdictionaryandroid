@@ -691,18 +691,19 @@ object DiagnosticPlacementEngine {
             private var direction = 0
             private var streak = 0
 
-            fun observe(actualBand: Int, correct: Boolean?) {
+            fun observe(actualBand: Int, correct: Boolean?, allowFallbackRebase: Boolean = true) {
                 // A sparse pool may force a nearby band; do not count evidence
                 // at different difficulty levels as confirmation.
-                if (actualBand != target) {
-                    target = actualBand
-                    direction = 0
-                    streak = 0
-                }
                 if (correct == null) {
                     direction = 0
                     streak = 0
                     return
+                }
+                if (actualBand != target) {
+                    direction = 0
+                    streak = 0
+                    if (!allowFallbackRebase) return
+                    target = actualBand
                 }
                 val nextDirection = if (correct) 1 else -1
                 streak = if (direction == nextDirection) streak + 1 else 1
@@ -814,6 +815,7 @@ object DiagnosticPlacementEngine {
             when (item) {
                 is DiagnosticDualClozeItem -> {
                     var grammarObserved: Boolean? = null
+                    var vocabObserved: Boolean? = null
                     item.blanks.forEachIndexed { idx, b ->
                         val ok = DiagnosticAnswerGrader.gradeBlank(
                             response.blankInputs.getOrElse(idx) { "" },
@@ -823,7 +825,10 @@ object DiagnosticPlacementEngine {
                         if (b.role == "grammar") {
                             grammarIrt.update(item.band, ok)
                             if (response.blankInputs.getOrElse(idx) { "" }.isNotBlank()) grammarObserved = ok
-                        } else vocabBayes.update(item.band, ok)
+                        } else {
+                            vocabBayes.update(item.band, ok)
+                            if (response.blankInputs.getOrElse(idx) { "" }.isNotBlank()) vocabObserved = ok
+                        }
                         if (ok) {
                             consecutiveWrongBlanks = 0
                             if (b.role == "grammar") grammarConsecutiveWrong = 0 else vocabConsecutiveWrong = 0
@@ -833,7 +838,10 @@ object DiagnosticPlacementEngine {
                             if (b.role == "grammar") grammarConsecutiveWrong++ else vocabConsecutiveWrong++
                         }
                     }
-                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) grammarRoute.observe(item.band, grammarObserved)
+                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                        grammarRoute.observe(item.band, grammarObserved)
+                        vocabRoute.observe(item.band, vocabObserved, allowFallbackRebase = false)
+                    }
                 }
                 is DiagnosticMorphologyItem -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
