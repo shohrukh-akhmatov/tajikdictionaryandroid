@@ -10,6 +10,16 @@ import kotlin.math.sqrt
 
 enum class DiagnosticMode { QUICK, FULL }
 
+enum class DiagnosticRoutingPolicy(val version: Int) {
+    LEGACY(1),
+    ANCHORED(2);
+
+    companion object {
+        fun fromVersion(version: Int): DiagnosticRoutingPolicy =
+            entries.first { it.version == version }
+    }
+}
+
 enum class DiagnosticAnchor(val label: String, val startBand: Int) {
     STARTER("Just starting", 0),
     BASICS("Basics (A1–A2)", 1),
@@ -665,15 +675,48 @@ object DiagnosticPlacementEngine {
     }
 
     /**
-     * Adaptive 2-Up / 1-Down staircase selector with 1-probe slip confirmation and Quick -> Full
-     * deduplication (`alreadyAnsweredIds`).
+     * Legacy Bayesian/IRT selector is frozen for existing drafts. New sessions use
+     * independent anchored two-up/two-down routing; scoring and stopping remain unchanged.
      */
     class AdaptiveStepper(
         private val payload: DiagnosticPayload,
         val mode: DiagnosticMode,
         anchor: DiagnosticAnchor = DiagnosticAnchor.BASICS,
         initialResponses: List<DiagnosticRecordedResponse> = emptyList(),
+        val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.ANCHORED,
     ) {
+        private class DirectionalBand(anchorBand: Int) {
+            var target = anchorBand.coerceIn(0, 6)
+                private set
+            private var direction = 0
+            private var streak = 0
+
+            fun observe(actualBand: Int, correct: Boolean?) {
+                // A sparse pool may force a nearby band; do not count evidence
+                // at different difficulty levels as confirmation.
+                if (actualBand != target) {
+                    target = actualBand
+                    direction = 0
+                    streak = 0
+                }
+                if (correct == null) {
+                    direction = 0
+                    streak = 0
+                    return
+                }
+                val nextDirection = if (correct) 1 else -1
+                streak = if (direction == nextDirection) streak + 1 else 1
+                direction = nextDirection
+                if (streak == 2) {
+                    target = (target + direction).coerceIn(0, 6)
+                    direction = 0
+                    streak = 0
+                }
+            }
+        }
+
+        private val grammarRoute = DirectionalBand(anchor.startBand)
+        private val vocabRoute = DirectionalBand(anchor.startBand)
         private val answeredIds = LinkedHashSet<String>(initialResponses.map { it.itemId })
         private val responses = ArrayList<DiagnosticRecordedResponse>(initialResponses)
         private val grammarIrt = GrammarIrtEstimator()
@@ -734,6 +777,17 @@ object DiagnosticPlacementEngine {
                     else -> (payload.dualClozeItems + payload.morphologyItems).filter { it.id !in answeredIds }
                 }
             }
+            if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED && !wantListening) {
+                val target = if (wantVocab) vocabRoute.target else grammarRoute.target
+                if (wantVocab) return pool.minByOrNull { abs(it.band - target) }
+                // Prefer the scheduled grammar type, but use the other type to
+                // confirm at the same band if the preferred pool is exhausted.
+                val alternate = (if (stepsTaken % 3 == 2) payload.dualClozeItems
+                    else payload.morphologyItems).filter { it.id !in answeredIds }
+                val grammarPool: List<DiagnosticItem> = (pool + alternate).distinctBy { it.id }
+                return grammarPool.minByOrNull { abs(it.band - target) }
+            }
+
             if (pool.isEmpty()) return null
 
             return if (stepsTaken == 0) {
@@ -759,13 +813,17 @@ object DiagnosticPlacementEngine {
 
             when (item) {
                 is DiagnosticDualClozeItem -> {
+                    var grammarObserved: Boolean? = null
                     item.blanks.forEachIndexed { idx, b ->
                         val ok = DiagnosticAnswerGrader.gradeBlank(
                             response.blankInputs.getOrElse(idx) { "" },
                             b.accepted,
                             b.typoTolerance,
                         )
-                        if (b.role == "grammar") grammarIrt.update(item.band, ok) else vocabBayes.update(item.band, ok)
+                        if (b.role == "grammar") {
+                            grammarIrt.update(item.band, ok)
+                            if (response.blankInputs.getOrElse(idx) { "" }.isNotBlank()) grammarObserved = ok
+                        } else vocabBayes.update(item.band, ok)
                         if (ok) {
                             consecutiveWrongBlanks = 0
                             if (b.role == "grammar") grammarConsecutiveWrong = 0 else vocabConsecutiveWrong = 0
@@ -775,10 +833,14 @@ object DiagnosticPlacementEngine {
                             if (b.role == "grammar") grammarConsecutiveWrong++ else vocabConsecutiveWrong++
                         }
                     }
+                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) grammarRoute.observe(item.band, grammarObserved)
                 }
                 is DiagnosticMorphologyItem -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
                     grammarIrt.update(item.band, ok)
+                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                        grammarRoute.observe(item.band, ok.takeIf { response.singleInput.isNotBlank() })
+                    }
                     if (ok) {
                         consecutiveWrongBlanks = 0
                         grammarConsecutiveWrong = 0
@@ -791,6 +853,9 @@ object DiagnosticPlacementEngine {
                 is DiagnosticVocabProbe -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, item.typoTolerance)
                     vocabBayes.update(item.band, ok)
+                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                        vocabRoute.observe(item.band, ok.takeIf { response.singleInput.isNotBlank() })
+                    }
                     if (ok) {
                         consecutiveWrongBlanks = 0
                         vocabConsecutiveWrong = 0

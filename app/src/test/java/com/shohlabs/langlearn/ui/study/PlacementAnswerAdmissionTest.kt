@@ -2,6 +2,9 @@ package com.shohlabs.langlearn.ui.study
 
 import com.shohlabs.langlearn.data.settings.EnglishPracticeSave
 import com.shohlabs.langlearn.domain.model.DiagnosticAnchor
+import com.shohlabs.langlearn.domain.model.DiagnosticRoutingPolicy
+import org.junit.Assert.assertEquals
+import org.json.JSONObject
 import com.shohlabs.langlearn.domain.model.DiagnosticBlankSpec
 import com.shohlabs.langlearn.domain.model.DiagnosticDualClozeItem
 import com.shohlabs.langlearn.domain.model.DiagnosticMode
@@ -73,5 +76,35 @@ class PlacementAnswerAdmissionTest {
         assertNull(PracticeDraft.decode(original).restore(payload))
         assertTrue(admitPlacementDraft(original, "bank", payload) is PlacementDraftAdmission.Unavailable)
         assertTrue(legacy.encode() == original)
+    }
+
+    @Test
+    fun legacyDraftKeepsExactNextIdAndNewDraftKeepsAnchorAcrossReplay() {
+        fun item(id: String, level: String) = DiagnosticDualClozeItem(id, level, "___", listOf(
+            DiagnosticBlankSpec(role = "grammar", accepted = listOf("yes"))))
+        val payload = DiagnosticPayload(1, emptyList(),
+            listOf(item("a2", "A2"), item("b2-first", "B2"), item("b2-confirm", "B2")),
+            emptyList(), emptyList(), emptyList())
+        val first = DiagnosticRecordedResponse("b2-first", "wrong", listOf("wrong"))
+        val original = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED, listOf(first))
+        val missingVersion = JSONObject(original.encode()).also { it.remove("routingVersion") }.toString()
+        val legacy = PracticeDraft.decode(missingVersion)
+        assertEquals(DiagnosticRoutingPolicy.LEGACY, legacy.routingPolicy)
+        assertEquals("a2", legacy.restore(payload)?.nextItem()?.id)
+        assertEquals("a2", PracticeDraft.decode(legacy.encode()).restore(payload)?.nextItem()?.id)
+
+        val modern = PracticeDraft.decode(original.encode())
+        assertEquals(DiagnosticRoutingPolicy.ANCHORED, modern.routingPolicy)
+        assertEquals("b2-confirm", modern.restore(payload)?.nextItem()?.id)
+        // Replaying a second new-policy response must reconstruct the same descent,
+        // not silently reroute a prior legacy answer history.
+        val next = DiagnosticRecordedResponse("b2-confirm", "wrong", listOf("wrong"))
+        val resumed = PracticeDraft.decode(modern.copy(responses = listOf(first, next)).encode())
+        assertEquals("a2", resumed.restore(payload)?.nextItem()?.id)
+        assertNull(legacy.copy(responses = listOf(first, next)).restore(payload))
+        for (invalid in listOf<Any>(3, "2", 2.5, JSONObject.NULL)) {
+            val bad = JSONObject(original.encode()).put("routingVersion", invalid).toString()
+            assertTrue(admitPlacementDraft(bad, "bank", payload) is PlacementDraftAdmission.Unavailable)
+        }
     }
 }

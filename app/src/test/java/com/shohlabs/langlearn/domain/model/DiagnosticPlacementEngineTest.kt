@@ -146,4 +146,82 @@ class DiagnosticPlacementEngineTest {
         assertFalse(DiagnosticAnswerGrader.gradeBlank("later", bank.vocabById.getValue("VP-01").accepted, false))
         assertFalse(DiagnosticAnswerGrader.gradeBlank("departs", bank.vocabById.getValue("VP-05").accepted, false))
     }
+
+    private fun correctResponse(item: DiagnosticItem): DiagnosticRecordedResponse = when (item) {
+        is DiagnosticDualClozeItem -> DiagnosticRecordedResponse(item.id,
+            singleInput = item.blanks.first().accepted.first(),
+            blankInputs = item.blanks.map { it.accepted.first() })
+        is DiagnosticMorphologyItem -> DiagnosticRecordedResponse(item.id, item.accepted.first())
+        is DiagnosticVocabProbe -> DiagnosticRecordedResponse(item.id, item.accepted.first())
+        is DiagnosticListeningItem -> DiagnosticRecordedResponse(item.id, item.accepted.first())
+    }
+
+    @Test
+    fun advancedAnchorsBothDomainsAndMovesOnlyOnConfirmedEvidence() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val first = quick.nextItem()!!
+        assertEquals("DC-24", first.id)
+        quick.submitResponse(first, correctResponse(first))
+        val second = quick.nextItem()!!
+        assertEquals("DC-25", second.id)
+        quick.submitResponse(second, correctResponse(second))
+        val third = quick.nextItem()!!
+        assertEquals("MR-17", third.id)
+        quick.submitResponse(third, correctResponse(third))
+        val fourth = quick.nextItem()!!
+        assertEquals(5, fourth.band)
+        quick.submitResponse(fourth, correctResponse(fourth))
+        val firstVocab = quick.nextItem()!!
+        assertEquals("VP-14", firstVocab.id)
+        // Full diagnostic does not converge before its listening minimum.
+        val full = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED)
+        repeat(12) {
+            val item = full.nextItem()!!
+            assertTrue(item is DiagnosticDualClozeItem || item is DiagnosticMorphologyItem)
+            full.submitResponse(item, correctResponse(item))
+        }
+        val fullFirstVocab = full.nextItem()!!
+        assertEquals("VP-14", fullFirstVocab.id)
+        full.submitResponse(fullFirstVocab, correctResponse(fullFirstVocab))
+        val secondVocab = full.nextItem()!!
+        assertEquals(4, secondVocab.band)
+        full.submitResponse(secondVocab, correctResponse(secondVocab))
+        assertEquals(5, full.nextItem()!!.band)
+    }
+
+    @Test
+    fun advancedGrammarOneSlipStaysAndTwoWrongDescendBeforeCap() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        fun incorrectGrammar(item: DiagnosticDualClozeItem): DiagnosticRecordedResponse {
+            val blanks = item.blanks.map { if (it.role == "grammar") "zzzzwrong" else it.accepted.first() }
+            return DiagnosticRecordedResponse(item.id, blanks.first(), blanks)
+        }
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val first = quick.nextItem() as DiagnosticDualClozeItem
+        quick.submitResponse(first, incorrectGrammar(first))
+        val second = quick.nextItem() as DiagnosticDualClozeItem
+        assertEquals(4, second.band)
+        quick.submitResponse(second, incorrectGrammar(second))
+        val third = quick.nextItem()!!
+        assertEquals("MR-09", third.id)
+        val recovery = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        recovery.submitResponse(first, incorrectGrammar(first))
+        recovery.submitResponse(second, correctResponse(second))
+        assertEquals(4, recovery.nextItem()!!.band)
+    }
+
+    @Test
+    fun starterConfirmsAtA0EvenWhenPreferredMorphologyHasNoA0() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.STARTER)
+        val first = quick.nextItem() as DiagnosticDualClozeItem
+        quick.submitResponse(first, correctResponse(first))
+        val second = quick.nextItem() as DiagnosticDualClozeItem
+        // A single miss cancels ascent without changing band.
+        val misses = second.blanks.map { if (it.role == "grammar") "zzzzwrong" else it.accepted.first() }
+        quick.submitResponse(second, DiagnosticRecordedResponse(second.id, misses.first(), misses))
+        assertEquals(0, quick.nextItem()!!.band)
+        assertTrue(quick.nextItem() is DiagnosticDualClozeItem)
+    }
 }

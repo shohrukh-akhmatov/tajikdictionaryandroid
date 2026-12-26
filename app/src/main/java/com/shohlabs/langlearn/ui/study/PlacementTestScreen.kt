@@ -93,6 +93,7 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.CefrLevel
 import com.shohlabs.langlearn.domain.model.DiagnosticAnchor
+import com.shohlabs.langlearn.domain.model.DiagnosticRoutingPolicy
 import com.shohlabs.langlearn.domain.model.DiagnosticAnswerGrader
 import com.shohlabs.langlearn.domain.model.DiagnosticDualClozeItem
 import com.shohlabs.langlearn.domain.model.DiagnosticFieldStatus
@@ -276,7 +277,7 @@ fun PlacementTestScreen(
             stepper !== activeStepper || initialStart != PlacementInitialStart.READY) return
         val mutation = visit.issue(attempt) ?: return
         val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor,
-            activeStepper.recordedResponses(), completedListeningIds).encode()
+            activeStepper.recordedResponses(), completedListeningIds, activeStepper.routingPolicy).encode()
         scope.launch {
             val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
                 ownsAttempt(attempt) && phase == DiagnosticTestPhase.INTERACTIVE && stepper === activeStepper
@@ -306,7 +307,8 @@ fun PlacementTestScreen(
         val firstItem = newStepper.nextItem() ?: return
         val attempt = advanceAttempt(attempted) ?: return
         val mutation = visit.issue(attempt) ?: return
-        val value = PracticeDraft(fingerprint, diagMode, anchor, newStepper.recordedResponses()).encode()
+        val value = PracticeDraft(fingerprint, diagMode, anchor, newStepper.recordedResponses(),
+            routingPolicy = newStepper.routingPolicy).encode()
         initialStart = PlacementInitialStart.SAVING
         fun stillLaunching(): Boolean = ownsAttempt(attempt) && visit.admits(mutation) &&
             phase == DiagnosticTestPhase.LAUNCHER && initialStart == PlacementInitialStart.SAVING
@@ -680,9 +682,11 @@ internal data class PracticeDraft(
     val anchor: DiagnosticAnchor,
     val responses: List<DiagnosticRecordedResponse>,
     val completedListeningIds: Set<String> = emptySet(),
+    val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.ANCHORED,
 ) {
     fun encode(): String = JSONObject().put("bank", fingerprint)
         .put("mode", mode.name).put("anchor", anchor.name)
+        .put("routingVersion", routingPolicy.version)
         .put("answers", org.json.JSONArray().also { array ->
             responses.forEach { response ->
                 array.put(JSONObject().put("id", response.itemId).put("text", response.singleInput)
@@ -691,7 +695,7 @@ internal data class PracticeDraft(
         }).put("completedListeningIds", org.json.JSONArray(completedListeningIds.sorted())).toString()
 
     fun restore(payload: DiagnosticPayload): DiagnosticPlacementEngine.AdaptiveStepper? {
-        val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor)
+        val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor, routingPolicy = routingPolicy)
         for (response in responses) {
             val item = stepper.nextItem() ?: return null
             // The old draft stays intact if a historical response cannot be safely replayed.
@@ -719,8 +723,13 @@ internal data class PracticeDraft(
                     require(ids.distinct().size == ids.size && ids.all { id -> responses.any { it.itemId == id } })
                 }.toSet()
             }.orEmpty()
+            val routingPolicy = if (!value.has("routingVersion")) DiagnosticRoutingPolicy.LEGACY else {
+                val version = value.get("routingVersion")
+                require(version is Int)
+                DiagnosticRoutingPolicy.fromVersion(version)
+            }
             PracticeDraft(value.getString("bank"), DiagnosticMode.valueOf(value.getString("mode")),
-                DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed)
+                DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed, routingPolicy)
         }
     }
 }
