@@ -304,7 +304,9 @@ fun PlacementTestScreen(
         val fingerprint = bankFingerprint ?: return
         if (phase != DiagnosticTestPhase.LAUNCHER || initialStart != PlacementInitialStart.READY ||
             !ownsAttempt(attempted) || observedSnapshot()?.draft != renderedDraft) return
-        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, anchor)
+        val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, anchor,
+            routingPolicy = if (diagMode == DiagnosticMode.FULL) DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING
+            else DiagnosticRoutingPolicy.SECTIONED)
         val firstItem = newStepper.nextItem() ?: run {
             // No draft or learner result is written when the required bank
             // sections cannot be offered. The launcher remains available.
@@ -423,7 +425,7 @@ fun PlacementTestScreen(
         val prior = initial.recordedResponses()
         if (prior.size != 9) return
         val draft = PracticeDraft(fingerprint, DiagnosticMode.FULL, activeAnchor, prior,
-            routingPolicy = DiagnosticRoutingPolicy.SECTIONED, quickPrefixCount = prior.size)
+            routingPolicy = DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING, quickPrefixCount = prior.size)
         val continued = draft.restore(loaded) ?: run {
             Toast.makeText(context, context.getString(R.string.loc_learning_questions_unavailable), Toast.LENGTH_SHORT).show()
             return
@@ -672,8 +674,11 @@ fun PlacementTestScreen(
                                 pendingReport != null || phase != DiagnosticTestPhase.INTERACTIVE
                             ) return@submit
                             if (!placementResponseWithinLimit(item, response)) return@submit
-                            if (item is DiagnosticListeningItem && !admittedListeningReceipt()) return@submit
-                            activeStepper.submitResponse(item, response)
+                            val playbackAdmitted = admittedListeningReceipt()
+                            if (item is DiagnosticListeningItem && !playbackAdmitted) return@submit
+                            val before = activeStepper.recordedResponses().size
+                            activeStepper.submitResponse(item, response, listeningPlaybackAdmitted = playbackAdmitted)
+                            if (activeStepper.recordedResponses().size != before + 1) return@submit
                             if (item is DiagnosticListeningItem) {
                                 completedListeningIds = completedListeningIds + item.id
                                 listeningReceipt = null
@@ -785,8 +790,9 @@ internal data class PracticeDraft(
     val quickPrefixCount: Int = 0,
 ) {
     init {
+        require(routingPolicy != DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING || mode == DiagnosticMode.FULL)
         require(quickPrefixCount == 0 || (quickPrefixCount == 9 && mode == DiagnosticMode.FULL &&
-            routingPolicy == DiagnosticRoutingPolicy.SECTIONED && responses.size >= quickPrefixCount))
+            routingPolicy.isSectioned && responses.size >= quickPrefixCount))
     }
     fun encode(): String = JSONObject().put("bank", fingerprint)
         .put("mode", mode.name).put("anchor", anchor.name)
@@ -802,11 +808,14 @@ internal data class PracticeDraft(
     fun restore(payload: DiagnosticPayload): DiagnosticPlacementEngine.AdaptiveStepper? {
         val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor, routingPolicy = routingPolicy,
             quickPrefixCount = quickPrefixCount)
-        for (response in responses) {
+        if (completedListeningIds.any { id -> id !in payload.listeningById || responses.none { it.itemId == id } }) return null
+        for ((index, response) in responses.withIndex()) {
             val item = stepper.nextItem() ?: return null
             // The old draft stays intact if a historical response cannot be safely replayed.
-            if (!placementResponseWithinLimit(item, response)) return null
-            stepper.submitResponse(item, response)
+            if (item.id != response.itemId || !placementResponseWithinLimit(item, response)) return null
+            stepper.submitResponse(item, response,
+                listeningPlaybackAdmitted = item is DiagnosticListeningItem && item.id in completedListeningIds)
+            if (stepper.recordedResponses().size != index + 1) return null
         }
         return stepper.takeIf { it.nextItem() != null }
     }
@@ -819,7 +828,7 @@ internal data class PracticeDraft(
                 DiagnosticRoutingPolicy.fromVersion(version)
             }
             val items = value.getJSONArray("answers")
-            require(items.length() <= (if (routingPolicy == DiagnosticRoutingPolicy.SECTIONED) 28 else 26))
+            require(items.length() <= (if (routingPolicy.isSectioned) 28 else 26))
             val responses = List(items.length()) { index ->
                 val response = items.getJSONObject(index)
                 val blanks = response.getJSONArray("blanks")
