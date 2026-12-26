@@ -3,6 +3,8 @@ package com.shohlabs.langlearn.ui.study
 import com.shohlabs.langlearn.data.settings.EnglishPracticeSave
 import com.shohlabs.langlearn.domain.model.DiagnosticAnchor
 import com.shohlabs.langlearn.domain.model.DiagnosticRoutingPolicy
+import com.shohlabs.langlearn.domain.model.DiagnosticLoader
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.json.JSONObject
 import com.shohlabs.langlearn.domain.model.DiagnosticBlankSpec
@@ -64,7 +66,8 @@ class PlacementAnswerAdmissionTest {
         val payload = DiagnosticPayload(1, emptyList(), listOf(question("first"), question("second")),
             emptyList(), emptyList(), emptyList())
         val valid = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.BASICS,
-            listOf(DiagnosticRecordedResponse("first", "yes", listOf("yes"))))
+            listOf(DiagnosticRecordedResponse("first", "yes", listOf("yes"))),
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         assertNotNull(valid.restore(payload))
         assertTrue(admitPlacementDraft(null, "bank", payload) is PlacementDraftAdmission.Absent)
         assertTrue(admitPlacementDraft(valid.encode(), "bank", payload) is PlacementDraftAdmission.Ready)
@@ -86,7 +89,8 @@ class PlacementAnswerAdmissionTest {
             listOf(item("a2", "A2"), item("b2-first", "B2"), item("b2-confirm", "B2")),
             emptyList(), emptyList(), emptyList())
         val first = DiagnosticRecordedResponse("b2-first", "wrong", listOf("wrong"))
-        val original = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED, listOf(first))
+        val original = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED, listOf(first),
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         val missingVersion = JSONObject(original.encode()).also { it.remove("routingVersion") }.toString()
         val legacy = PracticeDraft.decode(missingVersion)
         assertEquals(DiagnosticRoutingPolicy.LEGACY, legacy.routingPolicy)
@@ -102,9 +106,28 @@ class PlacementAnswerAdmissionTest {
         val resumed = PracticeDraft.decode(modern.copy(responses = listOf(first, next)).encode())
         assertEquals("a2", resumed.restore(payload)?.nextItem()?.id)
         assertNull(legacy.copy(responses = listOf(first, next)).restore(payload))
-        for (invalid in listOf<Any>(3, "2", 2.5, JSONObject.NULL)) {
+        for (invalid in listOf<Any>(4, "3", 2.5, JSONObject.NULL)) {
             val bad = JSONObject(original.encode()).put("routingVersion", invalid).toString()
             assertTrue(admitPlacementDraft(bad, "bank", payload) is PlacementDraftAdmission.Unavailable)
+        }
+    }
+
+    @Test
+    fun sectionedDraftReplaysBlankAndAllowsNewFullBudgetOnlyForVersionThree() {
+        val file = listOf(File("../shared/dist/placement_diagnostic.json"),
+            File("shared/dist/placement_diagnostic.json")).first { it.exists() }
+        val payload = file.inputStream().use(DiagnosticLoader::parse)
+        val first = DiagnosticRecordedResponse("DC-24", "", listOf("", ""))
+        val draft = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED, listOf(first))
+        val restored = PracticeDraft.decode(draft.encode())
+        assertEquals(DiagnosticRoutingPolicy.SECTIONED, restored.routingPolicy)
+        assertEquals("DC-25", restored.restore(payload)?.nextItem()?.id)
+        assertNull(restored.restore(payload.copy(examVocabProbes = payload.examVocabProbes.take(9))))
+        val more = restored.copy(responses = List(27) { DiagnosticRecordedResponse("response-$it") })
+        assertEquals(27, PracticeDraft.decode(more.encode()).responses.size)
+        for (old in listOf(DiagnosticRoutingPolicy.LEGACY, DiagnosticRoutingPolicy.ANCHORED)) {
+            assertTrue(admitPlacementDraft(more.copy(routingPolicy = old).encode(), "bank", payload)
+                is PlacementDraftAdmission.Unavailable)
         }
     }
 }

@@ -12,7 +12,8 @@ enum class DiagnosticMode { QUICK, FULL }
 
 enum class DiagnosticRoutingPolicy(val version: Int) {
     LEGACY(1),
-    ANCHORED(2);
+    ANCHORED(2),
+    SECTIONED(3);
 
     companion object {
         fun fromVersion(version: Int): DiagnosticRoutingPolicy =
@@ -683,7 +684,7 @@ object DiagnosticPlacementEngine {
         val mode: DiagnosticMode,
         anchor: DiagnosticAnchor = DiagnosticAnchor.BASICS,
         initialResponses: List<DiagnosticRecordedResponse> = emptyList(),
-        val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.ANCHORED,
+        val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.SECTIONED,
     ) {
         private class DirectionalBand(anchorBand: Int) {
             var target = anchorBand.coerceIn(0, 6)
@@ -732,13 +733,25 @@ object DiagnosticPlacementEngine {
         private var stepsTaken = 0
         private var listeningSkipped = false
 
-        val totalTargetItems: Int = if (mode == DiagnosticMode.QUICK) 9 else 26
+        private val sectioned = routingPolicy == DiagnosticRoutingPolicy.SECTIONED
+        val totalTargetItems: Int = if (mode == DiagnosticMode.QUICK) 9 else if (sectioned) 28 else 26
 
         fun skipListening() {
             listeningSkipped = true
         }
 
         fun recordedResponses(): List<DiagnosticRecordedResponse> = responses.toList()
+
+        private fun hasSectionedCapacity(): Boolean {
+            // Reject an incomplete bank before a new versioned round is offered.
+            // The immutable loaded bank and globally unique IDs make this sufficient
+            // for all later choices, regardless of the adaptive target band.
+            val grammar = (payload.dualClozeItems + payload.morphologyItems).count { it.id !in answeredIds }
+            val vocab = payload.examVocabProbes.count { it.id !in answeredIds }
+            val listening = payload.listeningItems.count { it.id !in answeredIds }
+            return if (mode == DiagnosticMode.QUICK) grammar >= 4 && vocab >= 5
+                else grammar >= 12 && vocab >= 10 && listening >= 6
+        }
 
         private fun shouldStopEarly(): Boolean {
             if (stepsTaken < 3) return false
@@ -751,14 +764,16 @@ object DiagnosticPlacementEngine {
         }
 
         fun nextItem(): DiagnosticItem? {
-            if (stepsTaken >= totalTargetItems || listeningSkipped || shouldStopEarly()) return null
+            if (stepsTaken >= totalTargetItems || listeningSkipped || (!sectioned && shouldStopEarly())) return null
+            if (sectioned && stepsTaken == 0 && !hasSectionedCapacity()) return null
             val defaultWantVocab = if (mode == DiagnosticMode.QUICK) {
                 stepsTaken >= 4
             } else {
-                stepsTaken in 12..19
+                stepsTaken in 12..(if (sectioned) 21 else 19)
             }
-            val wantListening = mode == DiagnosticMode.FULL && !listeningSkipped && stepsTaken >= 20
+            val wantListening = mode == DiagnosticMode.FULL && !listeningSkipped && stepsTaken >= (if (sectioned) 22 else 20)
             val wantVocab = when {
+                sectioned -> defaultWantVocab
                 grammarCapped && !vocabCapped -> true
                 vocabCapped && !grammarCapped -> false
                 else -> defaultWantVocab
@@ -778,7 +793,7 @@ object DiagnosticPlacementEngine {
                     else -> (payload.dualClozeItems + payload.morphologyItems).filter { it.id !in answeredIds }
                 }
             }
-            if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED && !wantListening) {
+            if (routingPolicy != DiagnosticRoutingPolicy.LEGACY && !wantListening) {
                 val target = if (wantVocab) vocabRoute.target else grammarRoute.target
                 if (wantVocab) return pool.minByOrNull { abs(it.band - target) }
                 // Prefer the scheduled grammar type, but use the other type to
@@ -817,19 +832,20 @@ object DiagnosticPlacementEngine {
                     var grammarObserved: Boolean? = null
                     var vocabObserved: Boolean? = null
                     item.blanks.forEachIndexed { idx, b ->
-                        val ok = DiagnosticAnswerGrader.gradeBlank(
-                            response.blankInputs.getOrElse(idx) { "" },
-                            b.accepted,
-                            b.typoTolerance,
-                        )
+                        val input = response.blankInputs.getOrElse(idx) { "" }
+                        val answered = input.isNotBlank()
+                        val ok = DiagnosticAnswerGrader.gradeBlank(input, b.accepted, b.typoTolerance)
                         if (b.role == "grammar") {
-                            grammarIrt.update(item.band, ok)
-                            if (response.blankInputs.getOrElse(idx) { "" }.isNotBlank()) grammarObserved = ok
+                            if (!sectioned || answered) grammarIrt.update(item.band, ok)
+                            if (answered) grammarObserved = ok
                         } else {
-                            vocabBayes.update(item.band, ok)
-                            if (response.blankInputs.getOrElse(idx) { "" }.isNotBlank()) vocabObserved = ok
+                            if (!sectioned || answered) vocabBayes.update(item.band, ok)
+                            if (answered) vocabObserved = ok
                         }
-                        if (ok) {
+                        if (sectioned && !answered) {
+                            consecutiveWrongBlanks = 0
+                            if (b.role == "grammar") grammarConsecutiveWrong = 0 else vocabConsecutiveWrong = 0
+                        } else if (ok) {
                             consecutiveWrongBlanks = 0
                             if (b.role == "grammar") grammarConsecutiveWrong = 0 else vocabConsecutiveWrong = 0
                         } else {
@@ -838,18 +854,21 @@ object DiagnosticPlacementEngine {
                             if (b.role == "grammar") grammarConsecutiveWrong++ else vocabConsecutiveWrong++
                         }
                     }
-                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                    if (routingPolicy != DiagnosticRoutingPolicy.LEGACY) {
                         grammarRoute.observe(item.band, grammarObserved)
                         vocabRoute.observe(item.band, vocabObserved, allowFallbackRebase = false)
                     }
                 }
                 is DiagnosticMorphologyItem -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
-                    grammarIrt.update(item.band, ok)
-                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                    if (!sectioned || response.singleInput.isNotBlank()) grammarIrt.update(item.band, ok)
+                    if (routingPolicy != DiagnosticRoutingPolicy.LEGACY) {
                         grammarRoute.observe(item.band, ok.takeIf { response.singleInput.isNotBlank() })
                     }
-                    if (ok) {
+                    if (sectioned && response.singleInput.isBlank()) {
+                        consecutiveWrongBlanks = 0
+                        grammarConsecutiveWrong = 0
+                    } else if (ok) {
                         consecutiveWrongBlanks = 0
                         grammarConsecutiveWrong = 0
                     } else {
@@ -860,11 +879,14 @@ object DiagnosticPlacementEngine {
                 }
                 is DiagnosticVocabProbe -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, item.typoTolerance)
-                    vocabBayes.update(item.band, ok)
-                    if (routingPolicy == DiagnosticRoutingPolicy.ANCHORED) {
+                    if (!sectioned || response.singleInput.isNotBlank()) vocabBayes.update(item.band, ok)
+                    if (routingPolicy != DiagnosticRoutingPolicy.LEGACY) {
                         vocabRoute.observe(item.band, ok.takeIf { response.singleInput.isNotBlank() })
                     }
-                    if (ok) {
+                    if (sectioned && response.singleInput.isBlank()) {
+                        consecutiveWrongBlanks = 0
+                        vocabConsecutiveWrong = 0
+                    } else if (ok) {
                         consecutiveWrongBlanks = 0
                         vocabConsecutiveWrong = 0
                     } else {
@@ -884,10 +906,10 @@ object DiagnosticPlacementEngine {
                 }
             }
 
-            if (grammarConsecutiveWrong >= 3 || (grammarIrt.estimatedBand() == 0 && grammarConsecutiveWrong >= 2)) {
+            if (!sectioned && (grammarConsecutiveWrong >= 3 || (grammarIrt.estimatedBand() == 0 && grammarConsecutiveWrong >= 2))) {
                 grammarCapped = true
             }
-            if (vocabConsecutiveWrong >= 3 || (vocabBayes.estimatedBand() == 0 && vocabConsecutiveWrong >= 2)) {
+            if (!sectioned && (vocabConsecutiveWrong >= 3 || (vocabBayes.estimatedBand() == 0 && vocabConsecutiveWrong >= 2))) {
                 vocabCapped = true
             }
 

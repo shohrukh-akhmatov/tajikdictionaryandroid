@@ -159,7 +159,8 @@ class DiagnosticPlacementEngineTest {
     @Test
     fun advancedAnchorsBothDomainsAndMovesOnlyOnConfirmedEvidence() {
         val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
-        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         val first = quick.nextItem()!!
         assertEquals("DC-24", first.id)
         quick.submitResponse(first, correctResponse(first))
@@ -189,7 +190,8 @@ class DiagnosticPlacementEngineTest {
         }
         // Grammar moves B2 -> C1, but vocabulary wrong then correct is not
         // confirmation. A later grammar-selected C1 probe must not rebase it.
-        val mixedSession = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val mixedSession = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         val first = mixedSession.nextItem() as DiagnosticDualClozeItem
         mixedSession.submitResponse(first, mixed(first, true, "zzzzwrong"))
         val second = mixedSession.nextItem() as DiagnosticDualClozeItem
@@ -204,7 +206,8 @@ class DiagnosticPlacementEngineTest {
         // Incorrect grammar causes a descent/cap; a vocab blank interrupts
         // its correct streak rather than moving its independent target.
         for (blank in listOf(true, false)) {
-            val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+            val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
             val a = session.nextItem() as DiagnosticDualClozeItem
             session.submitResponse(a, mixed(a, false))
             val b = session.nextItem() as DiagnosticDualClozeItem
@@ -223,7 +226,8 @@ class DiagnosticPlacementEngineTest {
             val blanks = item.blanks.map { if (it.role == "grammar") "zzzzwrong" else it.accepted.first() }
             return DiagnosticRecordedResponse(item.id, blanks.first(), blanks)
         }
-        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         val first = quick.nextItem() as DiagnosticDualClozeItem
         quick.submitResponse(first, incorrectGrammar(first))
         val second = quick.nextItem() as DiagnosticDualClozeItem
@@ -231,7 +235,8 @@ class DiagnosticPlacementEngineTest {
         quick.submitResponse(second, incorrectGrammar(second))
         val third = quick.nextItem()!!
         assertEquals("MR-09", third.id)
-        val recovery = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        val recovery = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         recovery.submitResponse(first, incorrectGrammar(first))
         recovery.submitResponse(second, correctResponse(second))
         assertEquals(4, recovery.nextItem()!!.band)
@@ -240,7 +245,8 @@ class DiagnosticPlacementEngineTest {
     @Test
     fun starterConfirmsAtA0EvenWhenPreferredMorphologyHasNoA0() {
         val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
-        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.STARTER)
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.STARTER,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
         val first = quick.nextItem() as DiagnosticDualClozeItem
         quick.submitResponse(first, correctResponse(first))
         val second = quick.nextItem() as DiagnosticDualClozeItem
@@ -249,5 +255,88 @@ class DiagnosticPlacementEngineTest {
         quick.submitResponse(second, DiagnosticRecordedResponse(second.id, misses.first(), misses))
         assertEquals(0, quick.nextItem()!!.band)
         assertTrue(quick.nextItem() is DiagnosticDualClozeItem)
+    }
+
+    @Test
+    fun sectionedPolicyOffersCompleteMinimumsWithBlankWrongOrCorrectResponses() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        for (anchor in DiagnosticAnchor.entries) {
+            for (mode in DiagnosticMode.entries) {
+                for (answerKind in listOf("blank", "wrong", "right")) {
+                    val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, mode, anchor)
+                    assertEquals(DiagnosticRoutingPolicy.SECTIONED, session.routingPolicy)
+                    val items = mutableListOf<DiagnosticItem>()
+                    repeat(session.totalTargetItems) {
+                        val item = session.nextItem()!!
+                        items.add(item)
+                        val response = when (answerKind) {
+                            "right" -> correctResponse(item)
+                            else -> {
+                                val text = if (answerKind == "blank") "" else "zzzzwrong"
+                                if (item is DiagnosticDualClozeItem) DiagnosticRecordedResponse(item.id, text,
+                                    item.blanks.map { text })
+                                else DiagnosticRecordedResponse(item.id, text)
+                            }
+                        }
+                        session.submitResponse(item, response)
+                    }
+                    assertEquals(items.size, items.map { it.id }.distinct().size)
+                    val grammar = if (mode == DiagnosticMode.QUICK) 4 else 12
+                    val vocab = if (mode == DiagnosticMode.QUICK) 5 else 10
+                    assertTrue(items.take(grammar).all { it is DiagnosticDualClozeItem || it is DiagnosticMorphologyItem })
+                    assertTrue(items.drop(grammar).take(vocab).all { it is DiagnosticVocabProbe })
+                    assertEquals(if (mode == DiagnosticMode.QUICK) 0 else 6, items.count { it is DiagnosticListeningItem })
+                    if (mode == DiagnosticMode.FULL && answerKind == "blank") {
+                        // Both estimators retain their prior when no answer was provided.
+                        assertEquals("LS-05", items[22].id)
+                    }
+                    assertEquals(null, session.nextItem())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun sectionedBlankResetsStreakWithoutChangingAnchorAndListeningCanBeSkipped() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        val session = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED)
+        val first = session.nextItem() as DiagnosticDualClozeItem
+        session.submitResponse(first, correctResponse(first))
+        val second = session.nextItem() as DiagnosticDualClozeItem
+        session.submitResponse(second, DiagnosticRecordedResponse(second.id, "", second.blanks.map { "" }))
+        val third = session.nextItem()!!
+        assertEquals(4, third.band)
+        session.submitResponse(third, correctResponse(third))
+        val fourth = session.nextItem()!!
+        assertEquals(4, fourth.band)
+        session.submitResponse(fourth, correctResponse(fourth))
+        assertEquals(5, session.nextItem()!!.band)
+        repeat(18) {
+            val item = session.nextItem()!!
+            assertFalse(item is DiagnosticListeningItem)
+            session.submitResponse(item, correctResponse(item))
+        }
+        assertTrue(session.nextItem() is DiagnosticListeningItem)
+        session.skipListening()
+        assertEquals(null, session.nextItem())
+        assertEquals(22, session.recordedResponses().size)
+    }
+
+    @Test
+    fun oldAnchoredBlankCapRemainsReplayCompatibleButNewRoundsDoNotCap() {
+        val bank = diagnosticFile().inputStream().use(DiagnosticLoader::parse)
+        val old = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED,
+            routingPolicy = DiagnosticRoutingPolicy.ANCHORED)
+        repeat(4) {
+            val item = old.nextItem()!!
+            old.submitResponse(item, DiagnosticRecordedResponse(item.id))
+        }
+        assertEquals(null, old.nextItem())
+        val fresh = DiagnosticPlacementEngine.AdaptiveStepper(bank, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        repeat(4) {
+            val item = fresh.nextItem()!!
+            fresh.submitResponse(item, DiagnosticRecordedResponse(item.id))
+        }
+        assertTrue(fresh.nextItem() is DiagnosticVocabProbe)
     }
 }

@@ -304,7 +304,12 @@ fun PlacementTestScreen(
         if (phase != DiagnosticTestPhase.LAUNCHER || initialStart != PlacementInitialStart.READY ||
             !ownsAttempt(attempted) || observedSnapshot()?.draft != renderedDraft) return
         val newStepper = DiagnosticPlacementEngine.AdaptiveStepper(loaded, diagMode, anchor)
-        val firstItem = newStepper.nextItem() ?: return
+        val firstItem = newStepper.nextItem() ?: run {
+            // No draft or learner result is written when the required bank
+            // sections cannot be offered. The launcher remains available.
+            Toast.makeText(context, context.getString(R.string.loc_learning_questions_unavailable), Toast.LENGTH_SHORT).show()
+            return
+        }
         val attempt = advanceAttempt(attempted) ?: return
         val mutation = visit.issue(attempt) ?: return
         val value = PracticeDraft(fingerprint, diagMode, anchor, newStepper.recordedResponses(),
@@ -682,7 +687,7 @@ internal data class PracticeDraft(
     val anchor: DiagnosticAnchor,
     val responses: List<DiagnosticRecordedResponse>,
     val completedListeningIds: Set<String> = emptySet(),
-    val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.ANCHORED,
+    val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.SECTIONED,
 ) {
     fun encode(): String = JSONObject().put("bank", fingerprint)
         .put("mode", mode.name).put("anchor", anchor.name)
@@ -707,8 +712,13 @@ internal data class PracticeDraft(
 
     companion object {
         fun decode(encoded: String): PracticeDraft = JSONObject(encoded).let { value ->
+            val routingPolicy = if (!value.has("routingVersion")) DiagnosticRoutingPolicy.LEGACY else {
+                val version = value.get("routingVersion")
+                require(version is Int)
+                DiagnosticRoutingPolicy.fromVersion(version)
+            }
             val items = value.getJSONArray("answers")
-            require(items.length() <= 26)
+            require(items.length() <= (if (routingPolicy == DiagnosticRoutingPolicy.SECTIONED) 28 else 26))
             val responses = List(items.length()) { index ->
                 val response = items.getJSONObject(index)
                 val blanks = response.getJSONArray("blanks")
@@ -723,11 +733,6 @@ internal data class PracticeDraft(
                     require(ids.distinct().size == ids.size && ids.all { id -> responses.any { it.itemId == id } })
                 }.toSet()
             }.orEmpty()
-            val routingPolicy = if (!value.has("routingVersion")) DiagnosticRoutingPolicy.LEGACY else {
-                val version = value.get("routingVersion")
-                require(version is Int)
-                DiagnosticRoutingPolicy.fromVersion(version)
-            }
             PracticeDraft(value.getString("bank"), DiagnosticMode.valueOf(value.getString("mode")),
                 DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed, routingPolicy)
         }
