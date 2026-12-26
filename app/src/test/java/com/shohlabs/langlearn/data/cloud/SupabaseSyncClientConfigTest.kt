@@ -377,4 +377,32 @@ class SupabaseSyncClientConfigTest {
             it.put("tp", "per_turn_45s"); it.remove("b1"); it.remove("b2")
         }, "match"))
     }
+
+    @Test
+    fun chessStatusAndBankShapeMustAgreeBeforeAnyPriorHeaderExists() {
+        fun parse(header: String) = SupabaseSyncClient.parseMatchJson(org.json.JSONObject(header), "match")
+        val waiting = """{"tp":"chess_45s","p1":"u1","p2":"u2","st":"waiting","seq":0,"b1":45000,"b2":45000}"""
+        val active = """{"tp":"chess_45s","p1":"u1","p2":"u2","st":"active","turn":"u1","seq":0,"dl":45000,"b1":45000,"b2":45000}"""
+        val timeout = """{"tp":"chess_45s","p1":"u1","p2":"u2","st":"finished","turn":"u1","seq":0,"dl":45000,"b1":0,"b2":45000,"winner":"u2","endReason":"timeout"}"""
+        val resign = """{"tp":"chess_45s","p1":"u1","p2":"u2","st":"finished","turn":"u1","seq":0,"dl":45000,"b1":1000,"b2":45000,"winner":"u2","endReason":"resign"}"""
+        val voided = """{"tp":"chess_45s","p1":"u1","p2":"u2","st":"voided","seq":0,"b1":45000,"b2":45000,"endReason":"cancelled"}"""
+        for (valid in listOf(waiting, active, timeout, resign, voided)) assertNotNull(parse(valid))
+        fun invalid(source: String, name: String, value: Any) =
+            assertNull(parse(org.json.JSONObject(source).put(name, value).toString()))
+        invalid(waiting, "dl", 45_000)
+        invalid(waiting, "winner", "u2")
+        invalid(waiting, "endReason", "timeout")
+        invalid(waiting, "seq", 1)
+        invalid(active, "winner", "u2")
+        invalid(active, "endReason", "resign")
+        invalid(active, "b1", 0)
+        invalid(active, "b1", 44_999)
+        invalid(timeout, "b2", 0)
+        invalid(timeout, "winner", "u1")
+        invalid(timeout, "b1", 1)
+        invalid(resign, "b1", 0)
+        invalid(resign, "winner", "stranger")
+        invalid(voided, "b2", 0)
+        invalid(voided, "winner", "u1")
+    }
 }

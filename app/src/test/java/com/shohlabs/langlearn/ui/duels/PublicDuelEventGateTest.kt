@@ -163,4 +163,21 @@ class PublicDuelEventGateTest {
             assertEquals(PublicDuelEventDecision.HOLD, rejected.consume(bad))
         }
     }
+
+    @Test fun initialChessEventCannotBypassStatusAndBankShape() {
+        val good = initial.copy(match = initial.match.copy(timerPolicy = "chess_45s",
+            turnDeadlineEpochMs = 45_000L, p1BankMs = 45_000, p2BankMs = 45_000))
+        val chessScope = scope.copy(timerPolicy = "chess_45s")
+        assertEquals(PublicDuelEventDecision.ACCEPT, PublicDuelEventGate(chessScope).consume(good))
+        val m = good.match
+        for (bad in listOf(
+            m.copy(status = "waiting", winnerId = null, endReason = null),
+            m.copy(winnerId = "p2"),
+            m.copy(endReason = "resign"),
+            m.copy(status = "finished", p1BankMs = 0, winnerId = "p2", endReason = "resign"),
+            m.copy(status = "finished", p1BankMs = 0, p2BankMs = 0, winnerId = "p2", endReason = "timeout"),
+            m.copy(status = "finished", p1BankMs = 0, winnerId = "p1", endReason = "timeout"),
+            m.copy(status = "voided", p2BankMs = 0, endReason = "cancelled")
+        )) assertEquals(PublicDuelEventDecision.HOLD, PublicDuelEventGate(chessScope).consume(good.copy(match = bad)))
+    }
 }

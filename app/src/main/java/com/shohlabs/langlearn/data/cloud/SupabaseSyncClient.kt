@@ -1069,17 +1069,24 @@ object SupabaseSyncClient {
             else -> null
         }
         val deadline = m.turnDeadlineEpochMs
+        val participants = listOfNotNull(m.player1Id.takeIf { it.isNotBlank() }, m.player2Id)
+        if (m.player1Id.isBlank() || m.player2Id?.isBlank() == true || participants.distinct().size != participants.size ||
+            m.turnSeq < 0 || (m.currentTurnPlayer != null && m.currentTurnPlayer !in participants)) return false
+        val freshBanks = m.p1BankMs == 45_000 && m.p2BankMs == 45_000
+        val positiveBanks = m.p1BankMs > 0 && m.p2BankMs > 0
+        val noResult = m.winnerId == null && m.endReason == null
         return when (m.status) {
-            "waiting" -> m.p1BankMs == 45_000 && m.p2BankMs == 45_000
-            "active" -> activeBank != null && m.p1BankMs > 0 && m.p2BankMs > 0 &&
+            "waiting" -> freshBanks && m.turnSeq == 0 && deadline == null && noResult
+            "active" -> participants.size == 2 && activeBank != null && positiveBanks && noResult &&
                 deadline != null && deadline >= activeBank.toLong() &&
-                (m.turnSeq != 0 || (m.p1BankMs == 45_000 && m.p2BankMs == 45_000))
-            "finished" -> if (m.endReason == "timeout") {
-                activeBank == 0 && deadline != null && deadline > 0 &&
-                    m.winnerId == (if (m.currentTurnPlayer == m.player1Id) m.player2Id else m.player1Id) &&
-                    m.winnerId != null && (if (m.currentTurnPlayer == m.player1Id) m.p2BankMs else m.p1BankMs) > 0
-            } else true
-            "voided" -> true
+                (m.turnSeq != 0 || freshBanks)
+            "finished" -> participants.size == 2 && m.winnerId != null && m.winnerId in participants && !m.endReason.isNullOrBlank() &&
+                (if (m.endReason == "timeout") {
+                    activeBank == 0 && deadline != null && deadline > 0 &&
+                        m.winnerId == (if (m.currentTurnPlayer == m.player1Id) m.player2Id else m.player1Id) &&
+                        (if (m.currentTurnPlayer == m.player1Id) m.p2BankMs else m.p1BankMs) > 0
+                } else positiveBanks)
+            "voided" -> positiveBanks && m.winnerId == null && !m.endReason.isNullOrBlank()
             else -> false
         }
     }
