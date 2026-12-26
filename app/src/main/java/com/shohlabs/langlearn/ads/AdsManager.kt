@@ -574,13 +574,16 @@ object AdsManager {
     private fun currentConsentSnapshot(): AdConsentSnapshot? = runCatching {
         val values = tcfPrefs.all
         val status = consentInfo.consentStatus
+        val privacyStatus = consentInfo.privacyOptionsRequirementStatus
         AdConsentSnapshot(
             TcfConsentSignals.fromStoredValues(values),
             values["IABTCF_TCString"] as? String,
             status == ConsentInformation.ConsentStatus.OBTAINED,
             status == ConsentInformation.ConsentStatus.NOT_REQUIRED,
-            privacyOptionsNotRequired = consentInfo.privacyOptionsRequirementStatus ==
+            privacyOptionsNotRequired = privacyStatus ==
                 ConsentInformation.PrivacyOptionsRequirementStatus.NOT_REQUIRED,
+            privacyOptionsRequired = privacyStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED,
         )
     }.getOrNull()
 
@@ -630,6 +633,7 @@ object AdsManager {
                     snapshot.signals.allowsPersonalization(
                         snapshot.notRequired,
                         snapshot.privacyOptionsNotRequired,
+                        snapshot.privacyOptionsRequired,
                     ),
             )
             googleRequestConfig = config
@@ -645,10 +649,12 @@ object AdsManager {
                     snapshot.signals.allowsYandex(
                         snapshot.notRequired,
                         snapshot.privacyOptionsNotRequired,
+                        snapshot.privacyOptionsRequired,
                     ) &&
                         snapshot.signals.allowsPersonalization(
                             snapshot.notRequired,
                             snapshot.privacyOptionsNotRequired,
+                            snapshot.privacyOptionsRequired,
                         ),
                     YandexAds::setUserConsent,
                 )
@@ -677,6 +683,7 @@ object AdsManager {
             snapshot.signals.allowsYandex(
                 snapshot.notRequired,
                 snapshot.privacyOptionsNotRequired,
+                snapshot.privacyOptionsRequired,
             )
     }
 
