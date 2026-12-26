@@ -71,6 +71,23 @@ class ProgressivePlacementListeningTest {
         assertEquals(6, s.recordedResponses().takeLast(6).map { it.itemId }.distinct().size)
     }
 
+    @Test fun punctuationOnlyQualifiedAudioIsUnansweredAndClearsDirection() {
+        val s = prepared(DiagnosticAnchor.ADVANCED, 2)
+        val first = answer(s, "...", true)
+        val second = answer(s, "?!", true)
+        assertEquals("C1", s.nextItem()!!.level)
+        answer(s, "yes", true)
+        assertEquals("C1", s.nextItem()!!.level)
+        answer(s, "yes", true)
+        assertEquals("C2", s.nextItem()!!.level)
+        val old = observePractice(payload, s.recordedResponses(), false, setOf(first, second))
+        val current = observePractice(payload, s.recordedResponses(), false, setOf(first, second),
+            DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING)
+        assertEquals(2, old.listening.answered)
+        assertEquals(2, current.listening.offered)
+        assertEquals(0, current.listening.answered)
+    }
+
     @Test fun sixDistinctOffersAtSparseUpperEdgeAndOptionalSkip() {
         val s = prepared(DiagnosticAnchor.ADVANCED, 4)
         assertEquals("C2", s.nextItem()!!.level)

@@ -666,7 +666,7 @@ fun PlacementTestScreen(
                                 !activeStepper.canFinish()) return@skip
                             listeningSkipped = true
                             finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), true,
-                                completedListeningIds))
+                                completedListeningIds, activeStepper.routingPolicy))
                         },
                         showReportingUnavailable = owner?.kind == ProfileKind.ADULT,
                         onSubmit = submit@{ response ->
@@ -690,7 +690,7 @@ fun PlacementTestScreen(
                                 saveDraft(renderedAttempt, activeStepper)
                             } else if (activeStepper.canFinish()) {
                                 finishPractice(renderedAttempt, observePractice(loadedPayload, activeStepper.recordedResponses(), listeningSkipped,
-                                    completedListeningIds))
+                                    completedListeningIds, activeStepper.routingPolicy))
                             } else {
                                 // Preserve the real answers in an incomplete draft;
                                 // a missing pool item is not a completed diagnostic.
@@ -910,6 +910,7 @@ internal fun observePractice(
     responses: List<DiagnosticRecordedResponse>,
     skipped: Boolean,
     completedListeningIds: Set<String>,
+    routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.SECTIONED,
 ): ObservedPractice {
     val result = ObservedPractice(skippedListening = skipped,
         unverifiedListening = responses.any { it.itemId in payload.listeningById && it.itemId !in completedListeningIds })
@@ -923,7 +924,14 @@ internal fun observePractice(
         }
         payload.vocabById[response.itemId]?.let { result.vocabulary.add(response.singleInput, it.accepted) }
         if (response.itemId in completedListeningIds) {
-            payload.listeningById[response.itemId]?.let { result.listening.add(response.singleInput, it.accepted) }
+            payload.listeningById[response.itemId]?.let {
+                // In V4 a punctuation-only input normalizes to unanswered,
+                // consistently with route admission. Historical reports retain
+                // their previous raw-answer semantics.
+                val listeningInput = if (routingPolicy == DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING &&
+                    DiagnosticAnswerGrader.normalize(response.singleInput).isEmpty()) "" else response.singleInput
+                result.listening.add(listeningInput, it.accepted)
+            }
         }
     }
     return result

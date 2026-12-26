@@ -938,7 +938,7 @@ object DiagnosticPlacementEngine {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
                     if (progressiveListening) {
                         listeningRoute.observe(item.band, ok.takeIf {
-                            listeningPlaybackAdmitted && response.singleInput.isNotBlank()
+                            listeningPlaybackAdmitted && DiagnosticAnswerGrader.normalize(response.singleInput).isNotEmpty()
                         })
                     }
                     if (ok) {
