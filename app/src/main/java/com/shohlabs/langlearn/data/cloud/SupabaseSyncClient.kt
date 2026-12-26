@@ -1250,7 +1250,8 @@ object SupabaseSyncClient {
                     ?: return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
                 val o = JSONObject(raw)
                 if (hasWordV2Marker(o) || hasWordV2Marker(o.optJSONObject("last")) ||
-                    hasWordV2Marker(o.optJSONObject("move"))) return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
+                    hasWordV2Marker(o.optJSONObject("move")) || hasWordV2Marker(o.optJSONObject("header")) ||
+                    hasWordV2Marker(o.optJSONObject("match"))) return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
                 val updated = parseMatchJson(o.optJSONObject("header") ?: o.optJSONObject("match"), matchId)
                 val move = if (updated != null) {
                     RemoteDuelMove(
