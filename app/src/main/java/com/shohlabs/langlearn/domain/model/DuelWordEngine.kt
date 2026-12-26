@@ -444,6 +444,45 @@ class DuelWordEngine(
     }
 
     /**
+     * Exact English online word-v2 membership and turn check. No database query,
+     * no offline fallback-letter scan, no arbitrary text or opaque ID fallback.
+     * This is intentionally not the legacy local/bot normalization contract.
+     */
+    internal fun validateCanonicalEnglishWireWord(
+        word: String,
+        requiredLetter: String,
+        usedLemmaIds: Set<Long>,
+        minLength: Int,
+        topicFilter: String,
+        revokedFormIds: Set<String>,
+    ): VerifiedEnglishDuelWord? {
+        if (!EnglishDuelWordWireV2.isCanonicalWord(word) ||
+            minLength !in 2..EnglishDuelWordWireV2.MAX_WORD_LENGTH ||
+            word.length < minLength ||
+            requiredLetter.length != 1 || requiredLetter[0] !in 'a'..'z' ||
+            word[0] != requiredLetter[0]) return null
+        val direct = wordsByLang["en"]?.get(word)
+        val inflected = inflectionsByLang["en"]?.get(word)
+        // Ambiguous base/inflection spelling cannot be resolved by client choice.
+        if (direct != null && inflected != null) return null
+        if (direct != null) {
+            val formId = "en:w:${direct.id}"
+            if (direct.id <= 0 || direct.id in usedLemmaIds || formId in revokedFormIds ||
+                direct.norm != word || direct.start != requiredLetter ||
+                direct.next.length != 1 || direct.next[0] !in 'a'..'z' ||
+                !matchesTopicFilter(direct, topicFilter)) return null
+            return VerifiedEnglishDuelWord(word, direct.id, formId, direct.next)
+        }
+        if (inflected == null || inflected.form != word || inflected.lemmaEntryId <= 0 ||
+            inflected.lemmaEntryId in usedLemmaIds || inflected.formId.isBlank() ||
+            inflected.formId in revokedFormIds || inflected.next.length != 1 ||
+            inflected.next[0] !in 'a'..'z') return null
+        val lemma = entriesById["en"]?.get(inflected.lemmaEntryId) ?: return null
+        if (!matchesTopicFilter(lemma, topicFilter)) return null
+        return VerifiedEnglishDuelWord(word, inflected.lemmaEntryId, inflected.formId, inflected.next)
+    }
+
+    /**
      * Receiver-side peer verification on incoming remote moves from Supabase.
      * Catches any tampered/modded sender client without putting lexicon load on Supabase.
      */
