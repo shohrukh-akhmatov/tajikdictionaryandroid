@@ -66,6 +66,7 @@ import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.R
@@ -162,6 +165,24 @@ internal fun canOpenExploreHistoryShortcut(
     currentSegment == renderedSegment && renderedQuery.isBlank() &&
     currentQuery == renderedQuery && editorText == renderedQuery
 
+/** Explicit route/foreground visit identity in addition to the search ticket.
+ * Retirement never revives a token, even when segment/mode/route returns to
+ * the same displayed value. This object is scoped to the mounted composition. */
+internal class SearchPhraseVisit {
+    var generation by mutableStateOf<Any>(Any())
+        private set
+    private var foreground by mutableStateOf(false)
+
+    fun retire() { generation = Any() }
+
+    fun setForeground(active: Boolean) {
+        foreground = active
+        retire()
+    }
+
+    fun admits(captured: Any): Boolean = foreground && generation === captured
+}
+
 /** Admit only the exact phrase object from the current immutable search visit.
  * An equal-valued row reconstructed after A→B→A is not the old visit's row. */
 internal fun admitsSearchPhraseSelection(
@@ -210,9 +231,31 @@ internal fun SearchScreen(
     var activeSegment by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(DictionarySegment.EXPLORE)
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val phraseVisit = remember(lifecycleOwner) { SearchPhraseVisit() }
+    DisposableEffect(lifecycleOwner, phraseVisit) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> phraseVisit.setForeground(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY ->
+                    phraseVisit.setForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        phraseVisit.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            lifecycle.removeObserver(observer)
+            phraseVisit.setForeground(false)
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(initialSegment) {
         if (initialSegment != null) {
-            if (activeSegment != initialSegment) viewModel.invalidateVoiceSearch()
+            if (activeSegment != initialSegment) {
+                viewModel.invalidateVoiceSearch()
+                phraseVisit.retire()
+            }
             activeSegment = initialSegment
             onInitialSegmentConsumed()
         }
@@ -224,16 +267,21 @@ internal fun SearchScreen(
     fun openMissingWordSupport() {
         retireVoiceSearch()
         if (DictionarySearchBudget.admits(viewModel.query.value) && viewModel.query.value == query) {
+            phraseVisit.retire()
             pendingMissingWord = query.trim()
         }
     }
     fun changeSegment(segment: DictionarySegment) {
-        if (activeSegment != segment) retireVoiceSearch()
+        if (activeSegment != segment) {
+            retireVoiceSearch()
+            phraseVisit.retire()
+        }
         activeSegment = segment
     }
     BackHandler(enabled = pendingMissingWord == null && (query.isNotEmpty() || activeSegment != DictionarySegment.EXPLORE)) {
         if (query.isNotEmpty()) {
             retireVoiceSearch()
+            phraseVisit.retire()
             fieldValue = TextFieldValue("")
             viewModel.onQueryChange("")
             selectedPosFilter = null
@@ -243,6 +291,7 @@ internal fun SearchScreen(
     }
     val navigateToEntry: (Long) -> Unit = { id ->
         retireVoiceSearch()
+        phraseVisit.retire()
         onEntryClick(id)
     }
     if (shouldDispatchSearchText(fieldValue.text, query)) {
@@ -289,7 +338,10 @@ internal fun SearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ModeSwitcher(mode = mode, onModeChange = { next ->
-                            if (next != mode) retireVoiceSearch()
+                            if (next != mode) {
+                                retireVoiceSearch()
+                                phraseVisit.retire()
+                            }
                             viewModel.onModeChange(next)
                         })
                         headerActions()
@@ -310,6 +362,7 @@ internal fun SearchScreen(
                         fieldValue = v
                         if (shouldDispatchSearchText(viewModel.query.value, v.text)) {
                             retireVoiceSearch()
+                            phraseVisit.retire()
                             viewModel.onQueryChange(v.text)
                         }
                     },
@@ -325,6 +378,7 @@ internal fun SearchScreen(
                     targetLanguage = keybarLanguage,
                     onInsert = { token ->
                         retireVoiceSearch()
+                        phraseVisit.retire()
                         fieldValue = fieldValue.insertAtCaret(token)
                         viewModel.onQueryChange(fieldValue.text)
                     },
@@ -658,11 +712,15 @@ internal fun SearchScreen(
                     }
                     val filteredPhraseHits = if (selectedPosFilter == null || selectedPosFilter !in presentPos ||
                         selectedPosFilter == PartOfSpeech.PHRASE) outcome.phraseHits else emptyList()
-                    var selectedPhrase by remember(renderedFrame, renderedSegment, selectedPosFilter) {
+                    val capturedPhraseVisit = phraseVisit.generation
+                    val capturedPhraseOrigin = searchOrigin
+                    var selectedPhrase by remember(renderedFrame, renderedSegment, selectedPosFilter, capturedPhraseVisit) {
                         mutableStateOf<SearchPhraseHit?>(null)
                     }
                     fun phraseVisitCurrent(hit: SearchPhraseHit): Boolean =
-                        admitsSearchPhraseSelection(renderedFrame, hit, currentSearch() && activeSegment == renderedSegment)
+                        admitsSearchPhraseSelection(renderedFrame, hit, currentSearch() && activeSegment == renderedSegment &&
+                            pendingMissingWord == null && phraseVisit.admits(capturedPhraseVisit) &&
+                            viewModel.voiceDictionaryOrigin.value == capturedPhraseOrigin)
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().responsiveWidth().imePadding(),
                         contentPadding = PaddingValues(layout.screenHorizontalPadding),
@@ -678,13 +736,13 @@ internal fun SearchScreen(
                                 ) {
                                     FilterChip(
                                         selected = selectedPosFilter == null || selectedPosFilter !in presentPos,
-                                        onClick = { selectedPosFilter = null },
+                                        onClick = { if (selectedPosFilter != null) phraseVisit.retire(); selectedPosFilter = null },
                                         label = { Text(stringResource(R.string.vocab_filter_all)) },
                                     )
                                     presentPos.forEach { pos ->
                                         FilterChip(
                                             selected = selectedPosFilter == pos,
-                                            onClick = { selectedPosFilter = if (selectedPosFilter == pos) null else pos },
+                                            onClick = { phraseVisit.retire(); selectedPosFilter = if (selectedPosFilter == pos) null else pos },
                                             label = { Text(pos.localizedLabel()) },
                                         )
                                     }
@@ -740,7 +798,7 @@ internal fun SearchScreen(
                                     WordRow(
                                         language = Language.ENGLISH,
                                         headword = hit.phrase,
-                                        preview = hit.definitionEn,
+                                        preview = "",
                                         pos = PartOfSpeech.PHRASE,
                                         onClick = {
                                             if (phraseVisitCurrent(hit)) {
@@ -825,7 +883,10 @@ internal fun SearchScreen(
     }
 
     androidx.compose.runtime.LaunchedEffect(queryWithinBudget) {
-        if (!queryWithinBudget) pendingMissingWord = null
+        if (!queryWithinBudget && pendingMissingWord != null) {
+            phraseVisit.retire()
+            pendingMissingWord = null
+        }
     }
     pendingMissingWord?.takeIf { queryWithinBudget }?.let { missingWord ->
         val context = LocalContext.current
@@ -841,6 +902,7 @@ internal fun SearchScreen(
             diagnostics = diagnostics,
             onDismiss = {
                 retireVoiceSearch()
+                phraseVisit.retire()
                 pendingMissingWord = null
             },
         )

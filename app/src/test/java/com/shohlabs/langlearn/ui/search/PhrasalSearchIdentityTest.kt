@@ -8,6 +8,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhrasalSearchIdentityTest {
+    @Test fun lifecycleAndExplicitRetirementNeverRevalidateOldVisit() {
+        val visit = SearchPhraseVisit()
+        val cold = visit.generation
+        assertFalse(visit.admits(cold))
+        visit.setForeground(true)
+        val first = visit.generation
+        assertTrue(visit.admits(first))
+        assertFalse(visit.admits(cold))
+        visit.retire() // e.g. segment/filter/dialog A -> B -> A
+        val second = visit.generation
+        visit.retire()
+        val latest = visit.generation
+        assertFalse(visit.admits(first))
+        assertFalse(visit.admits(second))
+        assertTrue(visit.admits(latest))
+        visit.setForeground(false)
+        assertFalse(visit.admits(latest))
+        visit.setForeground(true)
+        assertTrue(visit.admits(visit.generation))
+        assertFalse(visit.admits(latest))
+    }
+
     @Test fun exactRenderedReadOnlyRowRequiresCurrentVisitAndReferentialIdentity() {
         val hit = SearchPhraseHit(1, "try out", "test by using", true)
         val another = SearchPhraseHit(2, "try outside", "fixture", false)

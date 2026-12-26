@@ -23,7 +23,10 @@ class PhrasalSearchQueryTest {
                     "(4,100,'try o','try o','phr','wrong language','wrong')," +
                     "(5,99,'try on','try on','phr','','wrong base gloss')," +
                     "(6,99,'mismatched','try oops','phr','wrong key','wrong')," +
-                    "(7,99,'try o_percent','try o_percent','phr','literal key','wrong')")
+                    "(7,99,'try o_percent','try o_percent','phr','literal key','wrong')," +
+                    "(8,99,X'747279206F626C6F62','try oblob','phr','blob phrase','wrong')," +
+                    "(9,99,'try oversized','try oversized','phr',replace(hex(zeroblob(700)),'0','é'),'wrong')," +
+                    "(10,99,CAST(X'74727920FF' AS TEXT),'try oinvalid','phr','invalid UTF8 phrase','wrong')")
             }
             fun search(key: String, limit: Int = 50): List<SearchPhraseHit> {
                 val hits = mutableListOf<SearchPhraseHit>()
@@ -31,8 +34,13 @@ class PhrasalSearchQueryTest {
                     DictionaryRepository.englishPhrasalHitsArgs(key).forEachIndexed { i, text -> st.setString(i + 1, text) }
                     st.executeQuery().use { rs ->
                         while (rs.next()) {
-                            DictionaryRepository.qualifyPhrasalHit(rs.getLong(1), rs.getString(2),
-                                rs.getString(3), rs.getString(4), key)?.let(hits::add)
+                            val phrase = dictionaryIdentityText(rs.getBytes(2))
+                            val definition = dictionaryIdentityText(rs.getBytes(3))
+                            val storedKey = dictionaryIdentityText(rs.getBytes(4))
+                            if (phrase != null && definition != null && storedKey != null) {
+                                DictionaryRepository.qualifyPhrasalHit(rs.getLong(1), phrase,
+                                    definition, storedKey, key)?.let(hits::add)
+                            }
                         }
                     }
                 }
@@ -45,7 +53,7 @@ class PhrasalSearchQueryTest {
             assertEquals("test by using", exact.first().definitionEn)
             val prefix = search("try o")
             assertTrue(prefix.any { it.phraseId == 1L } && prefix.any { it.phraseId == 2L })
-            assertFalse(prefix.any { it.phraseId in 4L..6L })
+            assertFalse(prefix.any { it.phraseId in setOf(4L, 5L, 6L, 8L, 9L, 10L) })
             assertTrue(search("try o%").isEmpty()) // literal range, not LIKE wildcard
             assertEquals(1, search("try out", 1).size)
             assertTrue(DictionaryRepository.englishPhrasalHitsSql(999).endsWith("LIMIT 8"))
@@ -67,11 +75,15 @@ class PhrasalSearchQueryTest {
         assertNull(row(phrase = "try on"))
         assertNull(row(def = " "))
         assertNull(row(def = "x".repeat(2049)))
+        assertNull(row(def = "é".repeat(1025)))
+        assertNull(row(def = "\uD800"))
         assertNull(row(def = "text\u0000hidden"))
         assertNull(row(request = "try"))
         assertNull(row(request = "try on"))
         assertNull(row(phrase = "try\u0000 out"))
         assertFalse(DictionaryRepository.admitsPhrasalQuery("try out", 0))
         assertFalse(DictionaryRepository.admitsPhrasalQuery("x".repeat(257), 8))
+        assertFalse(DictionaryRepository.admitsPhrasalQuery("é".repeat(127) + " test", 8))
+        assertFalse(DictionaryRepository.admitsPhrasalQuery("try \uD800", 8))
     }
 }

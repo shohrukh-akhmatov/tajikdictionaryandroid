@@ -331,9 +331,25 @@ class DictionaryRepository(
     ): List<SearchPhraseHit> {
         if (!hasV5Schema || Language.ENGLISH !in languages || !admitsPhrasalQuery(key, limit)) return emptyList()
         return runCatching {
-            db.get().rawQuery(englishPhrasalHitsSql(limit), englishPhrasalHitsArgs(key)).use { c ->
+            val database = db.get()
+            // Strict UTF-8, matching the shared package and iOS exactText
+            // contract. The selected BLOB casts never coerce malformed bytes
+            // into a replacement-character spelling/definition.
+            val utf8 = database.rawQuery("PRAGMA encoding", null).use { c ->
+                c.moveToFirst() && c.getString(0) == "UTF-8" && !c.moveToNext()
+            }
+            if (!utf8) return@runCatching emptyList()
+            database.rawQuery(englishPhrasalHitsSql(limit), englishPhrasalHitsArgs(key)).use { c ->
                 c.mapRows {
-                    qualifyPhrasalHit(getLong(0), getString(1), getString(2), getString(3), key)
+                    if (getType(0) != Cursor.FIELD_TYPE_INTEGER ||
+                        (1..3).any { getType(it) != Cursor.FIELD_TYPE_BLOB }) null
+                    else {
+                        val phrase = dictionaryIdentityText(getBlob(1))
+                        val definition = dictionaryIdentityText(getBlob(2))
+                        val storedKey = dictionaryIdentityText(getBlob(3))
+                        if (phrase == null || definition == null || storedKey == null) null
+                        else qualifyPhrasalHit(getLong(0), phrase, definition, storedKey, key)
+                    }
                 }.filterNotNull()
             }
         }.getOrDefault(emptyList())
@@ -1581,20 +1597,32 @@ class DictionaryRepository(
             return combined.take(limit)
         }
 
+        private fun boundedPhrasalText(text: String, minimum: Int, maximum: Int): Boolean {
+            // Bound UTF-16 chars before encoding so even malformed input cannot
+            // allocate an oversized byte array. Round trip rejects surrogate
+            // replacement; selected SQLite rows also undergo strict decoding.
+            if (text.length !in minimum..maximum || text.any { it.isISOControl() }) return false
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            return bytes.size in minimum..maximum && dictionaryIdentityText(bytes) == text
+        }
+
         internal fun admitsPhrasalQuery(key: String, limit: Int): Boolean =
-            limit > 0 && key.length in 3..256 && ' ' in key && key.none { it.isISOControl() }
+            limit > 0 && ' ' in key && boundedPhrasalText(key, 3, 256)
 
         /** Indexed literal prefix range; no LIKE wildcard aliases. The base
          * entry is checked for existence/language only, and never returned as
          * a phrase identity or used for navigation/progress mutation. */
         internal fun englishPhrasalHitsSql(limit: Int): String = """
-            SELECT p.id, p.phrase, p.def_en, p.search_key
+            SELECT p.id, CAST(p.phrase AS BLOB), CAST(p.def_en AS BLOB), CAST(p.search_key AS BLOB)
             FROM phrasal_expressions p JOIN entries e ON e.id = p.base_entry_id AND e.lang = 'en'
             WHERE p.id > 0 AND p.base_entry_id > 0
               AND p.search_key >= ? AND p.search_key < ? || char(65535)
               AND (p.search_key = ? OR length(?) >= 4)
-              AND length(p.phrase) BETWEEN 3 AND 256
-              AND length(p.def_en) BETWEEN 1 AND 2048
+              AND typeof(p.id) = 'integer' AND typeof(p.base_entry_id) = 'integer'
+              AND typeof(p.phrase) = 'text' AND typeof(p.def_en) = 'text' AND typeof(p.search_key) = 'text'
+              AND length(CAST(p.phrase AS BLOB)) BETWEEN 3 AND 256
+              AND length(CAST(p.def_en AS BLOB)) BETWEEN 1 AND 2048
+              AND length(CAST(p.search_key AS BLOB)) BETWEEN 3 AND 256
             ORDER BY (p.search_key = ?) DESC, length(p.search_key) ASC, p.search_key ASC, p.id ASC
             LIMIT ${limit.coerceIn(0, 8)}
         """.trimIndent()
@@ -1605,9 +1633,9 @@ class DictionaryRepository(
             phraseId: Long, phrase: String, definitionEn: String, storedKey: String, requestedKey: String,
         ): SearchPhraseHit? {
             if (phraseId <= 0 || !admitsPhrasalQuery(requestedKey, 1) ||
-                phrase.length !in 3..256 || phrase.any { it.isISOControl() } ||
-                definitionEn.length !in 1..2048 || definitionEn.isBlank() ||
-                definitionEn.any { it.isISOControl() } ||
+                !boundedPhrasalText(phrase, 3, 256) ||
+                !boundedPhrasalText(definitionEn, 1, 2048) || definitionEn.isBlank() ||
+                !boundedPhrasalText(storedKey, 3, 256) ||
                 storedKey != TextNormalizer.searchKey(phrase) || !storedKey.contains(' ') ||
                 (storedKey != requestedKey && (requestedKey.length < 4 || !storedKey.startsWith(requestedKey)))
             ) return null
