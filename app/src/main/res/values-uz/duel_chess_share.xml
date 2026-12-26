@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_chess_duel_subtitle">%1$s bilan · har o‘yinchiga %2$d s · %3$s</string>
+    <string name="share_chess_duel_badge">SO‘Z DUELI · HAR O‘YINCHIGA %1$d S</string>
+    <string name="duel_share_time_per_player">Har o‘yinchi vaqti</string>
+</resources>

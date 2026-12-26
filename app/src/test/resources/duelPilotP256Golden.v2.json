@@ -1,0 +1,104 @@
+{
+  "kind": "public synthetic P-256 ECDSA-SHA256 interoperability fixture; no private keys or live identities",
+  "cryptoVersion": 2,
+  "node": "v24.24.0",
+  "fixtureClockMs": 1800000000000,
+  "fixtures": [
+    {
+      "platform": "android",
+      "mountPublicSpkiBase64url": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERNdDng4CjwWFXQW8k3bbsuHLDh328uQIR5_NCmf_PtamyZuR2vbrT284PQQZQRPwnr5Txh4IvXBe461FAXWhng",
+      "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4",
+      "serverPublicSpkiBase64url": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvfZKIOWeBLeaMmZcIyBTAODJiZ6vImKT7yP9XOfCeAIpkN0N5DixCdxdDO8OV5NEOnlzKxEjc9EUozvSDPNtxA",
+      "tuple": {
+        "cryptoVersion": 2,
+        "purpose": "duel-pilot-registration-bootstrap",
+        "enrollmentScope": "owner-approved-closed-test",
+        "gameScope": "casual-word-chain-duel",
+        "projectId": "zabonomuz",
+        "uid": "fixture-owner",
+        "appId": "fixture-app-android",
+        "installId": "fixture-install",
+        "platform": "android",
+        "authorityGeneration": "6418533d-476b-4b0f-b116-013dfd62b101",
+        "grantId": "6418533d-476b-4b0f-b116-013dfd62b102",
+        "challengeId": "6418533d-476b-4b0f-b116-013dfd62b103",
+        "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4"
+      },
+      "challengeUtf8": "[\"jahon/duel-pilot/mount-challenge/v2\",2,\"duel-pilot-registration-bootstrap\",\"owner-approved-closed-test\",\"casual-word-chain-duel\",\"zabonomuz\",\"fixture-owner\",\"fixture-app-android\",\"fixture-install\",\"android\",\"6418533d-476b-4b0f-b116-013dfd62b101\",\"6418533d-476b-4b0f-b116-013dfd62b102\",\"6418533d-476b-4b0f-b116-013dfd62b103\",\"b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4\"]",
+      "challengeSha256": "8ba594ab683a10b166efee15d392795b6b853f33e5162182b660632f470d2cbc",
+      "mountSignatureBase64url": "MEUCIQD8yVpx3ZxF7IFf2967BnK4pUDIpH-fmUDmF60SdWf0hgIgd7ssacWTrZdty1qy1CAH7B-gHwO9aNkT9U9tTXrlTcU",
+      "signedGrant": {
+        "grant": {
+          "cryptoVersion": 2,
+          "purpose": "duel-pilot-registration-bootstrap",
+          "enrollmentScope": "owner-approved-closed-test",
+          "gameScope": "casual-word-chain-duel",
+          "projectId": "zabonomuz",
+          "uid": "fixture-owner",
+          "appId": "fixture-app-android",
+          "installId": "fixture-install",
+          "platform": "android",
+          "authorityGeneration": "6418533d-476b-4b0f-b116-013dfd62b101",
+          "grantId": "6418533d-476b-4b0f-b116-013dfd62b102",
+          "challengeId": "6418533d-476b-4b0f-b116-013dfd62b103",
+          "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4",
+          "pairingId": "6418533d-476b-4b0f-b116-013dfd62b104",
+          "pilotApprovalReceiptId": "6418533d-476b-4b0f-b116-013dfd62b105",
+          "participationConsentReceiptId": "6418533d-476b-4b0f-b116-013dfd62b106",
+          "participationConsentRevision": "fixture-v1",
+          "issuedAtMs": 1800000000000,
+          "expiresAtMs": 1800000300000
+        },
+        "signature": "MEQCIG0y30ZgHxoygMSVfPAwHD3YOU7KeiFl64wnOTJzqSlnAiAjQkp8O4-RVhxmMgi--2_pe1HX06onqrI1xYEHzPus_g"
+      }
+    },
+    {
+      "platform": "ios",
+      "mountPublicSpkiBase64url": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERNdDng4CjwWFXQW8k3bbsuHLDh328uQIR5_NCmf_PtamyZuR2vbrT284PQQZQRPwnr5Txh4IvXBe461FAXWhng",
+      "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4",
+      "serverPublicSpkiBase64url": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvfZKIOWeBLeaMmZcIyBTAODJiZ6vImKT7yP9XOfCeAIpkN0N5DixCdxdDO8OV5NEOnlzKxEjc9EUozvSDPNtxA",
+      "tuple": {
+        "cryptoVersion": 2,
+        "purpose": "duel-pilot-registration-bootstrap",
+        "enrollmentScope": "owner-approved-closed-test",
+        "gameScope": "casual-word-chain-duel",
+        "projectId": "zabonomuz",
+        "uid": "fixture-owner",
+        "appId": "fixture-app-ios",
+        "installId": "fixture-install",
+        "platform": "ios",
+        "authorityGeneration": "6418533d-476b-4b0f-b116-013dfd62b101",
+        "grantId": "6418533d-476b-4b0f-b116-013dfd62b102",
+        "challengeId": "6418533d-476b-4b0f-b116-013dfd62b103",
+        "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4"
+      },
+      "challengeUtf8": "[\"jahon/duel-pilot/mount-challenge/v2\",2,\"duel-pilot-registration-bootstrap\",\"owner-approved-closed-test\",\"casual-word-chain-duel\",\"zabonomuz\",\"fixture-owner\",\"fixture-app-ios\",\"fixture-install\",\"ios\",\"6418533d-476b-4b0f-b116-013dfd62b101\",\"6418533d-476b-4b0f-b116-013dfd62b102\",\"6418533d-476b-4b0f-b116-013dfd62b103\",\"b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4\"]",
+      "challengeSha256": "98439e5d1b0b625c049bad8045e3f89fff5e10213cfb1cc33663e7ada09f7aab",
+      "mountSignatureBase64url": "MEUCIBfLEAETRAMVL81Tjc9hZ-iLq98AzVU3azw9TZJbeVPEAiEA4nQcmWSfzy9uoPJLopWgyPzRKStj1wFTPmVU6jziG8I",
+      "signedGrant": {
+        "grant": {
+          "cryptoVersion": 2,
+          "purpose": "duel-pilot-registration-bootstrap",
+          "enrollmentScope": "owner-approved-closed-test",
+          "gameScope": "casual-word-chain-duel",
+          "projectId": "zabonomuz",
+          "uid": "fixture-owner",
+          "appId": "fixture-app-ios",
+          "installId": "fixture-install",
+          "platform": "ios",
+          "authorityGeneration": "6418533d-476b-4b0f-b116-013dfd62b101",
+          "grantId": "6418533d-476b-4b0f-b116-013dfd62b102",
+          "challengeId": "6418533d-476b-4b0f-b116-013dfd62b103",
+          "mountKeyThumbprint": "b07d8f1f9fa3aee347c20eb8d23b94396dfd4c559a860771758da2145790b0d4",
+          "pairingId": "6418533d-476b-4b0f-b116-013dfd62b104",
+          "pilotApprovalReceiptId": "6418533d-476b-4b0f-b116-013dfd62b105",
+          "participationConsentReceiptId": "6418533d-476b-4b0f-b116-013dfd62b106",
+          "participationConsentRevision": "fixture-v1",
+          "issuedAtMs": 1800000000000,
+          "expiresAtMs": 1800000300000
+        },
+        "signature": "MEQCIHhUsqTLF8XkFj0QJ0iwM38Rh5Xcv5zbjzDDYw4oe1mGAiB2Vdwv595zpa66R16ElaBAAlsbsCYL43jfa9OBxfCbQw"
+      }
+    }
+  ]
+}

@@ -209,6 +209,54 @@ internal object SharePayloadCache {
     }
 }
 
+/**
+ * Custody of one explicitly requested PNG. Allocate before switching to IO so
+ * prompt cancellation at the dispatcher boundary cannot orphan a completed file.
+ * No URI permission exists until the current synchronous chooser hand-off.
+ */
+internal class SharePayloadCustody {
+    private var started = false
+    private var retired = false
+    private var exposed = false
+    private var file: File? = null
+
+    fun prepare(cacheDir: File, encodePng: (OutputStream) -> Boolean) {
+        synchronized(this) {
+            if (started || retired) return
+            started = true
+        }
+        val candidate = SharePayloadCache.write(cacheDir, encodePng = encodePng) ?: return
+        val keep = synchronized(this) {
+            if (retired) false else {
+                file = candidate
+                true
+            }
+        }
+        // Retirement can win while the blocking encode is completing.
+        if (!keep) runCatching { candidate.delete() }
+    }
+
+    @Synchronized
+    fun preparedFile(): File? = file?.takeIf { !retired && !exposed }
+
+    @Synchronized
+    fun markExposed(expected: File): Boolean {
+        if (retired || exposed || file !== expected) return false
+        exposed = true
+        return true
+    }
+
+    fun discardUnexposed() {
+        val discard = synchronized(this) {
+            retired = true
+            val own = file?.takeUnless { exposed }
+            file = null
+            own
+        }
+        discard?.let { runCatching { it.delete() } }
+    }
+}
+
 /** Renders the share card (4:5 feed or 9:16 story) and hands it to the share sheet. */
 object ShareCards {
     const val WIDTH = 1080
@@ -272,24 +320,29 @@ object ShareCards {
         Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
     }.getOrNull()
 
-    /** Writes [card] to the cache and opens the system share sheet with the PNG plus [ShareCardContent.shareText]. */
-    fun share(context: Context, content: ShareCardContent, card: Bitmap?) {
+    /** Blocking PNG compression and bounded cache IO; call on Dispatchers.IO. */
+    internal fun prepareShare(context: Context, card: Bitmap, custody: SharePayloadCustody) {
+        custody.prepare(context.cacheDir) { output ->
+            card.compress(Bitmap.CompressFormat.PNG, 100, output)
+        }
+    }
+
+    /** Final synchronous, owner-admitted hand-off. No file compression or cache IO here. */
+    internal fun dispatchPrepared(
+        context: Context,
+        content: ShareCardContent,
+        custody: SharePayloadCustody,
+        current: () -> Boolean,
+    ) {
+        if (!current()) return
         val text = content.shareText(context)
-        val uri = card?.let { bmp ->
+        val prepared = custody.preparedFile()
+        val uri = prepared?.let { file ->
             runCatching {
-                val file = SharePayloadCache.write(context.cacheDir) { output ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, output)
-                } ?: return@runCatching null
-                try {
-                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                } catch (error: Exception) {
-                    // No URI was obtained or granted. This invocation owns the file.
-                    runCatching { file.delete() }
-                    throw error
-                }
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }.getOrNull()
         }
-
+        if (!current()) return
         val send = Intent(Intent.ACTION_SEND).apply {
             putExtra(Intent.EXTRA_SUBJECT, content.headline)
             putExtra(Intent.EXTRA_TEXT, text)
@@ -305,7 +358,23 @@ object ShareCards {
         }
         val chooser = Intent.createChooser(send, context.getString(R.string.share_chooser_title))
         if (context !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(chooser)
+        if (!current()) return
+        if (uri != null && custody.preparedFile() !== prepared) return
+        try {
+            context.startActivity(chooser)
+            // No suspension or UI event can interleave this synchronous hand-off.
+            // Preserve the exact immutable file after a read-granting launch.
+            if (uri != null && prepared != null) custody.markExposed(prepared)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, R.string.share_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.share_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: RuntimeException) {
+            // For an unclassified launch failure the OS may have received the
+            // URI before the exception. Do not delete a potentially exposed file.
+            if (uri != null && prepared != null) custody.markExposed(prepared)
+            Toast.makeText(context, R.string.share_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---- backdrop -------------------------------------------------------------------------

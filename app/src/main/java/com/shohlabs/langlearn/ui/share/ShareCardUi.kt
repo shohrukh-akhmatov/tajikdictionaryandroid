@@ -92,6 +92,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.shohlabs.langlearn.R
@@ -348,6 +349,7 @@ object ShareCardsContent {
         longestWord: String,
         myWordsCount: Int,
         identity: ShareIdentity? = null,
+        usesChessBank: Boolean = false,
     ): ShareCardContent {
         val headline = when (won) {
             true -> context.getString(R.string.duel_share_victory)
@@ -359,7 +361,7 @@ object ShareCardsContent {
             }
         }
         val subtitle = context.getString(
-            R.string.share_duel_subtitle,
+            if (usesChessBank) R.string.share_chess_duel_subtitle else R.string.share_duel_subtitle,
             opponentLabel,
             turnSeconds,
             language.uppercase(Locale.ROOT),
@@ -368,14 +370,14 @@ object ShareCardsContent {
             ShareStat("$totalWords", context.getString(R.string.duel_share_words_chained)),
             ShareStat(longestWord.ifBlank { "—" }, context.getString(R.string.duel_share_longest_word)),
             ShareStat("$myWordsCount", context.getString(R.string.duel_share_my_words)),
-            ShareStat("${turnSeconds}s", context.getString(R.string.duel_share_turn_time)),
+            ShareStat("${turnSeconds}s", context.getString(if (usesChessBank) R.string.duel_share_time_per_player else R.string.duel_share_turn_time)),
         )
         return ShareCardContent(
             symbol = Icons.Filled.EmojiEvents,
             headline = headline,
             subtitle = subtitle,
             stats = stats,
-            badge = context.getString(R.string.share_duel_badge, turnSeconds),
+            badge = context.getString(if (usesChessBank) R.string.share_chess_duel_badge else R.string.share_duel_badge, turnSeconds),
             identity = identity,
             footerPills = ShareCardContent.defaultFooterPills(context),
             qrLabel = context.getString(R.string.share_qr_download),
@@ -568,6 +570,15 @@ internal class ShareCardGate(
                 // synchronous clipboard / native chooser action, not at render time.
                 if (isCurrent(expected)) action()
             }
+        }
+    }
+
+    /** Re-admit after asynchronous preparation without holding the owner lock during IO. */
+    suspend fun performPrepared(expected: ShareCardPresentation, action: () -> Unit) {
+        val repository = settings ?: return
+        if (!isCurrent(expected)) return
+        repository.withCurrentGeneralLearningOwnership(expected.lease.owner) {
+            if (isCurrent(expected)) action()
         }
     }
 
@@ -779,6 +790,18 @@ internal suspend fun <T : Any> resolveShareCardRender(render: suspend () -> T): 
         ShareCardRenderState.Failed
     }
 
+/** The request, exact render revision and bitmap identity must all still match. */
+internal class ShareCardExportAttempt(private val renderRequest: Any, private val card: Any) {
+    fun admits(
+        active: ShareCardExportAttempt?,
+        currentRenderRequest: Any,
+        currentCard: Any?,
+        presentationCurrent: Boolean,
+        payloadCurrent: Boolean,
+    ): Boolean = active === this && currentRenderRequest === renderRequest && currentCard === card &&
+        presentationCurrent && payloadCurrent
+}
+
 /** Preview of the rendered card plus theme/format/privacy controls and Share / Copy buttons. */
 @Composable
 private fun ShareCardDialog(
@@ -851,6 +874,8 @@ private fun ShareCardDialog(
     val currentContent by rememberUpdatedState(effectiveContent)
     val currentCard by rememberUpdatedState(card)
     val currentProfile by rememberUpdatedState(profile)
+    val exportScope = rememberCoroutineScope()
+    var exportAttempt by remember(presentation) { mutableStateOf<ShareCardExportAttempt?>(null) }
     fun payloadIsCurrent(expected: ShareCardContent): Boolean =
         currentContent == expected && selectedTheme == expected.theme && selectedFormat == expected.format &&
             currentProfile == profile && effectiveShowName == (showNameOverride ?: storedShowName)
@@ -1053,20 +1078,56 @@ private fun ShareCardDialog(
 
                     Button(
                         onClick = {
-                            val expectedCard = card
-                            gate.perform(presentation) {
-                                if (gate.isCurrent(presentation) && expectedCard != null &&
-                                    currentRenderRequest === renderRequest && currentCard === expectedCard &&
-                                    payloadIsCurrent(effectiveContent)) {
-                                    ShareCards.share(context, effectiveContent, expectedCard)
+                            val expectedCard = card ?: return@Button
+                            if (exportAttempt != null) return@Button
+                            val attempt = ShareCardExportAttempt(renderRequest, expectedCard)
+                            exportAttempt = attempt
+                            fun current(): Boolean = attempt.admits(
+                                exportAttempt, currentRenderRequest, currentCard,
+                                gate.isCurrent(presentation), payloadIsCurrent(effectiveContent),
+                            )
+                            val custody = SharePayloadCustody()
+                            exportScope.launch {
+                                try {
+                                    // Start only from the exact durable owner; release
+                                    // the ownership fence before blocking compression.
+                                    var admitted = false
+                                    gate.performPrepared(presentation) { admitted = current() }
+                                    if (!admitted || !current()) return@launch
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            ShareCards.prepareShare(context, expectedCard, custody)
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        // Current-owner text fallback remains available.
+                                    }
+                                    currentCoroutineContext().ensureActive()
+                                    if (current()) {
+                                        gate.performPrepared(presentation) {
+                                            if (current()) {
+                                                ShareCards.dispatchPrepared(context, effectiveContent, custody, ::current)
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    // The IO result may not be delivered on cancellation.
+                                    // Custody was allocated before IO, so always retire it.
+                                    withContext(NonCancellable + Dispatchers.IO) { custody.discardUnexposed() }
+                                    if (exportAttempt === attempt) exportAttempt = null
                                 }
                             }
                         },
-                        enabled = card != null,
+                        enabled = card != null && exportAttempt == null,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        if (exportAttempt != null) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.share_button), fontWeight = FontWeight.Bold)
                     }
