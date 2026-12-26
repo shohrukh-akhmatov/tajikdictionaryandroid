@@ -381,7 +381,6 @@ fun EntryDetailScreen(
                 DetailContent(
                     detail = detail,
                     preferredLanguage = state.mode.translationTarget(detail.entry.language),
-                    baseLanguage = state.mode.base,
                     leadWithUzbek = detail.entry.language == Language.UZBEK || state.mode.base == Language.UZBEK,
                     immersionMode = state.immersionMode,
                     speaker = speaker,
@@ -438,7 +437,6 @@ private data class SenseGroup(
 private fun DetailContent(
     detail: EntryDetail,
     preferredLanguage: Language,
-    baseLanguage: Language,
     leadWithUzbek: Boolean,
     immersionMode: ImmersionMode,
     speaker: TtsSpeaker,
@@ -474,10 +472,15 @@ private fun DetailContent(
         }
     }
 
-    val hasLearnerGloss = remember(detail, baseLanguage, preferredLanguage) {
-        detail.learnerDetail?.senses?.any { sense ->
-            selectedLearnerGloss(sense.glosses, baseLanguage, preferredLanguage) != null
-        } == true
+    // Imported sense glosses lack sense-specific provenance. Keep actual
+    // entry-level translation rows authoritative; if the target group is absent, offer
+    // the selected target-language glosses once as explicitly unaligned hints.
+    val generalGlossHints = remember(detail, preferredLanguage, senseGroups) {
+        generalLearnerGlossHints(
+            detail.learnerDetail?.senses?.map { it.glosses }.orEmpty(),
+            preferredLanguage,
+            senseGroups.any { it.language == preferredLanguage },
+        )
     }
     var translationsRevealed by remember(detail.entry.id, immersionMode) {
         mutableStateOf(immersionMode == ImmersionMode.SUPPORT)
@@ -638,7 +641,7 @@ private fun DetailContent(
             }
         }
 
-        // Schema v5 Learner Senses (graded English definitions + grammar pattern + aligned examples)
+        // Schema v5 Learner Senses (distinct English definitions and grammar patterns)
         val learner = detail.learnerDetail
         if (learner != null && learner.warnings.isNotEmpty()) {
             item(key = "v5_warnings_header") {
@@ -712,45 +715,6 @@ private fun DetailContent(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
-                            if (translationsRevealed) {
-                                val l1Gloss = selectedLearnerGloss(s.glosses, baseLanguage, preferredLanguage)
-                                if (l1Gloss != null) {
-                                    Text(
-                                        text = l1Gloss,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                            s.exampleEn?.takeIf { it.isNotBlank() }?.let { ex ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "\"$ex\"",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontStyle = FontStyle.Italic,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (speaker.canSpeak(Language.ENGLISH, ex)) {
-                                        IconButton(
-                                            onClick = { speaker.speak(ex, Language.ENGLISH, speechRate, "v5_ex_${s.id}") },
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.VolumeUp,
-                                                contentDescription = stringResource(R.string.listen),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                         if (idx < learner.senses.lastIndex) {
                             HorizontalDivider(
@@ -765,10 +729,13 @@ private fun DetailContent(
         }
 
         // Language-grouped Translations (1-tap reveal in Bridge / Immersion modes)
-        if (showsTranslationCard(senseGroups.isNotEmpty(), hasLearnerGloss, translationsRevealed)) {
+        val translationCardState = entryTranslationCardState(
+            senseGroups.isNotEmpty(), generalGlossHints.isNotEmpty(), translationsRevealed,
+        )
+        if (translationCardState != EntryTranslationCardState.HIDDEN) {
             item(key = "senses_card") {
                 AppCard {
-                    if (!translationsRevealed) {
+                    if (translationCardState == EntryTranslationCardState.REVEAL) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -782,7 +749,25 @@ private fun DetailContent(
                                 Text(stringResource(R.string.nav_show_l1))
                             }
                         }
+                    } else if (translationCardState == EntryTranslationCardState.GENERAL_HINTS) {
+                        GeneralTranslationHints(generalGlossHints, preferredLanguage)
                     } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.detail_entry_translations),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (learner?.senses?.isNotEmpty() == true) {
+                                Text(
+                                    text = stringResource(R.string.detail_translation_alignment_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         senseGroups.forEachIndexed { groupIdx, group ->
                         Column {
                             if (senseGroups.size > 1) {
@@ -829,6 +814,10 @@ private fun DetailContent(
                             )
                         }
                     }
+                        if (generalGlossHints.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GeneralTranslationHints(generalGlossHints, preferredLanguage)
+                        }
                     }
                 }
             }
@@ -977,13 +966,13 @@ private fun DetailContent(
         if (detail.synonyms.isNotEmpty()) {
             item(key = "synonyms_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = stringResource(R.string.detail_synonyms))
+                    SectionHeader(title = stringResource(R.string.detail_shared_translations))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         detail.synonyms.forEach { item ->
-                            RelatedChip(item = item, onClick = { onEntryClick(item.id) })
+                            RelatedChip(item = item, showPreview = translationsRevealed, onClick = { onEntryClick(item.id) })
                         }
                     }
                 }
@@ -994,13 +983,13 @@ private fun DetailContent(
         if (detail.relatedWords.isNotEmpty()) {
             item(key = "related_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = stringResource(R.string.detail_related_words))
+                    SectionHeader(title = stringResource(R.string.detail_similar_spelling))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         detail.relatedWords.forEach { item ->
-                            RelatedChip(item = item, onClick = { onEntryClick(item.id) })
+                            RelatedChip(item = item, showPreview = translationsRevealed, onClick = { onEntryClick(item.id) })
                         }
                     }
                 }
@@ -1075,14 +1064,6 @@ private fun DetailContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                phr.exampleEn?.takeIf { it.isNotBlank() }?.let { ex ->
-                                    Text(
-                                        text = "\"$ex\"",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontStyle = FontStyle.Italic,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
                             }
                             if (idx < learner.phrasalExpressions.lastIndex) {
                                 HorizontalDivider(
@@ -1100,7 +1081,7 @@ private fun DetailContent(
         if (learner != null && learner.wordFamily.isNotEmpty()) {
             item(key = "v5_word_family") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeader(title = stringResource(R.string.nav_word_family))
+                    SectionHeader(title = stringResource(R.string.detail_possible_word_family))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1277,20 +1258,46 @@ private fun DetailContent(
     }
 }
 
-// Keep the original exact selected gloss, including its precedence and blank handling.
-internal fun selectedLearnerGloss(
-    glosses: Map<String, String>,
-    baseLanguage: Language,
-    preferredLanguage: Language,
-): String? = (glosses[baseLanguage.code]
-    ?: glosses[preferredLanguage.code]
-    ?: glosses.values.firstOrNull())?.takeIf { it.isNotBlank() }
+/** Only the selected target language can be used for the unaligned fallback.
+ * A real selected-target group takes precedence; exact repeats are shown once.
+ */
+internal fun generalLearnerGlossHints(
+    senseGlosses: List<Map<String, String>>,
+    targetLanguage: Language,
+    hasTargetGroup: Boolean,
+): List<String> = if (hasTargetGroup) emptyList() else senseGlosses.asSequence().mapNotNull {
+    it[targetLanguage.code]?.takeIf { gloss -> gloss.isNotBlank() }
+}.distinct().take(6).toList()
 
-internal fun showsTranslationCard(
-    hasOrdinaryGroups: Boolean,
-    hasLearnerGloss: Boolean,
-    translationsRevealed: Boolean,
-): Boolean = hasOrdinaryGroups || (hasLearnerGloss && !translationsRevealed)
+internal enum class EntryTranslationCardState { HIDDEN, REVEAL, ENTRY_GROUPS, GENERAL_HINTS }
+
+internal fun entryTranslationCardState(
+    hasOrdinaryGroups: Boolean, hasGeneralHints: Boolean, revealed: Boolean,
+): EntryTranslationCardState = when {
+    !hasOrdinaryGroups && !hasGeneralHints -> EntryTranslationCardState.HIDDEN
+    !revealed -> EntryTranslationCardState.REVEAL
+    hasOrdinaryGroups -> EntryTranslationCardState.ENTRY_GROUPS
+    else -> EntryTranslationCardState.GENERAL_HINTS
+}
+
+@Composable
+private fun GeneralTranslationHints(hints: List<String>, targetLanguage: Language) {
+    if (hints.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LanguageTag(language = targetLanguage)
+        Text(
+            text = stringResource(R.string.detail_general_translation_hints),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        hints.forEach { hint ->
+            Text(text = hint, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
 
 @Composable
 private fun CompactActionPill(
@@ -1485,6 +1492,7 @@ private fun ExampleTranslationLine(
 @Composable
 private fun RelatedChip(
     item: SearchResult,
+    showPreview: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1493,21 +1501,34 @@ private fun RelatedChip(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = item.headword,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            item.pos?.let {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = it.localizedLabel(),
-                    style = MaterialTheme.typography.labelSmall,
+                    text = item.headword,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                item.pos?.let {
+                    Text(
+                        text = it.localizedLabel(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (showPreview && item.preview.isNotBlank()) {
+                Text(
+                    text = item.preview,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_shared_translations">Umumiy tarjimalari bor soʻzlar</string>
+    <string name="detail_similar_spelling">Yozilishi oʻxshash soʻzlar</string>
+    <string name="detail_possible_word_family">Ehtimoliy oʻzakdosh soʻzlar</string>
+    <string name="detail_entry_translations">Soʻz tarjimalari</string>
+    <string name="detail_translation_alignment_note">Tarjimalar alohida maʼnolarga moslashtirilmagan.</string>
+    <string name="detail_general_translation_hints">Umumiy tarjima izohlari (alohida maʼnolarga bogʻlanmagan)</string>
+</resources>

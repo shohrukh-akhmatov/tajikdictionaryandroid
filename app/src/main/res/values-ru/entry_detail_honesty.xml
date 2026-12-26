@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_shared_translations">Слова с общими переводами</string>
+    <string name="detail_similar_spelling">Похожие написания</string>
+    <string name="detail_possible_word_family">Возможно родственные слова</string>
+    <string name="detail_entry_translations">Переводы слова</string>
+    <string name="detail_translation_alignment_note">Переводы не соотнесены с отдельными значениями.</string>
+    <string name="detail_general_translation_hints">Общие подсказки перевода (без привязки к отдельным значениям)</string>
+</resources>

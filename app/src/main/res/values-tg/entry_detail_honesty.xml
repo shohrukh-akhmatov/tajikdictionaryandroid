@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_shared_translations">Калимаҳо бо тарҷумаҳои муштарак</string>
+    <string name="detail_similar_spelling">Имлоҳои монанд</string>
+    <string name="detail_possible_word_family">Калимаҳои эҳтимолан ҳамреша</string>
+    <string name="detail_entry_translations">Тарҷумаҳои калима</string>
+    <string name="detail_translation_alignment_note">Тарҷумаҳо ба маъноҳои алоҳида мутобиқ карда нашудаанд.</string>
+    <string name="detail_general_translation_hints">Тарҷумаҳои умумӣ (ба маъноҳои алоҳида нисбат дода нашудаанд)</string>
+</resources>

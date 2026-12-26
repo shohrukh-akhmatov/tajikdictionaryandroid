@@ -2,49 +2,48 @@ package com.shohlabs.langlearn.ui.detail
 
 import com.shohlabs.langlearn.domain.model.Language
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LearnerGlossRevealTest {
     @Test
-    fun learnerOnlyGlossCanBeRevealedAndLeavesNoEmptyCard() {
-        val gloss = selectedLearnerGloss(
+    fun learnerOnlyGlossIsDeduplicatedAndRevealsInOneGeneralCard() {
+        val glosses = listOf(
+            mapOf(Language.TAJIK.code to "маъно", Language.RUSSIAN.code to "other"),
             mapOf(Language.TAJIK.code to "маъно"),
-            Language.TAJIK, Language.RUSSIAN,
+            mapOf(Language.TAJIK.code to "дуюм"),
+            mapOf(Language.TAJIK.code to " "),
         )
-        assertEquals("маъно", gloss)
-        assertTrue(showsTranslationCard(false, gloss != null, false))
-        // SUPPORT starts revealed; a later manual reveal has the same card state.
-        assertFalse(showsTranslationCard(false, gloss != null, true))
+        val hints = generalLearnerGlossHints(glosses, Language.TAJIK, hasTargetGroup = false)
+        assertEquals(listOf("маъно", "дуюм"), hints)
+        val many = (1..10).map { mapOf(Language.TAJIK.code to "hint $it") }
+        assertEquals((1..6).map { "hint $it" }, generalLearnerGlossHints(many, Language.TAJIK, false))
+        assertEquals(EntryTranslationCardState.REVEAL, entryTranslationCardState(false, hints.isNotEmpty(), false))
+        assertEquals(EntryTranslationCardState.GENERAL_HINTS, entryTranslationCardState(false, hints.isNotEmpty(), true))
+        // Other genuine language groups coexist with target-specific unaligned hints.
+        assertEquals(EntryTranslationCardState.REVEAL, entryTranslationCardState(true, hints.isNotEmpty(), false))
+        assertEquals(EntryTranslationCardState.ENTRY_GROUPS, entryTranslationCardState(true, hints.isNotEmpty(), true))
     }
 
     @Test
-    fun exactSelectionPrecedenceAndBlankHandlingArePreserved() {
-        val glosses = linkedMapOf(
-            Language.ENGLISH.code to "first",
-            Language.RUSSIAN.code to "preferred",
-            Language.TAJIK.code to "base",
+    fun targetLanguageOnlyAndBlankValuesNeverCreateEmptyReveal() {
+        val glosses = listOf(
+            mapOf(Language.RUSSIAN.code to "other"),
+            mapOf(Language.TAJIK.code to " ", Language.RUSSIAN.code to "other"),
         )
-        assertEquals("base", selectedLearnerGloss(glosses, Language.TAJIK, Language.RUSSIAN))
-        assertEquals("preferred", selectedLearnerGloss(glosses, Language.UZBEK, Language.RUSSIAN))
-        assertEquals("first", selectedLearnerGloss(glosses, Language.UZBEK, Language.UZBEK))
-        val blank = selectedLearnerGloss(
-            glosses + (Language.TAJIK.code to " "),
-            Language.TAJIK, Language.RUSSIAN,
-        )
-        assertNull(blank)
-        assertNull(selectedLearnerGloss(emptyMap(), Language.TAJIK, Language.RUSSIAN))
-        assertFalse(showsTranslationCard(false, blank != null, false))
-    }
-
-    @Test
-    fun ordinaryTranslationGroupsKeepTheirExistingRevealAndContentCard() {
-        for (hasGloss in listOf(false, true)) {
-            assertTrue(showsTranslationCard(true, hasGloss, false))
-            assertTrue(showsTranslationCard(true, hasGloss, true))
+        assertTrue(generalLearnerGlossHints(glosses, Language.TAJIK, hasTargetGroup = false).isEmpty())
+        for (revealed in listOf(false, true)) {
+            assertEquals(EntryTranslationCardState.HIDDEN, entryTranslationCardState(false, false, revealed))
         }
-        assertFalse(showsTranslationCard(false, false, true))
+    }
+
+    @Test
+    fun actualEntryTranslationsTakePriorityWithoutRepeatingImportedGlosses() {
+        val glosses = listOf(mapOf(Language.TAJIK.code to "маъно"))
+        assertTrue(generalLearnerGlossHints(glosses, Language.TAJIK, hasTargetGroup = true).isEmpty())
+        for (hasHints in listOf(false, true)) {
+            assertEquals(EntryTranslationCardState.REVEAL, entryTranslationCardState(true, hasHints, false))
+            assertEquals(EntryTranslationCardState.ENTRY_GROUPS, entryTranslationCardState(true, hasHints, true))
+        }
     }
 }

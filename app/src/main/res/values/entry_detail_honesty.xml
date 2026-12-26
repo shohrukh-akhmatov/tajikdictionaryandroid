@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_shared_translations">Words with shared translations</string>
+    <string name="detail_similar_spelling">Similar spellings</string>
+    <string name="detail_possible_word_family">Possible word family</string>
+    <string name="detail_entry_translations">Entry translations</string>
+    <string name="detail_translation_alignment_note">Translations are not aligned to individual meanings.</string>
+    <string name="detail_general_translation_hints">General translation hints (not aligned to individual meanings)</string>
+</resources>
