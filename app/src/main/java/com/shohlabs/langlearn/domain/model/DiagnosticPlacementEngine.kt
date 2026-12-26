@@ -685,7 +685,13 @@ object DiagnosticPlacementEngine {
         anchor: DiagnosticAnchor = DiagnosticAnchor.BASICS,
         initialResponses: List<DiagnosticRecordedResponse> = emptyList(),
         val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.SECTIONED,
+        val quickPrefixCount: Int = 0,
     ) {
+        init {
+            require(quickPrefixCount == 0 || (quickPrefixCount == 9 &&
+                mode == DiagnosticMode.FULL && routingPolicy == DiagnosticRoutingPolicy.SECTIONED &&
+                initialResponses.isEmpty()))
+        }
         private class DirectionalBand(anchorBand: Int) {
             var target = anchorBand.coerceIn(0, 6)
                 private set
@@ -786,10 +792,10 @@ object DiagnosticPlacementEngine {
         fun nextItem(): DiagnosticItem? {
             if (stepsTaken >= totalTargetItems || listeningSkipped || (!sectioned && shouldStopEarly())) return null
             if (sectioned && stepsTaken == 0 && !hasSectionedCapacity()) return null
-            val defaultWantVocab = if (mode == DiagnosticMode.QUICK) {
-                stepsTaken >= 4
-            } else {
-                stepsTaken in 12..(if (sectioned) 21 else 19)
+            val defaultWantVocab = when {
+                quickPrefixCount == 9 -> stepsTaken in 4..8 || stepsTaken in 17..21
+                mode == DiagnosticMode.QUICK -> stepsTaken >= 4
+                else -> stepsTaken in 12..(if (sectioned) 21 else 19)
             }
             val wantListening = mode == DiagnosticMode.FULL && !listeningSkipped && stepsTaken >= (if (sectioned) 22 else 20)
             val wantVocab = when {

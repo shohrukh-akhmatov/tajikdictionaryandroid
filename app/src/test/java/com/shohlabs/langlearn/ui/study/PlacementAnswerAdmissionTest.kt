@@ -4,6 +4,10 @@ import com.shohlabs.langlearn.data.settings.EnglishPracticeSave
 import com.shohlabs.langlearn.domain.model.DiagnosticAnchor
 import com.shohlabs.langlearn.domain.model.DiagnosticRoutingPolicy
 import com.shohlabs.langlearn.domain.model.DiagnosticLoader
+import com.shohlabs.langlearn.domain.model.DiagnosticPlacementEngine
+import com.shohlabs.langlearn.domain.model.DiagnosticItem
+import com.shohlabs.langlearn.domain.model.DiagnosticVocabProbe
+import com.shohlabs.langlearn.domain.model.DiagnosticListeningItem
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.json.JSONObject
@@ -129,5 +133,61 @@ class PlacementAnswerAdmissionTest {
             assertTrue(admitPlacementDraft(more.copy(routingPolicy = old).encode(), "bank", payload)
                 is PlacementDraftAdmission.Unavailable)
         }
+    }
+
+    @Test
+    fun continuationReplaysExactQuickPrefixThenRemainingSectionsWithoutDuplicates() {
+        val file = listOf(File("../shared/dist/placement_diagnostic.json"),
+            File("shared/dist/placement_diagnostic.json")).first { it.exists() }
+        val payload = file.inputStream().use(DiagnosticLoader::parse)
+        fun response(item: DiagnosticItem, blank: Boolean): DiagnosticRecordedResponse = when (item) {
+            is DiagnosticDualClozeItem -> {
+                val values = item.blanks.mapIndexed { index, spec -> if (blank && index == 0) "" else spec.accepted.first() }
+                DiagnosticRecordedResponse(item.id, values.first(), values)
+            }
+            is DiagnosticMorphologyItem -> DiagnosticRecordedResponse(item.id, if (blank) "" else item.accepted.first())
+            is DiagnosticVocabProbe -> DiagnosticRecordedResponse(item.id, if (blank) "" else item.accepted.first())
+            is DiagnosticListeningItem -> DiagnosticRecordedResponse(item.id, if (blank) "" else item.accepted.first())
+        }
+        val quick = DiagnosticPlacementEngine.AdaptiveStepper(payload, DiagnosticMode.QUICK, DiagnosticAnchor.ADVANCED)
+        repeat(9) { index ->
+            val item = quick.nextItem()!!
+            quick.submitResponse(item, response(item, index % 2 == 0))
+        }
+        assertTrue(quick.canFinish())
+        val prefix = quick.recordedResponses()
+        val draft = PracticeDraft("bank", DiagnosticMode.FULL, DiagnosticAnchor.ADVANCED, prefix, quickPrefixCount = 9)
+        var full = PracticeDraft.decode(draft.encode()).restore(payload)!!
+        assertEquals(prefix, full.recordedResponses())
+        assertFalse(full.canFinish())
+        assertFalse(full.skipListening())
+        repeat(19) { index ->
+            val item = full.nextItem()!!
+            when (index) {
+                in 0..7 -> assertTrue(item is DiagnosticDualClozeItem || item is DiagnosticMorphologyItem)
+                in 8..12 -> assertTrue(item is DiagnosticVocabProbe)
+                else -> assertTrue(item is DiagnosticListeningItem)
+            }
+            full.submitResponse(item, response(item, index % 3 != 0))
+            if (index == 4) {
+                val nextId = full.nextItem()!!.id
+                full = PracticeDraft.decode(draft.copy(responses = full.recordedResponses()).encode()).restore(payload)!!
+                assertEquals(nextId, full.nextItem()!!.id)
+            }
+        }
+        assertTrue(full.canFinish())
+        assertEquals(28, full.recordedResponses().size)
+        assertEquals(28, full.recordedResponses().map { it.itemId }.distinct().size)
+        assertEquals(prefix, full.recordedResponses().take(9))
+        val suffix = full.recordedResponses().drop(9)
+        val previousEvidence = observePractice(payload, prefix, false, emptySet())
+        val extraEvidence = observePractice(payload, suffix, false, emptySet())
+        val combinedEvidence = observePractice(payload, full.recordedResponses(), false, emptySet())
+        assertEquals(previousEvidence.grammar.offered + extraEvidence.grammar.offered, combinedEvidence.grammar.offered)
+        assertEquals(previousEvidence.grammar.answered + extraEvidence.grammar.answered, combinedEvidence.grammar.answered)
+        assertEquals(previousEvidence.vocabulary.correct + extraEvidence.vocabulary.correct, combinedEvidence.vocabulary.correct)
+        assertNull(draft.copy(responses = prefix.reversed()).restore(payload))
+        val raw = JSONObject(draft.encode()).put("quickPrefixCount", 8).toString()
+        assertTrue(admitPlacementDraft(raw, "bank", payload) is PlacementDraftAdmission.Unavailable)
     }
 }

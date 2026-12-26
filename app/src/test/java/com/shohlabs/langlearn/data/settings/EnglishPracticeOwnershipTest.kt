@@ -954,4 +954,72 @@ class EnglishPracticeOwnershipTest {
         settings.switchProfile(guest.learner.profileId)
         assertEquals("guest report", settings.snapshot().report)
     }
+
+    private suspend fun SettingsRepository.confirmQuickPlan(owner: PracticeOwnership, visit: EnglishPracticeVisit): EnglishPracticeReportPlan {
+        assertEquals(EnglishPracticeSave.SAVED, draft(owner, visit, "quick draft"))
+        val mutation = visit.fresh()
+        val outcome = saveOwnedEnglishPracticeReport(owner, visit, mutation, "quick report") { true }
+        assertEquals(EnglishPracticeReportState.CONFIRMED, outcome.state)
+        val plan = checkNotNull(outcome.plan)
+        var published = false
+        assertEquals(EnglishPracticeReportState.CONFIRMED,
+            inspectOwnedEnglishPracticeReport(plan, visit, mutation, { true }) { published = true })
+        assertTrue(published)
+        return plan
+    }
+
+    @Test
+    fun continuationPreservesConfirmedReportAndRejectsDuplicateOrNewOwner() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferences())
+        val owner = settings.snapshot().identity
+        val visit = EnglishPracticeVisit()
+        val plan = settings.confirmQuickPlan(owner, visit)
+        val current = checkNotNull(visit.advance(visit.initialAttempt))
+        val mutation = checkNotNull(visit.issue(current))
+        val expectation = EnglishPracticeDraftExpectation.Continuation(plan, visit.initialAttempt)
+        assertEquals(EnglishPracticeSave.SAVED, settings.saveOwnedEnglishPracticeDraft(owner, visit, mutation,
+            "full prefix", expectation) { true })
+        assertEquals("quick report", settings.snapshot().report)
+        assertEquals("full prefix", settings.snapshot().draft)
+        assertEquals(EnglishPracticeSave.DENIED, settings.saveOwnedEnglishPracticeDraft(owner, visit, mutation,
+            "duplicate", expectation) { true })
+        assertEquals("full prefix", settings.snapshot().draft)
+
+        val stale = EnglishPracticeVisit()
+        val stalePlan = settings.confirmQuickPlan(owner, stale)
+        val staleAttempt = checkNotNull(stale.advance(stale.initialAttempt))
+        val staleMutation = checkNotNull(stale.issue(staleAttempt))
+        settings.setStudyMode(DictionaryMode.TJ_RU)
+        settings.setStudyMode(DictionaryMode.TJ_EN)
+        assertEquals(EnglishPracticeSave.DENIED, settings.saveOwnedEnglishPracticeDraft(owner, stale, staleMutation,
+            "foreign full", EnglishPracticeDraftExpectation.Continuation(stalePlan, stale.initialAttempt)) { true })
+        assertNull(settings.snapshot().draft)
+        assertEquals("quick report", settings.snapshot().report)
+    }
+
+    @Test
+    fun continuationComparesRawReportInsideEditAndRejectsLostAcknowledgement() = runBlocking {
+        val store = FaultStore()
+        val settings = SettingsRepository(store)
+        val owner = settings.snapshot().identity
+        val visit = EnglishPracticeVisit()
+        val plan = settings.confirmQuickPlan(owner, visit)
+        val next = checkNotNull(visit.advance(visit.initialAttempt))
+        val mutation = checkNotNull(visit.issue(next))
+        store.replaceDraftBeforeNextTransform = "english_practice_owned_report_v2_${settings.snapshot().storageScope}" to "different report"
+        assertEquals(EnglishPracticeSave.DENIED, settings.saveOwnedEnglishPracticeDraft(owner, visit, mutation,
+            "full prefix", EnglishPracticeDraftExpectation.Continuation(plan, visit.initialAttempt)) { true })
+        assertEquals("different report", settings.snapshot().report)
+        assertNull(settings.snapshot().draft)
+
+        val other = EnglishPracticeVisit()
+        val otherPlan = settings.confirmQuickPlan(owner, other)
+        val otherNext = checkNotNull(other.advance(other.initialAttempt))
+        val otherMutation = checkNotNull(other.issue(otherNext))
+        store.loseAfterCommit = true
+        assertEquals(EnglishPracticeSave.UNCONFIRMED, settings.saveOwnedEnglishPracticeDraft(owner, other, otherMutation,
+            "maybe full prefix", EnglishPracticeDraftExpectation.Continuation(otherPlan, other.initialAttempt)) { true })
+        assertEquals("quick report", settings.snapshot().report)
+        assertEquals("maybe full prefix", settings.snapshot().draft)
+    }
 }

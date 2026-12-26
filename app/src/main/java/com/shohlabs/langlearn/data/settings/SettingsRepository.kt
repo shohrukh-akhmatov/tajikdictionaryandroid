@@ -405,10 +405,12 @@ internal enum class EnglishPracticeSave { SAVED, DENIED, UNCONFIRMED }
 internal sealed interface EnglishPracticeDraftExpectation {
     data object Unconditional : EnglishPracticeDraftExpectation
     data class Exact(val raw: String?) : EnglishPracticeDraftExpectation
+    data class Continuation(val reportPlan: EnglishPracticeReportPlan, val priorAttempt: EnglishPracticeVisit.Attempt) : EnglishPracticeDraftExpectation
 
     fun matches(actual: String?): Boolean = when (this) {
         Unconditional -> true
         is Exact -> raw == actual
+        is Continuation -> actual == null
     }
 }
 
@@ -424,6 +426,7 @@ internal class EnglishPracticeReportPlan internal constructor(
     internal val value: String,
 ) {
     internal var acknowledged = false
+    internal var confirmedForContinuation = false
 }
 
 internal data class EnglishPracticeReportOutcome(
@@ -433,7 +436,9 @@ internal data class EnglishPracticeReportOutcome(
 
 /** Only a current mounted attempt may admit an edit. A newer action retires queued older drafts. */
 internal class EnglishPracticeVisit {
-    class Attempt internal constructor()
+    class Attempt internal constructor(internal val predecessorIdentity: Any? = null) {
+        internal val identity = Any()
+    }
     class Mutation internal constructor(val attempt: Attempt)
 
     val initialAttempt = Attempt()
@@ -445,7 +450,7 @@ internal class EnglishPracticeVisit {
         if (activeAttempt !== expected) return null
         latestMutation = null
         usedMutation = null
-        return Attempt().also { activeAttempt = it }
+        return Attempt(expected.identity).also { activeAttempt = it }
     }
 
     @Synchronized fun owns(attempt: Attempt): Boolean = activeAttempt === attempt
@@ -3198,6 +3203,13 @@ class SettingsRepository internal constructor(
                 caller.ensureActive()
                 val before = ownedEnglishPractice(prefs, expected) ?: return@edit
                 if (!expectedDraft.matches(before.draft)) return@edit
+                if (expectedDraft is EnglishPracticeDraftExpectation.Continuation) {
+                    val plan = expectedDraft.reportPlan
+                    if (!plan.confirmedForContinuation || plan.settings !== this || plan.visit !== visit ||
+                        plan.attempt !== expectedDraft.priorAttempt || mutation.attempt.predecessorIdentity !== plan.attempt.identity ||
+                        plan.revision !== englishPracticeRevision || plan.before.identity != expected ||
+                        before.storageScope != plan.before.storageScope || before.report != plan.value) return@edit
+                }
                 edited = visit.editIfCurrent(mutation, isMounted) {
                     englishPracticeRevision = Any()
                     writtenScope = before.storageScope
@@ -3206,7 +3218,9 @@ class SettingsRepository internal constructor(
             }
             if (!edited) return@withLock EnglishPracticeSave.DENIED
             val fresh = ownedEnglishPractice(committed, expected)
-            if (fresh != null && fresh.storageScope == writtenScope && fresh.draft == value) EnglishPracticeSave.SAVED
+            if (fresh != null && fresh.storageScope == writtenScope && fresh.draft == value &&
+                (expectedDraft !is EnglishPracticeDraftExpectation.Continuation ||
+                    fresh.report == expectedDraft.reportPlan.value)) EnglishPracticeSave.SAVED
             else EnglishPracticeSave.UNCONFIRMED
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -3250,6 +3264,7 @@ class SettingsRepository internal constructor(
             ownsEnglishPracticeReportPlan(plan, visit, mutation, isMounted)
         ) {
             currentCoroutineContext().ensureActive()
+            plan.confirmedForContinuation = true
             onConfirmed()
         }
         state

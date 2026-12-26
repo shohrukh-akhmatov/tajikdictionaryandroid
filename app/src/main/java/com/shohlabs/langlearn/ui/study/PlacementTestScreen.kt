@@ -242,6 +242,7 @@ fun PlacementTestScreen(
     var completedListeningIds by remember(visit) { mutableStateOf(emptySet<String>()) }
     var listeningReceipt by remember(visit) { mutableStateOf<PlacementListeningReceipt?>(null) }
     var diagnosticReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
+    var confirmedQuickPlan by remember(visit) { mutableStateOf<EnglishPracticeReportPlan?>(null) }
     var pendingReport by remember(visit) { mutableStateOf<ObservedPractice?>(null) }
     var pendingReportPlan by remember(visit) { mutableStateOf<EnglishPracticeReportPlan?>(null) }
     var pendingReportState by remember(visit) { mutableStateOf(EnglishPracticeReportState.UNCONFIRMED) }
@@ -277,7 +278,7 @@ fun PlacementTestScreen(
             stepper !== activeStepper || initialStart != PlacementInitialStart.READY) return
         val mutation = visit.issue(attempt) ?: return
         val data = PracticeDraft(fingerprint, activeStepper.mode, activeAnchor,
-            activeStepper.recordedResponses(), completedListeningIds, activeStepper.routingPolicy).encode()
+            activeStepper.recordedResponses(), completedListeningIds, activeStepper.routingPolicy, activeStepper.quickPrefixCount).encode()
         scope.launch {
             val result = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, data) {
                 ownsAttempt(attempt) && phase == DiagnosticTestPhase.INTERACTIVE && stepper === activeStepper
@@ -381,6 +382,10 @@ fun PlacementTestScreen(
                     settings.inspectOwnedEnglishPracticeReport(plan, visit, mutation, isMounted) {
                         if (ownsAttempt(attempt) && visit.admits(mutation) && pendingReport === result) {
                             diagnosticReport = result
+                            confirmedQuickPlan = plan.takeIf {
+                                stepper?.let { current -> current.mode == DiagnosticMode.QUICK &&
+                                    current.routingPolicy == DiagnosticRoutingPolicy.SECTIONED && current.canFinish() } == true
+                            }
                             pendingReport = null
                             pendingReportPlan = null
                             phase = DiagnosticTestPhase.REPORT
@@ -396,6 +401,72 @@ fun PlacementTestScreen(
                 }
             } finally {
                 if (visit.admits(mutation)) saving = false
+            }
+        }
+    }
+
+    fun continueQuick(
+        attempted: EnglishPracticeVisit.Attempt,
+        loaded: DiagnosticPayload,
+        report: ObservedPractice,
+        plan: EnglishPracticeReportPlan,
+    ) {
+        val expected = owner ?: return
+        val fingerprint = bankFingerprint ?: return
+        val initial = stepper ?: return
+        val current = observedSnapshot() ?: return
+        if (phase != DiagnosticTestPhase.REPORT || initialStart != PlacementInitialStart.READY ||
+            !ownsAttempt(attempted) || diagnosticReport !== report || confirmedQuickPlan !== plan ||
+            current.draft != null || current.report != plan.value || current.storageScope != plan.before.storageScope ||
+            report.encode() != plan.value || initial.mode != DiagnosticMode.QUICK ||
+            initial.routingPolicy != DiagnosticRoutingPolicy.SECTIONED || !initial.canFinish()) return
+        val prior = initial.recordedResponses()
+        if (prior.size != 9) return
+        val draft = PracticeDraft(fingerprint, DiagnosticMode.FULL, activeAnchor, prior,
+            routingPolicy = DiagnosticRoutingPolicy.SECTIONED, quickPrefixCount = prior.size)
+        val continued = draft.restore(loaded) ?: run {
+            Toast.makeText(context, context.getString(R.string.loc_learning_questions_unavailable), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val first = continued.nextItem() ?: return
+        val value = draft.encode()
+        val attempt = advanceAttempt(attempted) ?: return
+        val mutation = visit.issue(attempt) ?: return
+        initialStart = PlacementInitialStart.SAVING
+        confirmedQuickPlan = null
+        fun stillStarting(): Boolean = ownsAttempt(attempt) && visit.admits(mutation) &&
+            phase == DiagnosticTestPhase.REPORT && diagnosticReport === report && stepper === initial &&
+            initialStart == PlacementInitialStart.SAVING
+        scope.launch {
+            var outcome = EnglishPracticeSave.UNCONFIRMED
+            var published = false
+            try {
+                outcome = settings.saveOwnedEnglishPracticeDraft(expected, visit, mutation, value,
+                    EnglishPracticeDraftExpectation.Continuation(plan, attempted)) { stillStarting() }
+                currentCoroutineContext().ensureActive()
+                if (outcome == EnglishPracticeSave.SAVED && stillStarting()) {
+                    settings.withOwnedEnglishPractice(expected) { fresh ->
+                        if (admitsInitialPlacementPublication(outcome, ownsAttempt(attempt), visit.admits(mutation),
+                                stillStarting(), fresh.draft == value) &&
+                            fresh.report == plan.value && fresh.storageScope == plan.before.storageScope) {
+                            stepper = continued
+                            itemsCompleted = prior.size
+                            listeningSkipped = false
+                            completedListeningIds = emptySet()
+                            listeningReceipt = null
+                            currentItem = first
+                            diagnosticReport = null
+                            initialStart = PlacementInitialStart.READY
+                            phase = DiagnosticTestPhase.INTERACTIVE
+                            published = true
+                        }
+                    }
+                }
+            } finally {
+                if (!published && stillStarting()) {
+                    initialStart = if (outcome == EnglishPracticeSave.DENIED) PlacementInitialStart.DENIED
+                    else PlacementInitialStart.UNCONFIRMED
+                }
             }
         }
     }
@@ -531,6 +602,7 @@ fun PlacementTestScreen(
                             val result = runCatching { ObservedPractice.decode(renderedReport) }.getOrNull() ?: return@retained
                             if (advanceAttempt(renderedAttempt) == null) return@retained
                             diagnosticReport = result
+                            confirmedQuickPlan = null
                             phase = DiagnosticTestPhase.REPORT
                         }
                     } },
@@ -643,8 +715,18 @@ fun PlacementTestScreen(
                         Text(stringResource(R.string.loc_learning_grammar_guidance, report.grammar.guidance()))
                         Text(stringResource(R.string.loc_learning_vocab_guidance, report.vocabulary.guidance()))
                         Text(stringResource(R.string.loc_learning_listen_guidance, report.listeningGuidance()))
+                        val continuation = confirmedQuickPlan
+                        if (continuation != null && initialStart == PlacementInitialStart.READY &&
+                            snapshot.draft == null && snapshot.report == continuation.value &&
+                            snapshot.storageScope == continuation.before.storageScope) {
+                            Button(onClick = { continueQuick(renderedAttempt, loadedPayload, report, continuation) }) {
+                                Text(stringResource(R.string.placement_continue_full))
+                            }
+                        }
                         Button(onClick = ::closePractice) { Text(stringResource(R.string.game_done)) }
-                        if (!startEnabled) {
+                        if (initialStart == PlacementInitialStart.SAVING) {
+                            CircularProgressIndicator()
+                        } else if (!startEnabled) {
                             Text(startStatus ?: stringResource(R.string.loc_learning_learner_practice_unavailable),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
@@ -652,6 +734,7 @@ fun PlacementTestScreen(
                                 if (initialStart != PlacementInitialStart.READY || observedSnapshot()?.draft != storedDraft ||
                                     advanceAttempt(renderedAttempt) == null) return@restart
                                 diagnosticReport = null
+                                confirmedQuickPlan = null
                                 pendingReport = null
                                 pendingReportPlan = null
                                 stepper = null
@@ -699,10 +782,16 @@ internal data class PracticeDraft(
     val responses: List<DiagnosticRecordedResponse>,
     val completedListeningIds: Set<String> = emptySet(),
     val routingPolicy: DiagnosticRoutingPolicy = DiagnosticRoutingPolicy.SECTIONED,
+    val quickPrefixCount: Int = 0,
 ) {
+    init {
+        require(quickPrefixCount == 0 || (quickPrefixCount == 9 && mode == DiagnosticMode.FULL &&
+            routingPolicy == DiagnosticRoutingPolicy.SECTIONED && responses.size >= quickPrefixCount))
+    }
     fun encode(): String = JSONObject().put("bank", fingerprint)
         .put("mode", mode.name).put("anchor", anchor.name)
         .put("routingVersion", routingPolicy.version)
+        .also { if (quickPrefixCount != 0) it.put("quickPrefixCount", quickPrefixCount) }
         .put("answers", org.json.JSONArray().also { array ->
             responses.forEach { response ->
                 array.put(JSONObject().put("id", response.itemId).put("text", response.singleInput)
@@ -711,7 +800,8 @@ internal data class PracticeDraft(
         }).put("completedListeningIds", org.json.JSONArray(completedListeningIds.sorted())).toString()
 
     fun restore(payload: DiagnosticPayload): DiagnosticPlacementEngine.AdaptiveStepper? {
-        val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor, routingPolicy = routingPolicy)
+        val stepper = DiagnosticPlacementEngine.AdaptiveStepper(payload, mode, anchor, routingPolicy = routingPolicy,
+            quickPrefixCount = quickPrefixCount)
         for (response in responses) {
             val item = stepper.nextItem() ?: return null
             // The old draft stays intact if a historical response cannot be safely replayed.
@@ -744,8 +834,13 @@ internal data class PracticeDraft(
                     require(ids.distinct().size == ids.size && ids.all { id -> responses.any { it.itemId == id } })
                 }.toSet()
             }.orEmpty()
+            val prefix = if (!value.has("quickPrefixCount")) 0 else {
+                val raw = value.get("quickPrefixCount")
+                require(raw is Int && raw == 9)
+                raw
+            }
             PracticeDraft(value.getString("bank"), DiagnosticMode.valueOf(value.getString("mode")),
-                DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed, routingPolicy)
+                DiagnosticAnchor.valueOf(value.getString("anchor")), responses, completed, routingPolicy, prefix)
         }
     }
 }
