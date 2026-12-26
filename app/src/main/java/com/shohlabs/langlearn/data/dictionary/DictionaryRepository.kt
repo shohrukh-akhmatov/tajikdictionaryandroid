@@ -1609,13 +1609,13 @@ class DictionaryRepository(
                    ${previewColumn("e", 4, baseCode = baseCode)} AS preview
             FROM entries e
             WHERE e.lang = 'en' AND e.search_key = ? AND e.pos = 'v'
-              AND e.headword COLLATE NOCASE = ?
+              AND (e.headword COLLATE NOCASE = ? OR e.headword COLLATE NOCASE = ?)
             ORDER BY e.frequency DESC, e.headword ASC, e.id ASC
             LIMIT ${limit.coerceIn(0, 8)}
         """.trimIndent()
 
         internal fun englishPastVerbMatchesArgs(root: String, mode: DictionaryMode): Array<String> =
-            arrayOf(mode.partner.code, root, root)
+            arrayOf(mode.partner.code, root, root, "to $root")
 
         /** Never replace a published surface sense; reserve it after the first proven lemma. */
         internal fun prioritizeEnglishPastVerb(
@@ -1624,12 +1624,13 @@ class DictionaryRepository(
             if (limit <= 0) return null
             val proven = candidateRoots.filter {
                 it.language == Language.ENGLISH && it.pos == PartOfSpeech.VERB &&
-                    it.headword.all { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } &&
-                    it.headword.lowercase(java.util.Locale.ROOT) == root
+                    it.headword.all { ch -> ch in 'A'..'Z' || ch in 'a'..'z' || ch == ' ' } &&
+                    it.headword.lowercase(java.util.Locale.ROOT) in setOf(root, "to $root")
             }
             val first = proven.firstOrNull() ?: return null
             val exactSurface = direct.filter { TextNormalizer.searchKey(it.headword) == surface }
-            return (listOf(first) + exactSurface + proven + direct).distinctBy { it.id }.take(limit)
+            val exactEnglishAdjective = exactSurface.firstOrNull { it.language == Language.ENGLISH && it.pos == PartOfSpeech.ADJECTIVE }
+            return (listOfNotNull(first, exactEnglishAdjective) + exactSurface + proven + direct).distinctBy { it.id }.take(limit)
         }
 
         /** Columns: id, lang, headword, pos, preview. Bindings: [exactMatchesArgs]. */

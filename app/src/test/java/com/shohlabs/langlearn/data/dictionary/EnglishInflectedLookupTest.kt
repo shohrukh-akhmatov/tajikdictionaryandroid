@@ -28,7 +28,8 @@ class EnglishInflectedLookupTest {
                 st.executeUpdate("CREATE TABLE translations(id INTEGER PRIMARY KEY, from_id INTEGER, to_id INTEGER, position INTEGER)")
                 st.executeUpdate("INSERT INTO entries VALUES (1,'en','try','v','try',10),(2,'en','tried','adj','tried',50)," +
                     "(3,'en','try','n','try',90),(4,'ru','try','v','try',100),(5,'en','trick','v','try',200)," +
-                    "(6,'tg','attempt','n','attempt',1),(7,'tg','test','n','test',1)")
+                    "(6,'tg','attempt','n','attempt',1),(7,'tg','test','n','test',1)," +
+                    "(8,'en','to try','v','try',8),(9,'en','to  try','v','try',900),(10,'en','try!','v','try',800)")
                 st.executeUpdate("INSERT INTO translations VALUES (10,1,6,2),(11,1,7,1),(12,1,7,3)")
             }
             val mode = DictionaryMode.TJ_EN
@@ -40,6 +41,9 @@ class EnglishInflectedLookupTest {
                     assertEquals("try", rs.getString(3))
                     assertEquals("v", rs.getString(4))
                     assertEquals("test, attempt", rs.getString(5))
+                    assertTrue(rs.next())
+                    assertEquals(8L, rs.getLong(1))
+                    assertEquals("to try", rs.getString(3))
                     assertFalse(rs.next())
                 }
             }
@@ -54,15 +58,18 @@ class EnglishInflectedLookupTest {
         val surface = row(2L, "tried", PartOfSpeech.ADJECTIVE)
         val noun = row(3L, "try", PartOfSpeech.NOUN)
         val prefix = row(4L, "triedness", PartOfSpeech.NOUN)
-        val anotherVerb = row(5L, "try", PartOfSpeech.VERB)
+        val anotherVerb = row(5L, "to try", PartOfSpeech.VERB)
         val wrongLanguage = row(6L, "try", PartOfSpeech.VERB, Language.RUSSIAN)
         val alias = row(7L, "trick", PartOfSpeech.VERB)
-        val roots = listOf(noun, alias, wrongLanguage, verb, anotherVerb, verb)
-        val direct = listOf(prefix, surface, surface)
+        val malformed = row(8L, "to  try", PartOfSpeech.VERB)
+        val roots = listOf(noun, alias, wrongLanguage, malformed, verb, anotherVerb, verb)
+        val otherSurface = row(9L, "tried", PartOfSpeech.NOUN, Language.RUSSIAN)
+        val direct = listOf(prefix, otherSurface, surface, surface)
         fun merge(limit: Int) = DictionaryRepository.prioritizeEnglishPastVerb("try", "tried", roots, direct, limit)
         assertEquals(listOf(verb), merge(1))
         assertEquals(listOf(verb, surface), merge(2))
-        assertEquals(listOf(verb, surface, anotherVerb, prefix), merge(5))
-        assertNull(DictionaryRepository.prioritizeEnglishPastVerb("try", "tried", listOf(noun, alias, wrongLanguage), direct, 10))
+        assertEquals(listOf(anotherVerb, surface), DictionaryRepository.prioritizeEnglishPastVerb("try", "tried", listOf(anotherVerb), direct, 2))
+        assertEquals(listOf(verb, surface, otherSurface, anotherVerb, prefix), merge(5))
+        assertNull(DictionaryRepository.prioritizeEnglishPastVerb("try", "tried", listOf(noun, alias, wrongLanguage, malformed), direct, 10))
     }
 }
