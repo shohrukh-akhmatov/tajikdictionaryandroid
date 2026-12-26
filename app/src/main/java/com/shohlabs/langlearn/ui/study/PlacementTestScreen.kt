@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectableGroup
 import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.widthIn
@@ -35,8 +34,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import com.shohlabs.langlearn.ui.responsive.Button
-import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
-import com.shohlabs.langlearn.ui.responsive.FilterChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -949,7 +946,6 @@ fun DiagnosticLauncher(
     startStatus: String? = null,
     startPending: Boolean = false,
 ) {
-    var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -996,41 +992,15 @@ fun DiagnosticLauncher(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            AdaptiveChipRow(
-                modifier = Modifier.fillMaxWidth().selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                DiagnosticAnchor.entries.forEach { anchor ->
-                    FilterChip(
-                        selected = selectedAnchor == anchor,
-                        onClick = { selectedAnchor = anchor },
-                        enabled = startEnabled,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        label = {
-                            Text(
-                                stringResource(
-                                    when (anchor) {
-                                        DiagnosticAnchor.STARTER -> R.string.loc_learning_anchor_starter
-                                        DiagnosticAnchor.BASICS -> R.string.loc_learning_anchor_basics
-                                        DiagnosticAnchor.INTERMEDIATE -> R.string.loc_learning_anchor_intermediate
-                                        DiagnosticAnchor.ADVANCED -> R.string.loc_learning_anchor_advanced
-                                    },
-                                ),
-                            )
-                        },
-                    )
-                }
-            }
             Button(
-                onClick = { onStart(DiagnosticMode.QUICK, selectedAnchor) },
+                onClick = { onStart(DiagnosticMode.QUICK, DiagnosticAnchor.BASICS) },
                 enabled = startEnabled,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.loc_learning_practice_quick))
             }
             OutlinedButton(
-                onClick = { onStart(DiagnosticMode.FULL, selectedAnchor) },
+                onClick = { onStart(DiagnosticMode.FULL, DiagnosticAnchor.BASICS) },
                 enabled = startEnabled,
                 modifier = Modifier.fillMaxWidth(),
             ) {
