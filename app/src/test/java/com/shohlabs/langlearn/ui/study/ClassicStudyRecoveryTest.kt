@@ -69,6 +69,16 @@ class ClassicStudyRecoveryTest {
         assertFalse(admit(expected = local, actual = local.localReview()))
     }
 
+    @Test fun freshVisitCannotAdoptReplacementRouteDependencies() {
+        val dictionary = Any()
+        val repository = Any()
+        val settings = Any()
+        assertTrue(classicStudyRouteMatches(dictionary, dictionary, repository, repository, settings, settings))
+        assertFalse(classicStudyRouteMatches(dictionary, Any(), repository, repository, settings, settings))
+        assertFalse(classicStudyRouteMatches(dictionary, dictionary, repository, Any(), settings, settings))
+        assertFalse(classicStudyRouteMatches(dictionary, dictionary, repository, repository, settings, Any()))
+    }
+
     @Test fun freshVisitStillRequiresOriginalOwnerFrameAndWitnessAfterClick() {
         val frame = Any()
         val witness = Any()

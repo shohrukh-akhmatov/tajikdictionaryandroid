@@ -154,6 +154,11 @@ internal fun classicStudyActionAdmitted(expected: ClassicStudyRecovery, actual: 
                                         mountCurrent: Boolean, writerPending: Boolean, failed: Boolean): Boolean =
     expected === actual && sameRound && sameIndex && visitCurrent && mountCurrent && !writerPending && !failed
 
+internal fun classicStudyRouteMatches(originalDictionary: Any, currentDictionary: Any,
+                                      originalRepository: Any, currentRepository: Any,
+                                      originalSettings: Any, currentSettings: Any): Boolean =
+    originalDictionary === currentDictionary && originalRepository === currentRepository && originalSettings === currentSettings
+
 internal fun classicStudyMountMatches(originalOwner: Any, currentOwner: Any,
                                       originalFrame: Any, currentFrame: Any,
                                       originalWitness: Any, currentWitness: Any): Boolean =
@@ -208,12 +213,21 @@ fun StudyScreen(
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val witness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
-    // A fresh visit may never recapture a different owner after its button
-    // was admitted. Carry the exact original mount across recomposition.
-    var restartFence by remember(dictionary, userData, settings) { mutableStateOf<ClassicStudyMount?>(null) }
-    var visitEpoch by remember(dictionary, userData, settings) { mutableStateOf(Any()) }
+    // This route never adopts a replacement dependency, including one arriving
+    // between a fresh-round click and its next composition/load effect.
+    val originalDictionary = remember { dictionary }
+    val originalRepository = remember { userData }
+    val originalSettings = remember { settings }
+    val latestDictionary by rememberUpdatedState(dictionary)
+    val latestRepository by rememberUpdatedState(userData)
+    val latestSettings by rememberUpdatedState(settings)
+    fun currentRouteDependencies(): Boolean =
+        classicStudyRouteMatches(originalDictionary, latestDictionary, originalRepository, latestRepository,
+            originalSettings, latestSettings)
+    var restartFence by remember { mutableStateOf<ClassicStudyMount?>(null) }
+    var visitEpoch by remember { mutableStateOf(Any()) }
     val renderedVisitEpoch = visitEpoch
-    val visit = remember(dictionary, userData, settings, renderedVisitEpoch) { ClassicStudyVisit() }
+    val visit = remember(renderedVisitEpoch) { ClassicStudyVisit() }
     DisposableEffect(visit) { onDispose { visit.revoke() } }
     BackHandler { visit.revoke(); onBack() }
     var roundToken by remember(visit) { mutableStateOf(requireNotNull(visit.current())) }
@@ -223,7 +237,7 @@ fun StudyScreen(
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     val attachmentLive = mount?.receipt?.settingsAttachment?.isCurrent?.collectAsStateWithLifecycle()?.value == true
     fun currentMount(candidate: ClassicStudyMount): Boolean =
-        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        currentRouteDependencies() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             candidate.receipt.settingsAttachment.isCurrent.value &&
             settings.practicePresentation.value === candidate.frame &&
             userData.isCurrentReaderLibraryMount(candidate.receipt, candidate.frame, candidate.witness)
@@ -306,8 +320,15 @@ fun StudyScreen(
         roundToken = successor
         selectedDeck = next
     }
-    LaunchedEffect(visit, generation, deck, renderedOwner, renderedFrame, renderedWitness, attachmentLive, resumed) {
+    LaunchedEffect(visit, generation, deck, renderedOwner, renderedFrame, renderedWitness, attachmentLive, resumed,
+        dictionary, userData, settings) {
         if (!resumed || !visit.allows(generation) || failed) return@LaunchedEffect
+        if (!currentRouteDependencies()) {
+            visit.revoke()
+            round = null
+            failed = true
+            return@LaunchedEffect
+        }
         val original = frozenMount
         if (original != null && !currentMount(original)) {
             visit.revoke()
@@ -901,8 +922,8 @@ fun StudyScreen(
 
                     if (!flipped) {
                         Button(
-                            onClick = { if (!flyingOut && !gradingCard && currentIndex == index && visit.allows(shown.token)) flipped = true },
-                            enabled = !gradingCard && !flyingOut,
+                            onClick = { if (!flyingOut && actionCurrent()) flipped = true },
+                            enabled = !flyingOut && actionCurrent(),
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.study_reveal)) }
                     } else {
