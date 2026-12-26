@@ -299,9 +299,13 @@ class DictionaryRepository(
                         // Ambiguous input like "man" (EN man / TJ ман): exact hits of both first.
                         val primaryExact = primaryMerged.results.filter { TextNormalizer.searchKey(it.headword) == key }
                         val tajikExact = tajik.results.filter { TextNormalizer.searchKey(it.headword) == translitKey }
-                        val merged = (primaryExact + tajikExact + primaryMerged.results + tajik.results)
-                            .distinctBy { it.id }
-                            .take(limit)
+                        val normalOrder = (primaryExact + tajikExact + primaryMerged.results + tajik.results)
+                        val englishRoot = WordStemmer.englishConsonantIedRoot(rawQuery)
+                        // Preserve any already-proven English lemma priority if
+                        // an independent Tajik transliteration also matches.
+                        val merged = englishRoot?.let {
+                            prioritizeEnglishPastVerb(it, key, primaryMerged.results, normalOrder, limit)
+                        } ?: normalOrder.distinctBy { it.id }.take(limit)
                         return@withContext primaryMerged.copy(
                             results = merged,
                             searchedLanguages = primaryMerged.searchedLanguages + Language.TAJIK,
@@ -367,6 +371,26 @@ class DictionaryRepository(
     ): SearchOutcome = run {
             val direct = prefixSearch(key, languages, mode, limit)
             val hasExactDirect = direct.any { TextNormalizer.searchKey(it.headword) == key }
+            // A published exact adjective (e.g. "tried") must not hide a
+            // proven high-confidence English verb lemma ("try"). This is a
+            // separate bounded indexed query, not fuzzy or unrestricted stems.
+            val englishRoot = if (Language.ENGLISH in languages &&
+                rawQuery.lowercase(java.util.Locale.ROOT) == key && limit > 0
+            ) WordStemmer.englishConsonantIedRoot(rawQuery) else null
+            if (englishRoot != null) {
+                val roots = englishPastVerbMatches(englishRoot, mode, limit.coerceAtMost(8))
+                val combined = prioritizeEnglishPastVerb(englishRoot, key, roots, direct, limit)
+                if (combined != null) {
+                    val relatedPhrases = if (hasExactDirect) {
+                        phrasesContaining(key, languages, mode, excludingId = null, limit = 8)
+                    } else emptyList()
+                    return@run SearchOutcome(
+                        rawQuery, combined, languages, null,
+                        if (hasExactDirect) SearchMatchType.DIRECT else SearchMatchType.STEM,
+                        phrases = relatedPhrases,
+                    )
+                }
+            }
             if (direct.isNotEmpty() && hasExactDirect) {
                 val relatedPhrases = if (' ' in key) {
                     emptyList()
@@ -535,6 +559,19 @@ class DictionaryRepository(
             }
         }
     }
+
+    private fun englishPastVerbMatches(root: String, mode: DictionaryMode, limit: Int): List<SearchResult> =
+        db.get().rawQuery(englishPastVerbMatchesSql(limit, mode.base.code), englishPastVerbMatchesArgs(root, mode)).use { c ->
+            c.mapRows {
+                SearchResult(
+                    id = getLong(0),
+                    language = Language.fromCode(getString(1)),
+                    headword = getString(2),
+                    pos = PartOfSpeech.fromCode(stringOrNull(3)),
+                    preview = stringOrNull(4).orEmpty(),
+                )
+            }
+        }
 
     private fun prefixSearch(
         key: String,
@@ -1564,6 +1601,35 @@ class DictionaryRepository(
                 for (hit in hits) if (seen.add(hit.id)) combined += hit
             }
             return combined.take(limit)
+        }
+
+        /** Indexed English lemma query; exact verb POS and ASCII headword proof. */
+        internal fun englishPastVerbMatchesSql(limit: Int, baseCode: String): String = """
+            SELECT e.id, e.lang, e.headword, e.pos,
+                   ${previewColumn("e", 4, baseCode = baseCode)} AS preview
+            FROM entries e
+            WHERE e.lang = 'en' AND e.search_key = ? AND e.pos = 'v'
+              AND e.headword COLLATE NOCASE = ?
+            ORDER BY e.frequency DESC, e.headword ASC, e.id ASC
+            LIMIT ${limit.coerceIn(0, 8)}
+        """.trimIndent()
+
+        internal fun englishPastVerbMatchesArgs(root: String, mode: DictionaryMode): Array<String> =
+            arrayOf(mode.partner.code, root, root)
+
+        /** Never replace a published surface sense; reserve it after the first proven lemma. */
+        internal fun prioritizeEnglishPastVerb(
+            root: String, surface: String, candidateRoots: List<SearchResult>, direct: List<SearchResult>, limit: Int,
+        ): List<SearchResult>? {
+            if (limit <= 0) return null
+            val proven = candidateRoots.filter {
+                it.language == Language.ENGLISH && it.pos == PartOfSpeech.VERB &&
+                    it.headword.all { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } &&
+                    it.headword.lowercase(java.util.Locale.ROOT) == root
+            }
+            val first = proven.firstOrNull() ?: return null
+            val exactSurface = direct.filter { TextNormalizer.searchKey(it.headword) == surface }
+            return (listOf(first) + exactSurface + proven + direct).distinctBy { it.id }.take(limit)
         }
 
         /** Columns: id, lang, headword, pos, preview. Bindings: [exactMatchesArgs]. */

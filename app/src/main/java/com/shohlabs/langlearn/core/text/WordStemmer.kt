@@ -36,6 +36,17 @@ object WordStemmer {
         "ами", "ями", "ов", "ев", "ах", "ях", "ом", "ем", "ой", "ей", "ы", "и", "а", "у", "е",
     )
 
+    /** Narrow, high-confidence English consonant+ied → y candidate.
+     * Never normalize a pasted phrase/punctuation/Unicode into an apparent word.
+     * Caller MUST prove exact English verb membership before surfacing the root.
+     */
+    fun englishConsonantIedRoot(raw: String): String? {
+        if (raw.length !in 5..64 || raw.any { it !in 'A'..'Z' && it !in 'a'..'z' }) return null
+        val key = raw.lowercase(java.util.Locale.ROOT)
+        if (!key.endsWith("ied") || key[key.length - 4] !in "bcdfghjklmnpqrstvwxyz") return null
+        return (key.dropLast(3) + "y").takeIf { it.length >= 3 }
+    }
+
     /** Returns candidate base search keys in priority order (excluding [key] itself). */
     fun candidateStems(key: String, languages: Set<Language>): List<String> {
         if (key.length < 3) return emptyList()
