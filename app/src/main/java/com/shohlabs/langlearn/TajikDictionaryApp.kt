@@ -104,20 +104,24 @@ class AppContainer(
             val tokenLock = Any()
             FirebaseAuthSession.appCheckTokenProvider = {
                 synchronized(tokenLock) {
-                    val now = System.currentTimeMillis()
-                    if (!cachedToken.isNullOrBlank() && cachedExpiresAtMs > now + 120_000L) {
-                        return@synchronized cachedToken
-                    }
+                    com.shohlabs.langlearn.data.cloud.usableAppCheckToken(
+                        cachedToken, cachedExpiresAtMs, System.currentTimeMillis(), 120_000L,
+                    )?.let { return@synchronized it }
                     runCatching {
                         val res = com.google.android.gms.tasks.Tasks.await(
                             appCheck.getAppCheckToken(false),
                             6L,
                             java.util.concurrent.TimeUnit.SECONDS,
                         )
-                        cachedToken = res.token
+                        val fresh = com.shohlabs.langlearn.data.cloud.usableAppCheckToken(
+                            res.token, res.expireTimeMillis, System.currentTimeMillis(), 60_000L,
+                        ) ?: return@runCatching null
+                        cachedToken = fresh
                         cachedExpiresAtMs = res.expireTimeMillis
-                        res.token
-                    }.getOrElse { cachedToken }
+                        fresh
+                    }.getOrNull() ?: com.shohlabs.langlearn.data.cloud.usableAppCheckToken(
+                        cachedToken, cachedExpiresAtMs, System.currentTimeMillis(), 60_000L,
+                    )
                 }
             }
         }

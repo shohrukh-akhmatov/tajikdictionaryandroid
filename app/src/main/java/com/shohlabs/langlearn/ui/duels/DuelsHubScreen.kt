@@ -1595,7 +1595,7 @@ internal fun DuelsHubScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Text(stringResource(R.string.duels_challenge_friend))
                                     }
-                                    Row(
+                                    if (onlinePilotAvailable) Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
