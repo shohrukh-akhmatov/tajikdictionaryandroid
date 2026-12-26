@@ -98,6 +98,7 @@ import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.PartOfSpeech
 import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.domain.model.SearchOutcome
+import com.shohlabs.langlearn.domain.model.SearchPhraseHit
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.EmptyState
 import com.shohlabs.langlearn.ui.components.LanguageTag
@@ -160,6 +161,12 @@ internal fun canOpenExploreHistoryShortcut(
 ): Boolean = renderedSegment == DictionarySegment.EXPLORE &&
     currentSegment == renderedSegment && renderedQuery.isBlank() &&
     currentQuery == renderedQuery && editorText == renderedQuery
+
+/** Admit only the exact phrase object from the current immutable search visit.
+ * An equal-valued row reconstructed after A→B→A is not the old visit's row. */
+internal fun admitsSearchPhraseSelection(
+    rendered: CompletedSearchFrame?, hit: SearchPhraseHit, currentVisit: Boolean,
+): Boolean = currentVisit && rendered?.outcome?.phraseHits?.any { it === hit } == true
 
 private enum class SearchViewState {
     TOO_LONG,
@@ -337,7 +344,7 @@ internal fun SearchScreen(
             searchResult == null -> SearchViewState.LOADING
             searchResult.outcome == null -> SearchViewState.ERROR
             outcome.suggestedMode != null -> SearchViewState.SUGGEST_MODE
-            outcome.results.isEmpty() -> SearchViewState.EMPTY
+            outcome.results.isEmpty() && outcome.phraseHits.isEmpty() -> SearchViewState.EMPTY
             else -> SearchViewState.RESULTS
         }
 
@@ -383,7 +390,7 @@ internal fun SearchScreen(
                             AdPlacement.SEARCH_RESULTS ->
                                 state == SearchViewState.RESULTS && renderedQuery.isNotBlank() &&
                                     currentSearch() && renderedOutcome.query == renderedQuery &&
-                                    renderedOutcome.suggestedMode == null && renderedOutcome.results.isNotEmpty()
+                                    renderedOutcome.suggestedMode == null && (renderedOutcome.results.isNotEmpty() || renderedOutcome.phraseHits.isNotEmpty())
                             else -> false
                         }
                 }
@@ -642,12 +649,20 @@ internal fun SearchScreen(
                         PartOfSpeech.ADVERB,
                         PartOfSpeech.PHRASE,
                     )
-                    val presentPos = allowedPos.filter { p -> outcome.results.any { it.pos == p } }
+                    val presentPos = allowedPos.filter { p -> outcome.results.any { it.pos == p } ||
+                        (p == PartOfSpeech.PHRASE && outcome.phraseHits.isNotEmpty()) }
                     val filteredResults = if (selectedPosFilter != null && selectedPosFilter in presentPos) {
                         outcome.results.filter { it.pos == selectedPosFilter }
                     } else {
                         outcome.results
                     }
+                    val filteredPhraseHits = if (selectedPosFilter == null || selectedPosFilter !in presentPos ||
+                        selectedPosFilter == PartOfSpeech.PHRASE) outcome.phraseHits else emptyList()
+                    var selectedPhrase by remember(renderedFrame, renderedSegment, selectedPosFilter) {
+                        mutableStateOf<SearchPhraseHit?>(null)
+                    }
+                    fun phraseVisitCurrent(hit: SearchPhraseHit): Boolean =
+                        admitsSearchPhraseSelection(renderedFrame, hit, currentSearch() && activeSegment == renderedSegment)
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().responsiveWidth().imePadding(),
                         contentPadding = PaddingValues(layout.screenHorizontalPadding),
@@ -716,7 +731,40 @@ internal fun SearchScreen(
                             }
                         }
 
-                        item(key = "results_card") {
+                        if (filteredPhraseHits.isNotEmpty()) {
+                            item(key = "phrasal_hits_header") {
+                                SectionHeader(title = stringResource(R.string.nav_phrasal_idioms))
+                            }
+                            items(filteredPhraseHits, key = { "phrasal:" + it.phraseId }) { hit ->
+                                AppCard {
+                                    WordRow(
+                                        language = Language.ENGLISH,
+                                        headword = hit.phrase,
+                                        preview = hit.definitionEn,
+                                        pos = PartOfSpeech.PHRASE,
+                                        onClick = {
+                                            if (phraseVisitCurrent(hit)) {
+                                                retireVoiceSearch()
+                                                selectedPhrase = if (selectedPhrase === hit) null else hit
+                                            }
+                                        },
+                                    )
+                                    // This is the phrase's own English definition,
+                                    // not a copied base-word gloss or entry action.
+                                    // No Save, Learn, history ID, or base-entry navigation.
+                                    if (selectedPhrase === hit && phraseVisitCurrent(hit)) {
+                                        Text(
+                                            text = hit.definitionEn,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredResults.isNotEmpty()) item(key = "results_card") {
                             AppCard {
                                 filteredResults.forEachIndexed { index, row ->
                                     WordRow(
@@ -737,7 +785,7 @@ internal fun SearchScreen(
                             }
                         }
 
-                        if (filteredResults.isNotEmpty()) {
+                        if (filteredResults.isNotEmpty() || filteredPhraseHits.isNotEmpty()) {
                             item(key = "ad_search_results") {
                                 InlineBanner(AdPlacement.SEARCH_RESULTS)
                             }

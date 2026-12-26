@@ -25,6 +25,7 @@ import com.shohlabs.langlearn.domain.model.PartOfSpeech
 import com.shohlabs.langlearn.domain.model.PhrasalExpressionRecord
 import com.shohlabs.langlearn.domain.model.SearchMatchType
 import com.shohlabs.langlearn.domain.model.SearchOutcome
+import com.shohlabs.langlearn.domain.model.SearchPhraseHit
 import com.shohlabs.langlearn.domain.model.SearchResult
 import com.shohlabs.langlearn.domain.model.TopicCount
 import com.shohlabs.langlearn.domain.model.Translation
@@ -226,27 +227,26 @@ class DictionaryRepository(
             }
             val languages = candidates intersect mode.languages
             
-            // Phase D0: Schema v5 phrase search (exact and inflected idioms)
-            val phraseExact = if (languages.isNotEmpty()) phraseExactAndInflectedSearch(key, languages, mode, limit) else emptyList()
-            if (phraseExact.isNotEmpty() && phraseExact.any { TextNormalizer.searchKey(it.headword) == key }) {
+            // Schema v5 phrasal rows are NOT entries. An exact phrase
+            // may coexist with genuine ordinary entries, but never fork a
+            // base-entry ID into a synthetic phrase search row.
+            val phraseHits = if (languages.isNotEmpty()) phraseExactAndInflectedSearch(key, languages, limit) else emptyList()
+            if (phraseHits.any { it.matchedExactly }) {
+                val ordinary = prefixSearch(key, languages, mode, limit)
                 return@withContext SearchOutcome(
                     query = rawQuery,
-                    results = phraseExact,
+                    results = ordinary,
                     searchedLanguages = languages,
                     suggestedMode = null,
                     matchType = SearchMatchType.DIRECT,
-                    phrases = emptyList(),
+                    phraseHits = phraseHits,
                 )
             }
 
             val primary = if (languages.isNotEmpty()) searchIn(key, rawQuery, languages, mode, limit) else null
-            
-            // Merge phrase Exact results if any
-            val primaryMerged = if (phraseExact.isNotEmpty() && primary != null) {
-                 val phraseIds = phraseExact.map { it.id }.toHashSet()
-                 val merged = (phraseExact + primary.results.filter { it.id !in phraseIds }).take(limit)
-                 primary.copy(results = merged)
-            } else primary ?: if (phraseExact.isNotEmpty()) SearchOutcome(rawQuery, phraseExact, languages, null, SearchMatchType.DIRECT) else null
+            val primaryMerged = primary?.copy(phraseHits = phraseHits)
+                ?: if (phraseHits.isNotEmpty()) SearchOutcome(rawQuery, emptyList(), languages, null,
+                    SearchMatchType.DIRECT, phraseHits = phraseHits) else null
 
             // Cyrillic Uzbek query ("китоб", "ўзбек") -> canonical Latin Uzbek ("kitob", "ozbek") when Uzbek is active.
             if (Language.UZBEK in mode.languages && UzbekTransliterator.looksCyrillic(rawQuery)) {
@@ -257,6 +257,7 @@ class DictionaryRepository(
                         return@withContext uzHits.copy(
                             matchType = SearchMatchType.TRANSLIT,
                             transliteratedQuery = UzbekTransliterator.toLatin(rawQuery),
+                            phraseHits = phraseHits,
                         )
                     }
                     if (uzHits.results.isNotEmpty() && primaryMerged != null) {
@@ -283,13 +284,14 @@ class DictionaryRepository(
                     return@withContext tajik.copy(
                         matchType = if (tajikIsStrong) SearchMatchType.TRANSLIT else tajik.matchType,
                         transliteratedQuery = cyrillic,
+                        phraseHits = phraseHits,
                     )
                 }
                 if (tajik.results.isNotEmpty() && primaryMerged != null && primaryMerged.matchType == SearchMatchType.WORDS) {
                     // Word-by-word is the weakest fallback: only a direct/stem Tajik reading beats it, and
                     // the two lists are never mixed ("good morning" must not add Cyrillic "гоод…").
                     return@withContext if (tajikIsStrong) {
-                        tajik.copy(matchType = SearchMatchType.TRANSLIT, transliteratedQuery = cyrillic)
+                        tajik.copy(matchType = SearchMatchType.TRANSLIT, transliteratedQuery = cyrillic, phraseHits = phraseHits)
                     } else {
                         primaryMerged
                     }
@@ -325,38 +327,14 @@ class DictionaryRepository(
     private fun phraseExactAndInflectedSearch(
         key: String,
         languages: Set<Language>,
-        mode: DictionaryMode,
         limit: Int,
-    ): List<SearchResult> {
-        if (!hasV5Schema || ' ' !in key) return emptyList()
-        if (Language.ENGLISH !in languages) return emptyList()
-        val glossCol = when (mode.base) {
-            Language.RUSSIAN -> "p.gloss_ru"
-            Language.UZBEK -> "p.gloss_uz"
-            else -> "p.gloss_tg"
-        }
+    ): List<SearchPhraseHit> {
+        if (!hasV5Schema || Language.ENGLISH !in languages || !admitsPhrasalQuery(key, limit)) return emptyList()
         return runCatching {
-            db.get().rawQuery(
-                """
-                SELECT p.base_entry_id, p.phrase, p.pos,
-                       COALESCE(NULLIF($glossCol, ''), NULLIF(p.def_en, ''), '') AS preview
-                FROM phrasal_expressions p
-                WHERE p.search_key = ?
-                   OR (length(?) >= 4 AND p.search_key LIKE ? || '%')
-                ORDER BY (p.search_key = ?) DESC, length(p.search_key) ASC
-                LIMIT ?
-                """.trimIndent(),
-                arrayOf(key, key, key, key, limit.toString()),
-            ).use { c ->
+            db.get().rawQuery(englishPhrasalHitsSql(limit), englishPhrasalHitsArgs(key)).use { c ->
                 c.mapRows {
-                    SearchResult(
-                        id = getLong(0),
-                        language = Language.ENGLISH,
-                        headword = getString(1),
-                        pos = PartOfSpeech.fromCode(stringOrNull(2)),
-                        preview = stringOrNull(3).orEmpty(),
-                    )
-                }
+                    qualifyPhrasalHit(getLong(0), getString(1), getString(2), getString(3), key)
+                }.filterNotNull()
             }
         }.getOrDefault(emptyList())
     }
@@ -1601,6 +1579,39 @@ class DictionaryRepository(
                 for (hit in hits) if (seen.add(hit.id)) combined += hit
             }
             return combined.take(limit)
+        }
+
+        internal fun admitsPhrasalQuery(key: String, limit: Int): Boolean =
+            limit > 0 && key.length in 3..256 && ' ' in key && key.none { it.isISOControl() }
+
+        /** Indexed literal prefix range; no LIKE wildcard aliases. The base
+         * entry is checked for existence/language only, and never returned as
+         * a phrase identity or used for navigation/progress mutation. */
+        internal fun englishPhrasalHitsSql(limit: Int): String = """
+            SELECT p.id, p.phrase, p.def_en, p.search_key
+            FROM phrasal_expressions p JOIN entries e ON e.id = p.base_entry_id AND e.lang = 'en'
+            WHERE p.id > 0 AND p.base_entry_id > 0
+              AND p.search_key >= ? AND p.search_key < ? || char(65535)
+              AND (p.search_key = ? OR length(?) >= 4)
+              AND length(p.phrase) BETWEEN 3 AND 256
+              AND length(p.def_en) BETWEEN 1 AND 2048
+            ORDER BY (p.search_key = ?) DESC, length(p.search_key) ASC, p.search_key ASC, p.id ASC
+            LIMIT ${limit.coerceIn(0, 8)}
+        """.trimIndent()
+
+        internal fun englishPhrasalHitsArgs(key: String): Array<String> = arrayOf(key, key, key, key, key)
+
+        internal fun qualifyPhrasalHit(
+            phraseId: Long, phrase: String, definitionEn: String, storedKey: String, requestedKey: String,
+        ): SearchPhraseHit? {
+            if (phraseId <= 0 || !admitsPhrasalQuery(requestedKey, 1) ||
+                phrase.length !in 3..256 || phrase.any { it.isISOControl() } ||
+                definitionEn.length !in 1..2048 || definitionEn.isBlank() ||
+                definitionEn.any { it.isISOControl() } ||
+                storedKey != TextNormalizer.searchKey(phrase) || !storedKey.contains(' ') ||
+                (storedKey != requestedKey && (requestedKey.length < 4 || !storedKey.startsWith(requestedKey)))
+            ) return null
+            return SearchPhraseHit(phraseId, phrase, definitionEn, storedKey == requestedKey)
         }
 
         /** Indexed English lemma query; exact verb POS and ASCII headword proof. */
