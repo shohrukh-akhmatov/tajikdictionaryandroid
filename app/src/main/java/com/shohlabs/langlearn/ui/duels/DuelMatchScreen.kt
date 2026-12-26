@@ -1095,7 +1095,8 @@ internal fun DuelMatchScreen(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.duels_waiting_friend), fontWeight = FontWeight.Bold)
                             Text(
-                                stringResource(R.string.duel_seconds_per_turn, turnSec) + " · " + stringResource(R.string.duels_share_link_hint),
+                                (if (usesChessClock) stringResource(R.string.duel_chess_policy_label)
+                                    else stringResource(R.string.duel_seconds_per_turn, turnSec)) + " · " + stringResource(R.string.duels_share_link_hint),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -1108,7 +1109,8 @@ internal fun DuelMatchScreen(
                                             format = matchFormat,
                                             isAdult = true,
                                         ) ?: "https://jahon.web.app/duel/${config.friendInviteCode}?lang=en&fmt=classic"
-                                        val msg = context.getString(R.string.duel_invite_message, turnSec, inviteUrl, AppLinks.downloadUrl())
+                                        val msg = if (usesChessClock) context.getString(R.string.duel_chess_policy_label) + "\n" + inviteUrl + "\n" + AppLinks.downloadUrl()
+                                        else context.getString(R.string.duel_invite_message, turnSec, inviteUrl, AppLinks.downloadUrl())
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, msg)

@@ -1016,8 +1016,8 @@ object SupabaseSyncClient {
             return value.takeIf { it.isFinite() && it >= 0.0 && it <= max.toDouble() &&
                 it == it.toLong().toDouble() }?.toLong()
         }
-        val chessBank1 = if (chess) exactInteger("b1", 45_000L)?.toInt() ?: return null else null
-        val chessBank2 = if (chess) exactInteger("b2", 45_000L)?.toInt() ?: return null else null
+        val chessBank1 = if (chess) (exactInteger("b1", 45_000L)?.toInt() ?: return null) else null
+        val chessBank2 = if (chess) (exactInteger("b2", 45_000L)?.toInt() ?: return null) else null
         if (chess && o.opt("tp") != "chess_45s") return null
         val deadlineMs = if (chess) {
             if (o.isNull("dl")) null else exactInteger("dl", 9_007_199_254_740_991L)?.takeIf { it > 0L } ?: return null
@@ -1145,7 +1145,7 @@ object SupabaseSyncClient {
         secretToken: String,
         action: String,
         language: String = "en",
-        timerPolicy: String = "per_turn_45s",
+        timerPolicy: String = "chess_45s",
         matchFormat: String = "escalating",
         topicFilter: String = "",
         code: String? = null,
@@ -1386,7 +1386,7 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun duelRematchAccept(prevMatchId: String, language: String = "en", timerPolicy: String = "per_turn_45s"): RemoteDuelMatch? =
+    suspend fun duelRematchAccept(prevMatchId: String, language: String = "en", timerPolicy: String = "chess_45s"): RemoteDuelMatch? =
         withContext(Dispatchers.IO) {
             if (!isFirebaseFunctionsActive) return@withContext null
             runCatching {
@@ -1673,7 +1673,7 @@ object SupabaseSyncClient {
         secretToken: String,
         targetUid: String,
         language: String = "en",
-        timerPolicy: String = "per_turn_45s",
+        timerPolicy: String = "chess_45s",
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isFirebaseFunctionsActive) return@withContext false
         runCatching {
