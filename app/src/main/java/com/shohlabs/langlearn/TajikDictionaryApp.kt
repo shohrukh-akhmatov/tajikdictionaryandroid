@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import com.shohlabs.langlearn.ambient.FcmRegistration
+import com.shohlabs.langlearn.core.audio.ObservableSentenceAudioCatalog
 import com.shohlabs.langlearn.core.audio.SentenceAudioPlayer
 import com.shohlabs.langlearn.ui.components.TtsSpeaker
 import com.shohlabs.langlearn.data.cloud.FirebaseAuthSession
@@ -61,12 +62,12 @@ class AppContainer(
 
     val dictionary: DictionaryRepository by lazy { sharedDictionary?.invoke() ?: DictionaryRepository(DictionaryDatabase(appContext)) }
     val wordImages: WordImageCatalog by lazy { sharedWordImages?.invoke() ?: WordImageCatalog.fromAssets(appContext) }
-    @Volatile private var loadedSentenceAudio: PrebundledAudioCatalog? = null
+    private val loadedSentenceAudio = ObservableSentenceAudioCatalog()
     val sentenceAudio: PrebundledAudioCatalog by lazy {
-        PrebundledAudioCatalog.fromAssets(appContext).also { loadedSentenceAudio = it }
+        PrebundledAudioCatalog.fromAssets(appContext).also(loadedSentenceAudio::publish)
     }
     val sentenceAudioPlayer: SentenceAudioPlayer by lazy {
-        SentenceAudioPlayer(appContext) { loadedSentenceAudio }
+        SentenceAudioPlayer(appContext, loadedSentenceAudio::current)
     }
     val sharedTtsSpeaker: TtsSpeaker by lazy { TtsSpeaker(appContext, sentenceAudioPlayer) }
     val grammar: GrammarRepository by lazy { GrammarRepository.fromAssets(appContext) }

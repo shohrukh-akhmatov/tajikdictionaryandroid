@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import com.shohlabs.langlearn.data.dictionary.PrebundledAudioCatalog
 import com.shohlabs.langlearn.domain.model.Language
 import java.util.concurrent.Executors
@@ -41,6 +42,17 @@ internal fun retireBundledAudio(player: MediaPlayer, lifetime: DeferredAudioLife
             if (runCatching { player.release() }.isSuccess) allocation?.confirmReleased()
             else Log.w("BundledAudioRelease", "Native audio release failed")
         }
+    }
+}
+
+/** One immutable catalog publication. UI capability reads observe this
+ * snapshot state directly, while the existing IO warm-up performs parsing.
+ * No duplicate catalog, blocking read or polling is needed. */
+internal class ObservableSentenceAudioCatalog {
+    private val catalog = mutableStateOf<PrebundledAudioCatalog?>(null)
+    fun current(): PrebundledAudioCatalog? = catalog.value
+    fun publish(value: PrebundledAudioCatalog) {
+        Snapshot.withMutableSnapshot { catalog.value = value }
     }
 }
 
