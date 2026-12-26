@@ -10,6 +10,14 @@ data class SearchResult(
     val preview: String,
 )
 
+/** Separate, read-only Schema v5 phrasal expression identity. Never treat this ID as an entries.id. */
+data class SearchPhraseHit(
+    val phraseId: Long,
+    val phrase: String,
+    val definitionEn: String,
+    val matchedExactly: Boolean,
+)
+
 /**
  * TRANSLIT = Latin-script input read as Tajik Cyrillic ("salom" → "салом").
  * WORDS = a multi-word phrase that isn't an entry, shown word by word ("добрый день" → добрый, день).
@@ -28,6 +36,8 @@ data class SearchOutcome(
     val transliteratedQuery: String? = null,
     /** Multi-word phrases containing the queried word (single-word exact searches). */
     val phrases: List<SearchResult> = emptyList(),
+    /** Phrasal-expression rows, intentionally excluded from ordinary entry-ID routes. */
+    val phraseHits: List<SearchPhraseHit> = emptyList(),
 ) {
     companion object {
         val Empty = SearchOutcome("", emptyList(), emptySet(), null)
