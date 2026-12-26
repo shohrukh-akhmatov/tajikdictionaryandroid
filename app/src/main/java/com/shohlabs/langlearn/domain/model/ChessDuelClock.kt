@@ -1,7 +1,12 @@
 package com.shohlabs.langlearn.domain.model
 
-internal const val CHESS_DUEL_POLICY = "chess_45s"
-internal const val CHESS_DUEL_BANK_MS = 45_000L
+internal const val CHESS_DUEL_POLICY = "chess_30s"
+internal const val CHESS_DUEL_45_POLICY = "chess_45s"
+internal fun chessBankMs(policy: String): Long? = when (policy) {
+    CHESS_DUEL_POLICY -> 30_000L
+    CHESS_DUEL_45_POLICY -> 45_000L
+    else -> null
+}
 internal enum class ChessDuelSide { PLAYER, BOT }
 
 /** Immutable exact turn state. Only an accepted, current move may switch
@@ -38,8 +43,10 @@ internal data class ChessDuelClock private constructor(
         copy(playerMs = remaining(ChessDuelSide.PLAYER, nowMs), botMs = remaining(ChessDuelSide.BOT, nowMs), active = null)
 
     companion object {
-        fun start(nowMs: Long): ChessDuelClock =
-            ChessDuelClock(CHESS_DUEL_BANK_MS, CHESS_DUEL_BANK_MS, ChessDuelSide.PLAYER, nowMs)
+        fun start(nowMs: Long, policy: String = CHESS_DUEL_POLICY): ChessDuelClock {
+            val bank = requireNotNull(chessBankMs(policy))
+            return ChessDuelClock(bank, bank, ChessDuelSide.PLAYER, nowMs)
+        }
     }
 }
 

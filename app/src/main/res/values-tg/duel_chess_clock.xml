@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="duel_chess_policy_label">45 сония барои ҳар бозигар • вақти умумӣ</string>
+    <string name="duel_chess_policy_label">%1$d сония барои ҳар бозигар • вақти умумӣ</string>
     <string name="duel_chess_you_time">Шумо: %1$d с</string>
     <string name="duel_chess_bot_time">Бот: %1$d с</string>
     <string name="duel_chess_opponent_time">Ҳариф: %1$d с</string>

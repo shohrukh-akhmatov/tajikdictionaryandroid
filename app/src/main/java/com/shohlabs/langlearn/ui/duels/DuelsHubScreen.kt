@@ -80,6 +80,7 @@ import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.BotDifficulty
 import com.shohlabs.langlearn.domain.model.CHESS_DUEL_POLICY
+import com.shohlabs.langlearn.domain.model.duelTurnSeconds
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -1338,7 +1339,7 @@ internal fun DuelsHubScreen(
                             // Two compact selectors retain timing/difficulty without
                             // adding an information card or cluttering the game actions.
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.duel_chess_policy_label),
+                                Text(stringResource(R.string.duel_chess_policy_label, duelTurnSeconds(selectedTimerPolicy)),
                                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Box(Modifier.weight(1f)) {
                                     TextButton(onClick = { difficultyMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {

@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.data.cloud
 
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
+import com.shohlabs.langlearn.domain.model.chessBankMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -1009,16 +1010,17 @@ object SupabaseSyncClient {
         val id = o.optString("id").ifBlank { o.optString("matchId").ifBlank { fallbackId } }
         if (id.isBlank()) return null
         val timerPolicy = o.optString("tp").ifBlank { o.optString("timer_policy", "per_turn_45s") }
-        val chess = timerPolicy == "chess_45s"
+        val bankLimit = chessBankMs(timerPolicy)
+        val chess = bankLimit != null
         fun exactInteger(key: String, max: Long): Long? {
             val number = o.opt(key) as? Number ?: return null
             val value = number.toDouble()
             return value.takeIf { it.isFinite() && it >= 0.0 && it <= max.toDouble() &&
                 it == it.toLong().toDouble() }?.toLong()
         }
-        val chessBank1 = if (chess) (exactInteger("b1", 45_000L)?.toInt() ?: return null) else null
-        val chessBank2 = if (chess) (exactInteger("b2", 45_000L)?.toInt() ?: return null) else null
-        if (chess && o.opt("tp") != "chess_45s") return null
+        val chessBank1 = if (bankLimit != null) (exactInteger("b1", bankLimit)?.toInt() ?: return null) else null
+        val chessBank2 = if (bankLimit != null) (exactInteger("b2", bankLimit)?.toInt() ?: return null) else null
+        if (chess && o.opt("tp") != timerPolicy) return null
         val deadlineMs = if (chess) {
             if (o.isNull("dl")) null else exactInteger("dl", 9_007_199_254_740_991L)?.takeIf { it > 0L } ?: return null
         } else if (o.has("dl")) {
@@ -1061,8 +1063,8 @@ object SupabaseSyncClient {
     }
 
     internal fun validChessHeader(m: RemoteDuelMatch): Boolean {
-        if (m.timerPolicy != "chess_45s") return true
-        if (m.p1BankMs !in 0..45_000 || m.p2BankMs !in 0..45_000) return false
+        val cap = chessBankMs(m.timerPolicy)?.toInt() ?: return true
+        if (m.p1BankMs !in 0..cap || m.p2BankMs !in 0..cap) return false
         val activeBank = when (m.currentTurnPlayer) {
             m.player1Id -> m.p1BankMs
             m.player2Id -> m.p2BankMs.takeIf { m.player2Id != null }
@@ -1072,7 +1074,7 @@ object SupabaseSyncClient {
         val participants = listOfNotNull(m.player1Id.takeIf { it.isNotBlank() }, m.player2Id)
         if (m.player1Id.isBlank() || m.player2Id?.isBlank() == true || participants.distinct().size != participants.size ||
             m.turnSeq < 0 || (m.currentTurnPlayer != null && m.currentTurnPlayer !in participants)) return false
-        val freshBanks = m.p1BankMs == 45_000 && m.p2BankMs == 45_000
+        val freshBanks = m.p1BankMs == cap && m.p2BankMs == cap
         val positiveBanks = m.p1BankMs > 0 && m.p2BankMs > 0
         val noResult = m.winnerId == null && m.endReason == null
         return when (m.status) {
@@ -1152,7 +1154,7 @@ object SupabaseSyncClient {
         secretToken: String,
         action: String,
         language: String = "en",
-        timerPolicy: String = "chess_45s",
+        timerPolicy: String = "chess_30s",
         matchFormat: String = "escalating",
         topicFilter: String = "",
         code: String? = null,
@@ -1393,7 +1395,7 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
-    suspend fun duelRematchAccept(prevMatchId: String, language: String = "en", timerPolicy: String = "chess_45s"): RemoteDuelMatch? =
+    suspend fun duelRematchAccept(prevMatchId: String, language: String = "en", timerPolicy: String = "chess_30s"): RemoteDuelMatch? =
         withContext(Dispatchers.IO) {
             if (!isFirebaseFunctionsActive) return@withContext null
             runCatching {
@@ -1680,7 +1682,7 @@ object SupabaseSyncClient {
         secretToken: String,
         targetUid: String,
         language: String = "en",
-        timerPolicy: String = "chess_45s",
+        timerPolicy: String = "chess_30s",
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isFirebaseFunctionsActive) return@withContext false
         runCatching {

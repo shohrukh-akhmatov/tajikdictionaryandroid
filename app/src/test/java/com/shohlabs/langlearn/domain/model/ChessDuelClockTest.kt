@@ -9,7 +9,7 @@ import org.junit.Test
 
 class ChessDuelClockTest {
     @Test fun alternatingMovesSpendOnlyActiveBankAndExactExpiryLoses() {
-        val initial = ChessDuelClock.start(0L)
+        val initial = ChessDuelClock.start(0L, CHESS_DUEL_45_POLICY)
         val one = initial.accepted(ChessDuelSide.PLAYER, 10_000L)!!
         assertEquals(35_000L, one.playerMs)
         assertEquals(45_000L, one.botMs)
@@ -29,7 +29,7 @@ class ChessDuelClockTest {
     }
 
     @Test fun invalidAndStaleMovesDoNotResetTheClock() {
-        val start = ChessDuelClock.start(100L)
+        val start = ChessDuelClock.start(100L, CHESS_DUEL_45_POLICY)
         assertSame(start, start.expire(200L))
         assertNull(start.accepted(ChessDuelSide.BOT, 200L))
         assertNull(start.accepted(ChessDuelSide.PLAYER, 99L))
@@ -53,5 +53,26 @@ class ChessDuelClockTest {
         assertFalse(chessVisitAdmits(first, null, false, true))
         assertFalse(chessVisitAdmits(first, second, true, true))
         assertFalse(chessVisitAdmits(second, second, true, false))
+    }
+
+    @Test fun newDefaultThirtySecondBanksSpendAtMostSixtySecondsCombined() {
+        val first = ChessDuelClock.start(0L)
+        assertEquals(30_000L, first.playerMs)
+        assertEquals(30_000L, first.botMs)
+        val one = first.accepted(ChessDuelSide.PLAYER, 8_000L)!!
+        assertEquals(22_000L, one.playerMs)
+        assertEquals(30_000L, one.botMs)
+        val two = one.accepted(ChessDuelSide.BOT, 20_000L)!!
+        assertEquals(22_000L, two.playerMs)
+        assertEquals(18_000L, two.botMs)
+        val three = two.accepted(ChessDuelSide.PLAYER, 41_999L)!!
+        assertEquals(1L, three.playerMs)
+        assertSame(three, three.expire(59_998L))
+        val timeout = three.expire(59_999L)
+        assertEquals(ChessDuelSide.BOT, timeout.timedOut)
+        assertEquals(0L, timeout.botMs)
+        assertEquals(30, duelTurnSeconds(CHESS_DUEL_POLICY))
+        assertEquals(45, duelTurnSeconds(CHESS_DUEL_45_POLICY))
+        assertEquals(0L, localPracticeTurnDurationMs("classic", CHESS_DUEL_45_POLICY, 1))
     }
 }

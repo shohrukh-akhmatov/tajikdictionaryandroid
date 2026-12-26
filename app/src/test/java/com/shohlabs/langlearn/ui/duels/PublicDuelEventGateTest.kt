@@ -180,4 +180,20 @@ class PublicDuelEventGateTest {
             m.copy(status = "voided", p2BankMs = 0, endReason = "cancelled")
         )) assertEquals(PublicDuelEventDecision.HOLD, PublicDuelEventGate(chessScope).consume(good.copy(match = bad)))
     }
+
+    @Test fun thirtySecondChessUsesSameStrictTransitionButCannotAdoptFortyFiveBank() {
+        val setup = initial.copy(match = initial.match.copy(timerPolicy = "chess_30s",
+            turnDeadlineEpochMs = 30_000L, p1BankMs = 30_000, p2BankMs = 30_000))
+        val chessScope = scope.copy(timerPolicy = "chess_30s")
+        val gate = PublicDuelEventGate(chessScope)
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(setup))
+        val first = next.copy(match = next.match.copy(timerPolicy = "chess_30s",
+            turnDeadlineEpochMs = 38_000L, p1BankMs = 22_000, p2BankMs = 30_000))
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(first))
+        val timeout = first.copy(revision = 12L, match = first.match.copy(
+            status = "finished", endReason = "timeout", winnerId = "p1", p2BankMs = 0))
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(timeout))
+        assertEquals(PublicDuelEventDecision.HOLD, PublicDuelEventGate(chessScope).consume(
+            setup.copy(match = setup.match.copy(p1BankMs = 45_000, p2BankMs = 45_000))))
+    }
 }

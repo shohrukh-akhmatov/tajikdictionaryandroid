@@ -405,4 +405,17 @@ class SupabaseSyncClientConfigTest {
         invalid(voided, "b2", 0)
         invalid(voided, "winner", "u1")
     }
+
+    @Test
+    fun defaultChessThirtyUsesOwnCapAndLegacyFortyFiveStillDecodes() {
+        val header = org.json.JSONObject("""{"tp":"chess_30s","p1":"u1","p2":"u2","st":"active","turn":"u1","seq":0,"dl":30000,"b1":30000,"b2":30000}""")
+        assertEquals(30_000, SupabaseSyncClient.parseMatchJson(header, "match")!!.p1BankMs)
+        for (bank in listOf(30_001, 45_000, 0)) {
+            assertNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(header.toString()).put("b1", bank), "match"))
+        }
+        val old = org.json.JSONObject(header.toString()).put("tp", "chess_45s").put("dl", 45_000)
+            .put("b1", 45_000).put("b2", 45_000)
+        assertEquals(45_000, SupabaseSyncClient.parseMatchJson(old, "match")!!.p1BankMs)
+        assertNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(old.toString()).put("tp", "chess_30s"), "match"))
+    }
 }

@@ -111,7 +111,7 @@ import com.shohlabs.langlearn.domain.model.PeerVerifyResult
 import com.shohlabs.langlearn.domain.model.adjudicateLocalPlayerDeadline
 import com.shohlabs.langlearn.domain.model.ChessDuelClock
 import com.shohlabs.langlearn.domain.model.ChessDuelSide
-import com.shohlabs.langlearn.domain.model.CHESS_DUEL_POLICY
+import com.shohlabs.langlearn.domain.model.chessBankMs
 import com.shohlabs.langlearn.domain.model.acceptChessMove
 import com.shohlabs.langlearn.domain.model.chessVisitAdmits
 import com.shohlabs.langlearn.domain.model.hasSpecificDuelTopic
@@ -313,7 +313,7 @@ internal fun DuelMatchScreen(
     val duelLanguage = activeMatch?.language ?: config.language
     val matchFormat = activeMatch?.matchFormat ?: config.matchFormat
     val timerPolicy = activeMatch?.timerPolicy ?: config.timerPolicy
-    val usesChessClock = timerPolicy == CHESS_DUEL_POLICY
+    val usesChessClock = chessBankMs(timerPolicy) != null
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val observedChessFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     val roundChessFrame = remember(config, botRestartNonce) { observedChessFrame }
@@ -476,7 +476,7 @@ internal fun DuelMatchScreen(
                 botTurnDeadlineMs = if (!usesChessClock && duration > 0L) now + duration else 0L
                 if (usesChessClock) {
                     chessNow = SystemClock.elapsedRealtime()
-                    chessClock = ChessDuelClock.start(chessNow)
+                    chessClock = ChessDuelClock.start(chessNow, timerPolicy)
                 }
                 isMyTurn = true
                 topicOpenerFound = true
@@ -1095,7 +1095,7 @@ internal fun DuelMatchScreen(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.duels_waiting_friend), fontWeight = FontWeight.Bold)
                             Text(
-                                (if (usesChessClock) stringResource(R.string.duel_chess_policy_label)
+                                (if (usesChessClock) stringResource(R.string.duel_chess_policy_label, turnSec)
                                     else stringResource(R.string.duel_seconds_per_turn, turnSec)) + " · " + stringResource(R.string.duels_share_link_hint),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -1109,7 +1109,7 @@ internal fun DuelMatchScreen(
                                             format = matchFormat,
                                             isAdult = true,
                                         ) ?: "https://jahon.web.app/duel/${config.friendInviteCode}?lang=en&fmt=classic"
-                                        val msg = if (usesChessClock) context.getString(R.string.duel_chess_policy_label) + "\n" + inviteUrl + "\n" + AppLinks.downloadUrl()
+                                        val msg = if (usesChessClock) context.getString(R.string.duel_chess_policy_label, turnSec) + "\n" + inviteUrl + "\n" + AppLinks.downloadUrl()
                                         else context.getString(R.string.duel_invite_message, turnSec, inviteUrl, AppLinks.downloadUrl())
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"

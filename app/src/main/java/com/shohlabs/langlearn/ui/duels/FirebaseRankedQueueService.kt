@@ -60,10 +60,10 @@ internal object RankedQueueWire {
         if (!identifier(principal.uid) || !identifier(principal.installId) ||
             principal.ownerEpoch.isBlank() || !generation.matches(key.generation) ||
             key.language != "en" || key.topicFilter.isNotEmpty() ||
-            key.timerPolicy != "chess_45s" ||
+            key.timerPolicy != "chess_30s" ||
             key.matchFormat !in setOf("classic", "escalating", "three_lives") ||
             key.championship) return null
-        // Only the current casual EN/45s-bank contract is eligible.
+        // Only the current casual EN/30s-bank contract is eligible.
         // Legacy timed rooms may still be observed; no new old-policy queue.
         // Local generation is the idempotent OPERATION ID, not a server ticket generation.
         return mapOf("action" to "enqueue", "installId" to principal.installId, "opId" to key.generation,
@@ -304,7 +304,7 @@ internal object FirebaseOnlineDuelService : RankedQueueService {
     }
 
     override suspend fun enqueue(key: RankedQueueKey, admits: () -> Boolean): RankedQueueReply {
-        if (!admits() || installId.isBlank() || key.timerPolicy != "chess_45s") return RankedQueueReply.Unconfirmed
+        if (!admits() || installId.isBlank() || key.timerPolicy != "chess_30s") return RankedQueueReply.Unconfirmed
         val body = org.json.JSONObject()
             .put("action", "enqueue")
             .put("installId", installId)
@@ -420,7 +420,7 @@ internal object FirebaseOnlineDuelService : RankedQueueService {
             .put("action", "create_friend_invite")
             .put("installId", installId)
             .put("matchFormat", format)
-            .put("timerPolicy", "chess_45s")
+            .put("timerPolicy", "chess_30s")
         val obj = SupabaseSyncClient.duelRawMatchmake(body) ?: return null
         if (obj.optString("status") != "waiting") return null
         val code = obj.optString("code").takeIf { it.length == 6 } ?: return null

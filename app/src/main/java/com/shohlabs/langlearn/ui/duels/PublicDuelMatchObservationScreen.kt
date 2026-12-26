@@ -34,6 +34,7 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.LearnOwnerReceipt
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.ProfileKind
+import com.shohlabs.langlearn.domain.model.chessBankMs
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import kotlinx.coroutines.CancellationException
@@ -190,7 +191,7 @@ internal class PublicDuelEventGate(private val scope: PublicDuelEventScope) {
                 (m.turnSeq == old.turnSeq && old.status == "active" &&
                     (m.requiredLetter != old.requiredLetter || m.minWordLength != old.minWordLength ||
                         m.p1Lives != old.p1Lives || m.p2Lives != old.p2Lives ||
-                        (if (m.timerPolicy == "chess_45s")
+                        (if (chessBankMs(m.timerPolicy) != null)
                             !validChessBankTransition(old, m)
                          else m.p1BankMs != old.p1BankMs || m.p2BankMs != old.p2BankMs) ||
                         (if (m.status == "active")
@@ -200,7 +201,7 @@ internal class PublicDuelEventGate(private val scope: PublicDuelEventScope) {
                                 (m.turnDeadlineEpochMs != null && m.turnDeadlineEpochMs != old.turnDeadlineEpochMs)))) ||
                 (m.turnSeq > old.turnSeq &&
                     (old.status != "active" || move?.playerId != old.currentTurnPlayer ||
-                        (m.timerPolicy == "chess_45s" && !validChessBankTransition(old, m)) ||
+                        (chessBankMs(m.timerPolicy) != null && !validChessBankTransition(old, m)) ||
                         (event.latest?.revision ?: 0L) <= previous.revision ||
                         event.latest?.revision != event.revision))
             ) return reject()
@@ -458,7 +459,7 @@ internal fun PublicDuelMatchObservationScreen(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 if (visibleState in listOf(PublicDuelObservationState.OBSERVED, PublicDuelObservationState.TERMINAL)) {
-                    observedMatch?.takeIf { it.timerPolicy == "chess_45s" }?.let { match ->
+                    observedMatch?.takeIf { chessBankMs(it.timerPolicy) != null }?.let { match ->
                         ReadOnlyChessBanks(match, routeBinding?.scope?.participantUid.orEmpty())
                     }
                 }

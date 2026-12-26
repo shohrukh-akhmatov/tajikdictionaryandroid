@@ -9,7 +9,7 @@ class FirebaseRankedQueueServiceTest {
     private val server = "22222222-2222-4222-8222-222222222222"
     private val other = "33333333-3333-4333-8333-333333333333"
     private val reservation = "44444444-4444-4444-8444-444444444444"
-    private val key = RankedQueueKey(local, "en", "chess_45s", "classic", "", false)
+    private val key = RankedQueueKey(local, "en", "chess_30s", "classic", "", false)
     private fun ticket(status: String, generation: String = server) =
         """{"result":{"status":"$status","ticketGeneration":"$generation","expiresAtMs":60000}}"""
     private fun offer(your: Boolean = false, their: Boolean = false, id: String = reservation) =
@@ -38,7 +38,7 @@ class FirebaseRankedQueueServiceTest {
         f.next = ticket("queued")
         assertEquals(RankedQueueReply.Waiting(key), adapter.enqueue(key) { true })
         assertEquals(mapOf("action" to "enqueue", "installId" to "installation", "opId" to local,
-            "language" to "en", "timerPolicy" to "chess_45s", "matchFormat" to "classic", "championship" to false), f.sent.single())
+            "language" to "en", "timerPolicy" to "chess_30s", "matchFormat" to "classic", "championship" to false), f.sent.single())
         f.next = ticket("queued")
         assertEquals(RankedQueueReply.Waiting(key), adapter.observe(key) { true })
         assertEquals(mapOf("action" to "status", "installId" to "installation", "ticketGeneration" to server), f.sent.last())
@@ -180,6 +180,7 @@ class FirebaseRankedQueueServiceTest {
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(language = "ru")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(topicFilter = "x")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(championship = true)))
+        assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "chess_45s")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "per_turn_30s")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "per_turn_45s")))
         assertNull(RankedQueueWire.enqueue(Fake().principal, key.copy(timerPolicy = "per_turn_60s")))
