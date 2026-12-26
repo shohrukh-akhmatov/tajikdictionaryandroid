@@ -1656,7 +1656,7 @@ object SupabaseSyncClient {
     )
 
     suspend fun duelFetchMatchStateEnvelope(matchId: String): MatchStateEnvelope = withContext(Dispatchers.IO) {
-        if (!isFirebaseFunctionsActive) {
+        if (!FirebaseOnlineIdentityCoordinator.onlineGameplayAvailable() || !isFirebaseFunctionsActive) {
             return@withContext MatchStateEnvelope(null, null, null, null, null)
         }
         runCatching {
@@ -1678,7 +1678,7 @@ object SupabaseSyncClient {
     }
 
     suspend fun duelRawMatchmake(body: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
-        if (!isFirebaseFunctionsActive) return@withContext null
+        if (!FirebaseOnlineIdentityCoordinator.onlineGameplayAvailable() || !isFirebaseFunctionsActive) return@withContext null
         runCatching {
             val raw = postFirebaseFunction("duelMatchmake", body) ?: return@runCatching null
             JSONObject(raw)

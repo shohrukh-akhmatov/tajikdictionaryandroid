@@ -1385,7 +1385,12 @@ internal fun DuelsHubScreen(
                                 }
                             }
                             val profileId = observedHubOwner?.learner?.profileId ?: "default"
+        val onlinePilotAvailable = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.onlineGameplayAvailable()
         fun runAfterAdultConsent(action: () -> Unit) {
+            if (!onlinePilotAvailable) {
+                Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
+                return
+            }
             if (com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasConfirmedAdultConsent(context, profileId)) {
                 action()
             } else {
@@ -1393,7 +1398,7 @@ internal fun DuelsHubScreen(
                 showAdultConsentDialog = true
             }
         }
-        if (showAdultConsentDialog) {
+        if (onlinePilotAvailable && showAdultConsentDialog) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showAdultConsentDialog = false; pendingOnlineAction = null },
                 title = { Text("Online Duels (18+)") },
@@ -1414,7 +1419,7 @@ internal fun DuelsHubScreen(
                 },
             )
         }
-        activeReservation?.let { res ->
+        activeReservation?.takeIf { onlinePilotAvailable }?.let { res ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = {},
                 title = { Text("Opponent found!") },
@@ -1475,9 +1480,10 @@ internal fun DuelsHubScreen(
                 },
             )
         }
-        LaunchedEffect(friendInvite?.code) {
+        LaunchedEffect(friendInvite?.code, onlinePilotAvailable) {
+            if (!onlinePilotAvailable) return@LaunchedEffect
             val inv = friendInvite ?: return@LaunchedEffect
-            while (friendInvite?.code == inv.code) {
+            while (onlinePilotAvailable && friendInvite?.code == inv.code) {
                 delay(1500L)
                 val (status, match) = FirebaseOnlineDuelService.pollFriendInvite(inv.code)
                 if (status == "matched" && match != null) {
@@ -1496,7 +1502,7 @@ internal fun DuelsHubScreen(
         }
         // Main lobby list
         if (!isChildProfile) {
-                                val rankedReady = permitsRankedHubStart(rankedQueueService != null,
+                                val rankedReady = onlinePilotAvailable && permitsRankedHubStart(rankedQueueService != null,
                                     publicDuelEvents != null, renderedPublicOrigin != null)
                                 Button(
                                     onClick = {
@@ -1546,7 +1552,7 @@ internal fun DuelsHubScreen(
                                 Text(stringResource(R.string.duels_practice_with_bot))
                             }
                             if (!isChildProfile && (privateCallService == null || hallOwner == null) && invitation == null) {
-                                val inv = friendInvite
+                                val inv = friendInvite?.takeIf { onlinePilotAvailable }
                                 if (inv != null) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("Share code with friend: ${inv.code}", fontWeight = FontWeight.Bold)
@@ -1582,7 +1588,7 @@ internal fun DuelsHubScreen(
                                                 }
                                             }
                                         },
-                                        enabled = !isFriendBusy && activeDuelConfig == null,
+                                        enabled = onlinePilotAvailable && !isFriendBusy && activeDuelConfig == null,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1596,13 +1602,14 @@ internal fun DuelsHubScreen(
                                     ) {
                                         androidx.compose.material3.OutlinedTextField(
                                             value = joinCodeInput,
+                                            enabled = onlinePilotAvailable,
                                             onValueChange = { joinCodeInput = it.uppercase().take(6) },
                                             label = { Text("6-letter code") },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f),
                                         )
                                         Button(
-                                            enabled = !isFriendBusy && joinCodeInput.trim().length >= 6 && activeDuelConfig == null,
+                                            enabled = onlinePilotAvailable && !isFriendBusy && joinCodeInput.trim().length >= 6 && activeDuelConfig == null,
                                             onClick = {
                                                 val code = joinCodeInput.trim().uppercase()
                                                 runAfterAdultConsent {

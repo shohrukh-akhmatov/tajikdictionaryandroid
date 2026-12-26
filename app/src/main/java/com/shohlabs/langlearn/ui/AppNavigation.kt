@@ -1224,8 +1224,8 @@ internal fun TajikDictionaryRoot(
                         }
                     },
                     weeklySprintAvailable = sourceSnapshot?.settings?.profile?.isChild == false,
-                    rankedQueueService = if (!activeProfile.isChild) com.shohlabs.langlearn.ui.duels.FirebaseOnlineDuelService else null,
-                    publicDuelEvents = if (!activeProfile.isChild) com.shohlabs.langlearn.ui.duels.FirebaseOnlineDuelEventAdapter else null,
+                    rankedQueueService = null, // Await the verified participation / current-authority provider.
+                    publicDuelEvents = null,
                     onOpenEntry = { id -> navController.navigate("entry/$id") },
                     headerActions = {
                         HeaderProfileActions(

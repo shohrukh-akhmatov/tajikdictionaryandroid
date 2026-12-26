@@ -473,7 +473,7 @@ internal object FirebaseOnlineDuelEventAdapter : PublicDuelMatchEventAdapter {
         admit: suspend () -> Boolean,
     ): kotlinx.coroutines.flow.Flow<PublicDuelMatchEvent> = kotlinx.coroutines.flow.flow {
         var lastRev = -1L
-        while (admit()) {
+        while (com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.onlineGameplayAvailable() && admit()) {
             val env = SupabaseSyncClient.duelFetchMatchStateEnvelope(binding.scope.matchId)
             val match = env.match
             val rev = env.serverRevision

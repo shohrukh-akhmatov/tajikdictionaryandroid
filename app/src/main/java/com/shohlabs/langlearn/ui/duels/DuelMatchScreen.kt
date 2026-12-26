@@ -253,7 +253,9 @@ internal fun DuelMatchScreen(
     originalOnlineLaunch: PublicDuelOriginalLaunch? = null,
     originalOnlineLaunchCurrent: (PublicDuelOriginalLaunch) -> Boolean = { false },
 ) {
-    if (false) {
+    // Until a verified current participation provider is mounted, online launches
+    // use the existing read-only admission path, never a synthetic active match.
+    if (config.isOnline) {
         PublicDuelMatchObservationScreen(
             config, onlineEvents, originalOnlineLaunch, originalOnlineLaunchCurrent,
             userData, settings, onBack, modifier,

@@ -27,6 +27,10 @@ object FirebaseOnlineIdentityCoordinator {
 
     fun hasStoredAccount(): Boolean = FirebaseAuthSession.hasStoredAccount()
 
+    // A local consent flag or anonymous UID is not a verified participant receipt.
+    // Online gameplay remains held until the live server event/current owner provider is bound.
+    internal fun onlineGameplayAvailable(): Boolean = false
+
     suspend fun ensureReadyForOnline(
         context: Context,
         settings: SettingsRepository,
@@ -34,7 +38,7 @@ object FirebaseOnlineIdentityCoordinator {
         isChildProfile: Boolean,
         appLang: String,
     ): String? = withContext(Dispatchers.IO) {
-        if (isChildProfile || FirebaseAuthSession.deletionPending()) return@withContext null
+        if (!onlineGameplayAvailable() || isChildProfile || FirebaseAuthSession.deletionPending()) return@withContext null
         // 1. Ensure fresh remote config with approved Firebase URLs
         SupabaseSyncClient.fetchRemoteConfigCached(settings)
         // 2. Ensure App Check token is available
