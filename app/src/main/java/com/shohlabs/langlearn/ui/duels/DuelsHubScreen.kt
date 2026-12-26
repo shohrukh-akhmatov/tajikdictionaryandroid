@@ -79,6 +79,7 @@ import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.data.user.SavedRowsOrigin
 import com.shohlabs.langlearn.data.user.UserDataRepository
 import com.shohlabs.langlearn.domain.model.BotDifficulty
+import com.shohlabs.langlearn.domain.model.CHESS_DUEL_POLICY
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
@@ -499,7 +500,7 @@ internal fun DuelsHubScreen(
     val selectedFormat = "classic"
     // Preserve the approved choices in compact action menus, not separate cards.
     var botDifficulty by rememberSaveable { mutableStateOf(BotDifficulty.MEDIUM) }
-    var selectedTimerPolicy by rememberSaveable { mutableStateOf("per_turn_30s") }
+    val selectedTimerPolicy = CHESS_DUEL_POLICY
     var showAdultConsentDialog by remember { mutableStateOf(false) }
     var pendingOnlineAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeReservation by remember { mutableStateOf<OnlineReservationUiState?>(null) }
@@ -508,15 +509,7 @@ internal fun DuelsHubScreen(
     var joinCodeInput by remember { mutableStateOf("") }
     var isFriendBusy by remember { mutableStateOf(false) }
     var isPreparingOnline by remember { mutableStateOf(false) }
-    var timerMenuOpen by remember(renderedVisit) { mutableStateOf(false) }
     var difficultyMenuOpen by remember(renderedVisit) { mutableStateOf(false) }
-    val turnLengthChoices = remember {
-        listOf(
-            "per_turn_60s" to R.string.duels_length_usual_60s,
-            "per_turn_45s" to R.string.duels_length_standard_45s,
-            "per_turn_30s" to R.string.duels_length_blitz_30s,
-        )
-    }
 
     var activeDuelConfig by remember { mutableStateOf<DuelLaunchConfig?>(null) }
     var activePublicLaunch by remember { mutableStateOf<PublicDuelOriginalLaunch?>(null) }
@@ -682,7 +675,7 @@ internal fun DuelsHubScreen(
 
     fun permitIdleDuelBanner(): Boolean =
         hubVisit.token === renderedVisit && idleLobbyNow() &&
-            !timerMenuOpen && !difficultyMenuOpen && hallOpening == null &&
+            !difficultyMenuOpen && hallOpening == null &&
             (hallOwner == null || (archiveStatus != HallArchiveStatus.NOT_CHECKED &&
                 archiveStatus != HallArchiveStatus.LOADING)) &&
             !isChildProfile && adultOwner != null &&
@@ -1345,26 +1338,8 @@ internal fun DuelsHubScreen(
                             // Two compact selectors retain timing/difficulty without
                             // adding an information card or cluttering the game actions.
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.weight(1f)) {
-                                    TextButton(onClick = { timerMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(
-                                            stringResource(turnLengthChoices.firstOrNull {
-                                                it.first == selectedTimerPolicy
-                                            }?.second ?: R.string.duels_length_standard_45s),
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
-                                    }
-                                    DropdownMenu(expanded = timerMenuOpen, onDismissRequest = { timerMenuOpen = false }) {
-                                        turnLengthChoices.forEach { (policy, label) ->
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(label)) },
-                                                onClick = { selectedTimerPolicy = policy; timerMenuOpen = false },
-                                                modifier = Modifier.semantics { selected = policy == selectedTimerPolicy },
-                                            )
-                                        }
-                                    }
-                                }
+                                Text(stringResource(R.string.duel_chess_policy_label),
+                                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Box(Modifier.weight(1f)) {
                                     TextButton(onClick = { difficultyMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
                                         Text(
@@ -1515,7 +1490,7 @@ internal fun DuelsHubScreen(
                                                         .ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
                                                     if (uid != null) {
                                                         FirebaseOnlineDuelService.setInstallId(settings.getOrCreateInstallId())
-                                                        startLiveSearch("per_turn_30s")
+                                                        startLiveSearch(CHESS_DUEL_POLICY)
                                                     } else {
                                                         Toast.makeText(context, R.string.duels_online_unavailable_try_bot, Toast.LENGTH_SHORT).show()
                                                     }

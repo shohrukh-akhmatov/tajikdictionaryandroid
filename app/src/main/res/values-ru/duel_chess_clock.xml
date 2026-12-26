@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_chess_policy_label">45 секунд на игрока • всего</string>
+    <string name="duel_chess_you_time">Вы: %1$d с</string>
+    <string name="duel_chess_bot_time">Бот: %1$d с</string>
+    <string name="duel_chess_opponent_time">Соперник: %1$d с</string>
+</resources>

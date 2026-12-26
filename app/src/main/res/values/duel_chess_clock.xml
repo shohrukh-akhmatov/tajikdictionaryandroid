@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duel_chess_policy_label">45 seconds per player • total time</string>
+    <string name="duel_chess_you_time">You: %1$d s</string>
+    <string name="duel_chess_bot_time">Bot: %1$d s</string>
+    <string name="duel_chess_opponent_time">Opponent: %1$d s</string>
+</resources>

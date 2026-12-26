@@ -143,4 +143,24 @@ class PublicDuelEventGateTest {
         repeat(511) { assertEquals(PublicDuelEventDecision.DUPLICATE, gate.consume(initial)) }
         assertEquals(PublicDuelEventDecision.HOLD, gate.consume(initial))
     }
+
+    @Test fun chessBanksNeverResetAndExactTimeoutCanSettleOnSameSequence() {
+        val setup = initial.copy(match = initial.match.copy(timerPolicy = "chess_45s",
+            turnDeadlineEpochMs = 45_000L, p1BankMs = 45_000, p2BankMs = 45_000))
+        val gate = PublicDuelEventGate(scope.copy(timerPolicy = "chess_45s"))
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(setup))
+        val first = next.copy(match = next.match.copy(timerPolicy = "chess_45s",
+            turnDeadlineEpochMs = 55_000L, p1BankMs = 35_000, p2BankMs = 45_000))
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(first))
+        val timeout = first.copy(revision = 12L, match = first.match.copy(
+            status = "finished", endReason = "timeout", winnerId = "p1", p2BankMs = 0))
+        assertEquals(PublicDuelEventDecision.ACCEPT, gate.consume(timeout))
+        for (bad in listOf(first.copy(match = first.match.copy(p1BankMs = 45_000)),
+            first.copy(match = first.match.copy(p2BankMs = 44_000)),
+            first.copy(match = first.match.copy(turnDeadlineEpochMs = 60_000L)))) {
+            val rejected = PublicDuelEventGate(scope.copy(timerPolicy = "chess_45s"))
+            assertEquals(PublicDuelEventDecision.ACCEPT, rejected.consume(setup))
+            assertEquals(PublicDuelEventDecision.HOLD, rejected.consume(bad))
+        }
+    }
 }

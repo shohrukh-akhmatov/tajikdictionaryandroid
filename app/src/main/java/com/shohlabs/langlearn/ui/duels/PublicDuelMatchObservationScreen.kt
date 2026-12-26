@@ -3,6 +3,7 @@ package com.shohlabs.langlearn.ui.duels
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -138,7 +140,8 @@ internal class PublicDuelEventGate(private val scope: PublicDuelEventScope) {
             m.player1Id != scope.player1Uid || m.player2Id != scope.player2Uid ||
             m.turnSeq !in 0..512 || event.revision < m.turnSeq.toLong() + 1L ||
             m.minWordLength !in 2..5 || !asciiLetter(m.requiredLetter) ||
-            m.p1Lives !in 0..3 || m.p2Lives !in 0..3 || m.p1BankMs < 0 || m.p2BankMs < 0
+            m.p1Lives !in 0..3 || m.p2Lives !in 0..3 || m.p1BankMs < 0 || m.p2BankMs < 0 ||
+            !SupabaseSyncClient.validChessHeader(m)
         ) return reject()
         val participants = listOf(scope.player1Uid, scope.player2Uid)
         if (m.currentTurnPlayer != null && m.currentTurnPlayer !in participants) return reject()
@@ -187,7 +190,9 @@ internal class PublicDuelEventGate(private val scope: PublicDuelEventScope) {
                 (m.turnSeq == old.turnSeq && old.status == "active" &&
                     (m.requiredLetter != old.requiredLetter || m.minWordLength != old.minWordLength ||
                         m.p1Lives != old.p1Lives || m.p2Lives != old.p2Lives ||
-                        m.p1BankMs != old.p1BankMs || m.p2BankMs != old.p2BankMs ||
+                        (if (m.timerPolicy == "chess_45s")
+                            !validChessBankTransition(old, m)
+                         else m.p1BankMs != old.p1BankMs || m.p2BankMs != old.p2BankMs) ||
                         (if (m.status == "active")
                             m.currentTurnPlayer != old.currentTurnPlayer || m.turnDeadlineEpochMs != old.turnDeadlineEpochMs
                          else
@@ -195,12 +200,38 @@ internal class PublicDuelEventGate(private val scope: PublicDuelEventScope) {
                                 (m.turnDeadlineEpochMs != null && m.turnDeadlineEpochMs != old.turnDeadlineEpochMs)))) ||
                 (m.turnSeq > old.turnSeq &&
                     (old.status != "active" || move?.playerId != old.currentTurnPlayer ||
+                        (m.timerPolicy == "chess_45s" && !validChessBankTransition(old, m)) ||
                         (event.latest?.revision ?: 0L) <= previous.revision ||
                         event.latest?.revision != event.revision))
             ) return reject()
         }
         last = event
         return PublicDuelEventDecision.ACCEPT
+    }
+
+    private fun validChessBankTransition(old: SupabaseSyncClient.RemoteDuelMatch,
+                                         next: SupabaseSyncClient.RemoteDuelMatch): Boolean {
+        val oldActive = old.currentTurnPlayer ?: return false
+        val player1Active = oldActive == old.player1Id
+        val oldBank = if (player1Active) old.p1BankMs else old.p2BankMs
+        val nextBank = if (player1Active) next.p1BankMs else next.p2BankMs
+        val oldInactive = if (player1Active) old.p2BankMs else old.p1BankMs
+        val nextInactive = if (player1Active) next.p2BankMs else next.p1BankMs
+        val oldDeadline = old.turnDeadlineEpochMs ?: return false
+        if (nextInactive != oldInactive || nextBank > oldBank) return false
+        if (next.turnSeq == old.turnSeq) {
+            if (next.status == "finished" && next.endReason in setOf("timeout", "resign")) {
+                return next.currentTurnPlayer == oldActive && next.turnDeadlineEpochMs == oldDeadline &&
+                    (if (next.endReason == "timeout") nextBank == 0 else nextBank > 0)
+            }
+            return nextBank == oldBank
+        }
+        // New active deadline encodes the accepted move's server timestamp.
+        val nextDeadline = next.turnDeadlineEpochMs ?: return false
+        if (next.status != "active" || next.currentTurnPlayer == oldActive || nextInactive <= 0) return false
+        val acceptedAt = nextDeadline - nextInactive.toLong()
+        return acceptedAt >= oldDeadline - oldBank.toLong() && acceptedAt < oldDeadline &&
+            oldDeadline - acceptedAt == nextBank.toLong()
     }
 
     private fun asciiLetter(value: String): Boolean = value.length == 1 && value[0] in 'a'..'z'
@@ -291,6 +322,11 @@ internal fun PublicDuelMatchObservationScreen(
         mutableStateOf(PublicDuelObservationState.UNAVAILABLE)
     }
 
+    var observedMatch by remember(config, original, originalLaunch, adapter, routeBinding, observedBinding,
+        observedOwner, frame, observedWitness, observedAttachmentLive, renderedVisit) {
+        mutableStateOf<SupabaseSyncClient.RemoteDuelMatch?>(null)
+    }
+
     LaunchedEffect(config, original, originalLaunch, adapter, routeBinding, observedBinding,
         observedOwner, frame, observedWitness, observedAttachmentLive, renderedVisit) {
         val launch = original ?: return@LaunchedEffect
@@ -346,6 +382,7 @@ internal fun PublicDuelMatchObservationScreen(
                                 when (gate.consume(event)) {
                                     PublicDuelEventDecision.ACCEPT -> {
                                         val terminal = event.match.status in listOf("finished", "voided")
+                                        observedMatch = event.match
                                         state = if (terminal) PublicDuelObservationState.TERMINAL else PublicDuelObservationState.OBSERVED
                                         keep = !terminal
                                     }
@@ -420,8 +457,41 @@ internal fun PublicDuelMatchObservationScreen(
                     }),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+                if (visibleState in listOf(PublicDuelObservationState.OBSERVED, PublicDuelObservationState.TERMINAL)) {
+                    observedMatch?.takeIf { it.timerPolicy == "chess_45s" }?.let { match ->
+                        ReadOnlyChessBanks(match, routeBinding?.scope?.participantUid.orEmpty())
+                    }
+                }
                 TextButton(onClick = { visit = null; onBack() }) { Text(stringResource(R.string.back)) }
             }
         }
+    }
+}
+
+/** Only the last admitted server header drives this informational countdown;
+ * no tick can authorize a move, settle a result, or request Firebase. */
+@Composable
+private fun ReadOnlyChessBanks(match: SupabaseSyncClient.RemoteDuelMatch, participant: String) {
+    var now by remember(match) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(match) {
+        while (match.status == "active") {
+            now = System.currentTimeMillis()
+            if (now >= (match.turnDeadlineEpochMs ?: 0L)) break
+            delay(250L)
+        }
+    }
+    fun seconds(uid: String?, bank: Int): Int {
+        val remaining = if (match.status == "active" && uid != null && uid == match.currentTurnPlayer)
+            minOf(bank.toLong(), ((match.turnDeadlineEpochMs ?: 0L) - now).coerceAtLeast(0L))
+            else bank.toLong()
+        return ((remaining + 999L) / 1000L).toInt()
+    }
+    val selfP1 = participant == match.player1Id
+    if (!selfP1 && participant != match.player2Id) return
+    val player = seconds(participant, if (selfP1) match.p1BankMs else match.p2BankMs)
+    val opponent = seconds(if (selfP1) match.player2Id else match.player1Id, if (selfP1) match.p2BankMs else match.p1BankMs)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(R.string.duel_chess_you_time, player))
+        Text(stringResource(R.string.duel_chess_opponent_time, opponent))
     }
 }

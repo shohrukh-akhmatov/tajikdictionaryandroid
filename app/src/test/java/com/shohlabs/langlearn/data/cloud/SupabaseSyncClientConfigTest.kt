@@ -361,4 +361,20 @@ class SupabaseSyncClientConfigTest {
         assertEquals("lex-v2", match.lexiconVersion)
         assertEquals("2026-W52", match.champWeek)
     }
+
+    @Test
+    fun compactChessHeaderRequiresExactBanksAndLegacyStillParses() {
+        val good = org.json.JSONObject("""{"tp":"chess_45s","p1":"u1","p2":"u2","st":"active","turn":"u1","seq":0,"dl":45000,"b1":45000,"b2":45000}""")
+        val match = SupabaseSyncClient.parseMatchJson(good, "match")!!
+        assertEquals(45000, match.p1BankMs)
+        assertEquals(45000, match.p2BankMs)
+        for (value in listOf<Any>("45000", 45001, -1, 1.5, org.json.JSONObject.NULL)) {
+            assertNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(good.toString()).put("b1", value), "match"))
+        }
+        assertNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(good.toString()).also { it.remove("b2") }, "match"))
+        assertNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(good.toString()).put("dl", "45000"), "match"))
+        assertNotNull(SupabaseSyncClient.parseMatchJson(org.json.JSONObject(good.toString()).also {
+            it.put("tp", "per_turn_45s"); it.remove("b1"); it.remove("b2")
+        }, "match"))
+    }
 }

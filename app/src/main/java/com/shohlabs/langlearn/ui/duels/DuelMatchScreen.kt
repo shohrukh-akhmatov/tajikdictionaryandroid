@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.duels
 
 import android.content.Intent
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -74,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.core.AppLinks
 import com.shohlabs.langlearn.data.cloud.SupabaseSyncClient
@@ -104,6 +109,11 @@ import com.shohlabs.langlearn.domain.model.Language
 import com.shohlabs.langlearn.domain.model.OfflinePracticeBotEngine
 import com.shohlabs.langlearn.domain.model.PeerVerifyResult
 import com.shohlabs.langlearn.domain.model.adjudicateLocalPlayerDeadline
+import com.shohlabs.langlearn.domain.model.ChessDuelClock
+import com.shohlabs.langlearn.domain.model.ChessDuelSide
+import com.shohlabs.langlearn.domain.model.CHESS_DUEL_POLICY
+import com.shohlabs.langlearn.domain.model.acceptChessMove
+import com.shohlabs.langlearn.domain.model.chessVisitAdmits
 import com.shohlabs.langlearn.domain.model.hasSpecificDuelTopic
 import com.shohlabs.langlearn.domain.model.localPracticePlayerDeadline
 import com.shohlabs.langlearn.domain.model.localPracticeTurnDurationMs
@@ -294,11 +304,44 @@ internal fun DuelMatchScreen(
     var disputeBanner by remember { mutableStateOf<String?>(null) }
     var peerReaction by remember { mutableStateOf<String?>(null) }
     var botTurnDeadlineMs by remember { mutableLongStateOf(0L) }
+    var chessClock by remember { mutableStateOf<ChessDuelClock?>(null) }
+    var chessNow by remember { mutableLongStateOf(0L) }
+    var chessBotVisit by remember { mutableStateOf<Any?>(null) }
+    var botTask by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var botRestartNonce by remember { mutableIntStateOf(0) }
 
     val duelLanguage = activeMatch?.language ?: config.language
     val matchFormat = activeMatch?.matchFormat ?: config.matchFormat
     val timerPolicy = activeMatch?.timerPolicy ?: config.timerPolicy
+    val usesChessClock = timerPolicy == CHESS_DUEL_POLICY
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val observedChessFrame by settings.practicePresentation.collectAsStateWithLifecycle()
+    val roundChessFrame = remember(config, botRestartNonce) { observedChessFrame }
+    var chessVisit by remember(lifecycle, config) { mutableStateOf<Any?>(null) }
+    DisposableEffect(lifecycle, config, usesChessClock) {
+        fun resume() {
+            if (usesChessClock && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && chessVisit == null) {
+                chessVisit = Any()
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resume()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    chessVisit = null
+                    if (usesChessClock) botTask?.cancel()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        resume()
+        onDispose { lifecycle.removeObserver(observer); chessVisit = null; if (usesChessClock) botTask?.cancel() }
+    }
+    val renderedChessVisit = chessVisit
+    fun chessVisitCurrent(expected: Any?): Boolean = chessVisitAdmits(expected, chessVisit,
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        settings.practicePresentation.value === roundChessFrame)
     val topicFilter = activeMatch?.topicFilter ?: config.topicFilter
     val needsTopicOpener = !config.isOnline && hasSpecificDuelTopic(topicFilter)
     var topicOpenerFound by remember(config.isOnline, duelLanguage, topicFilter, botRestartNonce) {
@@ -388,6 +431,8 @@ internal fun DuelMatchScreen(
             isMyTurn = false
             isBotThinking = false
             botTurnDeadlineMs = 0L
+            chessClock = null
+            chessBotVisit = null
             typedWord = ""
             turnSeq = 0
             requiredLetter = "a"
@@ -428,7 +473,11 @@ internal fun DuelMatchScreen(
                 minWordLength = 2
                 val duration = localPracticeTurnDurationMs(matchFormat, timerPolicy, turnSeq)
                 val now = System.currentTimeMillis()
-                botTurnDeadlineMs = if (duration > 0L) now + duration else 0L
+                botTurnDeadlineMs = if (!usesChessClock && duration > 0L) now + duration else 0L
+                if (usesChessClock) {
+                    chessNow = SystemClock.elapsedRealtime()
+                    chessClock = ChessDuelClock.start(chessNow)
+                }
                 isMyTurn = true
                 topicOpenerFound = true
             }
@@ -551,10 +600,61 @@ internal fun DuelMatchScreen(
     val renderedDeadlineTurn = turnSeq
     val renderedPlayerDeadline = botTurnDeadlineMs
     val renderedPlayerLives = myLives
+    val renderedChessClock = chessClock
+
+    fun publishChessTimeout(clock: ChessDuelClock) {
+        val loser = clock.timedOut ?: return
+        chessClock = clock
+        isMyTurn = false
+        isBotThinking = false
+        matchEndedReason = if (loser == ChessDuelSide.PLAYER) "timeout" else "bot_timeout"
+        matchWon = loser == ChessDuelSide.BOT
+        showPostMatchSheet = true
+    }
+
+    fun consumeChessDeadline(expected: ChessDuelClock?): Boolean {
+        if (!usesChessClock) return false
+        if (!chessVisitCurrent(renderedChessVisit) || !localOpeningReady || matchEndedReason != null || expected == null || chessClock !== expected) return true
+        chessNow = SystemClock.elapsedRealtime()
+        val expired = expected.expire(chessNow)
+        if (expired.timedOut != null) {
+            publishChessTimeout(expired)
+            return true
+        }
+        return false
+    }
+
+    fun switchChessClock(expected: ChessDuelClock?, side: ChessDuelSide): Boolean {
+        if (!usesChessClock) return true
+        if (consumeChessDeadline(expected)) return false
+        chessNow = SystemClock.elapsedRealtime()
+        val switched = acceptChessMove(chessClock, expected, side, chessNow) ?: return false
+        if (switched.timedOut != null) {
+            publishChessTimeout(switched)
+            return false
+        }
+        chessClock = switched
+        return true
+    }
+
+    fun finishChessClock(expected: ChessDuelClock?): Boolean {
+        if (!usesChessClock) return true
+        if (consumeChessDeadline(expected)) return false
+        chessNow = SystemClock.elapsedRealtime()
+        val current = expected ?: return false
+        val expired = current.expire(chessNow)
+        if (expired.timedOut != null) {
+            publishChessTimeout(expired)
+            return false
+        }
+        chessClock = current.freeze(chessNow)
+        return true
+    }
 
     fun consumeLocalPlayerDeadline(nowMs: Long): Boolean {
         // A stale callback must never consume a replacement round's deadline.
         if (renderedDeadlineRound != botRestartNonce) return true
+        if (usesChessClock) return consumeChessDeadline(renderedChessClock)
         val timeout = adjudicateLocalPlayerDeadline(
             nowMs = nowMs,
             deadlineMs = botTurnDeadlineMs,
@@ -586,7 +686,7 @@ internal fun DuelMatchScreen(
     // adjudicator is idle during bot thinking and untimed rounds. A timed
     // player turn runs immediately, then on the existing 250ms cadence;
     // renewing a three-lives deadline does not restart the same turn loop.
-    fun tickerEligible(): Boolean = localPlayerDeadlineTickerEligible(
+    fun tickerEligible(): Boolean = !usesChessClock && localPlayerDeadlineTickerEligible(
         isOnline = config.isOnline,
         openingReady = localOpeningReady,
         isMyTurn = isMyTurn,
@@ -605,8 +705,163 @@ internal fun DuelMatchScreen(
         }
     }
 
+    fun launchLocalBotReply() {
+        if (!isBotThinking || isMyTurn || matchEndedReason != null ||
+            (usesChessClock && (!chessVisitCurrent(renderedChessVisit) ||
+                chessClock?.active != ChessDuelSide.BOT))) return
+        val expectedRound = botRestartNonce
+        val expectedBotClock = chessClock
+        val expectedBotVisit = renderedChessVisit
+        val expectedPlayerMove = chainMoves.lastOrNull()?.takeIf { it.isMine } ?: run {
+            if (usesChessClock && finishChessClock(expectedBotClock)) {
+                isBotThinking = false
+                matchWon = null
+                matchEndedReason = "bot_reply_unavailable"
+                showPostMatchSheet = true
+            }
+            return
+        }
+        chessBotVisit = expectedBotVisit
+        val replyLetter = requiredLetter
+        val replyMinLength = minWordLength
+        val newSeq = turnSeq
+        val expectedBotSeq = newSeq + 1
+        val nextBotMinimum = duelMinimumAfterSequence(matchFormat, expectedBotSeq)
+        val replyUsed = chainMoves.mapNotNull { it.lemmaEntryId }.toSet()
+        val replyLanguage = duelLanguage
+        val replyTopic = topicFilter
+        val replyTurn = newSeq / 2
+        fun currentBotTurn(): Boolean =
+            canApplyLocalBotReply(expectedRound, botRestartNonce, newSeq, turnSeq,
+                isMyTurn, isBotThinking, matchEndedReason != null,
+                samePlayerMove = chainMoves.lastOrNull() === expectedPlayerMove) &&
+                requiredLetter == replyLetter && minWordLength == replyMinLength &&
+                (!usesChessClock || (chessClock === expectedBotClock && chessVisitCurrent(expectedBotVisit)))
+
+        if (usesChessClock) botTask?.cancel()
+        botTask = scope.launch {
+            // One full wait for each actual bot attempt; no human deadline
+            // until a legal reply returns control. Three-lives misses retry
+            // only while the same original turn and round remain current.
+            while (currentBotTurn()) {
+                if (consumeChessDeadline(expectedBotClock)) return@launch
+                val plan = try {
+                    withContext(Dispatchers.Default) {
+                        bot.planTurn(
+                            lang = replyLanguage, requiredLetter = replyLetter,
+                            usedLemmaIds = replyUsed, difficulty = config.botDifficulty,
+                            minLength = replyMinLength, topicFilter = replyTopic, turn = replyTurn,
+                        )
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (currentBotTurn() && !consumeChessDeadline(expectedBotClock)) {
+                        if (!finishChessClock(expectedBotClock)) return@launch
+                        isBotThinking = false
+                        matchEndedReason = "bot_reply_unavailable"
+                        matchWon = null
+                        showPostMatchSheet = true
+                    }
+                    return@launch
+                }
+                if (!currentBotTurn() || consumeChessDeadline(expectedBotClock)) return@launch
+                delay(plan.delayMs)
+                if (!currentBotTurn() || consumeChessDeadline(expectedBotClock)) return@launch
+                val reply = plan.word
+                if (reply == null) {
+                    // A chess-clock bot hesitation consumes its actual time;
+                    // it isn't an invented per-turn timeout or fresh bank.
+                    if (usesChessClock && !plan.exhausted) continue
+                    val missed = localBotMissOutcome(matchFormat, oppLives, plan.exhausted)
+                    oppLives = missed.remainingLives
+                    if (missed.retry) {
+                        localError = context.getString(R.string.duel_bot_missed_life, oppLives)
+                        continue
+                    }
+                    if (!finishChessClock(expectedBotClock)) return@launch
+                    isBotThinking = false
+                    matchEndedReason = missed.endReason
+                    matchWon = true
+                    showPostMatchSheet = true
+                    return@launch
+                }
+                // Do not turn a malformed candidate or unexpected mapping
+                // into an invented accepted word or a false lexical win.
+                val validated = if (plan.exhausted) null else validatePlannedPracticeBotReply(
+                    engine, replyLanguage, reply, replyLetter, replyUsed, replyMinLength, replyTopic,
+                    nextMinLength = nextBotMinimum,
+                )
+                if (consumeChessDeadline(expectedBotClock)) return@launch
+                if (validated == null) {
+                    if (!finishChessClock(expectedBotClock)) return@launch
+                    isBotThinking = false
+                    matchEndedReason = "bot_reply_unavailable"
+                    matchWon = null
+                    showPostMatchSheet = true
+                    return@launch
+                }
+                if (!switchChessClock(expectedBotClock, ChessDuelSide.BOT)) return@launch
+                val botSeq = expectedBotSeq
+                // validateLocalMove already resolved the legal fallback
+                // against these frozen round inputs; do not reject or
+                // re-resolve a valid alternate next letter.
+                val botNext = validated.nextLetter
+                chainMoves.add(
+                    BoardChainMove(
+                        turnSeq = botSeq,
+                        isMine = false,
+                        playerLabel = context.getString(R.string.duel_bot_difficulty_name, context.getString(config.botDifficulty.labelRes())),
+                        displayWord = validated.displayWord,
+                        normWord = validated.normWord,
+                        startLetter = reply.start,
+                        nextLetter = botNext,
+                        lemmaEntryId = reply.id,
+                    ),
+                )
+                turnSeq = botSeq
+                minWordLength = nextBotMinimum
+                requiredLetter = botNext
+                localError = null
+                val baseDur = localPracticeTurnDurationMs(matchFormat, timerPolicy, botSeq)
+                val now = System.currentTimeMillis()
+                botTurnDeadlineMs = if (!usesChessClock && baseDur > 0L) now + baseDur else 0L
+                isBotThinking = false
+                isMyTurn = true
+                return@launch
+            }
+        }
+    }
+
+    LaunchedEffect(botRestartNonce, renderedChessClock, usesChessClock, localOpeningReady, renderedChessVisit, observedChessFrame) {
+        if (!usesChessClock || !localOpeningReady || renderedChessClock?.active == null) return@LaunchedEffect
+        if (settings.practicePresentation.value !== roundChessFrame) {
+            botTask?.cancel()
+            chessNow = SystemClock.elapsedRealtime()
+            chessClock = renderedChessClock.freeze(chessNow)
+            isBotThinking = false
+            isMyTurn = false
+            matchWon = null
+            matchEndedReason = "bot_reply_unavailable"
+            showPostMatchSheet = true
+            return@LaunchedEffect
+        }
+        if (!chessVisitCurrent(renderedChessVisit)) return@LaunchedEffect
+        if (isBotThinking && chessBotVisit !== renderedChessVisit &&
+            !consumeChessDeadline(renderedChessClock)) {
+            // Replan only the same still-active chess turn under this fresh
+            // visit; the retired task cannot commit. Neither bank is reset.
+            launchLocalBotReply()
+        }
+        while (renderedDeadlineRound == botRestartNonce && chessClock === renderedChessClock &&
+            chessVisitCurrent(renderedChessVisit) && matchEndedReason == null) {
+            if (consumeChessDeadline(renderedChessClock)) break
+            delay(250L)
+        }
+    }
+
     fun submitMove() {
-        if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null) return
+        if (!localOpeningReady || !isMyTurn || isBotThinking || isSubmitting || matchEndedReason != null ||
+            (usesChessClock && !chessVisitCurrent(renderedChessVisit))) return
         // A tap from a retired turn or life must not become a move on its replacement.
         if (renderedDeadlineRound != botRestartNonce || renderedDeadlineTurn != turnSeq ||
             renderedPlayerDeadline != botTurnDeadlineMs || renderedPlayerLives != myLives
@@ -646,6 +901,7 @@ internal fun DuelMatchScreen(
                 return
             }
             is DuelValidationResult.Accepted -> {
+                if (!config.isOnline && !switchChessClock(renderedChessClock, ChessDuelSide.PLAYER)) return
                 localError = null
                 typedWord = ""
 
@@ -669,104 +925,7 @@ internal fun DuelMatchScreen(
                     botTurnDeadlineMs = 0L
                     isMyTurn = false
                     isBotThinking = true
-                    val expectedRound = botRestartNonce
-                    val expectedPlayerMove = chainMoves.last()
-                    val replyLetter = requiredLetter
-                    val replyMinLength = minWordLength
-                    val expectedBotSeq = newSeq + 1
-                    val nextBotMinimum = duelMinimumAfterSequence(matchFormat, expectedBotSeq)
-                    val replyUsed = currentUsed + check.lemmaEntryId
-                    val replyLanguage = duelLanguage
-                    val replyTopic = topicFilter
-                    val replyTurn = newSeq / 2
-                    fun currentBotTurn(): Boolean =
-                        canApplyLocalBotReply(expectedRound, botRestartNonce, newSeq, turnSeq,
-                            isMyTurn, isBotThinking, matchEndedReason != null,
-                            samePlayerMove = chainMoves.lastOrNull() === expectedPlayerMove) &&
-                            requiredLetter == replyLetter && minWordLength == replyMinLength
-
-                    scope.launch {
-                        // One full wait for each actual bot attempt; no human deadline
-                        // until a legal reply returns control. Three-lives misses retry
-                        // only while the same original turn and round remain current.
-                        while (currentBotTurn()) {
-                            val plan = try {
-                                withContext(Dispatchers.Default) {
-                                    bot.planTurn(
-                                        lang = replyLanguage, requiredLetter = replyLetter,
-                                        usedLemmaIds = replyUsed, difficulty = config.botDifficulty,
-                                        minLength = replyMinLength, topicFilter = replyTopic, turn = replyTurn,
-                                    )
-                                }
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) {
-                                if (currentBotTurn()) {
-                                    isBotThinking = false
-                                    matchEndedReason = "bot_reply_unavailable"
-                                    matchWon = null
-                                    showPostMatchSheet = true
-                                }
-                                return@launch
-                            }
-                            if (!currentBotTurn()) return@launch
-                            delay(plan.delayMs)
-                            if (!currentBotTurn()) return@launch
-                            val reply = plan.word
-                            if (reply == null) {
-                                val missed = localBotMissOutcome(matchFormat, oppLives, plan.exhausted)
-                                oppLives = missed.remainingLives
-                                if (missed.retry) {
-                                    localError = context.getString(R.string.duel_bot_missed_life, oppLives)
-                                    continue
-                                }
-                                isBotThinking = false
-                                matchEndedReason = missed.endReason
-                                matchWon = true
-                                showPostMatchSheet = true
-                                return@launch
-                            }
-                            // Do not turn a malformed candidate or unexpected mapping
-                            // into an invented accepted word or a false lexical win.
-                            val validated = if (plan.exhausted) null else validatePlannedPracticeBotReply(
-                                engine, replyLanguage, reply, replyLetter, replyUsed, replyMinLength, replyTopic,
-                                nextMinLength = nextBotMinimum,
-                            )
-                            if (validated == null) {
-                                isBotThinking = false
-                                matchEndedReason = "bot_reply_unavailable"
-                                matchWon = null
-                                showPostMatchSheet = true
-                                return@launch
-                            }
-                            val botSeq = expectedBotSeq
-                            // validateLocalMove already resolved the legal fallback
-                            // against these frozen round inputs; do not reject or
-                            // re-resolve a valid alternate next letter.
-                            val botNext = validated.nextLetter
-                            chainMoves.add(
-                                BoardChainMove(
-                                    turnSeq = botSeq,
-                                    isMine = false,
-                                    playerLabel = context.getString(R.string.duel_bot_difficulty_name, context.getString(config.botDifficulty.labelRes())),
-                                    displayWord = validated.displayWord,
-                                    normWord = validated.normWord,
-                                    startLetter = reply.start,
-                                    nextLetter = botNext,
-                                    lemmaEntryId = reply.id,
-                                ),
-                            )
-                            turnSeq = botSeq
-                            minWordLength = nextBotMinimum
-                            requiredLetter = botNext
-                            localError = null
-                            val baseDur = localPracticeTurnDurationMs(matchFormat, timerPolicy, botSeq)
-                            val now = System.currentTimeMillis()
-                            botTurnDeadlineMs = if (baseDur > 0L) now + baseDur else 0L
-                            isBotThinking = false
-                            isMyTurn = true
-                            return@launch
-                        }
-                    }
+                    launchLocalBotReply()
                 } else {
                     val match = activeMatch ?: return
                     val wireFormId = engine.opaqueFormId(
@@ -1020,6 +1179,16 @@ internal fun DuelMatchScreen(
                         }
                     }
 
+                    if (usesChessClock) chessClock?.let { clock ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(stringResource(R.string.duel_chess_you_time,
+                                ((clock.remaining(ChessDuelSide.PLAYER, chessNow) + 999L) / 1000L).toInt()),
+                                fontWeight = if (clock.active == ChessDuelSide.PLAYER) FontWeight.Bold else FontWeight.Normal)
+                            Text(stringResource(R.string.duel_chess_bot_time,
+                                ((clock.remaining(ChessDuelSide.BOT, chessNow) + 999L) / 1000L).toInt()),
+                                fontWeight = if (clock.active == ChessDuelSide.BOT) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
                     if (deadlineMs > 0L && matchEndedReason == null && !timerPolicy.startsWith("async_")) {
                         Spacer(Modifier.height(6.dp))
                         DuelCountdownProgress(deadlineMs = deadlineMs, totalWindowSec = totalWindowSec)
@@ -1320,6 +1489,8 @@ internal fun DuelMatchScreen(
                     isMyTurn = false
                     isBotThinking = false
                     botTurnDeadlineMs = 0L
+                    chessClock = null
+                    chessBotVisit = null
                     botRestartNonce += 1
                 } else {
                     val m = activeMatch ?: return@DuelPostMatchSheet
@@ -1352,6 +1523,7 @@ internal fun DuelMatchScreen(
                         opponentLabel = opponentLabel,
                         language = duelLanguage,
                         turnSeconds = turnSec,
+                        usesChessBank = usesChessClock,
                         totalWords = chainMoves.size,
                         longestWord = longest,
                         myWordsCount = myWordsCount,

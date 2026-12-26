@@ -1008,16 +1008,29 @@ object SupabaseSyncClient {
         if (o == null) return null
         val id = o.optString("id").ifBlank { o.optString("matchId").ifBlank { fallbackId } }
         if (id.isBlank()) return null
-        val deadlineMs = if (o.has("dl")) {
+        val timerPolicy = o.optString("tp").ifBlank { o.optString("timer_policy", "per_turn_45s") }
+        val chess = timerPolicy == "chess_45s"
+        fun exactInteger(key: String, max: Long): Long? {
+            val number = o.opt(key) as? Number ?: return null
+            val value = number.toDouble()
+            return value.takeIf { it.isFinite() && it >= 0.0 && it <= max.toDouble() &&
+                it == it.toLong().toDouble() }?.toLong()
+        }
+        val chessBank1 = if (chess) exactInteger("b1", 45_000L)?.toInt() ?: return null else null
+        val chessBank2 = if (chess) exactInteger("b2", 45_000L)?.toInt() ?: return null else null
+        if (chess && o.opt("tp") != "chess_45s") return null
+        val deadlineMs = if (chess) {
+            if (o.isNull("dl")) null else exactInteger("dl", 9_007_199_254_740_991L)?.takeIf { it > 0L } ?: return null
+        } else if (o.has("dl")) {
             o.optLong("dl", 0L).takeIf { it > 0L }
         } else {
             parseIsoEpochMs(o.optString("turn_deadline_at").takeIf { it != "null" })
         }
-        return RemoteDuelMatch(
+        val match = RemoteDuelMatch(
             id = id,
             language = o.optString("l").ifBlank { o.optString("language", "en") },
             mode = o.optString("mode", "ranked_classic"),
-            timerPolicy = o.optString("tp").ifBlank { o.optString("timer_policy", "per_turn_45s") },
+            timerPolicy = timerPolicy,
             matchFormat = o.optString("f").ifBlank { o.optString("match_format", "classic") },
             topicFilter = o.optString("topic_filter", ""),
             player1Id = o.optString("p1").ifBlank { o.optString("player1_id") },
@@ -1027,8 +1040,8 @@ object SupabaseSyncClient {
             requiredLetter = o.optString("req").ifBlank { o.optString("required_letter", "a") },
             turnSeq = if (o.has("seq")) o.optInt("seq", 0) else o.optInt("turn_seq", 0),
             turnDeadlineEpochMs = deadlineMs,
-            p1BankMs = o.optInt("p1_bank_ms", 180_000),
-            p2BankMs = o.optInt("p2_bank_ms", 180_000),
+            p1BankMs = chessBank1 ?: o.optInt("p1_bank_ms", 180_000),
+            p2BankMs = chessBank2 ?: o.optInt("p2_bank_ms", 180_000),
             p1Lives = if (o.has("l1")) o.optInt("l1", 3) else o.optInt("p1_lives", 3),
             p2Lives = if (o.has("l2")) o.optInt("l2", 3) else o.optInt("p2_lives", 3),
             minWordLength = if (o.has("minL")) o.optInt("minL", 2) else o.optInt("min_word_length", 2),
@@ -1042,6 +1055,33 @@ object SupabaseSyncClient {
             lexiconVersion = o.optString("lv").ifBlank { o.optString("lexiconVersion") },
             champWeek = o.optString("champWeek").takeIf { it.isNotBlank() && it != "null" },
         )
+        return match.takeIf { validChessHeader(it) && (!chess ||
+            (it.status != "active" && it.endReason !in setOf("timeout", "resign")) ||
+            (o.opt("turn") is String && o.opt("turn") == it.currentTurnPlayer)) }
+    }
+
+    internal fun validChessHeader(m: RemoteDuelMatch): Boolean {
+        if (m.timerPolicy != "chess_45s") return true
+        if (m.p1BankMs !in 0..45_000 || m.p2BankMs !in 0..45_000) return false
+        val activeBank = when (m.currentTurnPlayer) {
+            m.player1Id -> m.p1BankMs
+            m.player2Id -> m.p2BankMs.takeIf { m.player2Id != null }
+            else -> null
+        }
+        val deadline = m.turnDeadlineEpochMs
+        return when (m.status) {
+            "waiting" -> m.p1BankMs == 45_000 && m.p2BankMs == 45_000
+            "active" -> activeBank != null && m.p1BankMs > 0 && m.p2BankMs > 0 &&
+                deadline != null && deadline >= activeBank.toLong() &&
+                (m.turnSeq != 0 || (m.p1BankMs == 45_000 && m.p2BankMs == 45_000))
+            "finished" -> if (m.endReason == "timeout") {
+                activeBank == 0 && deadline != null && deadline > 0 &&
+                    m.winnerId == (if (m.currentTurnPlayer == m.player1Id) m.player2Id else m.player1Id) &&
+                    m.winnerId != null && (if (m.currentTurnPlayer == m.player1Id) m.p2BankMs else m.p1BankMs) > 0
+            } else true
+            "voided" -> true
+            else -> false
+        }
     }
 
     internal fun parseCompactLastMove(match: RemoteDuelMatch, last: JSONObject?): RemoteDuelMove? {
