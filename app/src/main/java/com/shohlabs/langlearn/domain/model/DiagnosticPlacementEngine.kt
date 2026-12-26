@@ -13,7 +13,10 @@ enum class DiagnosticMode { QUICK, FULL }
 enum class DiagnosticRoutingPolicy(val version: Int) {
     LEGACY(1),
     ANCHORED(2),
-    SECTIONED(3);
+    SECTIONED(3),
+    PROGRESSIVE_LISTENING(4);
+
+    val isSectioned: Boolean get() = this == SECTIONED || this == PROGRESSIVE_LISTENING
 
     companion object {
         fun fromVersion(version: Int): DiagnosticRoutingPolicy =
@@ -688,12 +691,14 @@ object DiagnosticPlacementEngine {
         val quickPrefixCount: Int = 0,
     ) {
         init {
+            require(routingPolicy != DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING ||
+                (mode == DiagnosticMode.FULL && initialResponses.isEmpty()))
             require(quickPrefixCount == 0 || (quickPrefixCount == 9 &&
-                mode == DiagnosticMode.FULL && routingPolicy == DiagnosticRoutingPolicy.SECTIONED &&
+                mode == DiagnosticMode.FULL && routingPolicy.isSectioned &&
                 initialResponses.isEmpty()))
         }
-        private class DirectionalBand(anchorBand: Int) {
-            var target = anchorBand.coerceIn(0, 6)
+        private class DirectionalBand(anchorBand: Int, private val floor: Int = 0) {
+            var target = anchorBand.coerceIn(floor, 6)
                 private set
             private var direction = 0
             private var streak = 0
@@ -710,13 +715,13 @@ object DiagnosticPlacementEngine {
                     direction = 0
                     streak = 0
                     if (!allowFallbackRebase) return
-                    target = actualBand
+                    target = actualBand.coerceIn(floor, 6)
                 }
                 val nextDirection = if (correct) 1 else -1
                 streak = if (direction == nextDirection) streak + 1 else 1
                 direction = nextDirection
                 if (streak == 2) {
-                    target = (target + direction).coerceIn(0, 6)
+                    target = (target + direction).coerceIn(floor, 6)
                     direction = 0
                     streak = 0
                 }
@@ -725,6 +730,10 @@ object DiagnosticPlacementEngine {
 
         private val grammarRoute = DirectionalBand(anchor.startBand)
         private val vocabRoute = DirectionalBand(anchor.startBand)
+        // Initialized only when Full enters its audio section. Grammar is a
+        // selection hint, never listening evidence or a reported proficiency.
+        private val listeningRoute by lazy { DirectionalBand(grammarRoute.target, floor = 1) }
+        private val progressiveListening = routingPolicy == DiagnosticRoutingPolicy.PROGRESSIVE_LISTENING
         private val answeredIds = LinkedHashSet<String>(initialResponses.map { it.itemId })
         private val responses = ArrayList<DiagnosticRecordedResponse>(initialResponses)
         private val grammarIrt = GrammarIrtEstimator()
@@ -739,7 +748,7 @@ object DiagnosticPlacementEngine {
         private var stepsTaken = 0
         private var listeningSkipped = false
 
-        private val sectioned = routingPolicy == DiagnosticRoutingPolicy.SECTIONED
+        private val sectioned = routingPolicy.isSectioned
         val totalTargetItems: Int = if (mode == DiagnosticMode.QUICK) 9 else if (sectioned) 28 else 26
 
         fun skipListening(): Boolean {
@@ -774,7 +783,7 @@ object DiagnosticPlacementEngine {
             // for all later choices, regardless of the adaptive target band.
             val grammar = (payload.dualClozeItems + payload.morphologyItems).count { it.id !in answeredIds }
             val vocab = payload.examVocabProbes.count { it.id !in answeredIds }
-            val listening = payload.listeningItems.count { it.id !in answeredIds }
+            val listening = payload.listeningItems.count { it.id !in answeredIds && (!progressiveListening || it.band in 1..6) }
             return if (mode == DiagnosticMode.QUICK) grammar >= 4 && vocab >= 5
                 else grammar >= 12 && vocab >= 10 && listening >= 6
         }
@@ -831,6 +840,9 @@ object DiagnosticPlacementEngine {
             }
 
             if (pool.isEmpty()) return null
+            if (wantListening && progressiveListening) {
+                return pool.filter { it.band in 1..6 }.minByOrNull { abs(it.band - listeningRoute.target) }
+            }
 
             return if (stepsTaken == 0) {
                 pool.minByOrNull { abs(it.band - currentBand) }
@@ -846,7 +858,8 @@ object DiagnosticPlacementEngine {
             }
         }
 
-        fun submitResponse(item: DiagnosticItem, response: DiagnosticRecordedResponse) {
+        fun submitResponse(item: DiagnosticItem, response: DiagnosticRecordedResponse, listeningPlaybackAdmitted: Boolean = false) {
+            if (progressiveListening && nextItem() != item) return
             if (item.id != response.itemId || !answeredIds.add(item.id)) return
             responses.add(response)
             stepsTaken++
@@ -923,6 +936,11 @@ object DiagnosticPlacementEngine {
                 }
                 is DiagnosticListeningItem -> {
                     val ok = DiagnosticAnswerGrader.gradeBlank(response.singleInput, item.accepted, false)
+                    if (progressiveListening) {
+                        listeningRoute.observe(item.band, ok.takeIf {
+                            listeningPlaybackAdmitted && DiagnosticAnswerGrader.normalize(response.singleInput).isNotEmpty()
+                        })
+                    }
                     if (ok) {
                         consecutiveWrongBlanks = 0
                     } else {

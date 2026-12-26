@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="classic_study_confirmed_count">Подтверждённые ответы: %1$d</string>
+    <string name="classic_study_local_count">Ответы без сохранения: %1$d</string>
+    <string name="classic_study_card_unverified">Не удалось проверить эту карточку. Она будет пропущена.</string>
+    <string name="classic_study_save_unconfirmed">Не удалось подтвердить сохранение. Эта карточка будет пропущена.</string>
+    <string name="classic_study_fresh_round">Начать новый раунд</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="classic_study_confirmed_count">Tasdiqlangan javoblar: %1$d</string>
+    <string name="classic_study_local_count">Saqlanmagan javoblar: %1$d</string>
+    <string name="classic_study_card_unverified">Bu kartani tekshirib bo‘lmadi va u o‘tkazib yuboriladi.</string>
+    <string name="classic_study_save_unconfirmed">Saqlashni tasdiqlab bo‘lmadi. Bu karta o‘tkazib yuboriladi.</string>
+    <string name="classic_study_fresh_round">Yangi davrani boshlash</string>
+</resources>

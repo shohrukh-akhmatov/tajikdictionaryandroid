@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="classic_study_confirmed_count">Ҷавобҳои тасдиқшуда: %1$d</string>
+    <string name="classic_study_local_count">Ҷавобҳои бе сабт: %1$d</string>
+    <string name="classic_study_card_unverified">Ин корт тасдиқ нашуд ва гузаронида мешавад.</string>
+    <string name="classic_study_save_unconfirmed">Сабт тасдиқ нашуд. Ин корт гузаронида мешавад.</string>
+    <string name="classic_study_fresh_round">Даври навро оғоз кунед</string>
+</resources>

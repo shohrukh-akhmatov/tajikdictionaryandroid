@@ -89,16 +89,23 @@ class AppContainer(
             val fbApp = com.google.firebase.FirebaseApp.initializeApp(appContext)
                 ?: com.google.firebase.FirebaseApp.getInstance()
             val appCheck = com.google.firebase.appcheck.FirebaseAppCheck.getInstance(fbApp)
+            // Apply persisted-upgrade restriction before either factory can fail.
+            appCheck.setTokenAutoRefreshEnabled(false)
             if (BuildConfig.DEBUG) {
                 val debugClass = Class.forName("com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory")
                 val factory = debugClass.getMethod("getInstance").invoke(null)
                     as com.google.firebase.appcheck.AppCheckProviderFactory
-                appCheck.installAppCheckProviderFactory(factory)
+                appCheck.installAppCheckProviderFactory(factory, false)
             } else {
                 appCheck.installAppCheckProviderFactory(
                     com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance(),
+                    false,
                 )
             }
+            // No periodic App Check refresh while remote features are held. The
+            // explicit setter also covers a previously persisted SDK setting;
+            // on-demand token acquisition below remains required for admission.
+            appCheck.setTokenAutoRefreshEnabled(false)
             var cachedToken: String? = null
             var cachedExpiresAtMs = 0L
             val tokenLock = Any()

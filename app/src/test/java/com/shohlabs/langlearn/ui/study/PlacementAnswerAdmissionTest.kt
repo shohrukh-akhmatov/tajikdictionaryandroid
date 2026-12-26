@@ -110,7 +110,7 @@ class PlacementAnswerAdmissionTest {
         val resumed = PracticeDraft.decode(modern.copy(responses = listOf(first, next)).encode())
         assertEquals("a2", resumed.restore(payload)?.nextItem()?.id)
         assertNull(legacy.copy(responses = listOf(first, next)).restore(payload))
-        for (invalid in listOf<Any>(4, "3", 2.5, JSONObject.NULL)) {
+        for (invalid in listOf<Any>(5, "3", 2.5, JSONObject.NULL)) {
             val bad = JSONObject(original.encode()).put("routingVersion", invalid).toString()
             assertTrue(admitPlacementDraft(bad, "bank", payload) is PlacementDraftAdmission.Unavailable)
         }
