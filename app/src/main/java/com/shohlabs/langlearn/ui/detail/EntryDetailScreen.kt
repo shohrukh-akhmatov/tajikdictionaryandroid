@@ -64,6 +64,7 @@ import com.shohlabs.langlearn.ui.responsive.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shohlabs.langlearn.data.settings.DictionaryStudyOrigin
@@ -125,23 +127,42 @@ import com.shohlabs.langlearn.ui.share.WordSpotlight
 internal object ContributionLink {
     const val blankUrl = "https://jahon.web.app/contributions/"
     private val languages = setOf("en", "ru", "tg", "uz")
+    fun admitsPublicRoute(renderedVisit: Any?, currentVisit: Any?, renderedFrame: Any,
+                         currentFrame: Any, sameDetailAndMode: Boolean, resumed: Boolean): Boolean =
+        renderedVisit != null && renderedVisit === currentVisit && renderedFrame === currentFrame &&
+            sameDetailAndMode && resumed
+
+    private fun isIgnorable(cp: Int): Boolean =
+        cp == 0xAD || cp == 0x034F || cp == 0x061C || cp in 0x115F..0x1160 ||
+            cp in 0x17B4..0x17B5 || cp in 0x180B..0x180F || cp in 0x200B..0x200F ||
+            cp in 0x202A..0x202E || cp in 0x2060..0x206F || cp == 0x3164 ||
+            cp in 0xFE00..0xFE0F || cp == 0xFEFF || cp == 0xFFA0 || cp in 0xFFF0..0xFFF8 ||
+            cp in 0x1BCA0..0x1BCA3 || cp in 0x1D173..0x1D17A || cp in 0xE0000..0xE0FFF
+
     fun url(word: String, source: String, target: String): String? {
         if (source !in languages || target !in languages || source == target ||
-            word.isBlank() || word.length > 240) return null
+            word.isBlank() || word.length > 240 ||
+            !java.text.Normalizer.isNormalized(word, java.text.Normalizer.Form.NFC)) return null
         var count = 0
         var index = 0
+        var needsLetter = true
         while (index < word.length) {
             val cp = word.codePointAt(index)
-            if (cp in 0..31 || cp in 127..159 || cp in 0xD800..0xDFFF ||
-                cp == 0x061C || cp == 0x200E || cp == 0x200F ||
-                cp in 0x202A..0x202E || cp in 0x2066..0x2069) return null
+            if (isIgnorable(cp) || cp in 0xD800..0xDFFF) return null
+            val separator = cp in listOf(32, 39, 45, 0x2018, 0x2019, 0x02BB, 0x02BC)
+            val letter = Character.isLetter(cp) && !separator
+            val mark = Character.getType(cp) in listOf(Character.NON_SPACING_MARK.toInt(),
+                Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt())
+            if (needsLetter) {
+                if (!letter) return null
+                needsLetter = false
+            } else if (separator) needsLetter = true
+            else if (!letter && !mark) return null
             count++
             index += Character.charCount(cp)
         }
-        if (!java.text.Normalizer.isNormalized(word, java.text.Normalizer.Form.NFC) ||
-            !Regex("""\p{L}[\p{L}\p{M}]*(?:[ '’ʻʼ-]\p{L}[\p{L}\p{M}]*)*""").matches(word)) return null
         val bytes = word.toByteArray(Charsets.UTF_8)
-        if (count > 120 || bytes.size > 480) return null
+        if (needsLetter || count > 120 || bytes.size > 480) return null
         val hex = "0123456789ABCDEF"
         val encoded = buildString {
             for (byte in bytes) {
@@ -201,6 +222,25 @@ fun EntryDetailScreen(
     val suggestionFrame by settings.practicePresentation.collectAsStateWithLifecycle()
     val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
     val suggestionLifecycleState by suggestionLifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    // Public read routes need no learner write receipt. Retire the presentation
+    // and foreground visit independently of optional practice authority.
+    val contributionRouteFrame = remember(viewModel, settings, state.detail) { settings.practicePresentation.value }
+    var contributionVisit by remember(viewModel, suggestionLifecycle) { mutableStateOf<Any?>(null) }
+    DisposableEffect(viewModel, suggestionLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> contributionVisit = Any()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> contributionVisit = null
+                else -> Unit
+            }
+        }
+        suggestionLifecycle.addObserver(observer)
+        onDispose {
+            contributionVisit = null
+            suggestionLifecycle.removeObserver(observer)
+        }
+    }
+    val renderedContributionVisit = contributionVisit
     val renderedSuggestionOrigin = suggestionOrigin
     val renderedSuggestionFrame = suggestionFrame
     var suggestionOwner by remember(viewModel, settings) { mutableStateOf<PracticeOwnership?>(null) }
@@ -412,6 +452,7 @@ fun EntryDetailScreen(
             }
 
             else -> {
+                val renderedContributionMode = state.mode
                 DetailContent(
                     detail = detail,
                     preferredLanguage = state.mode.translationTarget(detail.entry.language),
@@ -433,36 +474,27 @@ fun EntryDetailScreen(
                     )) {
                         { showSuggestionUnavailable(detail, renderedSuggestionOrigin, renderedSuggestionFrame) }
                     } else null,
-                    contributionAvailable = renderedSuggestionOrigin != null &&
-                        suggestionOwner == renderedSuggestionOrigin.owner &&
-                        renderedSuggestionFrame === settings.practicePresentation.value &&
-                        renderedSuggestionFrame.allows(renderedSuggestionOrigin.owner) &&
-                        renderedSuggestionOrigin.dictionaryMode == state.mode &&
+                    contributionAvailable = renderedContributionVisit != null &&
+                        contributionRouteFrame === renderedSuggestionFrame &&
                         suggestionLifecycleState.isAtLeast(Lifecycle.State.RESUMED),
                     onSuggestContribution = {
-                        val origin = renderedSuggestionOrigin
-                        val target = state.mode.translationTarget(detail.entry.language)
-                        fun current() = origin != null &&
-                            suggestionOrigin == origin && suggestionOwner == origin.owner &&
-                            renderedSuggestionFrame === settings.practicePresentation.value &&
-                            renderedSuggestionFrame.allows(origin.owner) &&
-                            origin.dictionaryMode == state.mode &&
-                            viewModel.uiState.value.mode == state.mode &&
-                            viewModel.uiState.value.detail === detail &&
-                            suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                        if (current() && origin != null) {
+                        val target = renderedContributionMode.translationTarget(detail.entry.language)
+                        // No async owner acquisition and no learning-store access.
+                        // Only a currently rendered public detail may launch a link.
+                        if (ContributionLink.admitsPublicRoute(
+                                renderedContributionVisit, contributionVisit,
+                                contributionRouteFrame, settings.practicePresentation.value,
+                                viewModel.uiState.value.mode == renderedContributionMode &&
+                                    viewModel.uiState.value.detail === detail &&
+                                    !viewModel.uiState.value.isLoading,
+                                suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                            )) {
                             val url = ContributionLink.url(detail.entry.headword, detail.entry.language.code, target.code)
                                 ?: ContributionLink.blankUrl
-                            scope.launch {
-                                settings.withCurrentDictionaryStudyOrigin(origin) {
-                                    if (current()) {
-                                        try {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-                                        } catch (_: android.content.ActivityNotFoundException) {
-                                            Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
