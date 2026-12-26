@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.data.dictionary.WordImageCatalog
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.WindowHeightClass
+import com.shohlabs.langlearn.ui.responsive.WindowWidthClass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -57,12 +60,19 @@ internal suspend fun loadWordIllustration(context: Context, imageKey: String): I
 /** Home hero for a prepared picture. Never substitute a placeholder or crop the illustration. */
 @Composable
 internal fun PicturedDailyWordHero(bitmap: ImageBitmap, modifier: Modifier = Modifier) {
+    val layout = LocalResponsiveLayout.current
+    val maxHeroWidth = when {
+        layout.heightClass == WindowHeightClass.COMPACT -> 136.dp
+        layout.isNarrowPhone -> 152.dp
+        layout.widthClass == WindowWidthClass.COMPACT -> 172.dp
+        else -> 196.dp
+    }
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 216.dp).fillMaxWidth().aspectRatio(1f),
+            modifier = Modifier.widthIn(max = maxHeroWidth).fillMaxWidth().aspectRatio(1f),
             shape = RoundedCornerShape(16.dp),
             color = CreamBackdrop,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),

@@ -59,7 +59,7 @@
     <string name="loc_learning_check_save">Сабтро санҷед</string>
     <string name="loc_learning_practice_results_title">Натиҷаҳои машқ, на сатҳи забондонӣ</string>
     <string name="loc_learning_practice_new">Санҷиши навро оғоз кунед</string>
-    <string name="loc_learning_practice_choose">Сатҳи душвории ибтидоиро интихоб кунед. Санҷиш машқҳои заруриро пешниҳод мекунад, на сатҳи забондониро.</string>
+    <string name="loc_learning_practice_choose">Ин саволҳо барои интихоби машқи навбатӣ мебошанд. Ин санҷиши сатҳ ё имтиҳон нест.</string>
     <string name="loc_learning_practice_quick">Санҷиши зуд (~90 с)</string>
     <string name="loc_learning_practice_full">Санҷиши пурра (6–8 дақ)</string>
     <string name="loc_learning_practice_resume">Идомаи санҷиши машқ</string>

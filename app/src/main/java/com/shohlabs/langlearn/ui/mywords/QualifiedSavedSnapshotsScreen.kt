@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -21,9 +24,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -256,8 +265,18 @@ internal fun QualifiedSavedSnapshotsScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(title = { Text(stringResource(title)) }, navigationIcon = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = {
+                    Text(
+                        stringResource(title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
                 if (onBack != null) IconButton(onClick = {
                     if (token != null && visit.allows(token) && admission.isCurrentRenderedRoute()) {
                         visit.retire(); onBack()
@@ -274,9 +293,10 @@ internal fun QualifiedSavedSnapshotsScreen(
             val favorites = snapshot.legacyFavorites.filter { matches(it.headword, it.preview) }
             val qualified = snapshot.qualifiedSavedTips.filter { matches(it.snapshot.headword, it.snapshot.preview) }
             val cards = snapshot.legacyCards.filter { matches(it.headword, it.preview) }
+            val layout = LocalResponsiveLayout.current
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).imePadding().responsiveWidth(),
+                contentPadding = PaddingValues(layout.screenHorizontalPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
@@ -321,7 +341,10 @@ internal fun QualifiedSavedSnapshotsScreen(
                 }
             }
         } else {
-            Column(Modifier.padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (canDisplay && !attempted) CircularProgressIndicator() else {
                     Text(stringResource(R.string.qualified_saved_unavailable))
                     if (canDisplay && token != null) TextButton(onClick = {
@@ -486,19 +509,30 @@ private fun QualifiedSavedLookupDialog(
         title = { Text(stringResource(if (request.selection is QualifiedSavedLookupSelection.Qualified)
             R.string.qualified_saved_check else R.string.qualified_saved_search)) },
         text = {
-            if (token != null && current(token)) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (token != null && current(token)) Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(request.selection.spelling, fontWeight = FontWeight.Medium)
                 if (choices.size > 1) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AdaptiveChipRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         choices.forEach { candidate ->
-                            TextButton(onClick = {
-                                if (current(token) && revision === renderedRevision && candidate != mode) {
-                                    revision = Any()
-                                    result = null
-                                    loading = false
-                                    mode = candidate
-                                }
-                            }) { Text(candidate.compactTitle) }
+                            FilterChip(
+                                selected = candidate == mode,
+                                onClick = {
+                                    if (current(token) && revision === renderedRevision && candidate != mode) {
+                                        revision = Any()
+                                        result = null
+                                        loading = false
+                                        mode = candidate
+                                    }
+                                },
+                                label = { Text(candidate.compactTitle) },
+                            )
                         }
                     }
                 }
@@ -510,8 +544,8 @@ private fun QualifiedSavedLookupDialog(
                         else R.string.qualified_saved_match_unavailable))
                 } else if (projection.matches.isEmpty()) {
                     Text(stringResource(R.string.qualified_saved_empty))
-                } else LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(projection.matches) { row ->
+                } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    projection.matches.forEach { row ->
                         Column {
                             Text(row.language.code, style = MaterialTheme.typography.labelSmall)
                             Text(row.headword, fontWeight = FontWeight.Medium)

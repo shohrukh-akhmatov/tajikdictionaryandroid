@@ -59,7 +59,7 @@
     <string name="loc_learning_check_save">Saqlashni tekshirish</string>
     <string name="loc_learning_practice_results_title">Mashq natijalari, malaka darajasi emas</string>
     <string name="loc_learning_practice_new">Yangi tekshiruvni boshlash</string>
-    <string name="loc_learning_practice_choose">Boshlang‘ich qiyinlikni tanlang. Tekshiruv malaka darajasini emas, mashq qilish kerak bo‘lgan mavzularni ko‘rsatadi.</string>
+    <string name="loc_learning_practice_choose">Bu savollar keyingi mashqni tanlashga yordam beradi. Bu daraja bahosi yoki imtihon emas.</string>
     <string name="loc_learning_practice_quick">Tez tekshiruv (~90 s)</string>
     <string name="loc_learning_practice_full">To‘liq diagnostika (6–8 daq)</string>
     <string name="loc_learning_practice_resume">Mashq tekshiruvini davom ettirish</string>

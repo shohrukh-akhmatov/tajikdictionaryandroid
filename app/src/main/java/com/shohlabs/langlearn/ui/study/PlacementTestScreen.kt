@@ -12,11 +12,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,10 +45,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text as MaterialText
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.TopAppBar
@@ -106,6 +109,7 @@ import com.shohlabs.langlearn.domain.model.ProfileKind
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.BundledSentenceAudioPlayerWithCompletion
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -432,7 +436,13 @@ fun PlacementTestScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.learn_progress_english_practice_check)) },
+                title = {
+                    Text(
+                        stringResource(R.string.learn_progress_english_practice_check),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = ::closePractice) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
@@ -558,7 +568,7 @@ fun PlacementTestScreen(
                         totalSteps = activeStepper.totalTargetItems,
                         appLanguage = appLanguage,
                         targetLanguage = mode.partner,
-                        modifier = Modifier.padding(padding),
+                        modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                         listeningPlaybackVisit = playbackVisit,
                         admitListeningPlayback = ::currentListening,
                         listeningCompleted = admittedListeningReceipt(),
@@ -799,78 +809,69 @@ fun DiagnosticLauncher(
     startStatus: String? = null,
     startPending: Boolean = false,
 ) {
-    var selectedAnchor by remember { mutableStateOf(DiagnosticAnchor.BASICS) }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .responsiveWidth(maxWidth = 520.dp)
             .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = stringResource(R.string.learn_progress_english_practice_check),
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = stringResource(R.string.loc_learning_practice_choose),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
-
-        DiagnosticAnchor.entries.forEach { anchor ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { selectedAnchor = anchor }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = (anchor == selectedAnchor),
-                    onClick = { selectedAnchor = anchor },
-                )
-                Text(text = stringResource(when (anchor) {
-                    DiagnosticAnchor.STARTER -> R.string.loc_learning_anchor_starter
-                    DiagnosticAnchor.BASICS -> R.string.loc_learning_anchor_basics
-                    DiagnosticAnchor.INTERMEDIATE -> R.string.loc_learning_anchor_intermediate
-                    DiagnosticAnchor.ADVANCED -> R.string.loc_learning_anchor_advanced
-                }), modifier = Modifier.padding(start = 8.dp))
-            }
-        }
-
         Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = { onStart(DiagnosticMode.QUICK, selectedAnchor) },
-            enabled = startEnabled,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.loc_learning_practice_quick))
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(
-            onClick = { onStart(DiagnosticMode.FULL, selectedAnchor) },
-            enabled = startEnabled,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.loc_learning_practice_full))
-        }
-        Spacer(Modifier.height(12.dp))
-        if (onResume != null) Button(onClick = onResume) { Text(stringResource(R.string.loc_learning_practice_resume)) }
-        if (onViewLast != null) TextButton(onClick = onViewLast) { Text(stringResource(R.string.loc_learning_practice_previous)) }
-        if (startPending) {
-            CircularProgressIndicator()
-        } else if (!startEnabled) {
-            Text(startStatus ?: stringResource(R.string.loc_learning_learner_practice_unavailable),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (legacyDataWithheld) {
-            Text(stringResource(R.string.loc_learning_practice_previous_unverified))
-        }
-        TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.lu_action_skip))
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (onResume != null) Button(onClick = onResume, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.loc_learning_practice_resume))
+            }
+            if (onViewLast != null) OutlinedButton(onClick = onViewLast, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.loc_learning_practice_previous))
+            }
+            if (startPending) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            } else if (!startEnabled) {
+                Text(
+                    startStatus ?: stringResource(R.string.loc_learning_learner_practice_unavailable),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (legacyDataWithheld) {
+                Text(
+                    stringResource(R.string.loc_learning_practice_previous_unverified),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Button(
+                onClick = { onStart(DiagnosticMode.QUICK, DiagnosticAnchor.BASICS) },
+                enabled = startEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.loc_learning_practice_quick))
+            }
+            OutlinedButton(
+                onClick = { onStart(DiagnosticMode.FULL, DiagnosticAnchor.BASICS) },
+                enabled = startEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.loc_learning_practice_full))
+            }
+            TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.lu_action_skip))
+            }
         }
     }
 }
@@ -950,19 +951,22 @@ fun DiagnosticInteractiveItem(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .responsiveWidth()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.loc_learning_question_fmt, stepNumber, totalSteps),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
             )
             val domainLabel = when (item) {
                 is DiagnosticDualClozeItem, is DiagnosticMorphologyItem -> stringResource(R.string.learn_segment_grammar)
@@ -1014,6 +1018,7 @@ fun DiagnosticInteractiveItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(blankRequesters[index])
+                                .bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id)
                                 .onFocusChanged { if (it.isFocused) activeBlankIndex = index },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false,
@@ -1029,7 +1034,7 @@ fun DiagnosticInteractiveItem(
                             ),
                             label = { Text(stringResource(R.string.diagnostic_blank_number, index + 1)) },
                             supportingText = if (cue == null) null else {
-                                { MaterialText(cue) }
+                                { Text(cue) }
                             },
                         )
                     }
@@ -1049,7 +1054,7 @@ fun DiagnosticInteractiveItem(
                     OutlinedTextField(
                         value = singleInput,
                         onValueChange = { singleInput = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
@@ -1072,7 +1077,7 @@ fun DiagnosticInteractiveItem(
                     OutlinedTextField(
                         value = singleInput,
                         onValueChange = { singleInput = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
@@ -1100,7 +1105,7 @@ fun DiagnosticInteractiveItem(
                     OutlinedTextField(
                         value = singleInput,
                         onValueChange = { singleInput = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
@@ -1139,13 +1144,15 @@ fun DiagnosticInteractiveItem(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     onClick = { hintRevealed = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(
-                        text = if (hintRevealed) stringResource(R.string.loc_learning_hint_fmt, hintText) else stringResource(R.string.loc_learning_tap_hint),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text(
+                            text = if (hintRevealed) stringResource(R.string.loc_learning_hint_fmt, hintText) else stringResource(R.string.loc_learning_tap_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             } else {
                 Spacer(Modifier.size(1.dp))

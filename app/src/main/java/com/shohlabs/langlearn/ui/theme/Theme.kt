@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.shohlabs.langlearn.data.settings.ThemeSetting
 import com.shohlabs.langlearn.domain.model.Language
+import com.shohlabs.langlearn.ui.responsive.ProvideResponsiveLayout
 
 // ZABONOMUZ v2 neutral editorial brand tokens (mirrors shared/spec/design-tokens.json).
 // Green and red are reserved strictly for answer/error feedback.
@@ -289,11 +290,13 @@ fun TajikDictionaryTheme(
         LocalLanguageColors provides if (dark) DarkLanguageColors else LightLanguageColors,
         LocalExtendedColors provides if (dark) DarkExtendedColors else LightExtendedColors,
     ) {
-        MaterialTheme(
-            colorScheme = colors,
-            typography = AppTypography,
-            shapes = AppShapes,
-            content = content,
-        )
+        ProvideResponsiveLayout {
+            MaterialTheme(
+                colorScheme = colors,
+                typography = AppTypography,
+                shapes = AppShapes,
+                content = content,
+            )
+        }
     }
 }

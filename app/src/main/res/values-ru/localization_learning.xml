@@ -59,7 +59,7 @@
     <string name="loc_learning_check_save">Проверить сохранение</string>
     <string name="loc_learning_practice_results_title">Результаты практики, а не уровень владения</string>
     <string name="loc_learning_practice_new">Начать новую проверку</string>
-    <string name="loc_learning_practice_choose">Выберите начальную сложность. Проверка подскажет, что практиковать, а не уровень владения.</string>
+    <string name="loc_learning_practice_choose">Эти вопросы помогут выбрать дальнейшую практику. Это не оценка уровня и не экзамен.</string>
     <string name="loc_learning_practice_quick">Быстрая проверка (~90 с)</string>
     <string name="loc_learning_practice_full">Полная диагностика (6–8 мин)</string>
     <string name="loc_learning_practice_resume">Продолжить проверку</string>

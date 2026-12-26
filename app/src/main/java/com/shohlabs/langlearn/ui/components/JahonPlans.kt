@@ -4,7 +4,17 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.shohlabs.langlearn.ui.responsive.Button
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.Text
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -27,7 +37,11 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.string.jahon_plans)) {
+fun PlansButton(
+    settings: SettingsRepository,
+    label: String = stringResource(R.string.jahon_plans),
+    modifier: Modifier = Modifier,
+) {
     if (!BuildConfig.PLAY_BILLING_ENABLED) return
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
@@ -72,12 +86,23 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
         liveFrame !== renderedFrame ||
         !renderedFrame.allows(renderedOwner)
     ) {
-        Text(stringResource(R.string.plans_parent))
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Text(
+                text = stringResource(R.string.plans_parent),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
         return
     }
     val mountedActivity = activity ?: return
     val renderedMount = mount
-    Button(onClick = {
+    Button(modifier = modifier, onClick = {
         if (opened != null) return@Button
         val candidate = AdultBillingVisit(renderedOwner, renderedFrame) {
             mount === renderedMount && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -109,7 +134,11 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
     }
     ModalBottomSheet(onDismissRequest = { closeVisit(visit) }) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(stringResource(R.string.jahon_plans), style = MaterialTheme.typography.headlineSmall)
@@ -121,7 +150,7 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
                 Text(stringResource(R.string.plan_included), color = MaterialTheme.colorScheme.primary)
             } else {
                 val available = offers?.filter { it.product.forSale }
-                if (available == null) LinearProgressIndicator()
+                if (available == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 else if (available.isEmpty()) Text(stringResource(R.string.plan_unavailable))
                 else for (offer in available) {
                     OutlinedButton(
@@ -149,7 +178,10 @@ fun PlansButton(settings: SettingsRepository, label: String = stringResource(R.s
                     }
                 }
             }
-            TextButton(enabled = !busy, onClick = {
+            TextButton(
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 0.dp),
+                onClick = {
                 if (busy || !visit.permits(owner, settings.practicePresentation.value)) return@TextButton
                 busy = true
                 scope.launch {

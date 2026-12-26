@@ -22,9 +22,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -77,6 +81,7 @@ import com.shohlabs.langlearn.domain.model.WordCardCandidate
 import com.shohlabs.langlearn.domain.model.WordGameEngine
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SpecialCharKeyboardBar
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -479,8 +484,10 @@ internal fun ListeningQuizCard(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .responsiveWidth()
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -526,6 +533,7 @@ internal fun ListeningQuizCard(
                             onClick = { playClip() },
                         ) {
                             Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
                             Text(stringResource(clipAction))
                         }
                         if (clipFailed && !clipBusy) Text(stringResource(R.string.listening_clip_retry_hint),
@@ -573,7 +581,8 @@ internal fun ListeningQuizCard(
                                             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                                         ),
                                         modifier = Modifier
-                                            .width(150.dp)
+                                            .widthIn(min = 110.dp, max = 220.dp)
+                                            .bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = card.entryId)
                                             .padding(horizontal = 4.dp),
                                     )
                                 }
@@ -611,7 +620,7 @@ internal fun ListeningQuizCard(
                                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
                                     label = { Text(stringResource(R.string.loc_learning_type_hear)) },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = card.entryId),
                                 )
                             }
                         }
@@ -696,13 +705,14 @@ internal fun ListeningQuizCard(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = stringResource(R.string.loc_learning_why_sound),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
                         )
                         Icon(
                             imageVector = if (showConnectedSpeech) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -730,8 +740,9 @@ internal fun ListeningQuizCard(
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
-                val bannerBg = if (isCorrect) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
-                val bannerContent = if (isCorrect) Color(0xFF2E7D32) else Color(0xFFC62828)
+                val ext = LocalExtendedColors.current
+                val bannerBg = if (isCorrect) ext.successContainer else ext.errorContainer
+                val bannerContent = if (isCorrect) ext.success else ext.error
 
                 Surface(
                     modifier = Modifier
@@ -797,7 +808,7 @@ internal fun ListeningQuizCard(
                         .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isCorrect) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
+                        containerColor = if (isCorrect) LocalExtendedColors.current.success else MaterialTheme.colorScheme.primary,
                     ),
                 ) {
                     Text(text = stringResource(R.string.listening_next_card), fontSize = 16.sp)

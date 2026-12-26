@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
 import android.util.Log
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -273,15 +274,19 @@ internal fun BundledSentenceAudioPlayerWithCompletion(
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.nav_audio_unavailable),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 TextButton(
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp),
                     onClick = {
                         if (retryGeneration == retryVersion &&
                             runCatching { latestAdmission.value() }.getOrDefault(false)) retryGeneration += 1
@@ -295,7 +300,7 @@ internal fun BundledSentenceAudioPlayerWithCompletion(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -354,6 +359,7 @@ internal fun BundledSentenceAudioPlayerWithCompletion(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 LinearProgressIndicator(
                     progress = { progress },
@@ -382,9 +388,9 @@ internal fun BundledSentenceAudioPlayerWithCompletion(
                 },
             ) {
                 val label = when (currentSpeed) {
-                    0.75f -> "0.75x"
-                    1.15f -> "1.15x"
-                    else -> "1.0x"
+                    0.75f -> "0.75×"
+                    1.15f -> "1.15×"
+                    else -> "1.0×"
                 }
                 Text(label)
             }

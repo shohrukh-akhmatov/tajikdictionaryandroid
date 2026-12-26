@@ -3,11 +3,18 @@ package com.shohlabs.langlearn.ui.responsive
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,9 +39,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -44,10 +54,162 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+
+/** Coarse Material 3 window width breakpoints. */
+enum class WindowWidthClass { COMPACT, MEDIUM, EXPANDED }
+
+/** Coarse Material 3 window height breakpoints. */
+enum class WindowHeightClass { COMPACT, MEDIUM, EXPANDED }
+
+/** Responsive layout tokens derived from the live window container size. */
+@Immutable
+data class ResponsiveLayoutMetrics(
+    val widthDp: Int,
+    val heightDp: Int,
+    val widthClass: WindowWidthClass,
+    val heightClass: WindowHeightClass,
+    val isNarrowPhone: Boolean,
+    val screenHorizontalPadding: Dp,
+    val contentMaxWidth: Dp,
+    val cardPadding: Dp,
+    val sectionSpacing: Dp,
+    val useNavigationRail: Boolean,
+)
+
+/** Pure breakpoint calculator (JVM-testable). */
+internal fun computeResponsiveLayoutMetrics(widthDp: Int, heightDp: Int): ResponsiveLayoutMetrics {
+    val safeW = widthDp.coerceAtLeast(1)
+    val safeH = heightDp.coerceAtLeast(1)
+    val widthClass = when {
+        safeW < 600 -> WindowWidthClass.COMPACT
+        safeW < 840 -> WindowWidthClass.MEDIUM
+        else -> WindowWidthClass.EXPANDED
+    }
+    val heightClass = when {
+        safeH < 480 -> WindowHeightClass.COMPACT
+        safeH < 900 -> WindowHeightClass.MEDIUM
+        else -> WindowHeightClass.EXPANDED
+    }
+    val isNarrowPhone = safeW < 360
+    val screenHorizontalPadding = when {
+        isNarrowPhone -> 12.dp
+        widthClass == WindowWidthClass.COMPACT -> 16.dp
+        widthClass == WindowWidthClass.MEDIUM -> 24.dp
+        else -> 32.dp
+    }
+    val contentMaxWidth = when (widthClass) {
+        WindowWidthClass.COMPACT -> 640.dp
+        WindowWidthClass.MEDIUM -> 720.dp
+        WindowWidthClass.EXPANDED -> 880.dp
+    }
+    val cardPadding = when {
+        isNarrowPhone -> 12.dp
+        widthClass == WindowWidthClass.COMPACT -> 14.dp
+        else -> 16.dp
+    }
+    val sectionSpacing = when (widthClass) {
+        WindowWidthClass.COMPACT -> 10.dp
+        WindowWidthClass.MEDIUM -> 12.dp
+        WindowWidthClass.EXPANDED -> 14.dp
+    }
+    return ResponsiveLayoutMetrics(
+        widthDp = safeW,
+        heightDp = safeH,
+        widthClass = widthClass,
+        heightClass = heightClass,
+        isNarrowPhone = isNarrowPhone,
+        screenHorizontalPadding = screenHorizontalPadding,
+        contentMaxWidth = contentMaxWidth,
+        cardPadding = cardPadding,
+        sectionSpacing = sectionSpacing,
+        useNavigationRail = widthClass != WindowWidthClass.COMPACT,
+    )
+}
+
+val LocalResponsiveLayout = staticCompositionLocalOf { computeResponsiveLayoutMetrics(390, 844) }
+
+/** Dynamically computes and provides [LocalResponsiveLayout] from the live window size. */
+@Composable
+fun ProvideResponsiveLayout(content: @Composable () -> Unit) {
+    val containerSize = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val widthDp = with(density) { containerSize.width.toDp().value.toInt() }.takeIf { it > 0 } ?: 390
+    val heightDp = with(density) { containerSize.height.toDp().value.toInt() }.takeIf { it > 0 } ?: 844
+    val metrics = computeResponsiveLayoutMetrics(widthDp, heightDp)
+    CompositionLocalProvider(LocalResponsiveLayout provides metrics, content = content)
+}
+
+/**
+ * Centers content and caps its maximum width on tablets/foldables/landscape.
+ * Using `wrapContentWidth` before `widthIn` ensures a parent's fixed `minWidth`
+ * never overrides the `maxWidth` cap.
+ */
+@Composable
+fun Modifier.responsiveWidth(maxWidth: Dp = LocalResponsiveLayout.current.contentMaxWidth): Modifier =
+    this
+        .fillMaxWidth()
+        .wrapContentWidth(Alignment.CenterHorizontally)
+        .widthIn(max = maxWidth)
+        .fillMaxWidth()
+
+/** Centers a child block inside a bounded maximum width on wide windows. */
+@Composable
+fun ResponsiveContentBox(
+    modifier: Modifier = Modifier,
+    maxWidth: Dp = LocalResponsiveLayout.current.contentMaxWidth,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = maxWidth)
+                .fillMaxWidth(),
+            content = content,
+        )
+    }
+}
+
+/**
+ * Renders two buttons side-by-side on standard/wide screens and stacks them
+ * vertically on narrow phones or large accessibility font scales.
+ */
+@Composable
+fun AdaptiveButtonPair(
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+    stackWhenNarrow: Boolean = true,
+) {
+    val layout = LocalResponsiveLayout.current
+    val fontScale = LocalDensity.current.fontScale
+    if (stackWhenNarrow && (layout.isNarrowPhone || fontScale >= 1.35f)) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
+        }
+    }
+}
 
 /**
  * Text layout budget supplied by our adaptive button wrappers.
@@ -204,10 +366,24 @@ private fun adaptiveAutoSize(fontSize: TextUnit, style: TextStyle): TextAutoSize
     )
 }
 
+private val NarrowButtonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+
+@Composable
+private fun resolveButtonContentPadding(requested: PaddingValues): PaddingValues =
+    if (LocalResponsiveLayout.current.isNarrowPhone && requested == ButtonDefaults.ContentPadding) {
+        NarrowButtonContentPadding
+    } else {
+        requested
+    }
+
 /** Marks button and chip content as line-limited and auto-sizing. */
 @Composable
-private fun AdaptiveButtonContent(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalAdaptiveTextSpec provides AdaptiveTextSpec(maxLines = 2)) {
+private fun AdaptiveButtonContent(
+    maxLines: Int = 2,
+    content: @Composable () -> Unit,
+) {
+    val spec = if (maxLines == Int.MAX_VALUE) null else AdaptiveTextSpec(maxLines = maxLines)
+    CompositionLocalProvider(LocalAdaptiveTextSpec provides spec) {
         content()
     }
 }
@@ -224,9 +400,11 @@ fun Button(
     border: BorderStroke? = null,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     interactionSource: MutableInteractionSource? = null,
+    maxLines: Int = 2,
     content: @Composable RowScope.() -> Unit,
 ) {
-    AdaptiveButtonContent {
+    val resolvedPadding = resolveButtonContentPadding(contentPadding)
+    AdaptiveButtonContent(maxLines = maxLines) {
         MaterialButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),
@@ -235,7 +413,7 @@ fun Button(
             colors = colors,
             elevation = elevation,
             border = border,
-            contentPadding = contentPadding,
+            contentPadding = resolvedPadding,
             interactionSource = interactionSource,
             content = content,
         )
@@ -254,9 +432,11 @@ fun OutlinedButton(
     border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     interactionSource: MutableInteractionSource? = null,
+    maxLines: Int = 2,
     content: @Composable RowScope.() -> Unit,
 ) {
-    AdaptiveButtonContent {
+    val resolvedPadding = resolveButtonContentPadding(contentPadding)
+    AdaptiveButtonContent(maxLines = maxLines) {
         MaterialOutlinedButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),
@@ -265,7 +445,7 @@ fun OutlinedButton(
             colors = colors,
             elevation = elevation,
             border = border,
-            contentPadding = contentPadding,
+            contentPadding = resolvedPadding,
             interactionSource = interactionSource,
             content = content,
         )
@@ -284,9 +464,11 @@ fun FilledTonalButton(
     border: BorderStroke? = null,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     interactionSource: MutableInteractionSource? = null,
+    maxLines: Int = 2,
     content: @Composable RowScope.() -> Unit,
 ) {
-    AdaptiveButtonContent {
+    val resolvedPadding = resolveButtonContentPadding(contentPadding)
+    AdaptiveButtonContent(maxLines = maxLines) {
         MaterialFilledTonalButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),
@@ -295,7 +477,7 @@ fun FilledTonalButton(
             colors = colors,
             elevation = elevation,
             border = border,
-            contentPadding = contentPadding,
+            contentPadding = resolvedPadding,
             interactionSource = interactionSource,
             content = content,
         )
@@ -314,9 +496,10 @@ fun TextButton(
     border: BorderStroke? = null,
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
     interactionSource: MutableInteractionSource? = null,
+    maxLines: Int = 2,
     content: @Composable RowScope.() -> Unit,
 ) {
-    AdaptiveButtonContent {
+    AdaptiveButtonContent(maxLines = maxLines) {
         MaterialTextButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),

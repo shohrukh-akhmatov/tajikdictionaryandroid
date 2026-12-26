@@ -1,18 +1,24 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
@@ -45,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 import androidx.lifecycle.Lifecycle
@@ -340,6 +347,7 @@ fun FluencySprintScreen(
         retire(recoverable = false)
         onBack()
     }
+    BackHandler { back() }
 
     DisposableEffect(mount) {
         val observer = LifecycleEventObserver { _, event ->
@@ -540,7 +548,14 @@ fun FluencySprintScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.fluency_local_saved_drill_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.fluency_local_saved_drill_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = { back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -556,20 +571,23 @@ fun FluencySprintScreen(
             val renderedFrame = observedFrame
             val renderedWitness = observedWitness
             Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .responsiveWidth(maxWidth = 560.dp)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
-                Spacer(Modifier.height(12.dp))
                 Text(stringResource(R.string.fluency_local_saved_drill_title), style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.fluency_local_saved_drill_body), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(R.string.fluency_saved_direction_notice), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(8.dp))
                 Button(onClick = { freshStart(renderedOwner, renderedFrame, renderedWitness) },
                     enabled = canOffer(renderedOwner, renderedFrame, renderedWitness) && !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -588,19 +606,19 @@ fun FluencySprintScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .responsiveWidth(maxWidth = 560.dp)
                     .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
-                Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(R.string.fluency_local_saved_drill_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(8.dp))
                 Text(
                     text = stringResource(when {
                         snapshot != null && currentMount() -> R.string.fluency_local_saved_unavailable
@@ -611,7 +629,7 @@ fun FluencySprintScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(8.dp))
                 val renderedSource = snapshot
                 if (canRetry()) {
                     Button(onClick = { restart() }, modifier = Modifier.fillMaxWidth()) {
@@ -633,7 +651,9 @@ fun FluencySprintScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .responsiveWidth(maxWidth = 560.dp)
+                .padding(20.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -708,10 +728,20 @@ fun FluencySprintScreen(
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.fluency_seconds_left, shown.secondsLeft), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text(stringResource(R.string.fluency_correct_count, shown.correct), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(R.string.fluency_seconds_left, shown.secondsLeft),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(R.string.fluency_correct_count, shown.correct),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                     LinearProgressIndicator(
                         progress = { shown.secondsLeft / 45f },
@@ -746,7 +776,7 @@ fun FluencySprintScreen(
                 val leftText = if (current.correctOnRight) current.distractorMeaning else current.correctMeaning
                 val rightText = if (current.correctOnRight) current.correctMeaning else current.distractorMeaning
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     listOf(false to leftText, true to rightText).forEach { (isRightBtn, label) ->
@@ -755,15 +785,21 @@ fun FluencySprintScreen(
                             enabled = !busy && currentMount(),
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp),
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 20.dp),
-                            )
+                            androidx.compose.foundation.layout.Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

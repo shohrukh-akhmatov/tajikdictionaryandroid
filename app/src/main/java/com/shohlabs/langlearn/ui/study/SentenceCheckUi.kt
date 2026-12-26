@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +50,7 @@ import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.domain.model.StudyAllowance
 import com.shohlabs.langlearn.domain.model.WritingIssue
 import com.shohlabs.langlearn.ui.components.StudyGateCard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.Text
 import com.shohlabs.langlearn.ui.responsive.TextButton
@@ -190,7 +193,7 @@ fun SentenceCheckCard(
                     draft = it
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 88.dp),
             minLines = 2,
             maxLines = 6,
             placeholder = { Text(stringResource(R.string.sentence_check_placeholder)) },
@@ -357,8 +360,10 @@ fun SentenceCheckSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SentenceCheckCard(settings = settings, word = word)
@@ -370,7 +375,6 @@ fun SentenceCheckSheet(
                     Text(stringResource(R.string.game_done))
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }

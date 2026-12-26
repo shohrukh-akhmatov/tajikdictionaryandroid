@@ -25,9 +25,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.TextButton
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -826,7 +832,14 @@ fun PronunciationLabScreen(
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text(stringResource(R.string.pron_lab_title), fontWeight = FontWeight.Bold) },
+                    title = {
+                        Text(
+                            stringResource(R.string.pron_lab_title),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
                         IconButton(onClick = { revokeShadowVisit(); onBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -837,13 +850,13 @@ fun PronunciationLabScreen(
                     Tab(
                         selected = activeTab == PronLabTab.MINIMAL_PAIRS,
                         onClick = { if (activeTab != PronLabTab.MINIMAL_PAIRS) { revokeShadowVisit(); activeTab = PronLabTab.MINIMAL_PAIRS } },
-                        text = { Text(stringResource(R.string.pron_lab_tab_modules)) },
+                        text = { Text(stringResource(R.string.pron_lab_tab_modules), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         icon = { Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
                         selected = activeTab == PronLabTab.SHADOWING,
                         onClick = { if (activeTab != PronLabTab.SHADOWING) { revokeShadowVisit(); activeTab = PronLabTab.SHADOWING } },
-                        text = { Text(stringResource(R.string.pron_lab_tab_shadowing)) },
+                        text = { Text(stringResource(R.string.pron_lab_tab_shadowing), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         icon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
@@ -856,6 +869,7 @@ fun PronunciationLabScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
+                    .responsiveWidth()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -911,11 +925,20 @@ fun PronunciationLabScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(stringResource(R.string.pron_lab_hear_distinguish), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(stringResource(R.string.pron_lab_score, drillCorrect, drillTotal), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                stringResource(R.string.pron_lab_hear_distinguish),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                stringResource(R.string.pron_lab_score, drillCorrect, drillTotal),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
 
                         val earTicket = earAdvance.ticket()
@@ -931,16 +954,21 @@ fun PronunciationLabScreen(
                             quizFeedback = null
                         }
                         val targetWord = if (targetIsRight) activePair.right else activePair.left
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { playPromptWord(targetWord, 1.0f) }) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.pron_lab_play_word))
-                            }
-                            OutlinedButton(onClick = { playPromptWord(targetWord, 0.75f) }) {
-                                Text(stringResource(R.string.pron_lab_slow_play))
-                            }
-                        }
+                        AdaptiveButtonPair(
+                            spacing = 10.dp,
+                            first = { mod ->
+                                Button(onClick = { playPromptWord(targetWord, 1.0f) }, modifier = mod) {
+                                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.pron_lab_play_word))
+                                }
+                            },
+                            second = { mod ->
+                                OutlinedButton(onClick = { playPromptWord(targetWord, 0.75f) }, modifier = mod) {
+                                    Text(stringResource(R.string.pron_lab_slow_play))
+                                }
+                            },
+                        )
 
                         Text(stringResource(R.string.pron_lab_which_word), style = MaterialTheme.typography.bodyMedium)
 
@@ -975,7 +1003,7 @@ fun PronunciationLabScreen(
                         }
 
                         if (quizFeedback == null) {
-                            androidx.compose.material3.TextButton(onClick = { advanceEarPair(afterAnswer = false) }) {
+                            TextButton(onClick = { advanceEarPair(afterAnswer = false) }) {
                                 Text(stringResource(R.string.onboarding_skip))
                             }
                         }
@@ -1022,22 +1050,23 @@ fun PronunciationLabScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = shadowingLang == Language.ENGLISH,
-                                    onClick = { if (shadowingLang != Language.ENGLISH || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.ENGLISH; activeShadowIdx = 0 } },
-                                    label = { Text(stringResource(R.string.lang_english)) },
-                                )
-                                FilterChip(
-                                    selected = shadowingLang == Language.RUSSIAN,
-                                    onClick = { if (shadowingLang != Language.RUSSIAN || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.RUSSIAN; activeShadowIdx = 0 } },
-                                    label = { Text(stringResource(R.string.lang_russian)) },
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = shadowingLang == Language.ENGLISH,
+                                        onClick = { if (shadowingLang != Language.ENGLISH || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.ENGLISH; activeShadowIdx = 0 } },
+                                        label = { Text(stringResource(R.string.lang_english)) },
+                                    )
+                                    FilterChip(
+                                        selected = shadowingLang == Language.RUSSIAN,
+                                        onClick = { if (shadowingLang != Language.RUSSIAN || activeShadowIdx != 0) { revokeShadowVisit(); shadowingLang = Language.RUSSIAN; activeShadowIdx = 0 } },
+                                        label = { Text(stringResource(R.string.lang_russian)) },
+                                    )
+                                }
                                 Text(
                                     text = stringResource(R.string.pron_lab_smooth_count, smoothCount),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = LocalExtendedColors.current.success,
-                                    modifier = Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
                                 )
                             }
                         }
@@ -1164,13 +1193,17 @@ fun PronunciationLabScreen(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerLowest
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.pron_lab_item_number, idx + 1, clip.first.replaceFirstChar { it.uppercase() }),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            )
+                            androidx.compose.foundation.layout.Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pron_lab_item_number, idx + 1, clip.first.replaceFirstChar { it.uppercase() }),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                 }

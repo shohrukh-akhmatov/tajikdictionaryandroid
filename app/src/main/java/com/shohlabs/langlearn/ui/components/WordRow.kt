@@ -24,6 +24,7 @@ fun WordRow(
     headword: String,
     preview: String,
     pos: PartOfSpeech? = null,
+    badge: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
@@ -32,8 +33,8 @@ fun WordRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LanguageTag(language)
@@ -42,7 +43,7 @@ fun WordRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -52,7 +53,9 @@ fun WordRow(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                badge?.takeIf { it.isNotBlank() }?.let { PosBadge(it) }
                 pos?.let { PosBadge(it.localizedLabel()) }
             }
             if (preview.isNotEmpty()) {

@@ -243,7 +243,7 @@ fun InlineBanner(
             }
 
         key(authority, mount, placement, waterfall.provider, attemptId, widthDp) {
-            Column(modifier = Modifier.fillMaxWidth().then(if (loaded) Modifier.padding(vertical = 16.dp) else Modifier)) {
+            Column(modifier = Modifier.fillMaxWidth().then(if (loaded) Modifier.padding(vertical = 4.dp) else Modifier)) {
                 if (loaded) {
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     Text(

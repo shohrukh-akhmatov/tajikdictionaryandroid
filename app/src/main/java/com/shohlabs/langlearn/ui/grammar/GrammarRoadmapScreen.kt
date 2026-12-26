@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,18 +30,24 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Verified
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
+import com.shohlabs.langlearn.ui.responsive.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.shohlabs.langlearn.ui.responsive.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,9 +108,16 @@ fun GrammarRoadmapScreen(
     var originalReceipt by remember { mutableStateOf<LearnOwnerReceipt?>(null) }
     val assessmentMode by settings.studyMode.collectAsStateWithLifecycle(initialValue = null)
     if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
-        Column(modifier.fillMaxSize().padding(24.dp)) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (assessmentMode != null) Text(stringResource(R.string.loc_learning_ru_grammar_unavailable))
-            if (onBack != null) androidx.compose.material3.TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
+            if (onBack != null) TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
         }
         return
     }
@@ -222,7 +238,14 @@ fun GrammarRoadmapScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.grammar_roadmap_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.grammar_roadmap_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack) {
@@ -278,10 +301,14 @@ fun GrammarRoadmapScreen(
             course.units.filter { it.level == currentLevelId }
         }
 
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).responsiveWidth(),
+            contentPadding = PaddingValues(
+                horizontal = layout.screenHorizontalPadding,
+                vertical = 12.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             // Personalized FSRS review is held until an exact owned learner
             // projection and executable review are available. Do not advertise
@@ -300,8 +327,8 @@ fun GrammarRoadmapScreen(
             item {
                 AppCard {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(layout.cardPadding),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -341,18 +368,20 @@ fun GrammarRoadmapScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 "${currentLevelSummary.id} (${currentLevelSummary.cefr}) — ${currentLevelSummary.name}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
                             )
                             Text(
                                 "GSE ${currentLevelSummary.gseRange.first}–${currentLevelSummary.gseRange.second}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
                             )
                         }
                         Text(
@@ -499,20 +528,27 @@ fun GrammarRoadmapScreen(
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(
-                                    onClick = { onOpenExercise("unit_review", unit.id) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(stringResource(R.string.grammar_unit_review_btn))
-                                }
-                                Button(
-                                    onClick = { onOpenExercise("unit_test", unit.id) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(stringResource(R.string.grammar_unit_test_btn))
-                                }
-                            }
+                            AdaptiveButtonPair(
+                                spacing = 8.dp,
+                                first = { mod ->
+                                    OutlinedButton(
+                                        onClick = { onOpenExercise("unit_review", unit.id) },
+                                        modifier = mod,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(stringResource(R.string.grammar_unit_review_btn))
+                                    }
+                                },
+                                second = { mod ->
+                                    Button(
+                                        onClick = { onOpenExercise("unit_test", unit.id) },
+                                        modifier = mod,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(stringResource(R.string.grammar_unit_test_btn))
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -521,8 +557,8 @@ fun GrammarRoadmapScreen(
             item {
                 AppCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(layout.cardPadding),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -651,11 +687,16 @@ private fun TopicRow(
         (progress?.lessonStageMask ?: 0) > 0 -> stringResource(R.string.grammar_badge_in_progress)
         else -> "~${minutes}m"
     }
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = Color.Transparent,
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

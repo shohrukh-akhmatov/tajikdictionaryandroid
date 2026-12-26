@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 
 import com.shohlabs.langlearn.core.SupportDiagnostics
 import com.shohlabs.langlearn.core.SupportFeedbackDialog
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -51,6 +53,9 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -219,6 +224,16 @@ internal fun SearchScreen(
         if (activeSegment != segment) retireVoiceSearch()
         activeSegment = segment
     }
+    BackHandler(enabled = pendingMissingWord == null && (query.isNotEmpty() || activeSegment != DictionarySegment.EXPLORE)) {
+        if (query.isNotEmpty()) {
+            retireVoiceSearch()
+            fieldValue = TextFieldValue("")
+            viewModel.onQueryChange("")
+            selectedPosFilter = null
+        } else if (activeSegment != DictionarySegment.EXPLORE) {
+            changeSegment(DictionarySegment.EXPLORE)
+        }
+    }
     val navigateToEntry: (Long) -> Unit = { id ->
         retireVoiceSearch()
         onEntryClick(id)
@@ -228,6 +243,7 @@ internal fun SearchScreen(
         fieldValue = TextFieldValue(query, TextRange(query.length))
     }
 
+    val layout = LocalResponsiveLayout.current
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -240,12 +256,13 @@ internal fun SearchScreen(
             shadowElevation = 0.5.dp,
             modifier = Modifier.keyboardDismissExempt(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            ResponsiveContentBox {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = layout.screenHorizontalPadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -305,6 +322,7 @@ internal fun SearchScreen(
                         viewModel.onQueryChange(fieldValue.text)
                     },
                 )
+                }
             }
         }
         HorizontalDivider(
@@ -374,27 +392,30 @@ internal fun SearchScreen(
             when (state) {
                 SearchViewState.HOME -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        AdaptiveChipRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = activeSegment == DictionarySegment.EXPLORE,
-                                onClick = { changeSegment(DictionarySegment.EXPLORE) },
-                                label = { Text(stringResource(R.string.dict_segment_explore)) },
-                            )
-                            FilterChip(
-                                selected = activeSegment == DictionarySegment.SAVED,
-                                onClick = { changeSegment(DictionarySegment.SAVED) },
-                                label = { Text(stringResource(R.string.dict_segment_saved)) },
-                            )
-                            FilterChip(
-                                selected = activeSegment == DictionarySegment.HISTORY,
-                                onClick = { changeSegment(DictionarySegment.HISTORY) },
-                                label = { Text(stringResource(R.string.dict_segment_history)) },
-                            )
+                        ResponsiveContentBox {
+                            AdaptiveChipRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.screenHorizontalPadding, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = activeSegment == DictionarySegment.EXPLORE,
+                                    onClick = { changeSegment(DictionarySegment.EXPLORE) },
+                                    label = { Text(stringResource(R.string.dict_segment_explore)) },
+                                )
+                                FilterChip(
+                                    selected = activeSegment == DictionarySegment.SAVED,
+                                    onClick = { changeSegment(DictionarySegment.SAVED) },
+                                    label = { Text(stringResource(R.string.dict_segment_saved)) },
+                                )
+                                FilterChip(
+                                    selected = activeSegment == DictionarySegment.HISTORY,
+                                    onClick = { changeSegment(DictionarySegment.HISTORY) },
+                                    label = { Text(stringResource(R.string.dict_segment_history)) },
+                                )
+                            }
                         }
 
                         when (activeSegment) {
@@ -423,8 +444,12 @@ internal fun SearchScreen(
                                     )
                                 }
                                 LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                                    modifier = Modifier.fillMaxSize().responsiveWidth(),
+                                    contentPadding = PaddingValues(
+                                        horizontal = layout.screenHorizontalPadding,
+                                        vertical = 4.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
                                 ) {
                                     wordOfTheDay?.let { wotd ->
                                         item(key = "wotd") {
@@ -438,38 +463,30 @@ internal fun SearchScreen(
                                                 "🔊 ${speech.language.code.uppercase(Locale.ROOT)}"
                                             } else null
 
-                                            WordOfTheDayCard(
-                                                item = wotd,
-                                                canSpeak = speech != null,
-                                                badgeLabel = badgeLabel,
-                                                onSpeak = {
-                                                    val current = availableSpeech()
-                                                    // Do not silently switch to a different language after
-                                                    // the icon and fallback badge were rendered.
-                                                    if (current != null && current == speech) {
-                                                        speaker.speak(current.text, current.language, speechRate,
-                                                            if (current.isPreview) "wotd_tr" else "wotd")
-                                                    }
-                                                },
-                                                onClick = { navigateToEntry(wotd.entry.id) },
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                            )
-                                            Spacer(Modifier.height(20.dp))
-                                        }
-                                    }
-
-                                    if (wordOfTheDay != null) {
-                                        item(key = "ad_dictionary_home_word") {
-                                            InlineBanner(AdPlacement.DICTIONARY_HOME_WORD, modifier = Modifier.padding(horizontal = 16.dp))
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                WordOfTheDayCard(
+                                                    item = wotd,
+                                                    canSpeak = speech != null,
+                                                    badgeLabel = badgeLabel,
+                                                    onSpeak = {
+                                                        val current = availableSpeech()
+                                                        // Do not silently switch to a different language after
+                                                        // the icon and fallback badge were rendered.
+                                                        if (current != null && current == speech) {
+                                                            speaker.speak(current.text, current.language, speechRate,
+                                                                if (current.isPreview) "wotd_tr" else "wotd")
+                                                        }
+                                                    },
+                                                    onClick = { navigateToEntry(wotd.entry.id) },
+                                                )
+                                                InlineBanner(AdPlacement.DICTIONARY_HOME_WORD)
+                                            }
                                         }
                                     }
 
                                     todayDashboard?.let { dashboard ->
                                         item(key = "today_dashboard") {
-                                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                                dashboard(wordOfTheDay == null)
-                                            }
-                                            Spacer(Modifier.height(20.dp))
+                                            dashboard(wordOfTheDay == null)
                                         }
                                     }
 
@@ -486,9 +503,10 @@ internal fun SearchScreen(
                                                         viewModel.query.value, fieldValue.text,
                                                     )) changeSegment(DictionarySegment.HISTORY)
                                             },
-                                            modifier = Modifier.padding(horizontal = 16.dp),
                                         )
-                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                    item(key = "bottom_spacer") {
+                                        Spacer(Modifier.height(8.dp))
                                     }
                                 }
                             }
@@ -631,8 +649,8 @@ internal fun SearchScreen(
                         outcome.results
                     }
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
+                        modifier = Modifier.fillMaxSize().responsiveWidth().imePadding(),
+                        contentPadding = PaddingValues(layout.screenHorizontalPadding),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (presentPos.size > 1) {
@@ -870,28 +888,30 @@ private fun WordOfTheDayCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val layout = LocalResponsiveLayout.current
     AppCard(
         modifier = modifier,
-        cornerRadius = 20.dp,
+        cornerRadius = 18.dp,
         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
         onClick = onClick,
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(layout.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
@@ -900,16 +920,18 @@ private fun WordOfTheDayCard(
                             Icons.Outlined.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                     Text(
                         stringResource(R.string.word_of_the_day),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (badgeLabel != null) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -923,6 +945,35 @@ private fun WordOfTheDayCard(
                         }
                     }
                     LanguageTag(item.entry.language)
+                    // The share dialog remembers its content; discard it when this word or disclosure changes.
+                    key(item.entry.id, item.previewLanguage, item.preview) {
+                        ShareCardIconButton(
+                            content = { ctx ->
+                                val meanings = item.preview
+                                    .split(",", ";")
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                                    .take(3)
+                                val spotlight = WordSpotlight(
+                                    headword = item.entry.headword,
+                                    transliteration = if (item.entry.language == Language.TAJIK) {
+                                        TajikTransliterator.toLatin(item.entry.headword).takeIf { it.isNotBlank() }
+                                    } else {
+                                        null
+                                    },
+                                    translations = meanings,
+                                    exampleTg = null,
+                                    examplePartner = null,
+                                )
+                                ShareCardsContent.wordSpotlight(
+                                    ctx,
+                                    spotlight,
+                                    badgeLabel = ctx.getString(R.string.word_of_the_day),
+                                )
+                            },
+                        )
+                    }
                 }
             }
 
@@ -930,21 +981,25 @@ private fun WordOfTheDayCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = item.entry.headword,
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         item.entry.pos?.let { PosBadge(it.localizedLabel()) }
                     }
@@ -989,47 +1044,11 @@ private fun WordOfTheDayCard(
                 )
                 Text(
                     text = item.preview,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // The share dialog remembers its content; discard it when this word or disclosure changes.
-                key(item.entry.id, item.previewLanguage, item.preview) {
-                    ShareCardIconButton(
-                        content = { ctx ->
-                            val meanings = item.preview
-                                .split(",", ";")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                                .distinct()
-                                .take(3)
-                            val spotlight = WordSpotlight(
-                                headword = item.entry.headword,
-                                transliteration = if (item.entry.language == Language.TAJIK) {
-                                    TajikTransliterator.toLatin(item.entry.headword).takeIf { it.isNotBlank() }
-                                } else {
-                                    null
-                                },
-                                translations = meanings,
-                                exampleTg = null,
-                                examplePartner = null,
-                            )
-                            ShareCardsContent.wordSpotlight(
-                                ctx,
-                                spotlight,
-                                badgeLabel = ctx.getString(R.string.word_of_the_day),
-                            )
-                        },
-                    )
-                }
             }
         }
     }

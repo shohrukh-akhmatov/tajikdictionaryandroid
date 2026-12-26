@@ -4,15 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -465,7 +471,14 @@ fun LearnProgressScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
-                title = { Text(stringResource(R.string.progress_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.progress_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = { retireProgress(); onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -476,7 +489,7 @@ fun LearnProgressScreen(
     ) { padding ->
         if (summary == null || evidence == null) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).responsiveWidth().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -509,12 +522,12 @@ fun LearnProgressScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        VocabCountTile(evidence.markedKnown, stringResource(R.string.you_evidence_marked_known), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
-                        VocabCountTile(evidence.reviewed, stringResource(R.string.you_evidence_reviewed), LocalExtendedColors.current.accentAmber, Modifier.weight(1f))
-                        VocabCountTile(evidence.higherReviewStage, stringResource(R.string.you_evidence_high_review_stage), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                        VocabCountTile(evidence.markedKnown, stringResource(R.string.you_evidence_marked_known), MaterialTheme.colorScheme.secondary, Modifier.weight(1f).fillMaxHeight())
+                        VocabCountTile(evidence.reviewed, stringResource(R.string.you_evidence_reviewed), LocalExtendedColors.current.accentAmber, Modifier.weight(1f).fillMaxHeight())
+                        VocabCountTile(evidence.higherReviewStage, stringResource(R.string.you_evidence_high_review_stage), MaterialTheme.colorScheme.primary, Modifier.weight(1f).fillMaxHeight())
                     }
 
                     practiceAction()
@@ -532,20 +545,20 @@ fun LearnProgressScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AnalyticsTile(
                             value = localizedStudyDuration(summary.totalStudySeconds),
                             label = stringResource(R.string.analytics_time_studied),
                             icon = Icons.Filled.Schedule,
                             color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                         AnalyticsTile(
                             value = "${summary.activeDaysCount}",
                             label = stringResource(R.string.analytics_active_days),
                             icon = Icons.Filled.CalendarMonth,
                             color = LocalExtendedColors.current.accentAmber,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -569,7 +582,7 @@ fun LearnProgressScreen(
                             summary.recent7Days.maxOfOrNull { it.wordsReviewed } ?: 1,
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(92.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Bottom,
                         ) {
@@ -590,21 +603,29 @@ fun LearnProgressScreen(
                                             "${day.wordsReviewed}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
                                         )
                                     }
                                     Spacer(Modifier.height(2.dp))
                                     Box(
-                                        modifier = Modifier
-                                            .width(20.dp)
-                                            .height((52.dp * fraction))
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(barColor),
-                                    )
+                                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                                        contentAlignment = Alignment.BottomCenter,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.58f)
+                                                .widthIn(max = 28.dp)
+                                                .height((52.dp * fraction))
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(barColor),
+                                        )
+                                    }
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         day.shortLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -614,49 +635,43 @@ fun LearnProgressScreen(
             }
 
             // Vocabulary browser
-            AppCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            AppCard(
+                onClick = {
+                    val shown = rendered
+                    val expected = shown?.receipt
+                    if (shown != null && expected != null && gate.admits(shown.request, latestSignal) &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        physicalCurrent(expected, frame, signal.witness)) onOpenVocabulary()
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
-                        onClick = {
-                            val shown = rendered
-                            val expected = shown?.receipt
-                            if (shown != null && expected != null && gate.admits(shown.request, latestSignal) &&
-                                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                                physicalCurrent(expected, frame, signal.witness)) onOpenVocabulary()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(0.dp),
+                    Text(
+                        stringResource(R.string.game_vocab_progress),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.game_vocab_progress),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    stringResource(R.string.vocab_open_browser),
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
+                        Text(
+                            stringResource(R.string.vocab_open_browser),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
@@ -666,7 +681,7 @@ fun LearnProgressScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 summary.badges.filterNot { it.id == "master_25" }.chunked(2).forEach { pair ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         pair.forEach { badge ->
@@ -679,7 +694,7 @@ fun LearnProgressScreen(
                             }
                             val badgeState = stringResource(achievementStateLabel(badge.unlocked))
                             AppCard(
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).fillMaxHeight()
                                     .alpha(if (badge.unlocked) 1f else 0.58f)
                                     .semantics(mergeDescendants = true) { stateDescription = badgeState },
                                 cornerRadius = 16.dp,
@@ -721,6 +736,7 @@ fun LearnProgressScreen(
                                 }
                             }
                         }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -778,7 +794,12 @@ private fun VocabCountTile(count: Int, label: String, color: Color, modifier: Mo
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("$count", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

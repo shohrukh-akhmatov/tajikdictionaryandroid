@@ -32,6 +32,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.WindowHeightClass
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -514,7 +518,7 @@ fun StudyScreen(
 
                 currentIndex >= cards.size -> {
                     Column(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -681,16 +685,23 @@ fun StudyScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             SwipeStamp(offsetPx = dragOffset.value, thresholdPx = thresholdPx)
+                            val layout = LocalResponsiveLayout.current
                             Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val imageKey = card.imageKey
                                 if (imageKey != null && (selectedDeck == StudyDeck.Illustrated || flipped)) {
+                                    val illSize = when {
+                                        layout.heightClass == WindowHeightClass.COMPACT -> 96.dp
+                                        selectedDeck == StudyDeck.Illustrated -> 140.dp
+                                        else -> 112.dp
+                                    }
                                     WordIllustration(
                                         imageKey = imageKey,
                                         contentDescription = card.headword,
-                                        size = if (selectedDeck == StudyDeck.Illustrated) 148.dp else 120.dp,
+                                        size = illSize,
                                         cornerRadius = 18.dp,
                                     )
                                 }
@@ -748,6 +759,7 @@ fun StudyScreen(
                         ) { Text(stringResource(R.string.study_reveal)) }
                     } else {
                         val gradeIfIdle: (ReviewRating) -> Unit = { if (!flyingOut && !gradingCard) grade(it) }
+                        val gradePadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -756,6 +768,7 @@ fun StudyScreen(
                                 onClick = { gradeIfIdle(ReviewRating.AGAIN) },
                                 enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
+                                contentPadding = gradePadding,
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error,
                                 ),
@@ -764,11 +777,13 @@ fun StudyScreen(
                                 onClick = { gradeIfIdle(ReviewRating.GOOD) },
                                 enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
+                                contentPadding = gradePadding,
                             ) { Text(stringResource(R.string.study_good)) }
                             Button(
                                 onClick = { gradeIfIdle(ReviewRating.EASY) },
                                 enabled = !gradingCard && !flyingOut && proof != null,
                                 modifier = Modifier.weight(1f),
+                                contentPadding = gradePadding,
                             ) { Text(stringResource(R.string.study_easy)) }
                         }
                     }

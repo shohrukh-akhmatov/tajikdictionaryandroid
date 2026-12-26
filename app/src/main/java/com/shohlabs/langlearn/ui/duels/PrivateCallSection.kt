@@ -9,9 +9,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
+import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -477,7 +480,7 @@ internal fun PrivateCallSection(panel: PrivateCallPanel, compactIdle: Boolean = 
     AppCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (compactIdle && panel.idleNow() && panel.available) {
-                Button(onClick = { panel.perform(PrivateCallAction.CREATE) }) {
+                Button(onClick = { panel.perform(PrivateCallAction.CREATE) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.duels_challenge_friend))
                 }
                 return@Column
@@ -492,63 +495,107 @@ internal fun PrivateCallSection(panel: PrivateCallPanel, compactIdle: Boolean = 
                 ParticipantControls(panel.participant)
                 return@Column
             }
-            if (panel.busy) CircularProgressIndicator()
+            if (panel.busy) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
             fun enabled() = !panel.busy
             when (panel.phase) {
-                PrivateCallDisplay.IDLE -> Button(onClick = { panel.perform(PrivateCallAction.CREATE) }, enabled = enabled()) {
+                PrivateCallDisplay.IDLE -> Button(
+                    onClick = { panel.perform(PrivateCallAction.CREATE) },
+                    enabled = enabled(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(stringResource(R.string.private_call_create))
                 }
                 PrivateCallDisplay.CREATE_UNKNOWN -> {
                     Text(stringResource(R.string.private_call_create_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.LOOKUP_CREATE) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.LOOKUP_CREATE) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_create))
                     }
                 }
                 PrivateCallDisplay.KNOWN_CALL_RECOVERY, PrivateCallDisplay.KNOWN_CALL_LOOKUP -> {
                     Text(stringResource(if (panel.phase == PrivateCallDisplay.KNOWN_CALL_LOOKUP)
                         R.string.private_call_waiting else R.string.private_call_status_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.CHECK) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.CHECK) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_status))
                     }
                     if (panel.phase == PrivateCallDisplay.KNOWN_CALL_LOOKUP) {
-                        Button(onClick = { panel.perform(PrivateCallAction.LOOKUP_CREATE) }, enabled = enabled()) {
+                        Button(
+                            onClick = { panel.perform(PrivateCallAction.LOOKUP_CREATE) },
+                            enabled = enabled(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text(stringResource(R.string.private_call_check_create))
                         }
                     }
                 }
                 PrivateCallDisplay.WAITING, PrivateCallDisplay.WAITING_UNCONFIRMED -> {
                     Text(stringResource(if (panel.phase == PrivateCallDisplay.WAITING) R.string.private_call_waiting else R.string.private_call_status_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.SHARE) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.SHARE) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_share))
                     }
-                    Button(onClick = { panel.perform(PrivateCallAction.CHECK) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.CHECK) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_status))
                     }
-                    Button(onClick = { panel.perform(PrivateCallAction.CANCEL) }, enabled = enabled()) {
+                    OutlinedButton(
+                        onClick = { panel.perform(PrivateCallAction.CANCEL) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_cancel))
                     }
                 }
                 PrivateCallDisplay.STATUS_UNKNOWN -> {
                     Text(stringResource(R.string.private_call_status_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.CHECK) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.CHECK) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_status))
                     }
                 }
                 PrivateCallDisplay.CANCEL_UNKNOWN -> {
                     Text(stringResource(R.string.private_call_cancel_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.LOOKUP_CANCEL) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.LOOKUP_CANCEL) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_cancel))
                     }
                 }
                 PrivateCallDisplay.RESERVED, PrivateCallDisplay.RESERVED_UNKNOWN -> {
                     Text(stringResource(if (panel.phase == PrivateCallDisplay.RESERVED) R.string.private_call_reserved else R.string.private_call_status_unknown))
-                    Button(onClick = { panel.perform(PrivateCallAction.CHECK) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.CHECK) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_check_status))
                     }
                 }
                 PrivateCallDisplay.CLOSED -> {
                     Text(stringResource(R.string.private_call_closed))
-                    Button(onClick = { panel.perform(PrivateCallAction.CREATE) }, enabled = enabled()) {
+                    Button(
+                        onClick = { panel.perform(PrivateCallAction.CREATE) },
+                        enabled = enabled(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.private_call_create))
                     }
                 }
@@ -878,13 +925,13 @@ private fun rememberParticipant(
 @Composable
 private fun ParticipantControls(panel: ParticipantPanel) {
     if (panel.busy) {
-        CircularProgressIndicator()
+        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
         return
     }
     val matchService = LocalPrivateMatchService.current
     val launch = panel.startedMatch
     if (panel.reply is ParticipantReply.Started && launch != null && matchService != null) {
-        Button(onClick = { panel.onOpenMatch(launch) }) {
+        Button(onClick = { panel.onOpenMatch(launch) }, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.private_match_open))
         }
         return
@@ -901,14 +948,17 @@ private fun ParticipantControls(panel: ParticipantPanel) {
         else -> R.string.private_call_reserved
     }))
     for (op in panel.actions) {
-        Button(onClick = { panel.click(op) }) {
-            Text(stringResource(when (op) {
-                PrivateCallOperation.JOIN -> R.string.participant_join
-                PrivateCallOperation.DECLINE -> R.string.participant_decline
-                PrivateCallOperation.START -> R.string.participant_start
-                PrivateCallOperation.CHECK_START -> R.string.participant_lookup
-                else -> R.string.private_call_check_status
-            }))
+        val label = stringResource(when (op) {
+            PrivateCallOperation.JOIN -> R.string.participant_join
+            PrivateCallOperation.DECLINE -> R.string.participant_decline
+            PrivateCallOperation.START -> R.string.participant_start
+            PrivateCallOperation.CHECK_START -> R.string.participant_lookup
+            else -> R.string.private_call_check_status
+        })
+        if (op == PrivateCallOperation.DECLINE) {
+            OutlinedButton(onClick = { panel.click(op) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+        } else {
+            Button(onClick = { panel.click(op) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
         }
     }
 }

@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -29,9 +31,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilledTonalButton
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.TextButton
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -239,78 +245,86 @@ internal fun SavedWordsPane(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())) {
-                FilledTonalButton(
-                    onClick = {
-                        val captured = verifiedPractice
-                        if (captured != null && permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())) scope.launch {
-                            if (userData.withCurrentLearnOwnerReceipt(captured.receipt) {} &&
-                                permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty()) &&
-                                loaded === batch && origin == batch?.origin) {
-                                onPracticeSaved(captured)
+        val showStudyAction = permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())
+        val showExportAction = items.isNotEmpty() && verifiedPractice != null && shareGate.canPresent
+        if (showStudyAction || showExportAction) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .responsiveWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showStudyAction) {
+                    FilledTonalButton(
+                        onClick = {
+                            val captured = verifiedPractice
+                            if (captured != null && permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty())) scope.launch {
+                                if (userData.withCurrentLearnOwnerReceipt(captured.receipt) {} &&
+                                    permitsWholeSavedPractice(filter, searchQuery, favorites.isNotEmpty()) &&
+                                    loaded === batch && origin == batch?.origin) {
+                                    onPracticeSaved(captured)
+                                }
                             }
-                        }
-                    },
-                    enabled = verifiedPractice != null,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(stringResource(R.string.study_action))
+                        },
+                        enabled = verifiedPractice != null,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.study_action))
+                    }
                 }
-            }
-            Spacer(Modifier.weight(1f))
-            if (items.isNotEmpty() && verifiedPractice != null && shareGate.canPresent) {
-                IconButton(onClick = {
-                    val captured = verifiedPractice
-                    if (!renderedSelectionCurrent()) return@IconButton
-                    val expected = shareGate.captureAction(captured.settings.owner)
-                    if (expected != null) scope.launch {
-                        userData.withCurrentLearnOwnerReceipt(captured.receipt) {
-                            fun currentShare() = shareGate.isCurrentAction(expected) &&
-                                renderedSelectionCurrent()
-                            if (currentShare()) {
-                                val csv = boundedSavedWordsTsv(items.asSequence().map {
-                                    listOf(it.headword, it.preview, it.langCode, it.badge.orEmpty())
-                                })
-                                if (csv == null) {
-                                    if (currentShare()) android.widget.Toast.makeText(context,
-                                        R.string.saved_export_too_large, android.widget.Toast.LENGTH_LONG).show()
-                                } else if (currentShare()) {
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.nav_export_subject))
-                                        putExtra(Intent.EXTRA_TEXT, csv)
-                                    }
-                                    try {
-                                        context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
-                                    } catch (_: RuntimeException) {
+                Spacer(Modifier.weight(1f))
+                if (showExportAction) {
+                    IconButton(onClick = {
+                        val captured = verifiedPractice ?: return@IconButton
+                        if (!renderedSelectionCurrent()) return@IconButton
+                        val expected = shareGate.captureAction(captured.settings.owner)
+                        if (expected != null) scope.launch {
+                            userData.withCurrentLearnOwnerReceipt(captured.receipt) {
+                                fun currentShare() = shareGate.isCurrentAction(expected) &&
+                                    renderedSelectionCurrent()
+                                if (currentShare()) {
+                                    val csv = boundedSavedWordsTsv(items.asSequence().map {
+                                        listOf(it.headword, it.preview, it.langCode, it.badge.orEmpty())
+                                    })
+                                    if (csv == null) {
                                         if (currentShare()) android.widget.Toast.makeText(context,
-                                            R.string.saved_export_share_failed, android.widget.Toast.LENGTH_SHORT).show()
+                                            R.string.saved_export_too_large, android.widget.Toast.LENGTH_LONG).show()
+                                    } else if (currentShare()) {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.nav_export_subject))
+                                            putExtra(Intent.EXTRA_TEXT, csv)
+                                        }
+                                        try {
+                                            context.startActivity(Intent.createChooser(share, context.getString(R.string.export_csv)))
+                                        } catch (_: RuntimeException) {
+                                            if (currentShare()) android.widget.Toast.makeText(context,
+                                                R.string.saved_export_share_failed, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             }
                         }
+                    }) {
+                        Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))
                     }
-                }) {
-                    Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.export_csv))
                 }
             }
         }
 
-        Row(
+        val layout = LocalResponsiveLayout.current
+        AdaptiveChipRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .responsiveWidth()
+                .padding(horizontal = layout.screenHorizontalPadding, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             FilterChip(
                 selected = filter == MyWordsFilter.SAVED,
@@ -334,7 +348,8 @@ internal fun SavedWordsPane(
             onValueChange = ::editFilterQuery,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .responsiveWidth()
+                .padding(horizontal = layout.screenHorizontalPadding, vertical = 4.dp),
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
@@ -342,7 +357,7 @@ internal fun SavedWordsPane(
         )
 
         if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().imePadding()) {
                 EmptyState(
                     icon = Icons.Filled.BookmarkBorder,
                     title = stringResource(R.string.tab_my_words),
@@ -351,15 +366,16 @@ internal fun SavedWordsPane(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().imePadding().responsiveWidth(),
+                contentPadding = PaddingValues(layout.screenHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(items) { row ->
                     AppCard {
                             WordRow(
                                 language = Language.fromCode(row.langCode),
-                                headword = if (row.badge != null) "${row.headword}  ·  ${row.badge}" else row.headword,
+                                headword = row.headword,
+                                badge = row.badge,
                                 preview = row.preview,
                                 onClick = {
                                     val selection = row.savedWord
@@ -418,7 +434,10 @@ internal fun SavedWordSnapshotDialog(snapshot: SavedWordSnapshot, onDismiss: () 
         onDismissRequest = onDismiss,
         title = { Text(snapshot.headword) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 com.shohlabs.langlearn.ui.components.LanguageTag(Language.fromCode(snapshot.languageCode))
                 if (snapshot.preview.isNotBlank()) Text(snapshot.preview)
             }

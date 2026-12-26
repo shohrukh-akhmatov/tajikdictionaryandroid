@@ -25,10 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.ui.components.AppCard
 import com.shohlabs.langlearn.ui.components.SectionHeader
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,7 +45,14 @@ fun GrammarGuideScreen(onBack: () -> Unit) {
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
-                title = { Text(stringResource(R.string.grammar_guide_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.grammar_guide_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -54,14 +64,17 @@ fun GrammarGuideScreen(onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        Column(
+        val layout = LocalResponsiveLayout.current
+        ResponsiveContentBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .verticalScroll(rememberScrollState()),
         ) {
+            Column(
+                modifier = Modifier.padding(horizontal = layout.screenHorizontalPadding, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
+            ) {
             SectionHeader(title = stringResource(R.string.grammar_letters_title))
             AppCard {
                 val letters = listOf(
@@ -116,6 +129,7 @@ fun GrammarGuideScreen(onBack: () -> Unit) {
                         stringResource(R.string.grammar_pat_pres_ex),
                     )
                 }
+            }
             }
         }
     }

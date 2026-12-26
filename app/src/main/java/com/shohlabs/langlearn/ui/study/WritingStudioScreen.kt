@@ -1,7 +1,9 @@
 package com.shohlabs.langlearn.ui.study
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,7 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -70,6 +74,7 @@ import com.shohlabs.langlearn.domain.model.WritingStudioAnalysisBudget
 import com.shohlabs.langlearn.domain.model.WritingTrack
 import com.shohlabs.langlearn.domain.model.WritingPrompt
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
 import com.shohlabs.langlearn.ui.components.StudyFeatureGateScreen
 import kotlinx.coroutines.CancellationException
@@ -347,6 +352,7 @@ private fun AdmittedWritingStudio(
         suspendVisit()
         onBack()
     }
+    BackHandler { leave() }
     DisposableEffect(lifecycle, gate) {
         fun mountCurrentVisit() {
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -603,7 +609,14 @@ private fun AdmittedWritingStudio(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.writing_studio_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.writing_studio_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = ::leave) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -616,9 +629,12 @@ private fun AdmittedWritingStudio(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
+                .responsiveWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -644,7 +660,7 @@ private fun AdmittedWritingStudio(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -661,6 +677,7 @@ private fun AdmittedWritingStudio(
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -690,8 +707,11 @@ private fun AdmittedWritingStudio(
 
                     if (targetWords.isNotEmpty()) {
                         val renderedTimer = timer
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             TextButton(enabled = timerRequest == null && !isAnalyzing && timerRoundCurrent(),
                                 onClick = { toggleTimer(renderedTimer) }) {
                                 Text(when {
@@ -785,7 +805,7 @@ private fun AdmittedWritingStudio(
                 },
                 minLines = 5,
                 maxLines = 10,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 96.dp),
             )
 
             val liveWordCount = remember(draft, draftWithinAnalysisBudget) {

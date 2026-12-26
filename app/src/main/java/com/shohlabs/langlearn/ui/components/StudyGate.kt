@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.shohlabs.langlearn.R
 import com.shohlabs.langlearn.data.settings.SettingsRepository
 import com.shohlabs.langlearn.domain.model.StudyAccessPolicy
-import com.shohlabs.langlearn.ui.responsive.Button
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
 import com.shohlabs.langlearn.ui.responsive.Text
 
 @Composable
@@ -68,7 +70,7 @@ fun StudyGateCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            PlansButton(settings, stringResource(R.string.plus_title))
+            PlansButton(settings, stringResource(R.string.plus_title), modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -98,10 +100,12 @@ fun StudyFeatureGateScreen(
             )
         },
     ) { padding ->
-        Column(
+        ResponsiveContentBox(
+            maxWidth = 560.dp,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         ) {
             StudyGateCard(

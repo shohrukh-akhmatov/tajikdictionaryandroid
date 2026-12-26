@@ -59,7 +59,7 @@
     <string name="loc_learning_check_save">Check save</string>
     <string name="loc_learning_practice_results_title">Practice results, not a proficiency level</string>
     <string name="loc_learning_practice_new">Start a new check</string>
-    <string name="loc_learning_practice_choose">Choose a starting difficulty. This check suggests what to practice, not a proficiency level.</string>
+    <string name="loc_learning_practice_choose">Use these questions to decide what to practice next. This is not a level or exam assessment.</string>
     <string name="loc_learning_practice_quick">Quick check (~90 sec)</string>
     <string name="loc_learning_practice_full">Full diagnostic (6–8 min)</string>
     <string name="loc_learning_practice_resume">Resume practice check</string>

@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.study
 
 import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import android.util.Log
 
 import androidx.compose.foundation.background
@@ -12,11 +13,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import com.shohlabs.langlearn.ui.theme.LocalLanguageColors
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -160,7 +170,12 @@ private fun LocalWordPracticePanel(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .responsiveWidth()
+            .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -191,7 +206,7 @@ private fun LocalWordPracticePanel(
                     OutlinedTextField(keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), value = input.value,
                         onValueChange = { if (!busy) input = input.replace(it) { text -> text } }, enabled = !busy,
                         label = { Text(stringResource(R.string.wordgame_local_answer)) }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth())
+                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = practice.index))
                 }
                 if (input.rejected) {
                     Text(stringResource(R.string.wordgame_answer_too_long), color = MaterialTheme.colorScheme.error)
@@ -273,7 +288,14 @@ internal fun WordGameScreen(
     ) {
         gradeVisit.revoke()
         Scaffold(topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.wordgame_session_unavailable)) },
+            TopAppBar(
+                title = {
+                    Text(
+                        stringResource(R.string.wordgame_session_unavailable),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.back))
@@ -1320,14 +1342,14 @@ private fun AdmittedWordGameScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        SummaryStatTile("+$sessionXp", "XP", Modifier.weight(1f))
-                        SummaryStatTile("$accuracy%", stringResource(R.string.game_accuracy), Modifier.weight(1f))
+                        SummaryStatTile("+$sessionXp", "XP", Modifier.weight(1f).fillMaxHeight())
+                        SummaryStatTile("$accuracy%", stringResource(R.string.game_accuracy), Modifier.weight(1f).fillMaxHeight())
                         if (summary != null) {
                             SummaryStatTile(stringResource(R.string.days_short, summary.currentStreakDays),
-                                stringResource(R.string.game_streak), Modifier.weight(1f))
+                                stringResource(R.string.game_streak), Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -1361,23 +1383,35 @@ private fun AdmittedWordGameScreen(
                         }
                         val target = shown.suggestion(today, dailyGoal)
                         if (!dismissed && target != null) {
-                            OutlinedButton(onClick = {
-                                if (dismissed || gradeRound !== renderedRound || !roundFinished) return@OutlinedButton
-                                dismissed = true
-                                scope.launch {
-                                    try {
-                                        settings.acceptPracticeGoal(renderedSnapshot.settings, ticket.dictionaryOrigin, shown, target) {
-                                            gradeRound === renderedRound && roundFinished && !isLoading &&
-                                                gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE
+                            Spacer(Modifier.height(8.dp))
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        if (dismissed || gradeRound !== renderedRound || !roundFinished) return@OutlinedButton
+                                        dismissed = true
+                                        scope.launch {
+                                            try {
+                                                settings.acceptPracticeGoal(renderedSnapshot.settings, ticket.dictionaryOrigin, shown, target) {
+                                                    gradeRound === renderedRound && roundFinished && !isLoading &&
+                                                        gradeVisit.state.value == UserDataRepository.WordGameGradeVisit.State.ACTIVE
+                                                }
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                // Do not claim a goal change or retry an uncertain acknowledgement.
+                                            }
                                         }
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        // Do not claim a goal change or retry an uncertain acknowledgement.
-                                    }
-                                }
-                            }) { Text(stringResource(R.string.practice_change_goal, target)) }
-                            TextButton(onClick = { dismissed = true }) { Text(stringResource(R.string.practice_keep_goal)) }
+                                    },
+                                ) { Text(stringResource(R.string.practice_change_goal, target)) }
+                                TextButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { dismissed = true },
+                                ) { Text(stringResource(R.string.practice_keep_goal)) }
+                            }
                         }
                     }
                     if (newlyLearnedInRound > 0) {
@@ -1501,7 +1535,10 @@ private fun AdmittedWordGameScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
+                        .consumeWindowInsets(padding)
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
+                        .responsiveWidth()
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -1511,12 +1548,14 @@ private fun AdmittedWordGameScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             stringResource(R.string.game_learned_progress, graduatedCount, initialCount),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
                         )
                         if (queue.size > 1) {
                             Text(
@@ -1570,7 +1609,10 @@ private fun AdmittedWordGameScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     val canOfferChoice = remember(item) { WordGameEngine.canPresentMultipleChoice(item) }
                                     if (item.challengeKind != ChallengeKind.MULTIPLE_CHOICE && canOfferChoice && !typedDraft.rejected) {
                                         TextButton(
@@ -1637,23 +1679,24 @@ private fun AdmittedWordGameScreen(
                                         item.isNewWord -> stringResource(R.string.game_tag_new)
                                         else -> stringResource(R.string.game_badge_review)
                                     }
+                                    val ext = LocalExtendedColors.current
                                     val badgeBg = when {
-                                        item.hadMistakeInRound -> Color(0xFFFF6D00).copy(alpha = 0.14f)
+                                        item.hadMistakeInRound -> ext.warningContainer
                                         item.isNewWord -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                        else -> Color(0xFF2E7D32).copy(alpha = 0.14f)
+                                        else -> ext.successContainer
                                     }
                                     val badgeFg = when {
-                                        item.hadMistakeInRound -> Color(0xFFE65100)
+                                        item.hadMistakeInRound -> ext.warning
                                         item.isNewWord -> MaterialTheme.colorScheme.primary
-                                        else -> Color(0xFF2E7D32)
+                                        else -> ext.success
                                     }
                                     TagPill(badgeText, badgeFg, badgeBg)
 
                                     if (item.isCollocation) {
                                         TagPill(
                                             stringResource(R.string.game_tag_collocation),
-                                            Color(0xFF7B1FA2),
-                                            Color(0xFF7B1FA2).copy(alpha = 0.12f),
+                                            MaterialTheme.colorScheme.secondary,
+                                            MaterialTheme.colorScheme.secondaryContainer,
                                         )
                                     } else {
                                         item.card.pos?.let {
@@ -1686,7 +1729,7 @@ private fun AdmittedWordGameScreen(
                                 if (currentSpeechText.isNotBlank() && speaker.canSpeak(mode.partner, currentSpeechText) && (cardPhase == CardPhase.Revealed || cardPhase.isFinished)) {
                                     IconButton(
                                         onClick = { speakSentence(item) },
-                                        modifier = Modifier.size(34.dp),
+                                        modifier = Modifier.size(48.dp),
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.listen))
                                     }
@@ -1754,12 +1797,7 @@ private fun AdmittedWordGameScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     // Base-language translation of the missing word/collocation only
-                                    val baseBadgeColor = when (mode.base) {
-                                        Language.UZBEK -> Color(0xFFB45309)
-                                        Language.RUSSIAN -> Color(0xFF2459C7)
-                                        Language.ENGLISH -> Color(0xFF1D4ED8)
-                                        Language.TAJIK -> Color(0xFF087653)
-                                    }
+                                    val baseBadgeColor = LocalLanguageColors.current.of(mode.base)
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1781,7 +1819,7 @@ private fun AdmittedWordGameScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                LangCodeBadge("RU", Color(0xFF2459C7))
+                                                LangCodeBadge("RU", LocalLanguageColors.current.russian)
                                                 Text(
                                                     ruWord,
                                                     style = MaterialTheme.typography.bodyMedium,
@@ -1860,7 +1898,7 @@ private fun AdmittedWordGameScreen(
                             stringResource(R.string.game_correct),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF2E7D32),
+                            color = LocalExtendedColors.current.success,
                         )
                     }
 
@@ -1879,11 +1917,11 @@ private fun AdmittedWordGameScreen(
                                 val isPicked = selectedChoice == choice
                                 val isRight = choice.equals(item.targetAnswer, ignoreCase = true)
                                 val bgColor = when {
-                                    cardPhase == CardPhase.Revealed && isRight -> Color(0xFF2E7D32).copy(alpha = 0.22f)
-                                    selectedChoice == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                    isRight -> Color(0xFF2E7D32).copy(alpha = 0.22f)
-                                    isPicked -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
-                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    cardPhase == CardPhase.Revealed && isRight -> LocalExtendedColors.current.successContainer
+                                    selectedChoice == null -> MaterialTheme.colorScheme.surfaceContainerLow
+                                    isRight -> LocalExtendedColors.current.successContainer
+                                    isPicked -> LocalExtendedColors.current.errorContainer
+                                    else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
                                 }
                                 Surface(
                                     color = bgColor,
@@ -1959,7 +1997,7 @@ private fun AdmittedWordGameScreen(
                         val confirmed = cardPhase as? CardPhase.Confirmed
                         if (confirmed != null) {
                             Surface(
-                                color = Color(0xFF2E7D32).copy(alpha = 0.12f),
+                                color = LocalExtendedColors.current.successContainer,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1974,7 +2012,7 @@ private fun AdmittedWordGameScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF2E7D32))
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = LocalExtendedColors.current.success)
                                     Text(
                                         text = when {
                                             confirmed.wasSpellingPractice -> stringResource(R.string.game_spelling_practiced)
@@ -1983,7 +2021,7 @@ private fun AdmittedWordGameScreen(
                                         },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFF2E7D32),
+                                        color = LocalExtendedColors.current.success,
                                     )
                                 }
                             }
@@ -1991,7 +2029,7 @@ private fun AdmittedWordGameScreen(
                             val hasInput = typedDraft.submittedText { it.text } != null
                             if (cardPhase == CardPhase.Revealed) {
                                 Surface(
-                                    color = Color(0xFFFF6D00).copy(alpha = 0.12f),
+                                    color = LocalExtendedColors.current.warningContainer,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
@@ -2003,12 +2041,17 @@ private fun AdmittedWordGameScreen(
                                             stringResource(R.string.game_type_to_practice, item.buildTarget),
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFFE65100),
+                                            color = LocalExtendedColors.current.warning,
                                         )
                                         if (lastAttempt.isNotEmpty()) {
                                             Text(
-                                                text = buildDiffAnnotatedString(lastAttempt, item.buildTarget,
-                                                    stringResource(R.string.wordgame_answer_too_long)),
+                                                text = buildDiffAnnotatedString(
+                                                    lastAttempt, item.buildTarget,
+                                                    stringResource(R.string.wordgame_answer_too_long),
+                                                    warningColor = LocalExtendedColors.current.warning,
+                                                    matchColor = LocalExtendedColors.current.success,
+                                                    missColor = LocalExtendedColors.current.error,
+                                                ),
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
@@ -2017,7 +2060,7 @@ private fun AdmittedWordGameScreen(
                                 }
                             } else if (lastAttempt.isNotEmpty()) {
                                 Surface(
-                                    color = Color(0xFFFF6D00).copy(alpha = 0.10f),
+                                    color = LocalExtendedColors.current.warningContainer,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
@@ -2033,11 +2076,16 @@ private fun AdmittedWordGameScreen(
                                             },
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFFE65100),
+                                            color = LocalExtendedColors.current.warning,
                                         )
                                         Text(
-                                            text = buildDiffAnnotatedString(lastAttempt, item.buildTarget,
-                                                    stringResource(R.string.wordgame_answer_too_long)),
+                                            text = buildDiffAnnotatedString(
+                                                lastAttempt, item.buildTarget,
+                                                stringResource(R.string.wordgame_answer_too_long),
+                                                warningColor = LocalExtendedColors.current.warning,
+                                                matchColor = LocalExtendedColors.current.success,
+                                                missColor = LocalExtendedColors.current.error,
+                                            ),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
@@ -2059,6 +2107,7 @@ private fun AdmittedWordGameScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(answerFocusRequester)
+                                        .bringIntoViewOnKeyboard(extraBottomDp = 120.dp, triggerKey = renderedGrade)
                                         .keyboardDismissExempt(),
                                     placeholder = {
                                         Text(
@@ -2246,64 +2295,68 @@ private fun AdmittedWordGameScreen(
                                 target = item.buildTarget,
                                 hintsUsed = hintsUsedOnCard,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (canHint && !typedDraft.rejected &&
-                                            WordGameTypingAdmission.fits(typedDraft.value.text) && !gradePending &&
-                                            isCurrentGradeExercise(renderedGrade, item) && cardPhase == CardPhase.Answering
-                                        ) {
-                                            val nextHint = WordGameEngine.nextHintText(
-                                                currentInput = typedDraft.value.text,
-                                                target = item.buildTarget,
-                                                hintsUsed = hintsUsedOnCard,
-                                            )
-                                            if (WordGameTypingAdmission.fits(nextHint)) {
-                                                usedHint = true
-                                                hintsUsedOnCard += 1
-                                                typedDraft = WordGameTypingDraft(TextFieldValue(nextHint, TextRange(nextHint.length)))
-                                            }
-                                        }
-                                    },
-                                    enabled = canHint,
-                                ) {
-                                    Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    Text(stringResource(R.string.game_hint))
-                                }
-                                if (cardPhase == CardPhase.Answering && !hasInput && !typedDraft.rejected) {
-                                    Button(
-                                        onClick = { revealAnswer(renderedGrade, item) },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.size(6.dp))
-                                        Text(stringResource(R.string.game_learn_word))
-                                    }
-                                } else {
-                                    Button(
+                            AdaptiveButtonPair(
+                                spacing = 8.dp,
+                                first = { mod ->
+                                    OutlinedButton(
+                                        modifier = mod,
                                         onClick = {
-                                            if (currentAnswerInput() && typedDraft.submittedText { it.text } != null) {
-                                                if (renderedPhase == CardPhase.Revealed) {
-                                                    submitRevealedSpelling(typedDraft.value.text, item, renderedGrade)
-                                                } else {
-                                                    submitText(typedDraft.value.text, item, renderedGrade)
+                                            if (canHint && !typedDraft.rejected &&
+                                                WordGameTypingAdmission.fits(typedDraft.value.text) && !gradePending &&
+                                                isCurrentGradeExercise(renderedGrade, item) && cardPhase == CardPhase.Answering
+                                            ) {
+                                                val nextHint = WordGameEngine.nextHintText(
+                                                    currentInput = typedDraft.value.text,
+                                                    target = item.buildTarget,
+                                                    hintsUsed = hintsUsedOnCard,
+                                                )
+                                                if (WordGameTypingAdmission.fits(nextHint)) {
+                                                    usedHint = true
+                                                    hintsUsedOnCard += 1
+                                                    typedDraft = WordGameTypingDraft(TextFieldValue(nextHint, TextRange(nextHint.length)))
                                                 }
                                             }
                                         },
-                                        enabled = hasInput,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text(stringResource(R.string.game_check)) }
-                                }
-                            }
+                                        enabled = canHint,
+                                    ) {
+                                        Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(stringResource(R.string.game_hint))
+                                    }
+                                },
+                                second = { mod ->
+                                    if (cardPhase == CardPhase.Answering && !hasInput && !typedDraft.rejected) {
+                                        Button(
+                                            onClick = { revealAnswer(renderedGrade, item) },
+                                            modifier = mod,
+                                        ) {
+                                            Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.size(6.dp))
+                                            Text(stringResource(R.string.game_learn_word))
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                if (currentAnswerInput() && typedDraft.submittedText { it.text } != null) {
+                                                    if (renderedPhase == CardPhase.Revealed) {
+                                                        submitRevealedSpelling(typedDraft.value.text, item, renderedGrade)
+                                                    } else {
+                                                        submitText(typedDraft.value.text, item, renderedGrade)
+                                                    }
+                                                }
+                                            },
+                                            enabled = hasInput,
+                                            modifier = mod,
+                                        ) { Text(stringResource(R.string.game_check)) }
+                                    }
+                                },
+                            )
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (cardPhase == CardPhase.Revealed) {
                                     TextButton(onClick = { requeueAfterReveal(renderedGrade, item) }) {
@@ -2362,7 +2415,7 @@ private fun ClozeSentenceDisplay(
                 withStyle(
                     SpanStyle(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE65100),
+                        color = LocalExtendedColors.current.warning,
                         textDecoration = TextDecoration.Underline,
                     ),
                 ) {
@@ -2373,7 +2426,7 @@ private fun ClozeSentenceDisplay(
                 withStyle(
                     SpanStyle(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF2E7D32),
+                        color = LocalExtendedColors.current.success,
                     ),
                 ) {
                     append(phase.word)
@@ -2391,19 +2444,26 @@ private fun ClozeSentenceDisplay(
     )
 }
 
-private fun buildDiffAnnotatedString(typed: String, correct: String, unavailable: String): androidx.compose.ui.text.AnnotatedString {
+private fun buildDiffAnnotatedString(
+    typed: String,
+    correct: String,
+    unavailable: String,
+    warningColor: Color,
+    matchColor: Color,
+    missColor: Color,
+): androidx.compose.ui.text.AnnotatedString {
     if (!WordGameTypingAdmission.fits(typed) || !WordGameTypingAdmission.fits(correct)) {
         return androidx.compose.ui.text.AnnotatedString(unavailable)
     }
     if (!WordGameTypingAdmission.shouldRenderDetailedDiff(typed, correct)) {
         return buildAnnotatedString {
-            withStyle(SpanStyle(color = Color(0xFFE65100))) { append(typed) }
+            withStyle(SpanStyle(color = warningColor)) { append(typed) }
         }
     }
     val cells = WordGameEngine.diffCharacters(typed, correct)
     return buildAnnotatedString {
         for (cell in cells) {
-            withStyle(SpanStyle(color = if (cell.isMatch) Color(0xFF2E7D32) else Color(0xFFC62828))) {
+            withStyle(SpanStyle(color = if (cell.isMatch) matchColor else missColor)) {
                 append(cell.char)
             }
         }
@@ -2439,8 +2499,8 @@ internal fun SummaryStatTile(value: String, label: String, modifier: Modifier = 
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
     }
 }

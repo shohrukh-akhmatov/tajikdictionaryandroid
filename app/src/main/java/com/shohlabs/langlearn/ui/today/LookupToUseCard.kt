@@ -3,12 +3,14 @@ package com.shohlabs.langlearn.ui.today
 import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -28,6 +30,7 @@ import com.shohlabs.langlearn.domain.model.LookupToUseFeedbackMessage
 import com.shohlabs.langlearn.domain.model.LookupToUsePhase
 import com.shohlabs.langlearn.domain.model.LookupToUseSessionState
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import com.shohlabs.langlearn.ui.responsive.Text
@@ -41,6 +44,7 @@ import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
  * `LookupToUseLoader.admitForProduction(...)` OR an explicit preview seam injected a session
  * badged with `isPreview == true`.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LookupToUseCard(
     state: LookupToUseSessionState,
@@ -68,13 +72,14 @@ internal fun LookupToUseCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = stringResource(R.string.lu_card_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
                 if (state.isPreview) {
                     Surface(
@@ -111,15 +116,16 @@ internal fun LookupToUseCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Button(
                             onClick = { onAction(LookupToUseAction.START, "") },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.lu_action_start))
                         }
@@ -159,7 +165,7 @@ internal fun LookupToUseCard(
                             label = { Text(stringResource(R.string.lu_input_label)) },
                             placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 88.dp),
                         )
                     }
                     Row(
@@ -261,7 +267,7 @@ internal fun LookupToUseCard(
                             label = { Text(stringResource(R.string.lu_input_label)) },
                             placeholder = { Text(stringResource(R.string.lu_input_placeholder)) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 88.dp),
                         )
                     }
                     Button(

@@ -34,10 +34,13 @@ import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Person
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
 import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -469,9 +472,10 @@ internal fun TodayDashboardSection(
     // present old adult shortcuts while either current role signal is Child.
     if (activeProfile.isChild || observedOwner?.kind == ProfileKind.CHILD) return
 
+    val layout = LocalResponsiveLayout.current
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
     ) {
         if (lookupToUseSession != null && lookupToUseSession.phase != LookupToUsePhase.UNAVAILABLE) {
             LookupToUseCard(
@@ -485,7 +489,7 @@ internal fun TodayDashboardSection(
 
         if (sourceSnapshot != null && completedTodayCount >= 50) {
             AppCard(containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.65f)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(layout.cardPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = stringResource(R.string.practice_rest),
                         style = MaterialTheme.typography.titleSmall,
@@ -500,7 +504,7 @@ internal fun TodayDashboardSection(
                 containerColor = LocalExtendedColors.current.successContainer.copy(alpha = 0.7f),
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(layout.cardPadding),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -524,107 +528,117 @@ internal fun TodayDashboardSection(
             }
         }
 
-        AppCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.today_activity_title),
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Button(
-                    onClick = { sourceSnapshot?.let { launchHome(it, renderedFrame, renderedVisit, homeActivity, verifiedReview) } },
-                    enabled = sourceSnapshot != null && renderedVisit != null && pendingLaunch == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(when (homeActivity) {
-                        TodayHomeActivity.REVIEW -> R.string.today_activity_review
-                        TodayHomeActivity.LEVEL_CHECK -> R.string.today_activity_level_check
-                        TodayHomeActivity.READ -> R.string.today_activity_read
-                    }), fontWeight = FontWeight.Bold)
-                }
-                when {
-                    showHomeFailure -> Text(
-                        stringResource(R.string.today_activity_failed),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                    pendingLaunch != null -> Text(
-                        stringResource(R.string.today_local_preparing),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    sourceSnapshot == null || renderedVisit == null -> Text(
-                        stringResource(R.string.wordgame_session_unavailable),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        if (showWordFallbackBanner && sourceSnapshot != null && pendingLaunch == null) {
-            InlineBanner(AdPlacement.DICTIONARY_HOME_WORD, admits = { pendingLaunch == null })
-        }
-
-        if (habit != null && evidence != null) AppCard {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.weekly_goal_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Text(
-                    stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LinearProgressIndicator(
-                    progress = { habit.fraction },
-                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(
-                        R.string.you_evidence_marked_known to evidence.markedKnown,
-                        R.string.you_evidence_reviewed to evidence.reviewed,
-                        R.string.you_evidence_high_review_stage to evidence.higherReviewStage,
-                    ).forEach { (label, count) ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(stringResource(label), modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(count.toString(), style = MaterialTheme.typography.labelMedium)
-                        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AppCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
+                Column(modifier = Modifier.padding(layout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.today_activity_title),
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Button(
+                        onClick = { sourceSnapshot?.let { launchHome(it, renderedFrame, renderedVisit, homeActivity, verifiedReview) } },
+                        enabled = sourceSnapshot != null && renderedVisit != null && pendingLaunch == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(when (homeActivity) {
+                            TodayHomeActivity.REVIEW -> R.string.today_activity_review
+                            TodayHomeActivity.LEVEL_CHECK -> R.string.today_activity_level_check
+                            TodayHomeActivity.READ -> R.string.today_activity_read
+                        }), fontWeight = FontWeight.Bold)
                     }
-                    Text(stringResource(R.string.today_local_evidence_note),
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when {
+                        showHomeFailure -> Text(
+                            stringResource(R.string.today_activity_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        pendingLaunch != null -> Text(
+                            stringResource(R.string.today_local_preparing),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        sourceSnapshot == null || renderedVisit == null -> Text(
+                            stringResource(R.string.wordgame_session_unavailable),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                if (habit.isPausedThisWeek) {
-                    Text(
-                        stringResource(R.string.weekly_streak_paused),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalExtendedColors.current.success,
-                    )
-                }
+            }
+
+            if (showWordFallbackBanner && sourceSnapshot != null && pendingLaunch == null) {
+                InlineBanner(AdPlacement.DICTIONARY_HOME_WORD, admits = { pendingLaunch == null })
             }
         }
 
-        if (habit != null && evidence != null && pendingLaunch == null) {
-            InlineBanner(AdPlacement.DICTIONARY_HOME_WEEKLY_GOAL, admits = { pendingLaunch == null })
+        if (habit != null && evidence != null) Column(modifier = Modifier.fillMaxWidth()) {
+            AppCard {
+                Column(
+                    modifier = Modifier.padding(layout.cardPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.weekly_goal_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.weekly_goal_days, habit.completedDaysThisWeek, habit.goalDays),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LinearProgressIndicator(
+                        progress = { habit.fraction },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            R.string.you_evidence_marked_known to evidence.markedKnown,
+                            R.string.you_evidence_reviewed to evidence.reviewed,
+                            R.string.you_evidence_high_review_stage to evidence.higherReviewStage,
+                        ).forEach { (label, count) ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(stringResource(label), modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(count.toString(), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        Text(stringResource(R.string.today_local_evidence_note),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (habit.isPausedThisWeek) {
+                        Text(
+                            stringResource(R.string.weekly_streak_paused),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalExtendedColors.current.success,
+                        )
+                    }
+                }
+            }
+
+            if (pendingLaunch == null) {
+                InlineBanner(AdPlacement.DICTIONARY_HOME_WEEKLY_GOAL, admits = { pendingLaunch == null })
+            }
         }
 
         // Personalized grammar recommendations, private plan/sprinter text and
         // history-based auto-capture counts remain held until those projections
         // carry the same current mounted learner receipt. Their existing feature
         // destinations and saved data are unchanged.
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val compactBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (fluencyAvailable) OutlinedButton(
                 onClick = {
                     val current = sourceSnapshot
@@ -650,44 +664,60 @@ internal fun TodayDashboardSection(
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.fluency_title))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onOpenListening,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.listening_mode_title), maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onOpenReader,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.reader_mode_title), maxLines = 1)
-                }
-            }
-            OutlinedButton(
-                onClick = onOpenWritingStudio,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.writing_studio_title))
-            }
-            OutlinedButton(
-                onClick = onOpenPronunciationLab,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.today_local_pronunciation))
-            }
+            AdaptiveButtonPair(
+                spacing = 8.dp,
+                first = { mod ->
+                    OutlinedButton(
+                        onClick = onOpenListening,
+                        modifier = mod,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = compactBtnPadding,
+                    ) {
+                        Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.listening_mode_title))
+                    }
+                },
+                second = { mod ->
+                    OutlinedButton(
+                        onClick = onOpenReader,
+                        modifier = mod,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = compactBtnPadding,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.reader_mode_title))
+                    }
+                },
+            )
+            AdaptiveButtonPair(
+                spacing = 8.dp,
+                first = { mod ->
+                    OutlinedButton(
+                        onClick = onOpenWritingStudio,
+                        modifier = mod,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = compactBtnPadding,
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.writing_studio_title))
+                    }
+                },
+                second = { mod ->
+                    OutlinedButton(
+                        onClick = onOpenPronunciationLab,
+                        modifier = mod,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = compactBtnPadding,
+                    ) {
+                        Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.today_local_pronunciation))
+                    }
+                },
+            )
         }
 
         if (nextMilestone != null) {
@@ -699,7 +729,7 @@ internal fun TodayDashboardSection(
                 else -> stringResource(R.string.milestone_media)
             }
             AppCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(layout.cardPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.you_evidence_milestones), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Text(stringResource(R.string.you_evidence_milestones_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(mLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -905,15 +935,16 @@ internal fun TodayScreen(
             )
         },
     ) { padding ->
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().responsiveWidth(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = padding.calculateTopPadding() + 16.dp,
+                start = layout.screenHorizontalPadding,
+                end = layout.screenHorizontalPadding,
+                top = padding.calculateTopPadding() + 10.dp,
                 bottom = padding.calculateBottomPadding() + 16.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             item(key = "search_shortcut") {
                 Surface(
@@ -1145,10 +1176,15 @@ internal fun TodayScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(stringResource(R.string.weekly_goal_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stringResource(R.string.weekly_goal_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
                             Text(
                                 stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
                                 style = MaterialTheme.typography.labelMedium,
@@ -1336,52 +1372,67 @@ internal fun TodayScreen(
             }
 
             item(key = "quick_modes") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = onOpenListening,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.listening_mode_title), maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenReader,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.reader_mode_title), maxLines = 1)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = onOpenWritingStudio,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.writing_studio_title), maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenFluencySprint,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                stringResource(
-                                    if (fluencyCtaMode == FluencyCtaMode.CONTINUE) R.string.lu_fluency_continue
-                                    else R.string.fluency_home_start,
-                                ),
-                            )
-                        }
-                    }
+                val compactBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveButtonPair(
+                        spacing = 8.dp,
+                        first = { mod ->
+                            OutlinedButton(
+                                onClick = onOpenListening,
+                                modifier = mod,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = compactBtnPadding,
+                            ) {
+                                Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.listening_mode_title))
+                            }
+                        },
+                        second = { mod ->
+                            OutlinedButton(
+                                onClick = onOpenReader,
+                                modifier = mod,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = compactBtnPadding,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.reader_mode_title))
+                            }
+                        },
+                    )
+                    AdaptiveButtonPair(
+                        spacing = 8.dp,
+                        first = { mod ->
+                            OutlinedButton(
+                                onClick = onOpenWritingStudio,
+                                modifier = mod,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = compactBtnPadding,
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.writing_studio_title))
+                            }
+                        },
+                        second = { mod ->
+                            OutlinedButton(
+                                onClick = onOpenFluencySprint,
+                                modifier = mod.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = compactBtnPadding,
+                            ) {
+                                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    stringResource(
+                                        if (fluencyCtaMode == FluencyCtaMode.CONTINUE) R.string.lu_fluency_continue
+                                        else R.string.fluency_home_start,
+                                    ),
+                                )
+                            }
+                        },
+                    )
                     if (dueQueueState.overflowCount > 0) {
                         Text(
                             text = stringResource(

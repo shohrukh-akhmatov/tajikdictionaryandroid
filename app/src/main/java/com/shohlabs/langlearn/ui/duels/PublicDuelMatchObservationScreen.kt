@@ -1,10 +1,14 @@
 package com.shohlabs.langlearn.ui.duels
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -262,6 +266,7 @@ internal fun PublicDuelMatchObservationScreen(
             userData.isCurrentAdMount(origin.receipt, origin.frame, origin.mountedWitness)
     }
     var visit by remember(lifecycle, config, adapter, settings, userData) { mutableStateOf<Any?>(null) }
+    BackHandler { visit = null; onBack() }
 
     DisposableEffect(lifecycle, config, adapter, settings, userData) {
         fun mount() {
@@ -389,15 +394,34 @@ internal fun PublicDuelMatchObservationScreen(
         !adapterBindingMatches || routeBinding.receipt !== original?.origin?.receipt ||
         renderedVisit == null
     ) PublicDuelObservationState.UNAVAILABLE else state
-    Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(when (visibleState) {
-                PublicDuelObservationState.CONNECTING -> R.string.duel_event_connecting
-                PublicDuelObservationState.OBSERVED -> R.string.duel_event_observed
-                PublicDuelObservationState.TERMINAL -> R.string.duel_event_terminal
-                PublicDuelObservationState.UNAVAILABLE -> R.string.duels_online_unavailable_try_bot
-            }))
-            TextButton(onClick = { visit = null; onBack() }) { Text(stringResource(R.string.back)) }
+    androidx.compose.material3.Surface(
+        color = androidx.compose.material3.MaterialTheme.colorScheme.background,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox(
+            maxWidth = 560.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                .padding(24.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                Text(
+                    stringResource(when (visibleState) {
+                        PublicDuelObservationState.CONNECTING -> R.string.duel_event_connecting
+                        PublicDuelObservationState.OBSERVED -> R.string.duel_event_observed
+                        PublicDuelObservationState.TERMINAL -> R.string.duel_event_terminal
+                        PublicDuelObservationState.UNAVAILABLE -> R.string.duels_online_unavailable_try_bot
+                    }),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                TextButton(onClick = { visit = null; onBack() }) { Text(stringResource(R.string.back)) }
+            }
         }
     }
 }

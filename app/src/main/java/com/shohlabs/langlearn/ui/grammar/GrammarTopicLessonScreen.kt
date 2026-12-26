@@ -4,6 +4,7 @@ import com.shohlabs.langlearn.ads.AdPlacement
 import com.shohlabs.langlearn.ads.InlineBanner
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,6 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -36,10 +41,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import com.shohlabs.langlearn.ui.theme.LocalExtendedColors
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
 import com.shohlabs.langlearn.ui.responsive.AssistChip
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
+import com.shohlabs.langlearn.ui.responsive.TextButton
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -159,9 +170,16 @@ fun GrammarTopicLessonScreen(
         onBack()
     }
     if (assessmentMode?.partner != com.shohlabs.langlearn.domain.model.Language.ENGLISH) {
-        Column(modifier.fillMaxSize().padding(24.dp)) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (assessmentMode != null) Text(stringResource(R.string.loc_learning_ru_grammar_unavailable))
-            androidx.compose.material3.TextButton(onClick = { closeCurrentRoute(renderedBackTicket) }) { Text(stringResource(R.string.back)) }
+            TextButton(onClick = { closeCurrentRoute(renderedBackTicket) }) { Text(stringResource(R.string.back)) }
         }
         BackHandler(enabled = renderedBackTicket != null) { closeCurrentRoute(renderedBackTicket) }
         return
@@ -388,7 +406,12 @@ fun GrammarTopicLessonScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(topic?.index?.title ?: topicId, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            topic?.index?.title ?: topicId,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         val loadedTopic = topic
                         if (loadedTopic != null) {
                             val subtitle = "${loadedTopic.index.level} · ${loadedTopic.index.unitId}"
@@ -396,6 +419,8 @@ fun GrammarTopicLessonScreen(
                                 subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -410,44 +435,54 @@ fun GrammarTopicLessonScreen(
         bottomBar = {
             val detail = topic
             if (showRecovery) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(stringResource(if (canReopen) R.string.grammar_topic_reopen_detail
-                            else R.string.grammar_topic_reopen_back_detail), style = MaterialTheme.typography.bodySmall)
-                        Button(
-                            enabled = reopenOperation == null,
-                            onClick = {
-                                if (canReopen) reopenLesson()
-                                else closeCurrentRoute(renderedBackTicket) { reads.close() }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(if (canReopen) R.string.grammar_topic_reopen
-                                else R.string.back))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                        ResponsiveContentBox {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(stringResource(if (canReopen) R.string.grammar_topic_reopen_detail
+                                    else R.string.grammar_topic_reopen_back_detail), style = MaterialTheme.typography.bodySmall)
+                                Button(
+                                    enabled = reopenOperation == null,
+                                    onClick = {
+                                        if (canReopen) reopenLesson()
+                                        else closeCurrentRoute(renderedBackTicket) { reads.close() }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(if (canReopen) R.string.grammar_topic_reopen
+                                        else R.string.back))
+                                }
+                            }
                         }
                     }
                 }
             } else if (stepIndex == lessonSteps.lastIndex && detail != null &&
                 grammarMasteryTarget(detail, topicId) == topicId
             ) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Button(
-                            enabled = canNavigate,
-                            onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
-                                else R.string.grammar_take_mastery_test))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                        ResponsiveContentBox {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(
+                                    enabled = canNavigate,
+                                    onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.TOPIC_TEST, detail.index.id) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
+                                        else R.string.grammar_take_mastery_test))
+                                }
+                                if (!canNavigate) Text(stringResource(R.string.grammar_owned_review_unavailable),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
-                        if (!canNavigate) Text(stringResource(R.string.grammar_owned_review_unavailable),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -488,15 +523,16 @@ fun GrammarTopicLessonScreen(
             return@Scaffold
         }
 
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().responsiveWidth(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = padding.calculateTopPadding() + 16.dp,
+                start = layout.screenHorizontalPadding,
+                end = layout.screenHorizontalPadding,
+                top = padding.calculateTopPadding() + 12.dp,
                 bottom = padding.calculateBottomPadding() + 16.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -742,6 +778,7 @@ fun GrammarTopicLessonScreen(
                                     enabled = canNavigate,
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
@@ -749,34 +786,26 @@ fun GrammarTopicLessonScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .let { mod -> mod },
-                                            contentAlignment = Alignment.Center,
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (done) successColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(34.dp),
                                         ) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = if (done) successColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(34.dp),
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    if (done) {
-                                                        Icon(
-                                                            Icons.Filled.Check,
-                                                            contentDescription = null,
-                                                            tint = successColor,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = "${idx + 1}",
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                        )
-                                                    }
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (done) {
+                                                    Icon(
+                                                        Icons.Filled.Check,
+                                                        contentDescription = null,
+                                                        tint = successColor,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "${idx + 1}",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
                                                 }
                                             }
                                         }
@@ -849,9 +878,9 @@ fun GrammarTopicLessonScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                        Spacer(Modifier.height(0.dp))
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
-                                            " " + stringResource(
+                                            stringResource(
                                                 if (topicProgress?.passed == true) R.string.grammar_retake_mastery_test
                                                 else R.string.grammar_take_mastery_test,
                                             ),
@@ -868,20 +897,55 @@ fun GrammarTopicLessonScreen(
                 val mask = topicProgress?.lessonStageMask ?: 0
                 val nextPractice = detail.practice.withIndex().firstOrNull { (idx, _) -> (mask and (1 shl (4 + idx))) == 0 }?.value
                     ?: detail.practice.firstOrNull()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (stepIndex > 0) {
-                        OutlinedButton(onClick = { chooseStep(stepIndex - 1) }) { Text(stringResource(R.string.grammar_prev_step)) }
-                    } else {
-                        Spacer(Modifier)
-                    }
-                    if (stepIndex < lessonSteps.lastIndex) {
-                        Button(onClick = { chooseStep(stepIndex + 1) }) { Text(stringResource(R.string.grammar_next_step)) }
-                    } else if (nextPractice != null && (mask and ((1 shl detail.practice.size) - 1 shl 4)) != ((1 shl detail.practice.size) - 1 shl 4)) {
-                        Button(enabled = canNavigate, onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, nextPractice.id) }) {
-                            Text(stringResource(R.string.grammar_continue_practice))
+                val showPrev = stepIndex > 0
+                val showNext = stepIndex < lessonSteps.lastIndex
+                val showContinuePractice = !showNext && nextPractice != null &&
+                    (mask and ((1 shl detail.practice.size) - 1 shl 4)) != ((1 shl detail.practice.size) - 1 shl 4)
+                if (showPrev && (showNext || showContinuePractice)) {
+                    AdaptiveButtonPair(
+                        spacing = 10.dp,
+                        first = { mod ->
+                            OutlinedButton(onClick = { chooseStep(stepIndex - 1) }, modifier = mod) {
+                                Text(stringResource(R.string.grammar_prev_step))
+                            }
+                        },
+                        second = { mod ->
+                            if (showNext) {
+                                Button(onClick = { chooseStep(stepIndex + 1) }, modifier = mod) {
+                                    Text(stringResource(R.string.grammar_next_step))
+                                }
+                            } else if (nextPractice != null) {
+                                Button(
+                                    enabled = canNavigate,
+                                    onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, nextPractice.id) },
+                                    modifier = mod,
+                                ) {
+                                    Text(stringResource(R.string.grammar_continue_practice))
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (showPrev) {
+                            OutlinedButton(onClick = { chooseStep(stepIndex - 1) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.grammar_prev_step))
+                            }
+                        } else if (showNext) {
+                            Button(onClick = { chooseStep(stepIndex + 1) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.grammar_next_step))
+                            }
+                        } else if (showContinuePractice && nextPractice != null) {
+                            Button(
+                                enabled = canNavigate,
+                                onClick = { navigateFromRead(UserDataRepository.GrammarLessonNavigationKind.PRACTICE, nextPractice.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.grammar_continue_practice))
+                            }
                         }
                     }
                 }

@@ -1,22 +1,29 @@
 package com.shohlabs.langlearn.ui.search
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Button
+import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilledTonalButton
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,7 +99,14 @@ internal fun TopicEntriesScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
-                title = { Text(localizedTopicName(topic), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        localizedTopicName(topic),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = { reads.close(); onBack() }) {
                         Icon(
@@ -127,7 +141,7 @@ internal fun TopicEntriesScreen(
     ) { padding ->
         if (ready == null) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
@@ -148,37 +162,26 @@ internal fun TopicEntriesScreen(
             }
             return@Scaffold
         }
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).responsiveWidth(),
+            contentPadding = PaddingValues(layout.screenHorizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(entries, key = { _, row -> row.id }) { idx, row ->
-                val shape = when {
-                    entries.size == 1 -> RoundedCornerShape(16.dp)
-                    idx == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                    idx == entries.lastIndex -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-                    else -> RoundedCornerShape(0.dp)
-                }
+            itemsIndexed(entries, key = { _, row -> row.id }) { _, row ->
                 Surface(
-                    shape = shape,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                 ) {
-                    androidx.compose.foundation.layout.Column {
-                        WordRow(
-                            language = row.language,
-                            headword = row.headword,
-                            preview = row.preview,
-                            pos = row.pos,
-                            onClick = { if (canOpen()) onEntryClick(row.id) },
-                        )
-                        if (idx < entries.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
-                    }
+                    WordRow(
+                        language = row.language,
+                        headword = row.headword,
+                        preview = row.preview,
+                        pos = row.pos,
+                        onClick = { if (canOpen()) onEntryClick(row.id) },
+                    )
                 }
             }
         }

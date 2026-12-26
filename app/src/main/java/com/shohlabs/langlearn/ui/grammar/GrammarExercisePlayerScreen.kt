@@ -1,6 +1,7 @@
 package com.shohlabs.langlearn.ui.grammar
 
 import com.shohlabs.langlearn.ui.components.AssessmentKeyboard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
@@ -10,9 +11,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,11 +28,14 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
+import com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -427,7 +433,14 @@ fun GrammarExercisePlayerScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(barTitle, fontWeight = FontWeight.Bold, maxLines = 1) },
+                title = {
+                    Text(
+                        barTitle,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = { closeRoute() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
@@ -490,10 +503,11 @@ fun GrammarExercisePlayerScreen(
             val uniqueMissed = missedByIndex.values.distinct()
             val committed = completionOutcome as? UserDataRepository.GrammarExerciseOutcome.Committed
 
+            val layout = LocalResponsiveLayout.current
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).responsiveWidth(),
+                contentPadding = PaddingValues(layout.screenHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
             ) {
                 item {
                     AppCard(
@@ -592,22 +606,29 @@ fun GrammarExercisePlayerScreen(
                                     GrammarMarkdownSection(markdown = loaded.remediationMd)
                                 }
                                 targetsToReview.forEach { tId ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            enabled = attempt?.isActive() == true,
-                                            onClick = { openRemediation(tId, 2) },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text(stringResource(R.string.grammar_topic_form_btn_fmt, tId))
-                                        }
-                                        OutlinedButton(
-                                            enabled = attempt?.isActive() == true,
-                                            onClick = { openRemediation(tId, 3) },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Text(stringResource(R.string.grammar_topic_notes_p2_btn_fmt, tId))
-                                        }
-                                    }
+                                    AdaptiveButtonPair(
+                                        spacing = 8.dp,
+                                        first = { mod ->
+                                            OutlinedButton(
+                                                enabled = attempt?.isActive() == true,
+                                                onClick = { openRemediation(tId, 2) },
+                                                modifier = mod,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(stringResource(R.string.grammar_topic_form_btn_fmt, tId))
+                                            }
+                                        },
+                                        second = { mod ->
+                                            OutlinedButton(
+                                                enabled = attempt?.isActive() == true,
+                                                onClick = { openRemediation(tId, 3) },
+                                                modifier = mod,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(stringResource(R.string.grammar_topic_notes_p2_btn_fmt, tId))
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -615,29 +636,34 @@ fun GrammarExercisePlayerScreen(
                 }
 
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown,
-                            onClick = {
-                                if (finished && !completionPending && currentGeneration() &&
-                                    completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown &&
-                                    generationGate.retire(loadGeneration)) {
-                                    attempt?.revoke()
-                                    shuffleSeed++
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                            Text(" " + stringResource(R.string.grammar_retake_btn))
-                        }
-                        Button(
-                            onClick = { closeRoute() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(stringResource(R.string.grammar_done_btn))
-                        }
-                    }
+                    AdaptiveButtonPair(
+                        spacing = 10.dp,
+                        first = { mod ->
+                            OutlinedButton(
+                                enabled = completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown,
+                                onClick = {
+                                    if (finished && !completionPending && currentGeneration() &&
+                                        completionOutcome != UserDataRepository.GrammarExerciseOutcome.Unknown &&
+                                        generationGate.retire(loadGeneration)) {
+                                        attempt?.revoke()
+                                        shuffleSeed++
+                                    }
+                                },
+                                modifier = mod,
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null)
+                                Text(" " + stringResource(R.string.grammar_retake_btn))
+                            }
+                        },
+                        second = { mod ->
+                            Button(
+                                onClick = { closeRoute() },
+                                modifier = mod,
+                            ) {
+                                Text(stringResource(R.string.grammar_done_btn))
+                            }
+                        },
+                    )
                 }
             }
             return@Scaffold
@@ -676,21 +702,24 @@ fun GrammarExercisePlayerScreen(
             else -> loaded.instruction
         }
 
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().responsiveWidth(),
+            contentPadding = PaddingValues(layout.screenHorizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             stringResource(R.string.grammar_item_progress_fmt, currentIndex + 1, loaded.items.size),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
                         )
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -886,6 +915,7 @@ fun GrammarExercisePlayerScreen(
                                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id)
                                                 .onFocusChanged { if (it.isFocused) activeBlankIndex = bIdx },
                                         )
                                     }
@@ -920,7 +950,7 @@ fun GrammarExercisePlayerScreen(
                                         },
                                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                                         minLines = if (item.type == GrammarItemType.ERROR_CORRECTION) 2 else 1,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id),
                                     )
                                 }
                                 if (item.type == GrammarItemType.TRANSFORM) {
@@ -975,7 +1005,7 @@ fun GrammarExercisePlayerScreen(
                                             )
                                         },
                                         minLines = 4,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 100.dp, triggerKey = item.id),
                                     )
                                 }
                                 val currentWords = if (analysisFits())
@@ -1318,7 +1348,10 @@ fun GrammarExercisePlayerScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApostropheHelperBar(enabled: Boolean, onInsert: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         listOf("'", "n't", "'m", "'re", "'s", "'ve", "?").forEach { chip ->
             OutlinedButton(
                 enabled = enabled,

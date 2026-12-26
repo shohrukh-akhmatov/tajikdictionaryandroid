@@ -1,14 +1,18 @@
 package com.shohlabs.langlearn.ui.duels
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +55,7 @@ import com.shohlabs.langlearn.domain.model.DuelValidationResult
 import com.shohlabs.langlearn.domain.model.DuelWordEngine
 import com.shohlabs.langlearn.domain.model.stripSingleTrailingAsciiSpace
 import com.shohlabs.langlearn.ui.components.AppCard
+import com.shohlabs.langlearn.ui.components.bringIntoViewOnKeyboard
 import com.shohlabs.langlearn.ui.responsive.Button
 import com.shohlabs.langlearn.ui.responsive.OutlinedButton
 import com.shohlabs.langlearn.ui.responsive.Text
@@ -629,13 +634,25 @@ internal fun PrivateMatchScreen(
         }
     }
 
+    BackHandler {
+        controller.retire()
+        onBack()
+    }
+
     Scaffold(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(stringResource(R.string.private_match_title), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        stringResource(R.string.private_match_title),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = {
                         controller.retire()
@@ -651,6 +668,10 @@ internal fun PrivateMatchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .responsiveWidth()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -744,7 +765,7 @@ internal fun PrivateMatchScreen(
                                         scope.launch { controller.submitMove(candidate, admit) }
                                     }
                                 }),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewOnKeyboard(extraBottomDp = 72.dp),
                             )
                             Button(
                                 onClick = {
@@ -760,20 +781,35 @@ internal fun PrivateMatchScreen(
                                 Text(stringResource(R.string.private_match_submit))
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (controller.canRequestTimeout(nowMs)) {
+                            com.shohlabs.langlearn.ui.responsive.AdaptiveButtonPair(
+                                spacing = 8.dp,
+                                first = { mod ->
+                                    OutlinedButton(
+                                        onClick = { scope.launch { controller.refresh(admit) } },
+                                        enabled = !controller.busy,
+                                        modifier = mod,
+                                    ) {
+                                        Text(stringResource(R.string.private_match_refresh))
+                                    }
+                                },
+                                second = { mod ->
+                                    OutlinedButton(
+                                        onClick = { scope.launch { controller.settleTimeout(admit) } },
+                                        enabled = !controller.busy,
+                                        modifier = mod,
+                                    ) {
+                                        Text(stringResource(R.string.private_match_check_timeout))
+                                    }
+                                },
+                            )
+                        } else {
                             OutlinedButton(
                                 onClick = { scope.launch { controller.refresh(admit) } },
                                 enabled = !controller.busy,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(stringResource(R.string.private_match_refresh))
-                            }
-                            if (controller.canRequestTimeout(nowMs)) {
-                                OutlinedButton(
-                                    onClick = { scope.launch { controller.settleTimeout(admit) } },
-                                    enabled = !controller.busy,
-                                ) {
-                                    Text(stringResource(R.string.private_match_check_timeout))
-                                }
                             }
                         }
                     }
@@ -790,14 +826,18 @@ internal fun PrivateMatchScreen(
 
             if (controller.history.isNotEmpty()) {
                 Text(stringResource(R.string.private_match_history_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                    items(controller.history, key = { it.turn }) { row ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    controller.history.forEach { row ->
                         AppCard {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(row.approvedDisplay ?: stringResource(R.string.private_match_word_unavailable))
+                                Text(
+                                    row.approvedDisplay ?: stringResource(R.string.private_match_word_unavailable),
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Text("#${row.turn + 1}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }

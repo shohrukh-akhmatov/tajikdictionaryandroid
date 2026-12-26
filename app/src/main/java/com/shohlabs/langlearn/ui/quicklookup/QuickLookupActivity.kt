@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -507,23 +511,40 @@ class QuickLookupActivity : AppCompatActivity() {
         val visibleSource = active?.takeIf { current(it) && phase != QuickLookupPhase.UNAVAILABLE }
         val visibleResult = result?.takeIf(::resultCurrent)
         Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).clickable(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().clickable(
                 interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = ::dismissLookup,
             ),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().clickable(enabled = false, onClick = {}),
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp,
             ) {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(visibleSource?.input?.text ?: stringResource(R.string.tab_dictionary),
                             modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                        IconButton(onClick = ::dismissLookup, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = ::dismissLookup, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel))
                         }
                     }

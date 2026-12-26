@@ -13,8 +13,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -526,12 +530,15 @@ fun YouScreen(
             )
         },
     ) { padding ->
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(padding)
+                .imePadding()
+                .responsiveWidth(),
+            contentPadding = PaddingValues(layout.screenHorizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             item(key = "habit_card") {
                 if (habit == null || progressSource == null) {
@@ -550,10 +557,15 @@ fun YouScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(progressSource.settings.profile.localizedDisplayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                progressSource.settings.profile.localizedDisplayName(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
                             Text(
                                 stringResource(R.string.weekly_streak_weeks, habit.weeklyStreakWeeks),
                                 style = MaterialTheme.typography.labelLarge,
@@ -595,8 +607,7 @@ fun YouScreen(
                 }
             }
 
-            item(key = "mastery_6d") {
-                if (evidence != null) {
+            if (evidence != null) item(key = "mastery_6d") {
                     AppCard {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -635,11 +646,9 @@ fun YouScreen(
                             }
                         }
                     }
-                }
             }
 
-            item(key = "milestones") {
-                if (evidence != null) {
+            if (evidence != null) item(key = "milestones") {
                     SectionHeader(title = stringResource(R.string.you_evidence_milestones))
                     Spacer(Modifier.height(6.dp))
                     AppCard {
@@ -663,13 +672,15 @@ fun YouScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = if (m.unlocked) "✓ $label" else label,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (m.unlocked) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (m.unlocked) LocalExtendedColors.current.success else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         Text(
                                             "${minOf(m.currentKnownWords, m.targetKnownWords)} / ${m.targetKnownWords}",
@@ -685,12 +696,12 @@ fun YouScreen(
                             }
                         }
                     }
-                }
             }
 
-            item(key = "plans") { PlansButton(settings) }
-            item(key = "accountless_sync") {
-                if (showOnlineUnavailable) {
+            if (com.shohlabs.langlearn.BuildConfig.PLAY_BILLING_ENABLED) {
+                item(key = "plans") { PlansButton(settings, modifier = Modifier.fillMaxWidth()) }
+            }
+            if (showOnlineUnavailable) item(key = "accountless_sync") {
                     SectionHeader(title = stringResource(R.string.settings_backup))
                     Spacer(Modifier.height(6.dp))
                     AppCard {
@@ -714,7 +725,6 @@ fun YouScreen(
                             ) { Text(stringResource(R.string.tab_settings)) }
                         }
                     }
-                }
             }
 
             item(key = "if_then_plan") {
@@ -800,7 +810,7 @@ fun YouScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ImmersionMode.entries.forEach { modeOption ->
                                 FilterChip(
                                     selected = activeImmersion == modeOption,
@@ -821,8 +831,7 @@ fun YouScreen(
                 }
             }
 
-            item(key = "study_buddy") {
-                if (showOnlineUnavailable) {
+            if (showOnlineUnavailable) item(key = "study_buddy") {
                     AppCard {
                         Text(
                             stringResource(R.string.study_buddy_temporarily_unavailable),
@@ -831,7 +840,6 @@ fun YouScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
             }
 
             item(key = "history_settings") {
@@ -878,8 +886,6 @@ fun YouScreen(
                     )
                 }
             }
-
-            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 

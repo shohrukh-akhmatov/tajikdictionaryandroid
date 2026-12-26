@@ -6,6 +6,7 @@ import com.shohlabs.langlearn.ads.InlineBanner
 import android.content.ClipboardManager
 import android.provider.OpenableColumns
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
@@ -24,11 +25,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -46,6 +50,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -274,6 +280,7 @@ fun ReaderScreen(
     var readerTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Graded Stories (i+1), 1 = My Docs & Paste
     var levelFilter by rememberSaveable { mutableStateOf("ALL") }
     var activeStory by remember(readerMode) { mutableStateOf<GradedStory?>(null) }
+    BackHandler(enabled = activeStory != null) { activeStory = null }
 
     var selectedPreset by remember(readerMode) { mutableIntStateOf(0) }
     var activeSavedDocId by remember { mutableStateOf<String?>(null) }
@@ -834,12 +841,12 @@ fun ReaderScreen(
                         Tab(
                             selected = readerTab == 0,
                             onClick = { if (readerTab != 0) { retireSentenceRoute(); resetLibraryNavigation(); readerTab = 0 } },
-                            text = { Text(stringResource(R.string.reader_graded_stories)) },
+                            text = { Text(stringResource(R.string.reader_graded_stories), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                         Tab(
                             selected = readerTab == 1,
                             onClick = { if (readerTab != 1) { retireSentenceRoute(); resetLibraryNavigation(); readerTab = 1 } },
-                            text = { Text(stringResource(R.string.loc_learning_reader_docs)) },
+                            text = { Text(stringResource(R.string.loc_learning_reader_docs), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -868,16 +875,16 @@ fun ReaderScreen(
                 if (levelFilter == "ALL") publicStories
                 else publicStories.filter { it.level.equals(levelFilter, ignoreCase = true) }
             }
+            val layout = LocalResponsiveLayout.current
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize(),
+                modifier = Modifier.fillMaxSize().responsiveWidth(),
                 contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = padding.calculateTopPadding() + 16.dp,
+                    start = layout.screenHorizontalPadding,
+                    end = layout.screenHorizontalPadding,
+                    top = padding.calculateTopPadding() + 12.dp,
                     bottom = padding.calculateBottomPadding() + 16.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
             ) {
                 item(key = "level_filters") {
                     FlowRow(
@@ -937,15 +944,13 @@ fun ReaderScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    PosBadge(story.level)
-                                    PosBadge(story.genre)
-                                }
+                                PosBadge(story.level)
+                                PosBadge(story.genre)
                             }
                             Text(
                                 text = story.title,
@@ -985,144 +990,161 @@ fun ReaderScreen(
                 }
             }
         } else {
+        val layout = LocalResponsiveLayout.current
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize(),
+            modifier = Modifier.fillMaxSize().responsiveWidth(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = padding.calculateTopPadding() + 16.dp,
+                start = layout.screenHorizontalPadding,
+                end = layout.screenHorizontalPadding,
+                top = padding.calculateTopPadding() + 12.dp,
                 bottom = padding.calculateBottomPadding() + 16.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             item(key = "presets") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    presets.forEachIndexed { idx, sample ->
-                        FilterChip(
-                            selected = !privateSource && selectedPreset == idx && text == sample.text,
-                            onClick = {
-                                retireSentenceRoute()
-                                activeSavedDocId = null
-                                selectedPreset = idx
-                                privateTextOwner = null
-                                privateTextWitness = null
-                                sourceText = ""
-                            },
-                            label = { Text(stringResource(when (sample.topic) {
-                                ReaderPresetTopic.CAFE -> R.string.reader_preset_cafe
-                                ReaderPresetTopic.TRAVEL -> R.string.reader_preset_travel
-                                ReaderPresetTopic.NEWS -> R.string.reader_preset_news
-                            })) },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveChipRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        presets.forEachIndexed { idx, sample ->
+                            FilterChip(
+                                selected = !privateSource && selectedPreset == idx && text == sample.text,
+                                onClick = {
+                                    retireSentenceRoute()
+                                    activeSavedDocId = null
+                                    selectedPreset = idx
+                                    privateTextOwner = null
+                                    privateTextWitness = null
+                                    sourceText = ""
+                                },
+                                label = { Text(stringResource(when (sample.topic) {
+                                    ReaderPresetTopic.CAFE -> R.string.reader_preset_cafe
+                                    ReaderPresetTopic.TRAVEL -> R.string.reader_preset_travel
+                                    ReaderPresetTopic.NEWS -> R.string.reader_preset_news
+                                })) },
+                            )
+                        }
+                        val renderedLibrary = renderedSavedLibrary
+                        savedDocs.forEach { doc ->
+                            FilterChip(
+                                selected = activeSavedDocId == doc.id,
+                                onClick = {
+                                    renderedLibrary?.let { libraryAction(it, doc, deleting = false) }
+                                },
+                                label = {
+                                    Text(
+                                        text = doc.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            renderedLibrary?.let { libraryAction(it, doc, deleting = true) }
+                                        },
+                                        enabled = libraryMutation == null,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.loc_learning_delete), modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                            )
+                        }
                     }
-                    val renderedLibrary = renderedSavedLibrary
-                    savedDocs.forEach { doc ->
-                        FilterChip(
-                            selected = activeSavedDocId == doc.id,
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = ::beginImport,
+                            enabled = !importing,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.loc_learning_reader_import))
+                        }
+                        OutlinedButton(
                             onClick = {
-                                renderedLibrary?.let { libraryAction(it, doc, deleting = false) }
-                            },
-                            label = {
-                                Text(
-                                    text = doc.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = {
-                                        renderedLibrary?.let { libraryAction(it, doc, deleting = true) }
-                                    },
-                                    enabled = libraryMutation == null,
-                                    modifier = Modifier.size(18.dp),
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.loc_learning_delete), modifier = Modifier.size(14.dp))
+                                val origin = renderedSentenceOrigin ?: return@OutlinedButton
+                                val mounted = sentenceMountedOwner ?: return@OutlinedButton
+                                val witness = sentenceMountedWitness ?: return@OutlinedButton
+                                if (!lookupCurrent(renderedLookupVisit) ||
+                                    !readerPrivateSourceMatches(mounted, origin.owner, witness,
+                                        userData.currentLearnStoreWitness())) return@OutlinedButton
+                                val pasted = context.getSystemService(ClipboardManager::class.java)
+                                    ?.primaryClip
+                                    ?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)
+                                    ?.coerceToText(context)
+                                    ?.toString()
+                                    ?.trim()
+                                    .orEmpty()
+                                if (pasted.isNotEmpty()) {
+                                    retireSentenceRoute(privateSourceChanged = true)
+                                    activeSavedDocId = null
+                                    privateTextOwner = origin.owner
+                                    privateTextWitness = witness
+                                    sourceText = pasted.take(300_000)
+                                } else {
+                                    Toast.makeText(context, clipboardEmptyLabel, Toast.LENGTH_SHORT).show()
                                 }
                             },
-                        )
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(pasteTextLabel)
+                        }
                     }
+                    val renderedLibrary = renderedSavedLibrary
                     if (renderedLibrary != null || renderedPageFailure) {
                         val pageOffset = renderedLibraryRequest.offset
                         val hasPrevious = pageOffset > 0L
                         val hasNext = renderedLibrary?.page?.hasNext == true &&
                             pageOffset <= Long.MAX_VALUE - 2L * READER_LIBRARY_PAGE_SIZE
                         if (hasPrevious || hasNext || renderedPageFailure) {
-                            Text(
-                                stringResource(R.string.reader_library_page_number,
-                                    pageOffset / READER_LIBRARY_PAGE_SIZE + 1L),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        if (hasPrevious) {
-                            TextButton(
-                                enabled = libraryMutation == null,
-                                onClick = { navigateLibrary(renderedLibraryRequest,
-                                    pageOffset - READER_LIBRARY_PAGE_SIZE, retry = false) },
-                            ) { Text(stringResource(R.string.reader_library_previous_page)) }
-                        }
-                        if (hasNext) {
-                            TextButton(
-                                enabled = libraryMutation == null,
-                                onClick = { navigateLibrary(renderedLibraryRequest,
-                                    pageOffset + READER_LIBRARY_PAGE_SIZE, retry = false) },
-                            ) { Text(stringResource(R.string.reader_library_next_page)) }
-                        }
-                        if (renderedPageFailure) {
-                            Text(
-                                stringResource(R.string.reader_library_page_failed),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            TextButton(
-                                enabled = libraryMutation == null,
-                                onClick = { navigateLibrary(renderedLibraryRequest, pageOffset, retry = true) },
-                            ) { Text(stringResource(R.string.search_retry)) }
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = ::beginImport,
-                        enabled = !importing,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.loc_learning_reader_import))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val origin = renderedSentenceOrigin ?: return@OutlinedButton
-                            val mounted = sentenceMountedOwner ?: return@OutlinedButton
-                            val witness = sentenceMountedWitness ?: return@OutlinedButton
-                            if (!lookupCurrent(renderedLookupVisit) ||
-                                !readerPrivateSourceMatches(mounted, origin.owner, witness,
-                                    userData.currentLearnStoreWitness())) return@OutlinedButton
-                            val pasted = context.getSystemService(ClipboardManager::class.java)
-                                ?.primaryClip
-                                ?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.coerceToText(context)
-                                ?.toString()
-                                ?.trim()
-                                .orEmpty()
-                            if (pasted.isNotEmpty()) {
-                                retireSentenceRoute(privateSourceChanged = true)
-                                activeSavedDocId = null
-                                privateTextOwner = origin.owner
-                                privateTextWitness = witness
-                                sourceText = pasted.take(300_000)
-                            } else {
-                                Toast.makeText(context, clipboardEmptyLabel, Toast.LENGTH_SHORT).show()
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.reader_library_page_number,
+                                        pageOffset / READER_LIBRARY_PAGE_SIZE + 1L),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (hasPrevious) {
+                                    TextButton(
+                                        enabled = libraryMutation == null,
+                                        onClick = { navigateLibrary(renderedLibraryRequest,
+                                            pageOffset - READER_LIBRARY_PAGE_SIZE, retry = false) },
+                                    ) { Text(stringResource(R.string.reader_library_previous_page)) }
+                                }
+                                if (hasNext) {
+                                    TextButton(
+                                        enabled = libraryMutation == null,
+                                        onClick = { navigateLibrary(renderedLibraryRequest,
+                                            pageOffset + READER_LIBRARY_PAGE_SIZE, retry = false) },
+                                    ) { Text(stringResource(R.string.reader_library_next_page)) }
+                                }
+                                if (renderedPageFailure) {
+                                    Text(
+                                        stringResource(R.string.reader_library_page_failed),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    TextButton(
+                                        enabled = libraryMutation == null,
+                                        onClick = { navigateLibrary(renderedLibraryRequest, pageOffset, retry = true) },
+                                    ) { Text(stringResource(R.string.search_retry)) }
+                                }
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(pasteTextLabel)
+                        }
                     }
                 }
             }
@@ -1132,18 +1154,17 @@ fun ReaderScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(layout.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                ReaderAllowanceLabel(settings = settings)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            ReaderAllowanceLabel(settings = settings)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 val readAloudText = text.take(300)
                                 readerVoiceChoices(readerMode, contextualSourceLanguage).forEach { voice ->
                                     TextButton(
@@ -1155,7 +1176,7 @@ fun ReaderScreen(
                                         },
                                         enabled = readAloudText.isNotBlank() && speaker.canSpeak(voice, readAloudText) &&
                                             (!privateSource || privateBodyCurrent),
-                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp),
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp,
                                             contentDescription = stringResource(R.string.loc_learning_read_aloud) + ": " + voice.tag)
@@ -1207,7 +1228,9 @@ fun ReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 val blocked = blockedLookup
@@ -1348,29 +1371,28 @@ private fun GradedStoryDetailView(
         } else ""
     }
 
+    val layout = LocalResponsiveLayout.current
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().responsiveWidth(maxWidth = 680.dp),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = padding.calculateTopPadding() + 16.dp,
+            start = layout.screenHorizontalPadding,
+            end = layout.screenHorizontalPadding,
+            top = padding.calculateTopPadding() + 12.dp,
             bottom = padding.calculateBottomPadding() + 16.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
     ) {
         item(key = "story_header") {
             AppCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
+                Column(modifier = Modifier.padding(layout.cardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PosBadge(story.level)
-                            PosBadge(story.genre)
-                            PosBadge("${story.wordCount}w")
-                        }
+                        PosBadge(story.level)
+                        PosBadge(story.genre)
+                        PosBadge("${story.wordCount}w")
                     }
                     // The shared TTS helper cannot prove a local voice or
                     // exact story playback. Do not silently start it here.
@@ -1473,13 +1495,24 @@ private fun GradedStoryDetailView(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(stringResource(R.string.loc_learning_why_sound), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            IconButton(onClick = { if (inputCurrent()) showSpeechNotes = !showSpeechNotes },
-                                enabled = admitted, modifier = Modifier.size(28.dp)) {
-                                Icon(if (showSpeechNotes) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                            Text(
+                                stringResource(R.string.loc_learning_why_sound),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { if (inputCurrent()) showSpeechNotes = !showSpeechNotes },
+                                enabled = admitted,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    if (showSpeechNotes) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                )
                             }
                         }
                         if (showSpeechNotes || !admitted) {
@@ -1513,6 +1546,7 @@ private fun GradedStoryDetailView(
                                 enabled = admitted && !quizSubmitted,
                                 modifier = Modifier.fillMaxWidth().semantics { selected = picked },
                                 shape = RoundedCornerShape(10.dp),
+                                maxLines = Int.MAX_VALUE,
                             ) {
                                 Icon(
                                     imageVector = if (picked) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,

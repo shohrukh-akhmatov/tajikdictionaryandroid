@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.ui.ai
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.VerifiedUser
+import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -225,8 +229,10 @@ fun AiExplainSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -265,7 +271,7 @@ fun AiExplainSheet(
                 }
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
                     selected = selectedAction == "explain",
                     onClick = { selectedAction = "explain"; runQuery("explain") },
@@ -297,26 +303,27 @@ fun AiExplainSheet(
             }
 
             if (selectedAction == "compare") {
-                OutlinedTextField(
-                    value = compareWith,
-                    onValueChange = { compareWith = it; invalidateFeedback() },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = {
-                        Text(
-                            text = stringResource(R.string.loc_learning_compare_fmt, detail.entry.headword),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingIcon = {
-                        Button(
-                            onClick = { if (compareWith.isNotBlank()) runQuery("compare") },
-                            enabled = WritingStudioAnalysisBudget.admits(compareWith),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text(stringResource(R.string.loc_learning_go)) }
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = compareWith,
+                        onValueChange = { compareWith = it; invalidateFeedback() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.loc_learning_compare_fmt, detail.entry.headword),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                    Button(
+                        onClick = { if (compareWith.isNotBlank()) runQuery("compare") },
+                        enabled = WritingStudioAnalysisBudget.admits(compareWith),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.loc_learning_go)) }
+                }
                 if (!WritingStudioAnalysisBudget.admits(compareWith)) Text(stringResource(R.string.sentence_check_too_long))
             } else if (selectedAction == "correct") {
                 SentenceCheckCard(settings = settings, word = detail.entry.headword)
@@ -333,7 +340,7 @@ fun AiExplainSheet(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "cafe" to stringResource(R.string.loc_learning_cafe),
                         "airport" to stringResource(R.string.loc_learning_airport),
@@ -353,25 +360,26 @@ fun AiExplainSheet(
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = userInput,
-                    onValueChange = { userInput = it; invalidateFeedback() },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = {
-                        Text(
-                            text = stringResource(R.string.loc_learning_reply_fmt, detail.entry.headword),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingIcon = {
-                        Button(
-                            enabled = userInput.isNotBlank() && !isLoading && WritingStudioAnalysisBudget.admits(userInput),
-                            onClick = { runQuery("roleplay") },
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text(stringResource(R.string.loc_learning_send)) }
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = userInput,
+                        onValueChange = { userInput = it; invalidateFeedback() },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.loc_learning_reply_fmt, detail.entry.headword),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                    Button(
+                        enabled = userInput.isNotBlank() && !isLoading && WritingStudioAnalysisBudget.admits(userInput),
+                        onClick = { runQuery("roleplay") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.loc_learning_send)) }
+                }
                 if (!WritingStudioAnalysisBudget.admits(userInput)) Text(stringResource(R.string.sentence_check_too_long))
                 }
             }
@@ -381,7 +389,8 @@ fun AiExplainSheet(
             if (showResponseCard) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -409,7 +418,7 @@ fun AiExplainSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val original = originalReportOrigin

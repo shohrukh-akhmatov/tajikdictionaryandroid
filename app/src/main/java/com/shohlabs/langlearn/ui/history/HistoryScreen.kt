@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -330,14 +333,15 @@ internal fun HistoryPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     stringResource(R.string.history_count_subtitle, history.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.weight(1f))
                 TextButton(enabled = !busy && !unconfirmed, onClick = {
                     if (display === rendered && rendered.visit.current(rendered.ticket)) confirmClear = rendered
                 }) {
@@ -356,10 +360,11 @@ internal fun HistoryPane(
                 message = stringResource(R.string.history_empty_message),
             )
         } else {
+            val layout = LocalResponsiveLayout.current
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().responsiveWidth(),
+                contentPadding = PaddingValues(layout.screenHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(history, key = { "history_row_${it.entryId}" }) { item ->
                     AppCard {
@@ -367,7 +372,8 @@ internal fun HistoryPane(
                         val isSaved = favorite != null && favorite.lang == item.lang && favorite.headword == item.headword && favorite.preview == item.preview
                         WordRow(
                             language = Language.fromCode(item.lang),
-                            headword = if (item.lookupCount >= 2) "${item.headword}  ·  ${item.lookupCount}×" else item.headword,
+                            headword = item.headword,
+                            badge = if (item.lookupCount >= 2) "${item.lookupCount}×" else null,
                             preview = item.preview,
                             onClick = { searchCurrentDictionary(rendered, item) },
                             trailing = {
@@ -380,16 +386,15 @@ internal fun HistoryPane(
                                     // The legacy favorite/tombstone write is not an
                                     // owned qualified writer. Keep the exact read label,
                                     // but do not dispatch an unverified numeric action.
-                                    IconButton(enabled = false, onClick = {}) {
-                                        Icon(
-                                            if (isSaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                            contentDescription = stringResource(
-                                                if (isSaved) R.string.entry_remove_saved_word_action
-                                                else R.string.entry_save_word_action,
-                                            ),
-                                            tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    Icon(
+                                        if (isSaved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                        contentDescription = stringResource(
+                                            if (isSaved) R.string.entry_remove_saved_word_action
+                                            else R.string.entry_save_word_action,
+                                        ),
+                                        tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(horizontal = 4.dp).size(20.dp),
+                                    )
                                     IconButton(enabled = !busy && !unconfirmed,
                                         onClick = { remove(rendered, listOf(item), all = false) }) {
                                         Icon(

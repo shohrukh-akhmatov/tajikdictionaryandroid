@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -297,8 +298,12 @@ internal fun OnboardingScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             if (unknown || captureFailed || (!saving && original != null && !originalCurrent)) {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Column(
+                        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -360,8 +365,9 @@ internal fun OnboardingScreen(
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxHeight()
                                 .widthIn(max = 520.dp)
+                                .fillMaxWidth()
                                 .padding(horizontal = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -378,33 +384,49 @@ internal fun OnboardingScreen(
                                 }
                                 1 -> {
                                     Column(
-                                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                                        modifier = Modifier.fillMaxSize().padding(bottom = 16.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Spacer(Modifier.weight(1f))
-                                        Box(
-                                            modifier = Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
-                                            contentAlignment = Alignment.Center,
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(vertical = 16.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                                         ) {
-                                            Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                        Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-                                        RoutineAnchor.entries.forEach { anchor ->
-                                            val label = when (anchor) {
-                                                RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
-                                                RoutineAnchor.COMMUTE -> stringResource(R.string.anchor_commute)
-                                                RoutineAnchor.LUNCH -> stringResource(R.string.anchor_lunch)
-                                                RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
+                                            Box(
+                                                modifier = Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
                                             }
-                                            FilterChip(
-                                                selected = displayedAnchor == anchor,
-                                                onClick = { if (canChoose) selectedAnchor = anchor },
-                                                label = { Text(label) },
-                                            )
+                                            Text(stringResource(R.string.anchor_prompt_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                                            com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                RoutineAnchor.entries.forEach { anchor ->
+                                                    val label = when (anchor) {
+                                                        RoutineAnchor.MORNING_TEA -> stringResource(R.string.anchor_morning_tea)
+                                                        RoutineAnchor.COMMUTE -> stringResource(R.string.anchor_commute)
+                                                        RoutineAnchor.LUNCH -> stringResource(R.string.anchor_lunch)
+                                                        RoutineAnchor.EVENING -> stringResource(R.string.anchor_evening)
+                                                    }
+                                                    FilterChip(
+                                                        selected = displayedAnchor == anchor,
+                                                        onClick = { if (canChoose) selectedAnchor = anchor },
+                                                        label = { Text(label) },
+                                                    )
+                                                }
+                                            }
                                         }
-                                        Spacer(Modifier.weight(1f))
-                                        Button(onClick = next, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
+                                        Button(
+                                            onClick = next,
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                            shape = RoundedCornerShape(14.dp),
+                                        ) {
                                             Text(stringResource(R.string.onboarding_next), fontWeight = FontWeight.SemiBold)
                                         }
                                     }
@@ -424,8 +446,6 @@ internal fun OnboardingScreen(
                                     description = stringResource(R.string.onboarding_slide3_desc),
                                     actionLabel = stringResource(R.string.onboarding_get_started),
                                     onAction = finishOnboarding,
-                                    secondaryActionLabel = if (placementAvailable) stringResource(R.string.onboarding_take_placement) else null,
-                                    onSecondaryAction = if (placementAvailable) finishWithPlacement else null,
                                 )
                             }
                         }

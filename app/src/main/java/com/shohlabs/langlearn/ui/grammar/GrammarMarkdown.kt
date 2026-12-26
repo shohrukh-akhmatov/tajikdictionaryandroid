@@ -5,16 +5,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import com.shohlabs.langlearn.ui.responsive.Button
@@ -74,9 +79,63 @@ internal sealed interface MdBlock {
     data class NoticingQuestion(val number: Int, val question: String, val answer: String) : MdBlock
     data class NumberedItem(val number: Int, val raw: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
+    data object Divider : MdBlock
 }
 
 private val NUMBERED_ITEM_RE = Regex("^(\\d+)\\.\\s+(.+)$")
+private val HORIZONTAL_RULE_RE = Regex("^([-*_])\\1{2,}$")
+private val INLINE_MD_MARKERS_RE = Regex("(\\*\\*|\\*|`)")
+
+internal data class GrammarTableLayout(
+    val columnWidthsDp: List<Float>,
+    val totalWidthDp: Float,
+    val scrollable: Boolean,
+)
+
+/**
+ * Pure JVM-testable column sizing for [GrammarTableCard].
+ * Narrow tables (2–3 cols) stretch proportionally to fill 100% of the card
+ * width with zero trailing blank gap; wider tables scroll smoothly with
+ * content-proportional widths.
+ */
+internal fun computeGrammarTableLayout(
+    headers: List<String>,
+    rows: List<List<String>>,
+    availableWidthDp: Float,
+): GrammarTableLayout {
+    if (headers.isEmpty()) return GrammarTableLayout(emptyList(), 0f, false)
+    val innerWidth = (availableWidthDp - 2f).coerceAtLeast(120f)
+    val naturalWidths = headers.indices.map { col ->
+        val headerChars = headers[col].replace(INLINE_MD_MARKERS_RE, "").trim().length
+        val cellLengths = rows.map { row ->
+            row.getOrElse(col) { "" }.replace(INLINE_MD_MARKERS_RE, "").trim().length
+        }.sorted()
+        val cellChars = if (cellLengths.isEmpty()) 0 else {
+            cellLengths[((cellLengths.size - 1) * 9) / 10]
+        }
+        val chars = maxOf(headerChars, cellChars).coerceAtLeast(4)
+        (chars * 7.2f + 22f).coerceIn(72f, 190f)
+    }
+    val naturalSum = naturalWidths.sum()
+    return if (naturalSum <= innerWidth) {
+        val scale = innerWidth / naturalSum.coerceAtLeast(1f)
+        val scaled = naturalWidths.map { it * scale }
+        GrammarTableLayout(
+            columnWidthsDp = scaled,
+            totalWidthDp = innerWidth,
+            scrollable = false,
+        )
+    } else {
+        GrammarTableLayout(
+            columnWidthsDp = naturalWidths,
+            totalWidthDp = naturalSum,
+            scrollable = true,
+        )
+    }
+}
+
+internal fun isMistakeCalloutBullet(raw: String, prioritizeL1Notes: Boolean): Boolean =
+    !prioritizeL1Notes && raw.contains("✗") && raw.contains("→")
 
 private fun splitArrowPair(text: String): Pair<String, String>? {
     val arrow = when {
@@ -103,6 +162,11 @@ internal fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
     while (i < lines.size) {
         val line = lines[i].trim()
         if (line.isEmpty()) {
+            i++
+            continue
+        }
+        if (HORIZONTAL_RULE_RE.matches(line)) {
+            blocks.add(MdBlock.Divider)
             i++
             continue
         }
@@ -165,7 +229,7 @@ internal fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
         i++
         while (i < lines.size) {
             val next = lines[i].trim()
-            if (next.isEmpty() || next.startsWith("#") || next.startsWith(">") ||
+            if (next.isEmpty() || HORIZONTAL_RULE_RE.matches(next) || next.startsWith("#") || next.startsWith(">") ||
                 next.startsWith("|") || next.startsWith("- ") || next.startsWith("* ") ||
                 NUMBERED_ITEM_RE.matches(next) || stripLeadingArrow(next) != null
             ) {
@@ -278,7 +342,7 @@ fun GrammarMarkdownSection(
         }
     }
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (block in blocks) {
             when (block) {
                 is MdBlock.Heading -> Text(
@@ -288,17 +352,34 @@ fun GrammarMarkdownSection(
                     color = MaterialTheme.colorScheme.primary,
                 )
 
+                is MdBlock.Divider -> HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
                 is MdBlock.Quote -> Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        block.lines.forEach { qLine ->
-                            TappableProseText(markdownText = qLine, onWordTap = onWordTap)
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f)),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            block.lines.forEach { qLine ->
+                                TappableProseText(markdownText = qLine, onWordTap = onWordTap)
+                            }
                         }
                     }
                 }
@@ -308,7 +389,7 @@ fun GrammarMarkdownSection(
                 is MdBlock.Bullet -> {
                     if (block.isCcq) {
                         CcqCard(raw = block.raw)
-                    } else if (block.raw.contains("✗") && block.raw.contains("→")) {
+                    } else if (isMistakeCalloutBullet(block.raw, prioritizeL1Notes)) {
                         CommonMistakeRow(raw = block.raw)
                     } else {
                         val isPreferredL1 = prioritizeL1Notes && when (appLanguage.lowercase()) {
@@ -317,21 +398,38 @@ fun GrammarMarkdownSection(
                             "uz" -> block.raw.contains("Uzbek", ignoreCase = true)
                             else -> false
                         }
-                        Surface(
-                            color = if (isPreferredL1) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
+                        if (isPreferredL1) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text("•", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    TappableProseText(
+                                        markdownText = block.raw,
+                                        onWordTap = onWordTap,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        } else {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp, vertical = 1.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text("•", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                TappableProseText(markdownText = block.raw, onWordTap = onWordTap)
+                                TappableProseText(
+                                    markdownText = block.raw,
+                                    onWordTap = onWordTap,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -344,18 +442,22 @@ fun GrammarMarkdownSection(
                     onWordTap = onWordTap,
                 )
 
-                is MdBlock.NumberedItem -> Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                is MdBlock.NumberedItem -> Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("${block.number}.", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        TappableProseText(markdownText = block.raw, onWordTap = onWordTap)
-                    }
+                    Text(
+                        "${block.number}.",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    TappableProseText(
+                        markdownText = block.raw,
+                        onWordTap = onWordTap,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
                 is MdBlock.Paragraph -> TappableProseText(markdownText = block.text, onWordTap = onWordTap)
@@ -373,9 +475,12 @@ private fun NoticingQuestionCard(
 ) {
     var revealed by remember(number, question, answer) { mutableStateOf(false) }
 
-    AppCard(
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+    Surface(
         onClick = { revealed = !revealed },
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -412,9 +517,12 @@ private fun CcqCard(raw: String) {
     val answer = parts.getOrNull(1)?.trim().orEmpty()
     var revealed by remember(raw) { mutableStateOf(false) }
 
-    AppCard(
-        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+    Surface(
         onClick = { revealed = !revealed },
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -442,9 +550,9 @@ private fun CcqCard(raw: String) {
 @Composable
 private fun CommonMistakeRow(raw: String) {
     Surface(
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
@@ -459,43 +567,69 @@ private fun CommonMistakeRow(raw: String) {
 private fun GrammarTableCard(headers: List<String>, rows: List<List<String>>) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Row(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                headers.forEach { header ->
-                    Text(
-                        text = styledInlineMarkdown(header),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.width(120.dp).padding(end = 8.dp),
-                    )
-                }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val layout = remember(headers, rows, maxWidth) {
+                computeGrammarTableLayout(headers, rows, maxWidth.value)
             }
-            rows.forEachIndexed { idx, row ->
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Row(
-                    modifier = Modifier
-                        .background(
-                            if (idx % 2 == 1) MaterialTheme.colorScheme.surfaceContainerLowest
-                            else MaterialTheme.colorScheme.surface,
+            val tableContent: @Composable () -> Unit = {
+                Column(modifier = Modifier.width(layout.totalWidthDp.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        headers.forEachIndexed { colIdx, header ->
+                            Text(
+                                text = styledInlineMarkdown(header),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .width(layout.columnWidthsDp.getOrElse(colIdx) { 100f }.dp)
+                                    .padding(horizontal = 10.dp),
+                            )
+                        }
+                    }
+                    rows.forEachIndexed { idx, row ->
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    headers.indices.forEach { colIdx ->
-                        Text(
-                            text = styledInlineMarkdown(row.getOrElse(colIdx) { "" }),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.width(120.dp).padding(end = 8.dp),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (idx % 2 == 1) MaterialTheme.colorScheme.surfaceContainerLow
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                )
+                                .padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            headers.indices.forEach { colIdx ->
+                                Text(
+                                    text = styledInlineMarkdown(row.getOrElse(colIdx) { "" }),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .width(layout.columnWidthsDp.getOrElse(colIdx) { 100f }.dp)
+                                        .padding(horizontal = 10.dp),
+                                )
+                            }
+                        }
                     }
                 }
+            }
+            if (layout.scrollable) {
+                Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    tableContent()
+                }
+            } else {
+                tableContent()
             }
         }
     }
@@ -762,7 +896,11 @@ internal fun InlineWordLookupSheet(
         onDismiss()
     }) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(

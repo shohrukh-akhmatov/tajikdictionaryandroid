@@ -51,6 +51,8 @@ import com.shohlabs.langlearn.ui.responsive.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.AdaptiveChipRow
 import com.shohlabs.langlearn.ui.responsive.FilterChip
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -615,6 +618,8 @@ internal fun LearnScreen(
                     Text(
                         stringResource(if (minimalLanding) R.string.tab_learn else R.string.learn_options),
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 navigationIcon = {
@@ -675,32 +680,35 @@ internal fun LearnScreen(
             val now = System.currentTimeMillis()
             cards.count { it.isSuspended == 0 && !it.isKnownSkipped && it.lastReviewedAt != null && it.nextReviewAt <= now }
         } ?: 0
+        val layout = LocalResponsiveLayout.current
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .responsiveWidth()
                 .padding(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = layout.screenHorizontalPadding,
+                    end = layout.screenHorizontalPadding,
                     top = padding.calculateTopPadding() + 8.dp,
-                    bottom = padding.calculateBottomPadding() + 8.dp
+                    bottom = padding.calculateBottomPadding() + 12.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionSpacing),
         ) {
             // Streak & Level Card
             if (fullSummary != null) {
                 val levelTitle = levelTitle(fullSummary.level)
                 AppCard {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(layout.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -725,16 +733,19 @@ internal fun LearnScreen(
                                     Text(
                                         stringResource(R.string.game_streak_days, fullSummary.currentStreakDays),
                                         style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         stringResource(R.string.game_best_streak, fullSummary.longestStreakDays),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-    
-                            Spacer(Modifier.weight(1f))
+
                             val shareSource = sourceSnapshot
                             if (shareSource != null && shareSource.settings.owner.admitsAdultFeature) {
                                 val shareFrame = presentation
@@ -751,27 +762,34 @@ internal fun LearnScreen(
                                     content = { ctx -> ShareCardsContent.progress(ctx, fullSummary, levelTitle) },
                                 )
                             }
-    
+
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     stringResource(R.string.game_level_badge, fullSummary.level, levelTitle),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
                                 )
                                 Text(
                                     "${fullSummary.totalXp} XP",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                 )
                             }
                         }
-    
+
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     stringResource(R.string.game_todays_goal),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 Text(
                                     "${fullSummary.todayReviewed} / ${fullSummary.dailyGoal}",
@@ -787,13 +805,18 @@ internal fun LearnScreen(
                                 trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             )
                         }
-    
+
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     stringResource(R.string.game_level_progress),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 Text(
                                     "${fullSummary.xpInCurrentLevel} / ${fullSummary.xpForNextLevel} XP",
@@ -931,13 +954,14 @@ internal fun LearnScreen(
                     if (!activeProfile.isChild && mayChooseRoundSize) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 stringResource(R.string.game_session_length),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
                             )
                             AdaptiveChipRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(5, 10, 15).forEach { size ->

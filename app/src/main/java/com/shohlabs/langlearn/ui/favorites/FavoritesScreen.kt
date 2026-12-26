@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.style.TextOverflow
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -77,12 +81,19 @@ fun FavoritesScreen(
                 ),
                 title = {
                     Column {
-                        Text(stringResource(R.string.tab_saved), fontWeight = FontWeight.Bold)
+                        Text(
+                            stringResource(R.string.tab_saved),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (favorites.isNotEmpty()) {
                             Text(
                                 stringResource(R.string.saved_count_subtitle, favorites.size),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -117,45 +128,37 @@ fun FavoritesScreen(
                 modifier = Modifier.padding(padding),
             )
         } else {
+            val layout = LocalResponsiveLayout.current
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).responsiveWidth(),
+                contentPadding = PaddingValues(layout.screenHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "saved_card") {
+                items(favorites, key = { it.entryId }) { item ->
+                    val rowOrigin = batch?.origin ?: return@items
+                    val selection = ScopedSavedWord(rowOrigin, item.toSavedWordSnapshot())
                     AppCard {
-                        favorites.forEachIndexed { idx, item ->
-                            val rowOrigin = batch?.origin ?: return@forEachIndexed
-                            val selection = ScopedSavedWord(rowOrigin, item.toSavedWordSnapshot())
-                            WordRow(
-                                language = Language.fromCode(item.lang),
-                                headword = item.headword,
-                                preview = item.preview,
-                                onClick = {
-                                    scope.launch {
-                                        userData.withAuthorizedSavedRows(selection.origin) { selectedWord = selection }
-                                    }
-                                },
-                                trailing = {
-                                    IconButton(onClick = {
-                                        scope.launch { userData.removeFavoriteFromSavedRows(rowOrigin, item) }
-                                    }) {
-                                        Icon(
-                                            Icons.Filled.Star,
-                                            contentDescription = stringResource(R.string.remove),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                },
-                            )
-                            if (idx < favorites.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
-                        }
+                        WordRow(
+                            language = Language.fromCode(item.lang),
+                            headword = item.headword,
+                            preview = item.preview,
+                            onClick = {
+                                scope.launch {
+                                    userData.withAuthorizedSavedRows(selection.origin) { selectedWord = selection }
+                                }
+                            },
+                            trailing = {
+                                IconButton(onClick = {
+                                    scope.launch { userData.removeFavoriteFromSavedRows(rowOrigin, item) }
+                                }) {
+                                    Icon(
+                                        Icons.Filled.Star,
+                                        contentDescription = stringResource(R.string.remove),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            },
+                        )
                     }
                 }
             }

@@ -22,7 +22,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.shohlabs.langlearn.ui.responsive.LocalResponsiveLayout
+import com.shohlabs.langlearn.ui.responsive.ResponsiveContentBox
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -270,68 +277,72 @@ fun EntryDetailScreen(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (speaker.canSpeak(d.entry.language, d.entry.headword)) {
-                                        speaker.speak(d.entry.headword, d.entry.language, state.speechRate, "bar_${d.entry.id}")
-                                    }
-                                },
-                                enabled = speaker.canSpeak(d.entry.language, d.entry.headword),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        ResponsiveContentBox {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.listen), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            }
-                            val quickSaveAction = stringResource(
-                                if (state.isFavorite) R.string.entry_remove_saved_word_action
-                                else R.string.entry_save_word_action,
-                            )
-                            OutlinedButton(
-                                onClick = viewModel::toggleFavorite,
-                                modifier = Modifier.weight(1f).semantics { contentDescription = quickSaveAction },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                            ) {
-                                Icon(
-                                    if (state.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                OutlinedButton(
+                                    onClick = {
+                                        if (speaker.canSpeak(d.entry.language, d.entry.headword)) {
+                                            speaker.speak(d.entry.headword, d.entry.language, state.speechRate, "bar_${d.entry.id}")
+                                        }
+                                    },
+                                    enabled = speaker.canSpeak(d.entry.language, d.entry.headword),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.listen), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                }
+                                val quickSaveAction = stringResource(
+                                    if (state.isFavorite) R.string.entry_remove_saved_word_action
+                                    else R.string.entry_save_word_action,
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    stringResource(if (state.isFavorite) R.string.entry_word_saved_status else R.string.save),
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                    maxLines = 1,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                            Button(
-                                onClick = { viewModel.queueForPractice() },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                            ) {
-                                Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.study_action), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = { shareGate.present { buildSpotlight(d) } },
-                                enabled = shareGate.canPresent,
-                                modifier = Modifier.weight(0.85f),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                            ) {
-                                Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(16.dp))
+                                OutlinedButton(
+                                    onClick = viewModel::toggleFavorite,
+                                    modifier = Modifier.weight(1f).semantics { contentDescription = quickSaveAction },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        if (state.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        stringResource(if (state.isFavorite) R.string.entry_word_saved_status else R.string.save),
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                                Button(
+                                    onClick = { viewModel.queueForPractice() },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.study_action), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { shareGate.present { buildSpotlight(d) } },
+                                    enabled = shareGate.canPresent,
+                                    modifier = Modifier.size(48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -349,8 +360,8 @@ fun EntryDetailScreen(
 
             state.loadFailed -> {
                 Column(
-                    Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
+                    Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(stringResource(R.string.entry_load_failed))
@@ -472,21 +483,23 @@ private fun DetailContent(
         mutableStateOf(immersionMode == ImmersionMode.SUPPORT)
     }
 
+    val layout = LocalResponsiveLayout.current
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = modifier.fillMaxSize().responsiveWidth(),
+        contentPadding = PaddingValues(layout.screenHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Hero Word Header Card
         item(key = "hero_header") {
             AppCard(cornerRadius = 20.dp) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(layout.cardPadding),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         LanguageTag(detail.entry.language)
                         detail.entry.pos?.let { PosBadge(it.localizedLabel()) }
@@ -667,9 +680,10 @@ private fun DetailContent(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Surface(
                                     shape = CircleShape,
@@ -725,13 +739,13 @@ private fun DetailContent(
                                     if (speaker.canSpeak(Language.ENGLISH, ex)) {
                                         IconButton(
                                             onClick = { speaker.speak(ex, Language.ENGLISH, speechRate, "v5_ex_${s.id}") },
-                                            modifier = Modifier.size(28.dp),
+                                            modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.VolumeUp,
                                                 contentDescription = stringResource(R.string.listen),
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
@@ -864,7 +878,7 @@ private fun DetailContent(
                             if (speaker.canSpeak(leadLang, leadText)) {
                                 IconButton(
                                     onClick = { speaker.speak(leadText, leadLang, speechRate, "ex_lead") },
-                                    modifier = Modifier.size(32.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Filled.VolumeUp,
@@ -907,20 +921,22 @@ private fun DetailContent(
             }
         } else if (onSuggestExample != null) {
             item(key = "suggest_example") {
-                OutlinedButton(
-                    onClick = onSuggestExample,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.detail_suggest_example))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onSuggestExample,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.detail_suggest_example))
+                    }
+                    Text(
+                        stringResource(R.string.diagnostic_reporting_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    stringResource(R.string.diagnostic_reporting_unavailable),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -1011,6 +1027,7 @@ private fun DetailContent(
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     PosBadge(col.patternType)
                                 }
@@ -1148,10 +1165,11 @@ private fun DetailContent(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1385,6 +1403,7 @@ private fun TranslationSenseRow(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 translation.pos?.let { PosBadge(it.localizedLabel()) }
             }
@@ -1410,7 +1429,7 @@ private fun TranslationSenseRow(
         if (canSpeak) {
             IconButton(
                 onClick = onSpeak,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,
@@ -1450,7 +1469,7 @@ private fun ExampleTranslationLine(
         if (canSpeak) {
             IconButton(
                 onClick = onSpeak,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,

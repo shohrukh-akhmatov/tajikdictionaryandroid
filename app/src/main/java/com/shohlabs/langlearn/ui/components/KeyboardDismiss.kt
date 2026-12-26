@@ -1,14 +1,24 @@
 package com.shohlabs.langlearn.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -16,13 +26,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -53,6 +68,39 @@ fun Modifier.keyboardDismissExempt(): Modifier = composed {
     val key = remember { Any() }
     DisposableEffect(registry, key) { onDispose { registry.exempt.remove(key) } }
     this.onGloballyPositioned { registry.exempt[key] = it.boundsInRoot() }
+}
+
+/**
+ * Scrolls an enclosing scrollable container so this focused input (plus optional action row space
+ * below it) remains visible above the soft keyboard.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.bringIntoViewOnKeyboard(
+    extraBottomDp: Dp = 96.dp,
+    triggerKey: Any? = Unit,
+): Modifier = composed {
+    val requester = remember { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    var isFocused by remember { mutableStateOf(false) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(isFocused, imeBottomPx, triggerKey) {
+        if (isFocused && imeBottomPx > 0) {
+            val extraPx = with(density) { extraBottomDp.toPx() }
+            requester.bringIntoView(
+                Rect(
+                    left = 0f,
+                    top = 0f,
+                    right = boxSize.width.toFloat(),
+                    bottom = boxSize.height.toFloat() + extraPx,
+                ),
+            )
+        }
+    }
+    this
+        .onSizeChanged { boxSize = it }
+        .bringIntoViewRequester(requester)
+        .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
 }
 
 /**

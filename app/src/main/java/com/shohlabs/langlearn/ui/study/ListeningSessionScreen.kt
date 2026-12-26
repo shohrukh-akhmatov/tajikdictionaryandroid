@@ -1,7 +1,9 @@
 package com.shohlabs.langlearn.ui.study
 
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,8 +25,12 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.shohlabs.langlearn.ui.responsive.FilterChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
+import com.shohlabs.langlearn.ui.responsive.Button
+import com.shohlabs.langlearn.ui.responsive.TextButton
+import com.shohlabs.langlearn.ui.responsive.responsiveWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -520,6 +526,7 @@ fun ListeningSessionScreen(
     val manualListeningAvailable = renderedBinding?.let {
         renderedGeneration != null && isCurrent(it) && fence.allowsPlayback(it.visit, renderedGeneration)
     } == true
+    BackHandler { retire(binding); retireQuiz(quizBinding); requestedClip = null; onBack() }
 
     Scaffold(
         modifier = modifier,
@@ -528,7 +535,14 @@ fun ListeningSessionScreen(
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text(stringResource(R.string.listening_mode_title), fontWeight = FontWeight.Bold) },
+                    title = {
+                        Text(
+                            stringResource(R.string.listening_mode_title),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
                         IconButton(onClick = { retire(binding); retireQuiz(quizBinding); requestedClip = null; onBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -545,7 +559,7 @@ fun ListeningSessionScreen(
                                 selectedTab = ListeningModeTab.MANUAL
                             }
                         },
-                        text = { Text(stringResource(R.string.loc_learning_manual_listening)) },
+                        text = { Text(stringResource(R.string.loc_learning_manual_listening), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         icon = { Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                     Tab(
@@ -555,7 +569,7 @@ fun ListeningSessionScreen(
                             requestedClip = null
                             selectedTab = ListeningModeTab.FILL_IN_BLANK_QUIZ
                         },
-                        text = { Text(stringResource(R.string.loc_learning_fill_blank)) },
+                        text = { Text(stringResource(R.string.loc_learning_fill_blank), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
@@ -571,16 +585,19 @@ fun ListeningSessionScreen(
         val manualRetired = selectedTab == ListeningModeTab.MANUAL &&
             renderedBinding != null && !manualListeningAvailable
         if (admittedDeck == null || !resumed || !lifecycleResumedNow || card == null || manualRetired) {
-            Column(Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(stringResource(R.string.listening_current_unavailable))
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(stringResource(R.string.listening_current_unavailable), textAlign = TextAlign.Center)
                 if (showRetry) {
                     Button(onClick = { reopen(request, renderedTab) }) { Text(stringResource(R.string.search_retry)) }
                 }
             }
         } else if (selectedTab == ListeningModeTab.FILL_IN_BLANK_QUIZ) {
             if (!dictationUnlocked) {
-                Box(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                Box(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     StudyGateCard(
                         title = stringResource(R.string.gate_dictation_title),
                         message = stringResource(R.string.gate_dictation_msg),
@@ -590,15 +607,18 @@ fun ListeningSessionScreen(
             } else {
                 val target = quizBinding
                 if (target == null || !quizCurrent(target)) {
-                    Column(Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.listening_current_unavailable))
+                    Column(
+                        Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(stringResource(R.string.listening_current_unavailable), textAlign = TextAlign.Center)
                         if (showRetry) {
                             Button(onClick = { reopen(request, renderedTab) }) { Text(stringResource(R.string.search_retry)) }
                         }
                     }
                 } else {
-                    Box(Modifier.fillMaxSize().padding(padding)) {
+                    Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                         ListeningQuizCard(
                             card = target.card,
                             studyMode = target.deck.owner.mode,
@@ -630,7 +650,9 @@ fun ListeningSessionScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .responsiveWidth(maxWidth = 600.dp)
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
