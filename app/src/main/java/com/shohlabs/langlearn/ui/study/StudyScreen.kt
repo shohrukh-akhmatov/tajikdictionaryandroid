@@ -126,6 +126,39 @@ internal class ClassicStudyVisit {
     fun revoke() { token.set(null) }
 }
 
+/** UI-only state: an ambiguous write/proof failure never becomes durable credit
+ * and cannot return to the writer in the same round. */
+internal data class ClassicStudyRecovery(
+    val phase: Phase = Phase.ACTIVE,
+    val confirmedCount: Int = 0,
+    val localCount: Int = 0,
+) {
+    enum class Phase { ACTIVE, SAVE_UNCONFIRMED, PROOF_UNAVAILABLE, LOCAL_ONLY }
+    val mayWrite: Boolean get() = phase == Phase.ACTIVE
+    val awaitingChoice: Boolean get() = phase == Phase.SAVE_UNCONFIRMED || phase == Phase.PROOF_UNAVAILABLE
+    val localOnly: Boolean get() = phase == Phase.LOCAL_ONLY
+    fun confirmed(): ClassicStudyRecovery =
+        if (mayWrite) copy(confirmedCount = confirmedCount + 1) else this
+    fun saveUnconfirmed(): ClassicStudyRecovery =
+        if (mayWrite) copy(phase = Phase.SAVE_UNCONFIRMED) else this
+    fun proofUnavailable(): ClassicStudyRecovery =
+        if (mayWrite) copy(phase = Phase.PROOF_UNAVAILABLE) else this
+    fun continueLocally(): ClassicStudyRecovery =
+        if (awaitingChoice) copy(phase = Phase.LOCAL_ONLY) else this
+    fun localReview(): ClassicStudyRecovery =
+        if (localOnly) copy(localCount = localCount + 1) else this
+}
+
+internal fun classicStudyActionAdmitted(expected: ClassicStudyRecovery, actual: ClassicStudyRecovery,
+                                        sameRound: Boolean, sameIndex: Boolean, visitCurrent: Boolean,
+                                        mountCurrent: Boolean, writerPending: Boolean, failed: Boolean): Boolean =
+    expected === actual && sameRound && sameIndex && visitCurrent && mountCurrent && !writerPending && !failed
+
+internal fun classicStudyCanReopen(retiredByLifecycle: Boolean, visitRetired: Boolean,
+                                   writerPending: Boolean, exactMountCurrent: Boolean,
+                                   ordinaryRound: Boolean): Boolean =
+    retiredByLifecycle && visitRetired && !writerPending && exactMountCurrent && ordinaryRound
+
 private data class ClassicStudyMount(
     val receipt: LearnOwnerReceipt,
     val frame: PracticePresentation,
@@ -170,7 +203,9 @@ fun StudyScreen(
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val witness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
-    val visit = remember(dictionary, userData, settings) { ClassicStudyVisit() }
+    var visitEpoch by remember(dictionary, userData, settings) { mutableStateOf(Any()) }
+    val renderedVisitEpoch = visitEpoch
+    val visit = remember(dictionary, userData, settings, renderedVisitEpoch) { ClassicStudyVisit() }
     DisposableEffect(visit) { onDispose { visit.revoke() } }
     BackHandler { visit.revoke(); onBack() }
     var roundToken by remember(visit) { mutableStateOf(requireNotNull(visit.current())) }
@@ -213,9 +248,12 @@ fun StudyScreen(
     var round by remember(visit) { mutableStateOf<ClassicStudyRound?>(null) }
     var currentIndex by remember(visit) { mutableIntStateOf(0) }
     var flipped by remember(visit) { mutableStateOf(false) }
-    var reviewedCount by remember(visit) { mutableIntStateOf(0) }
+    var recovery by remember(visit) { mutableStateOf(ClassicStudyRecovery()) }
     var gradingCard by remember(visit) { mutableStateOf(false) }
     var failed by remember(visit) { mutableStateOf(false) }
+    var retiredByLifecycle by remember(visit) { mutableStateOf(false) }
+    var retiredWithPendingWrite by remember(visit) { mutableStateOf(false) }
+    var uncertainWrite by remember(visit) { mutableStateOf(false) }
     var loading by remember(visit) { mutableStateOf(true) }
     DisposableEffect(visit, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -223,6 +261,10 @@ fun StudyScreen(
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
                 event == Lifecycle.Event.ON_DESTROY) {
                 resumed = false
+                if (visit.current() != null) {
+                    retiredByLifecycle = true
+                    retiredWithPendingWrite = gradingCard
+                }
                 visit.revoke()
                 failed = true
                 round = null
@@ -239,8 +281,15 @@ fun StudyScreen(
     val renderedWitness = witness
     val generation = roundToken
     val deck = selectedDeck
+    fun canReopenFreshRound(): Boolean {
+        val original = frozenMount ?: return false
+        return classicStudyCanReopen(retiredByLifecycle, visit.current() == null, gradingCard,
+            resumed && attachmentLive && renderedOwner == original.receipt.settingsOwner &&
+                renderedFrame === original.frame && renderedWitness === original.witness &&
+                currentMount(original), recovery.mayWrite && !retiredWithPendingWrite && !uncertainWrite)
+    }
     fun changeDeck(next: StudyDeck, restart: Boolean = false) {
-        if (gradingCard || failed || (!restart && next == selectedDeck)) return
+        if (gradingCard || failed || !recovery.mayWrite || (!restart && next == selectedDeck)) return
         val mounted = frozenMount ?: return
         if (!currentMount(mounted)) return
         val successor = visit.next(roundToken) ?: return
@@ -359,7 +408,7 @@ fun StudyScreen(
                     settings.practicePresentation.value === mounted.frame) {
                     round = ClassicStudyRound(generation, mounted, snapshot, newCards)
                     currentIndex = 0
-                    reviewedCount = 0
+                    recovery = ClassicStudyRecovery()
                     flipped = false
                     loading = false
                 }
@@ -381,7 +430,8 @@ fun StudyScreen(
     val cards = displayedRound?.cards.orEmpty()
     val displayedIndex = currentIndex
     var qualification by remember(displayedRound, displayedIndex) { mutableStateOf<ClassicStudyProof?>(null) }
-    LaunchedEffect(displayedRound, displayedIndex) {
+    LaunchedEffect(displayedRound, displayedIndex, recovery.phase) {
+        if (!recovery.mayWrite) return@LaunchedEffect
         val shown = displayedRound ?: return@LaunchedEffect
         val card = shown.cards.getOrNull(displayedIndex) ?: return@LaunchedEffect
         val proof = try {
@@ -391,11 +441,12 @@ fun StudyScreen(
         } catch (_: Exception) {
             null
         }
-        if (!visit.allows(shown.token) || !currentMount(shown.mount)) return@LaunchedEffect
+        if (!visit.allows(shown.token) || !currentMount(shown.mount) ||
+            round !== shown || currentIndex != displayedIndex || !recovery.mayWrite) return@LaunchedEffect
         if (proof == null || proof.entry.id != card.entryId || proof.entry.lang != card.language.code ||
             proof.entry.headword != card.headword || proof.preview != card.preview || proof.partnerRelationCount <= 0
         ) {
-            failed = true
+            recovery = recovery.proofUnavailable()
             return@LaunchedEffect
         }
         qualification = ClassicStudyProof(shown, displayedIndex, proof)
@@ -428,6 +479,7 @@ fun StudyScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            if (recovery.mayWrite && !failed) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(end = 8.dp),
@@ -495,6 +547,7 @@ fun StudyScreen(
                 Text(stringResource(R.string.learn_topics_unavailable),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            }
             Spacer(Modifier.height(12.dp))
 
             when {
@@ -503,10 +556,55 @@ fun StudyScreen(
                         icon = Icons.Filled.School,
                         title = stringResource(R.string.study_flashcards),
                         message = stringResource(R.string.wordgame_session_unavailable),
+                        modifier = Modifier.weight(1f),
                     )
+                    if (canReopenFreshRound()) {
+                        Button(onClick = {
+                            // Only an ordinary, genuinely retired lifecycle visit
+                            // with exact original owner and no uncertain write can
+                            // open a fresh visit and read fresh owned preimages.
+                            if (visitEpoch === renderedVisitEpoch && canReopenFreshRound()) {
+                                visitEpoch = Any()
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.classic_study_fresh_round))
+                        }
+                    }
                 }
                 loading || displayedRound == null -> {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                recovery.awaitingChoice -> {
+                    val shown = requireNotNull(displayedRound)
+                    val pending = recovery
+                    val index = displayedIndex
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(if (pending.phase == ClassicStudyRecovery.Phase.PROOF_UNAVAILABLE)
+                            R.string.classic_study_card_unverified else R.string.classic_study_save_unconfirmed),
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.wordgame_local_no_credit))
+                        Text(stringResource(R.string.classic_study_confirmed_count, pending.confirmedCount))
+                        Button(
+                            enabled = !gradingCard && shown.cards.getOrNull(index) != null,
+                            onClick = {
+                                if (classicStudyActionAdmitted(pending, recovery, round === shown, currentIndex == index,
+                                        visit.allows(shown.token), currentMount(shown.mount), gradingCard, failed) &&
+                                    pending.awaitingChoice && shown.cards.getOrNull(index) != null) {
+                                    // Skip the ambiguous/unverified card once. Do not
+                                    // retry the write or call a grading engine for it.
+                                    recovery = pending.continueLocally()
+                                    currentIndex += 1
+                                    flipped = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.wordgame_local_continue)) }
+                        OutlinedButton(onClick = { visit.revoke(); onBack() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.game_done))
+                        }
+                    }
                 }
                 cards.isEmpty() -> {
                     EmptyState(
@@ -516,6 +614,19 @@ fun StudyScreen(
                     )
                 }
 
+                recovery.localOnly && currentIndex >= cards.size -> {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(R.string.wordgame_local_finished), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.classic_study_confirmed_count, recovery.confirmedCount))
+                        Text(stringResource(R.string.classic_study_local_count, recovery.localCount))
+                        Text(stringResource(R.string.wordgame_local_no_credit))
+                        Button(onClick = { visit.revoke(); onBack() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.game_done))
+                        }
+                    }
+                }
                 currentIndex >= cards.size -> {
                     Column(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -535,7 +646,7 @@ fun StudyScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            stringResource(R.string.study_done_count, reviewedCount),
+                            stringResource(R.string.study_done_count, recovery.confirmedCount),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -546,14 +657,20 @@ fun StudyScreen(
                     }
                 }
 
-                qualification == null -> {
+                recovery.mayWrite && qualification == null -> {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 else -> {
                     val shown = requireNotNull(displayedRound)
                     val index = displayedIndex
                     val card = cards[index]
-                    val proof = requireNotNull(qualification).takeIf { it.round === shown && it.index == index }?.proof
+                    val proof = qualification?.takeIf { it.round === shown && it.index == index }?.proof
+                    val renderedRecovery = recovery
+                    if (renderedRecovery.localOnly) {
+                        Text(stringResource(R.string.wordgame_local_title), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.classic_study_confirmed_count, renderedRecovery.confirmedCount))
+                        Text(stringResource(R.string.classic_study_local_count, renderedRecovery.localCount))
+                    }
                     LinearProgressIndicator(
                         progress = { (currentIndex.toFloat() / cards.size.toFloat()).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
@@ -569,9 +686,15 @@ fun StudyScreen(
                     // All inputs use the exact rendered round/index. No advance or
                     // progress confirmation before the actual owned transaction ACK.
                     val grade: (ReviewRating) -> Boolean = { rating ->
-                        if (!gradingCard && !failed && proof != null && round === shown && currentIndex == index &&
-                            visit.allows(shown.token) && currentMount(shown.mount)
-                        ) {
+                        val exact = classicStudyActionAdmitted(renderedRecovery, recovery, round === shown,
+                            currentIndex == index, visit.allows(shown.token), currentMount(shown.mount), gradingCard, failed)
+                        if (exact && renderedRecovery.localOnly) {
+                            // No proof, repository call, FSRS grade or benefit write.
+                            recovery = renderedRecovery.localReview()
+                            currentIndex += 1
+                            flipped = false
+                            true
+                        } else if (exact && renderedRecovery.mayWrite && proof != null) {
                             gradingCard = true
                             val elapsedMs = max(500L, SystemClock.elapsedRealtime() - cardPresentedAtMs)
                             val previous = shown.snapshot.rows.flashcards.singleOrNull { it.entryId == card.entryId }
@@ -580,7 +703,8 @@ fun StudyScreen(
                                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                                     shown.mount.receipt.settingsAttachment.isCurrent.value &&
                                     visit.allows(shown.token) && settings.practicePresentation.value === shown.mount.frame &&
-                                    round === shown && currentIndex == index
+                                    recovery === renderedRecovery && round === shown && currentIndex == index &&
+                                    currentMount(shown.mount)
                             }
                             scope.launch {
                                 try {
@@ -592,21 +716,31 @@ fun StudyScreen(
                                     if (result == UserDataRepository.EntryDetailMutationOutcome.Committed) {
                                         userData.withCurrentLearnOwnerReceipt(shown.mount.receipt) {
                                             if (current() && round === shown && currentIndex == index) {
-                                                reviewedCount += 1
+                                                recovery = renderedRecovery.confirmed()
                                                 currentIndex += 1
                                                 flipped = false
                                                 advanced = true
                                             }
                                         }
                                     }
-                                    if (!advanced && visit.allows(shown.token)) failed = true
+                                    if (!advanced) {
+                                        uncertainWrite = true
+                                        if (current()) recovery = renderedRecovery.saveUnconfirmed()
+                                        else if (visit.allows(shown.token)) failed = true
+                                    }
                                 } catch (cancelled: CancellationException) {
-                                    if (visit.allows(shown.token)) failed = true
+                                    uncertainWrite = true
+                                    if (current()) recovery = renderedRecovery.saveUnconfirmed()
+                                    else if (visit.allows(shown.token)) failed = true
                                     throw cancelled
                                 } catch (_: Exception) {
-                                    if (visit.allows(shown.token)) failed = true
+                                    uncertainWrite = true
+                                    if (current()) recovery = renderedRecovery.saveUnconfirmed()
+                                    else if (visit.allows(shown.token)) failed = true
                                 } finally {
-                                    if (visit.allows(shown.token)) gradingCard = false
+                                    // This mutable state belongs to the old visit;
+                                    // drain it even after lifecycle retirement.
+                                    gradingCard = false
                                 }
                             }
                             true

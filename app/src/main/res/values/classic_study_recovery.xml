@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="classic_study_confirmed_count">Confirmed reviews: %1$d</string>
+    <string name="classic_study_local_count">Practice-only reviews: %1$d</string>
+    <string name="classic_study_card_unverified">This card could not be verified and will be skipped.</string>
+    <string name="classic_study_save_unconfirmed">Saving could not be confirmed. This card will be skipped.</string>
+    <string name="classic_study_fresh_round">Start a fresh round</string>
+</resources>
