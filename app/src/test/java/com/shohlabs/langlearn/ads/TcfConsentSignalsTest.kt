@@ -34,6 +34,8 @@ class TcfConsentSignalsTest {
             assertTrue(withGpp.hasGppSignal)
             assertFalse(withGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
             assertFalse(withGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
+            assertFalse(withGpp.allowsYandex(consentNotRequired = true, privacyOptionsNotRequired = true))
+            assertFalse(withGpp.allowsPersonalization(consentNotRequired = true, privacyOptionsNotRequired = true))
         }
 
         val blankGpp = TcfConsentSignals.fromStoredValues(
@@ -42,6 +44,24 @@ class TcfConsentSignalsTest {
         assertFalse(blankGpp.hasGppSignal)
         assertTrue(blankGpp.allowsYandex(consentNotRequired = false, privacyOptionsNotRequired = true))
         assertTrue(blankGpp.allowsPersonalization(consentNotRequired = false, privacyOptionsNotRequired = true))
+    }
+
+    @Test
+    fun `fresh not-required status does not override other privacy signals`() {
+        for (applies in listOf(0, null)) {
+            val clean = TcfConsentSignals(applies, null, null)
+            assertTrue(clean.allowsYandex(consentNotRequired = true))
+            assertTrue(clean.allowsPersonalization(consentNotRequired = true))
+            assertFalse(clean.allowsYandex(consentNotRequired = true, privacyOptionsRequired = true))
+            assertFalse(clean.allowsPersonalization(consentNotRequired = true, privacyOptionsRequired = true))
+            val gpp = clean.copy(hasGppSignal = true)
+            assertFalse(gpp.allowsYandex(consentNotRequired = true))
+            assertFalse(gpp.allowsPersonalization(consentNotRequired = true))
+            assertTrue(AdConsentSnapshot(
+                gpp, null, obtained = false, notRequired = true,
+                privacyOptionsRequired = true,
+            ).mode() == AdConsentSnapshot.Mode.STANDARD)
+        }
     }
 
     @Test

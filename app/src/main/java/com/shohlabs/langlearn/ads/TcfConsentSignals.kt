@@ -10,10 +10,13 @@ internal data class TcfConsentSignals(
     val additionalConsent: String?,
     val hasGppSignal: Boolean = false,
 ) {
+    // A fresh UMP status cannot override a separate GPP/required-privacy-options signal.
     private fun isUnrestrictedOutsideGdpr(
         consentNotRequired: Boolean,
         privacyOptionsNotRequired: Boolean,
-    ): Boolean = consentNotRequired || (gdprApplies == 0 && privacyOptionsNotRequired && !hasGppSignal)
+        privacyOptionsRequired: Boolean,
+    ): Boolean = !hasGppSignal && !privacyOptionsRequired &&
+        (consentNotRequired || (gdprApplies == 0 && privacyOptionsNotRequired))
 
     fun allowsStorage(consentNotRequired: Boolean): Boolean = when (gdprApplies) {
         0 -> true
@@ -25,9 +28,10 @@ internal data class TcfConsentSignals(
     fun allowsYandex(
         consentNotRequired: Boolean,
         privacyOptionsNotRequired: Boolean = false,
+        privacyOptionsRequired: Boolean = false,
     ): Boolean {
         if (!allowsStorage(consentNotRequired)) return false
-        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired)
+        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired, privacyOptionsRequired)
         return additionalConsent.hasAdditionalConsentFor(YANDEX_ADDITIONAL_CONSENT_ID)
     }
 
@@ -39,9 +43,10 @@ internal data class TcfConsentSignals(
     fun allowsPersonalization(
         consentNotRequired: Boolean,
         privacyOptionsNotRequired: Boolean = false,
+        privacyOptionsRequired: Boolean = false,
     ): Boolean {
         if (!allowsStorage(consentNotRequired)) return false
-        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired)
+        if (gdprApplies != 1) return isUnrestrictedOutsideGdpr(consentNotRequired, privacyOptionsNotRequired, privacyOptionsRequired)
         return purposeConsents.hasConsentFor(3) &&
             purposeConsents.hasConsentFor(4)
     }
@@ -109,6 +114,7 @@ internal data class AdConsentSnapshot(
     val obtained: Boolean,
     val notRequired: Boolean,
     val privacyOptionsNotRequired: Boolean = false,
+    val privacyOptionsRequired: Boolean = false,
 ) {
     enum class Mode { DENIED, STANDARD, LIMITED }
 
