@@ -21,10 +21,23 @@ internal data class VerifiedEnglishDuelWord(
 internal object EnglishDuelWordWireV2 {
     const val PROTOCOL = "en-word-v2"
     const val MAX_WORD_LENGTH = 64
+    const val MAX_TURN_SEQ = 65_536
+
+    /** Legacy parsers must reject negotiation markers even if their values are null. */
+    internal fun hasWordV2WireMarker(containsField: (String) -> Boolean): Boolean =
+        containsField("wp") || containsField("wordProtocol") || containsField("word")
     private val generationSyntax =
         Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
     private val matchSyntax = Regex("[A-Za-z0-9_:-]{1,128}")
     private val metadataSyntax = Regex("[A-Za-z0-9._:-]{1,128}")
+    private val eventKeys = setOf("g", "r", "n", "p", "s", "op", "ts", "wordProtocol", "word")
+    private const val MAX_SAFE = 9_007_199_254_740_991L
+
+    private fun exactUInt(value: Any?, max: Long = MAX_SAFE): Long? {
+        val number = value as? Number ?: return null
+        val d = number.toDouble()
+        return d.takeIf { it.isFinite() && it >= 0 && it <= max.toDouble() && it == it.toLong().toDouble() }?.toLong()
+    }
 
     internal fun isCanonicalWord(word: String): Boolean =
         word.length in 2..MAX_WORD_LENGTH && word.all { it in 'a'..'z' }
@@ -56,7 +69,7 @@ internal object EnglishDuelWordWireV2 {
     ): Map<String, Any>? {
         if (!qualified(negotiatedProtocol, engine, lexiconVersion, freshRevokedFormIds) ||
             !matchSyntax.matches(matchId) || !generationSyntax.matches(generation) ||
-            !metadataSyntax.matches(opId) || expectedTurnSeq < 0 ||
+            !metadataSyntax.matches(opId) || expectedTurnSeq !in 0..MAX_TURN_SEQ ||
             rawCommittedInput.length !in 2..MAX_WORD_LENGTH ||
             rawCommittedInput.any { it !in 'A'..'Z' && it !in 'a'..'z' }) return null
         val canonical = rawCommittedInput.lowercase(java.util.Locale.ROOT)
@@ -84,6 +97,10 @@ internal object EnglishDuelWordWireV2 {
     internal fun verifyEventWord(
         negotiatedProtocol: String?,
         event: Map<String, Any?>,
+        expectedGeneration: String,
+        expectedEventRevision: Long,
+        expectedEventSeq: Int,
+        expectedMoverSlot: Int,
         engine: DuelWordEngine,
         lexiconVersion: String,
         requiredLetter: String,
@@ -94,8 +111,13 @@ internal object EnglishDuelWordWireV2 {
         freshRevokedFormIds: Set<String>?,
     ): VerifiedEnglishDuelWord? {
         if (!qualified(negotiatedProtocol, engine, lexiconVersion, freshRevokedFormIds) ||
-            event["wordProtocol"] != PROTOCOL ||
-            event.keys.any { it in setOf("f", "i", "formId", "lemmaEntryId", "wordId", "submittedText", "displayWord", "submitted_text", "canonical_word") })
+            event.keys != eventKeys || event["wordProtocol"] != PROTOCOL ||
+            !generationSyntax.matches(expectedGeneration) || event["g"] != expectedGeneration ||
+            expectedEventRevision !in 1..MAX_SAFE || exactUInt(event["r"]) != expectedEventRevision ||
+            expectedEventSeq !in 1..MAX_TURN_SEQ || exactUInt(event["s"], MAX_TURN_SEQ.toLong()) != expectedEventSeq.toLong() ||
+            expectedMoverSlot !in 1..2 || exactUInt(event["p"], 2L) != expectedMoverSlot.toLong() ||
+            (event["op"] as? String)?.let(metadataSyntax::matches) != true ||
+            exactUInt(event["ts"]) == null || event["n"] != claimedNextLetter)
             return null
         val word = event["word"] as? String ?: return null
         val decoded = engine.validateCanonicalEnglishWireWord(

@@ -242,6 +242,7 @@ class DuelWordEngine(
     private val byStartLetter: Map<String, Map<String, List<DuelLexiconEntry>>>,
     private val inflectionsByLang: Map<String, Map<String, DuelInflectionTarget>>,
     private val entriesById: Map<String, Map<Long, DuelLexiconEntry>>,
+    private val englishWordV2Unambiguous: Boolean = true,
 ) {
     private val inflectionsByFormId: Map<String, Map<String, DuelInflectionTarget>> =
         inflectionsByLang.mapValues { (lang, targets) ->
@@ -456,8 +457,8 @@ class DuelWordEngine(
         topicFilter: String,
         revokedFormIds: Set<String>,
     ): VerifiedEnglishDuelWord? {
-        if (!EnglishDuelWordWireV2.isCanonicalWord(word) ||
-            minLength !in 2..EnglishDuelWordWireV2.MAX_WORD_LENGTH ||
+        if (!englishWordV2Unambiguous || !EnglishDuelWordWireV2.isCanonicalWord(word) ||
+            minLength !in 1..32 ||
             word.length < minLength ||
             requiredLetter.length != 1 || requiredLetter[0] !in 'a'..'z' ||
             word[0] != requiredLetter[0]) return null
@@ -545,6 +546,8 @@ class DuelWordEngine(
             val byStartLetter = mutableMapOf<String, Map<String, List<DuelLexiconEntry>>>()
             val entriesById = mutableMapOf<String, Map<Long, DuelLexiconEntry>>()
 
+            // V2 fails closed for ambiguous spellings; V1 retains historical map behavior.
+            var englishWordV2Unambiguous = true
             val wordsObj = MiniJson.asObj(root["words"])
             for ((lang, rawList) in wordsObj) {
                 val wordMap = HashMap<String, DuelLexiconEntry>(20_000)
@@ -574,7 +577,7 @@ class DuelWordEngine(
                         examTag = exam,
                         display = disp.ifBlank { norm },
                     )
-                    wordMap[norm] = entry
+                    if (wordMap.put(norm, entry) != null && lang == "en") englishWordV2Unambiguous = false
                     idMap[id] = entry
                     startMap.getOrPut(start) { mutableListOf() }.add(entry)
                 }
@@ -594,7 +597,10 @@ class DuelWordEngine(
                     val lemmaId = (row[1] as? Number)?.toLong() ?: continue
                     val nxt = MiniJson.asStr(row[2]) ?: continue
                     val fid = "$lang:i:$lemmaId:$idx"
-                    map[form] = DuelInflectionTarget(form = form, lemmaEntryId = lemmaId, next = nxt, formId = fid)
+                    if (map.put(form, DuelInflectionTarget(form = form, lemmaEntryId = lemmaId, next = nxt, formId = fid)) != null && lang == "en") {
+                        englishWordV2Unambiguous = false
+                    }
+                    if (lang == "en" && wordsByLang[lang]?.containsKey(form) == true) englishWordV2Unambiguous = false
                 }
                 inflectionsByLang[lang] = map
             }
@@ -606,6 +612,7 @@ class DuelWordEngine(
                 byStartLetter = byStartLetter,
                 inflectionsByLang = inflectionsByLang,
                 entriesById = entriesById,
+                englishWordV2Unambiguous = englishWordV2Unambiguous,
             )
         }
     }

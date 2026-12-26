@@ -1,5 +1,6 @@
 package com.shohlabs.langlearn.data.cloud
 
+import com.shohlabs.langlearn.domain.model.EnglishDuelWordWireV2
 import com.shohlabs.langlearn.domain.model.WritingAnalyzer
 import com.shohlabs.langlearn.domain.model.chessBankMs
 import kotlinx.coroutines.Dispatchers
@@ -1005,8 +1006,11 @@ object SupabaseSyncClient {
         return runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull()
     }
 
+    private fun hasWordV2Marker(o: JSONObject?): Boolean =
+        o != null && EnglishDuelWordWireV2.hasWordV2WireMarker(o::has)
+
     internal fun parseMatchJson(o: JSONObject?, fallbackId: String = ""): RemoteDuelMatch? {
-        if (o == null) return null
+        if (o == null || hasWordV2Marker(o)) return null
         val id = o.optString("id").ifBlank { o.optString("matchId").ifBlank { fallbackId } }
         if (id.isBlank()) return null
         val timerPolicy = o.optString("tp").ifBlank { o.optString("timer_policy", "per_turn_45s") }
@@ -1094,7 +1098,7 @@ object SupabaseSyncClient {
     }
 
     internal fun parseCompactLastMove(match: RemoteDuelMatch, last: JSONObject?): RemoteDuelMove? {
-        if (last == null) return null
+        if (last == null || hasWordV2Marker(last)) return null
         val seq = last.optInt("s", 0)
         if (seq <= 0) return null
         val lemmaId = last.optLong("i", 0L).takeIf { it > 0L }
@@ -1115,7 +1119,7 @@ object SupabaseSyncClient {
     }
 
     private fun parseMoveJson(o: JSONObject?): RemoteDuelMove? {
-        if (o == null || o.optString("id").isBlank()) return null
+        if (o == null || hasWordV2Marker(o) || o.optString("id").isBlank()) return null
         val lemmaRaw = o.opt("lemma_entry_id")
         val lemmaId = (lemmaRaw as? Number)?.toLong()
         return RemoteDuelMove(
@@ -1245,6 +1249,8 @@ object SupabaseSyncClient {
                 val raw = postFirebaseFunction("duelSubmitMove", fbBody)
                     ?: return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
                 val o = JSONObject(raw)
+                if (hasWordV2Marker(o) || hasWordV2Marker(o.optJSONObject("last")) ||
+                    hasWordV2Marker(o.optJSONObject("move"))) return@runCatching DuelSubmitResult("SERVICE_UNAVAILABLE")
                 val updated = parseMatchJson(o.optJSONObject("header") ?: o.optJSONObject("match"), matchId)
                 val move = if (updated != null) {
                     RemoteDuelMove(
@@ -1588,6 +1594,7 @@ object SupabaseSyncClient {
                 val raw = postFirebaseFunction("duelFetchMatchState", JSONObject().put("matchId", matchId))
                     ?: return@runCatching (null to emptyList())
                 val o = JSONObject(raw)
+                if (hasWordV2Marker(o) || hasWordV2Marker(o.optJSONObject("last"))) return@runCatching (null to emptyList())
                 val match = parseMatchJson(o.optJSONObject("match"), matchId) ?: return@runCatching (null to emptyList())
                 val cache = matchMoveCache.computeIfAbsent(matchId) { java.util.concurrent.ConcurrentHashMap() }
                 parseCompactLastMove(match, o.optJSONObject("last"))?.let { lastMove ->
@@ -1712,7 +1719,7 @@ object SupabaseSyncClient {
             val raw = postFirebaseFunction("duelFetchMatchState", JSONObject().put("matchId", matchId))
                 ?: return@runCatching MatchStateEnvelope(null, null, null, null, null)
             val o = JSONObject(raw)
-            if (o.optString("status") != "confirmed") {
+            if (o.optString("status") != "confirmed" || hasWordV2Marker(o) || hasWordV2Marker(o.optJSONObject("last"))) {
                 return@runCatching MatchStateEnvelope(null, null, null, null, null)
             }
             val header = o.optJSONObject("match") ?: return@runCatching MatchStateEnvelope(null, null, null, null, null)
