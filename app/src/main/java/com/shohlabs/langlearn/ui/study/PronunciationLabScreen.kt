@@ -8,7 +8,6 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.media.PlaybackParams
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -319,6 +318,13 @@ internal class ShadowMicOwnership<Owner> {
     }
 }
 
+private data class EarRenderedPlayback(
+    val request: Any,
+    val pair: Any,
+    val origin: SavedRowsOrigin,
+    val word: String,
+)
+
 private enum class PronLabTab {
     MINIMAL_PAIRS,
     SHADOWING,
@@ -329,13 +335,23 @@ private enum class PronLabTab {
 fun PronunciationLabScreen(
     audioCatalog: PrebundledAudioCatalog,
     settings: SettingsRepository,
+    earDestinationLifecycle: Lifecycle,
+    isCurrentEarDestination: () -> Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val speaker = rememberTtsSpeaker()
     val earAdvance = remember(settings) { EarPairAdvanceGate() }
-    DisposableEffect(earAdvance) { onDispose { earAdvance.renew() } }
+    val earAdmission = remember(settings, context) { EarPlaybackAdmission() }
+    var earPlayedRequest by remember(earAdmission) { mutableStateOf<Any?>(null) }
+    var earRenderedPlayback by remember(earAdmission) { mutableStateOf<EarRenderedPlayback?>(null) }
+    var earFailed by remember(earAdmission) { mutableStateOf(false) }
+    var earDestinationResumed by remember(earDestinationLifecycle) {
+        mutableStateOf(earDestinationLifecycle.currentState == Lifecycle.State.RESUMED)
+    }
+    fun isLiveEarDestination(): Boolean =
+        isCurrentEarDestination() && earDestinationLifecycle.currentState == Lifecycle.State.RESUMED
     val activeTabState = remember { mutableStateOf(PronLabTab.MINIMAL_PAIRS) }
     var activeTab by remember(earAdvance, activeTabState) {
         object : androidx.compose.runtime.MutableState<PronLabTab> by activeTabState {
@@ -429,6 +445,38 @@ fun PronunciationLabScreen(
         }
     }
 
+    // Ear uses its own exact playback request and shares only the existing
+    // asynchronous native release path, never the private Shadow player/token.
+    val earPlayback = remember(earAdmission) {
+        EarPromptPlayback(context.applicationContext) { player -> releaseMediaPlayerAsync(player) }
+    }
+
+    fun revokeEarPlayback() {
+        earAdmission.invalidate()
+        earRenderedPlayback = null
+        earPlayedRequest = null
+        earFailed = false
+        earPlayback.cancel()
+    }
+
+    DisposableEffect(earDestinationLifecycle, earAdvance, earAdmission) {
+        val observer = LifecycleEventObserver { _, _ ->
+            val nowResumed = earDestinationLifecycle.currentState == Lifecycle.State.RESUMED
+            if (earDestinationResumed && !nowResumed) {
+                earAdvance.renew()
+                revokeEarPlayback()
+            }
+            earDestinationResumed = nowResumed
+        }
+        earDestinationLifecycle.addObserver(observer)
+        onDispose {
+            earDestinationLifecycle.removeObserver(observer)
+            earAdvance.renew()
+            revokeEarPlayback()
+            earPlayback.close()
+        }
+    }
+
     fun stopWordPlayer() {
         privatePlaybackGate.revoke()
         wordPlayerToken += 1
@@ -439,6 +487,10 @@ fun PronunciationLabScreen(
     }
 
     fun revokeShadowVisit() {
+        // Origin replacement, tab/route exit and lifecycle revocation also
+        // retire any Ear request before an asynchronous callback can score.
+        earAdvance.renew()
+        revokeEarPlayback()
         recordingGate.revoke()
         privatePlaybackGate.revoke()
         micOwnership.revoke()
@@ -747,81 +799,63 @@ fun PronunciationLabScreen(
         audioCatalog.sentenceEntriesFor(shadowingLang, naturalOnly = true)
     }
 
-    fun playPromptWord(word: String, rate: Float = 1.0f) {
-        val assetPath = "audio/pron_lab/${word.trim().lowercase()}.mp3"
+    fun exactTargetWord(): String {
+        val module = PRONUNCIATION_MODULES[selectedModuleIdx]
+        val pair = module.pairs[activePairIdx % module.pairs.size]
+        return if (targetIsRight) pair.right else pair.left
+    }
+
+    fun isLiveEarPlayback(rendered: EarRenderedPlayback): Boolean =
+        isLiveEarDestination() && activeTab == PronLabTab.MINIMAL_PAIRS && earAdvance.owns(rendered.pair) &&
+            earRenderedPlayback === rendered && shadowOrigin == rendered.origin &&
+            earAdmission.isCurrent(rendered.request) && rendered.word == exactTargetWord()
+
+    fun playEarPrompt(pair: Any, word: String, rate: Float) {
+        val owner = shadowOrigin ?: return
+        if (!isLiveEarDestination() || activeTab != PronLabTab.MINIMAL_PAIRS ||
+            !earAdvance.owns(pair) || word != exactTargetWord()) return
+        revokeEarPlayback()
         speaker.stop()
         stopWordPlayer()
-        val token = wordPlayerToken
-        val earTicket = earAdvance.ticket()
-        val owner = shadowOrigin
-        fun currentPrompt() = wordPlayerToken == token && earAdvance.owns(earTicket) &&
-            activeTab == PronLabTab.MINIMAL_PAIRS && shadowOrigin == owner &&
-            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        fun fallbackToTts() {
-            if (currentPrompt() && speaker.canSpeak(Language.ENGLISH, word)) {
-                speaker.speak(word, Language.ENGLISH, rate, "pron_lab_${word}_$rate")
+        val rendered = EarRenderedPlayback(earAdmission.begin(), pair, owner, word)
+        earRenderedPlayback = rendered
+        fun markFailed() {
+            if (isLiveEarPlayback(rendered) && earAdmission.fail(rendered.request)) {
+                earPlayedRequest = null
+                earRenderedPlayback = null
+                earFailed = true
+                earPlayback.cancel()
             }
         }
-        val player = MediaPlayer()
-        wordPlayer = player
-        val startedPrepare = runCatching {
-            context.assets.openFd(assetPath).use { afd ->
-                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-            }
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            player.setOnCompletionListener { completed ->
-                if (wordPlayerToken == token && wordPlayer === completed) {
-                    wordPlayer = null
-                    abandonAudioFocus()
-                }
-                releaseMediaPlayerAsync(completed)
-            }
-            player.setOnErrorListener { mp, what, extra ->
-                Log.w("PronunciationLab", "Prompt word error what=$what extra=$extra asset=$assetPath")
-                if (wordPlayerToken == token && wordPlayer === mp) {
-                    wordPlayer = null
-                    abandonAudioFocus()
-                    releaseMediaPlayerAsync(mp)
-                    fallbackToTts()
-                } else {
-                    releaseMediaPlayerAsync(mp)
-                }
-                true
-            }
-            player.setOnPreparedListener { mp ->
-                if (!currentPrompt() || wordPlayer !== mp) {
-                    if (wordPlayerToken == token && wordPlayer === mp) stopWordPlayer()
-                    else releaseMediaPlayerAsync(mp)
-                    return@setOnPreparedListener
-                }
-                runCatching {
-                    requestAudioFocus(exclusive = false)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        runCatching { mp.playbackParams = PlaybackParams().apply { setSpeed(rate) } }
+        scope.launch {
+            var authorized = false
+            settings.withCurrentSavedRows(owner) { authorized = isLiveEarPlayback(rendered) }
+            if (!authorized || !isLiveEarPlayback(rendered)) { markFailed(); return@launch }
+            earPlayback.start(
+                word = rendered.word,
+                rate = rate,
+                authorizeNativeStart = { start ->
+                    scope.launch {
+                        var admitted = false
+                        settings.withCurrentSavedRows(rendered.origin) {
+                            if (isLiveEarPlayback(rendered)) { admitted = true; start() }
+                        }
+                        if (!admitted) markFailed()
                     }
-                    mp.start()
-                }.onFailure { err ->
-                    Log.w("PronunciationLab", "Prompt word start failed asset=$assetPath", err)
-                    wordPlayer = null
-                    abandonAudioFocus()
-                    releaseMediaPlayerAsync(mp)
-                    fallbackToTts()
-                }
-            }
-            player.prepareAsync()
-            true
-        }.onFailure { err ->
-            Log.w("PronunciationLab", "Prompt word prepare failed asset=$assetPath", err)
-        }.getOrDefault(false)
-        if (!startedPrepare) {
-            if (wordPlayerToken == token && wordPlayer === player) wordPlayer = null
-            releaseMediaPlayerAsync(player)
-            fallbackToTts()
+                },
+                acquireFocus = { requestAudioFocus(exclusive = false) },
+                abandonFocus = { abandonAudioFocus() },
+                onStarted = {
+                    scope.launch {
+                        settings.withCurrentSavedRows(rendered.origin) {
+                            if (isLiveEarPlayback(rendered) && quizFeedback == null &&
+                                earAdmission.acknowledgeStart(rendered.request)
+                            ) earPlayedRequest = rendered.request
+                        }
+                    }
+                },
+                onFailed = { markFailed() },
+            )
         }
     }
 
@@ -884,7 +918,7 @@ fun PronunciationLabScreen(
                                 val nextTargetIsRight = idx % 2 == 1
                                 if (selectedModuleIdx != idx || activePairIdx != 0 ||
                                     quizFeedback != null || targetIsRight != nextTargetIsRight
-                                ) { earAdvance.renew(); speaker.stop(); stopWordPlayer() }
+                                ) { earAdvance.renew(); revokeEarPlayback(); speaker.stop(); stopWordPlayer() }
                                 selectedModuleIdx = idx
                                 activePairIdx = 0
                                 quizFeedback = null
@@ -943,10 +977,11 @@ fun PronunciationLabScreen(
 
                         val earTicket = earAdvance.ticket()
                         fun advanceEarPair(afterAnswer: Boolean) {
-                            if (activeTab != PronLabTab.MINIMAL_PAIRS ||
+                            if (!isLiveEarDestination() || activeTab != PronLabTab.MINIMAL_PAIRS ||
                                 (quizFeedback != null) != afterAnswer ||
                                 !earAdvance.consume(earTicket)
                             ) return
+                            revokeEarPlayback()
                             speaker.stop()
                             stopWordPlayer()
                             activePairIdx = (activePairIdx + 1) % activeModule.pairs.size
@@ -957,20 +992,32 @@ fun PronunciationLabScreen(
                         AdaptiveButtonPair(
                             spacing = 10.dp,
                             first = { mod ->
-                                Button(onClick = { playPromptWord(targetWord, 1.0f) }, modifier = mod) {
+                                Button(onClick = { playEarPrompt(earTicket, targetWord, 1.0f) }, modifier = mod,
+                                    enabled = earDestinationResumed && shadowOrigin != null) {
                                     Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.pron_lab_play_word))
                                 }
                             },
                             second = { mod ->
-                                OutlinedButton(onClick = { playPromptWord(targetWord, 0.75f) }, modifier = mod) {
+                                OutlinedButton(onClick = { playEarPrompt(earTicket, targetWord, 0.75f) }, modifier = mod,
+                                    enabled = earDestinationResumed && shadowOrigin != null) {
                                     Text(stringResource(R.string.pron_lab_slow_play))
                                 }
                             },
                         )
 
+                        if (earFailed && quizFeedback == null) {
+                            TextButton(onClick = { playEarPrompt(earTicket, targetWord, 1.0f) },
+                                enabled = earDestinationResumed && shadowOrigin != null) {
+                                Text(stringResource(R.string.search_retry))
+                            }
+                        }
                         Text(stringResource(R.string.pron_lab_which_word), style = MaterialTheme.typography.bodyMedium)
+                        val renderedPlayback = earRenderedPlayback
+                        val canScore = earDestinationResumed && quizFeedback == null && renderedPlayback != null &&
+                            earPlayedRequest === renderedPlayback.request && isLiveEarPlayback(renderedPlayback) &&
+                            earAdmission.canScore(renderedPlayback.request)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -982,15 +1029,23 @@ fun PronunciationLabScreen(
                             ).forEach { (isRight, word, ipa) ->
                                 OutlinedButton(
                                     onClick = {
-                                        if (quizFeedback == null && activeTab == PronLabTab.MINIMAL_PAIRS &&
-                                            earAdvance.owns(earTicket)
-                                        ) {
-                                            val ok = (isRight == targetIsRight)
-                                            quizFeedback = ok
-                                            drillTotal += 1
-                                            if (ok) drillCorrect += 1
+                                        val rendered = renderedPlayback ?: return@OutlinedButton
+                                        if (!canScore || !isLiveEarPlayback(rendered)) return@OutlinedButton
+                                        scope.launch {
+                                            settings.withCurrentSavedRows(rendered.origin) {
+                                                if (quizFeedback == null && isLiveEarPlayback(rendered) &&
+                                                    earPlayedRequest === rendered.request && earAdmission.consume(rendered.request)
+                                                ) {
+                                                    earPlayedRequest = null
+                                                    val ok = (isRight == targetIsRight)
+                                                    quizFeedback = ok
+                                                    drillTotal += 1
+                                                    if (ok) drillCorrect += 1
+                                                }
+                                            }
                                         }
                                     },
+                                    enabled = canScore,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {

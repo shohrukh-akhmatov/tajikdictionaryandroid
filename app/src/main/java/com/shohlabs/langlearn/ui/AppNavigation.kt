@@ -1264,10 +1264,12 @@ internal fun TajikDictionaryRoot(
                     onBack = { navigateBackOrHome() },
                 )
             }
-            composable("pronunciation_lab") {
+            composable("pronunciation_lab") { pronunciationEntry ->
                 PronunciationLabScreen(
                     audioCatalog = container.sentenceAudio,
                     settings = container.settings,
+                    earDestinationLifecycle = pronunciationEntry.lifecycle,
+                    isCurrentEarDestination = { navController.currentBackStackEntry === pronunciationEntry },
                     onBack = { navigateBackOrHome() },
                 )
             }
