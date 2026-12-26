@@ -1859,6 +1859,21 @@ object SupabaseSyncClient {
         }
     }
 
+    internal data class CallableAuthHeaders(val idToken: String, val appCheckToken: String)
+
+    internal fun prepareCallableAuthHeaders(
+        current: () -> Boolean,
+        idTokenProvider: () -> String?,
+        appCheckProvider: () -> String?,
+    ): CallableAuthHeaders? {
+        if (!current()) return null
+        val idToken = idTokenProvider()?.takeIf { it.isNotBlank() } ?: return null
+        if (!current()) return null
+        val appCheckToken = appCheckProvider()?.takeIf { it.isNotBlank() } ?: return null
+        if (!current()) return null
+        return CallableAuthHeaders(idToken, appCheckToken)
+    }
+
     private fun postFirebaseFunction(
         functionName: String,
         data: JSONObject,
@@ -1873,13 +1888,15 @@ object SupabaseSyncClient {
         val nowMs = System.currentTimeMillis()
         if (nowMs < callableRateLimitUntilMs) return null
         val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
-        val endpoint = approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) ?: return null
+        val snapshot = remoteConfigSnapshot
+        val endpoint = approvedCallableUrl(snapshot.config.functionsBaseUrl, functionName) ?: return null
         val epoch = if (requireOwnerEpoch) FirebaseAuthSession.trustedOwnerEpoch() ?: return null else FirebaseAuthSession.trustedOwnerEpoch()
-        val appCheckToken = FirebaseAuthSession.currentAppCheckToken() ?: return null
-        val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
-        fun current() = isFirebaseFunctionsActive && deletionAdmission() && FirebaseAuthSession.trustedMountedUid() == uid &&
+        fun current() = remoteConfigSnapshot === snapshot && isFirebaseFunctionsActive && deletionAdmission() && FirebaseAuthSession.trustedMountedUid() == uid &&
             (!requireOwnerEpoch || FirebaseAuthSession.trustedOwnerEpoch() == epoch) &&
             approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) == endpoint
+        val envelope = runCatching { JSONObject().put("data", data).toString() }.getOrNull() ?: return null
+        val headers = prepareCallableAuthHeaders(::current, FirebaseAuthSession::validIdToken, FirebaseAuthSession::currentAppCheckToken)
+            ?: return null
         if (!current()) return null
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -1888,11 +1905,10 @@ object SupabaseSyncClient {
             connectTimeout = 6000
             readTimeout = 10000
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Authorization", "Bearer $idToken")
-            setRequestProperty("X-Firebase-AppCheck", appCheckToken)
+            setRequestProperty("Authorization", "Bearer ${headers.idToken}")
+            setRequestProperty("X-Firebase-AppCheck", headers.appCheckToken)
         }
         return try {
-            val envelope = JSONObject().put("data", data).toString()
             if (!current()) return null
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(envelope) }
             val status = conn.responseCode
