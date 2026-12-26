@@ -1562,11 +1562,15 @@ fun SettingsScreen(
                                 deleting = true
                                 scope.launch {
                                     try {
-                                        val ok = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
+                                        val result = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
                                             .deleteOnlineAccount(context, settings, activeProfile.id, activeProfile.isChild)
                                         android.widget.Toast.makeText(
                                             context,
-                                            if (ok) "Online account deleted." else "Could not delete online account.",
+                                            context.getString(when (result) {
+                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.UNCONFIRMED -> R.string.online_account_deletion_unconfirmed
+                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.REQUESTED_PENDING -> R.string.online_account_deletion_pending
+                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.FAILED -> R.string.online_account_deletion_failed
+                                            }),
                                             android.widget.Toast.LENGTH_SHORT,
                                         ).show()
                                     } finally { deleting = false }

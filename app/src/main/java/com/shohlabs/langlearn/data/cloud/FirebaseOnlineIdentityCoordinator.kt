@@ -25,7 +25,7 @@ object FirebaseOnlineIdentityCoordinator {
             .apply()
     }
 
-    fun hasStoredAccount(): Boolean = FirebaseAuthSession.trustedMountedUid() != null
+    fun hasStoredAccount(): Boolean = FirebaseAuthSession.hasStoredAccount()
 
     suspend fun ensureReadyForOnline(
         context: Context,
@@ -34,7 +34,7 @@ object FirebaseOnlineIdentityCoordinator {
         isChildProfile: Boolean,
         appLang: String,
     ): String? = withContext(Dispatchers.IO) {
-        if (isChildProfile) return@withContext null
+        if (isChildProfile || FirebaseAuthSession.deletionPending()) return@withContext null
         // 1. Ensure fresh remote config with approved Firebase URLs
         SupabaseSyncClient.fetchRemoteConfigCached(settings)
         // 2. Ensure App Check token is available
@@ -50,27 +50,25 @@ object FirebaseOnlineIdentityCoordinator {
             val ok = SupabaseSyncClient.registerUserAccount(installId, appLang = lang, isChild = false)
             if (!ok) return@withContext null
         }
-        uid
+        uid.takeUnless { FirebaseAuthSession.deletionPending() }
     }
 
-    suspend fun deleteOnlineAccount(
+    internal suspend fun deleteOnlineAccount(
         context: Context,
         settings: SettingsRepository,
         profileId: String,
         isChildProfile: Boolean,
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (isChildProfile) return@withContext false
-        val installId = settings.getOrCreateInstallId()
-        val uid = ensureReadyForOnline(context, settings, profileId, isChildProfile, "en")
-        if (uid == null) {
-            setConfirmedAdultConsent(context, profileId, false)
-            FirebaseAuthSession.clearDeletedAccountSession()
-            return@withContext false
-        }
-        val ok = SupabaseSyncClient.requestAccountDeletion(installId)
-        if (ok) {
-            setConfirmedAdultConsent(context, profileId, false)
-        }
-        ok
+    ): SupabaseSyncClient.AccountDeletionResult = withContext(Dispatchers.IO) {
+        if (isChildProfile) return@withContext SupabaseSyncClient.AccountDeletionResult.FAILED
+        fun unavailable() = if (FirebaseAuthSession.deletionPending()) SupabaseSyncClient.AccountDeletionResult.UNCONFIRMED
+            else SupabaseSyncClient.AccountDeletionResult.FAILED
+        val installId = settings.installId.first().takeIf { it.isNotBlank() }
+            ?: return@withContext unavailable()
+        val owner = FirebaseAuthSession.beginDeletion(installId)
+            ?: return@withContext unavailable()
+        // Never establish or register a new anonymous identity during deletion.
+        SupabaseSyncClient.fetchRemoteConfigCached(settings)
+        if (settings.installId.first() != owner.installId) return@withContext SupabaseSyncClient.AccountDeletionResult.UNCONFIRMED
+        SupabaseSyncClient.requestAccountDeletion(owner)
     }
 }

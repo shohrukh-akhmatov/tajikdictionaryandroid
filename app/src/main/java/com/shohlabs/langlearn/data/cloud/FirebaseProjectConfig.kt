@@ -117,6 +117,9 @@ object FirebaseAuthSession {
     private const val KEY_UID = "uid"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
     private const val KEY_OWNER_EPOCH = "owner_epoch"
+    private const val KEY_DELETE_OPERATION = "delete_operation"
+    private const val KEY_REGISTERED_INSTALL = "registered_install_id"
+    private var mountGeneration = 0L
 
     @Volatile private var appContext: Context? = null
     @Volatile private var cachedConfig: FirebaseProjectConfig? = null
@@ -138,6 +141,11 @@ object FirebaseAuthSession {
         return FirebaseProjectConfig.fromContext(ctx)?.also { cachedConfig = it }
     }
 
+    internal fun sameRegisteredOwner(
+        storedUid: String?, storedEpoch: String?, uid: String?, epoch: String?,
+    ): Boolean = !uid.isNullOrBlank() && !epoch.isNullOrBlank() &&
+        storedUid == uid && storedEpoch == epoch
+
     internal fun trustedMountedUid(): String? = mountedUid?.takeIf { it.isNotBlank() }
 
     internal fun trustedOwnerEpoch(): String? = mountedOwnerEpoch?.takeIf { it.isNotBlank() }
@@ -148,11 +156,17 @@ object FirebaseAuthSession {
     fun mountExistingSession(uid: String, refreshToken: String, ownerEpoch: String) {
         if (uid.isBlank() || refreshToken.isBlank()) return
         synchronized(lock) {
+            if (deletionPending()) return
+            mountGeneration++
             mountedUid = uid
             mountedOwnerEpoch = ownerEpoch.takeIf { it.isNotBlank() }
-            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+            val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val preserveAssociation = sameRegisteredOwner(prefs?.getString(KEY_UID, null),
+                prefs?.getString(KEY_OWNER_EPOCH, null), uid, mountedOwnerEpoch)
+            prefs?.edit()?.apply {
                 putString(KEY_UID, uid)
                 putString(KEY_REFRESH_TOKEN, refreshToken)
+                if (!preserveAssociation) remove(KEY_REGISTERED_INSTALL)
                 if (ownerEpoch.isNotBlank()) putString(KEY_OWNER_EPOCH, ownerEpoch)
                 else remove(KEY_OWNER_EPOCH)
                 apply()
@@ -162,6 +176,7 @@ object FirebaseAuthSession {
 
     fun unmountSession() {
         synchronized(lock) {
+            mountGeneration++
             mountedUid = null
             mountedOwnerEpoch = null
             cachedUid = null
@@ -170,29 +185,94 @@ object FirebaseAuthSession {
         }
     }
 
-    fun clearDeletedAccountSession() {
-        synchronized(lock) {
-            mountedUid = null
-            mountedOwnerEpoch = null
-            cachedUid = null
-            cachedIdToken = null
-            tokenExpiresAtMs = 0L
-            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
-                remove(KEY_UID)
-                remove(KEY_REFRESH_TOKEN)
-                remove(KEY_OWNER_EPOCH)
-                apply()
+    internal data class DeletionOwner(val uid: String, val epoch: String, val installId: String, val operationId: String, val generation: Long)
+    internal data class RegistrationOwner(val uid: String, val generation: Long)
+
+    internal fun registrationOwner(): RegistrationOwner? = synchronized(lock) {
+        if (deletionPending()) return@synchronized null
+        val uid = mountedUid?.takeIf { it.isNotBlank() } ?: return@synchronized null
+        RegistrationOwner(uid, mountGeneration)
+    }
+
+    internal fun isCurrentRegistration(owner: RegistrationOwner): Boolean = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized false
+        !deletionPending() && mountedUid == owner.uid && mountGeneration == owner.generation &&
+            prefs.getString(KEY_UID, null) == owner.uid
+    }
+
+    // Persist the installation relationship only after the captured owner receives
+    // an exact registration acknowledgment for this installation.
+    internal fun bindRegisteredInstall(owner: RegistrationOwner, installId: String, ownerEpoch: String): Boolean = synchronized(lock) {
+        if (!isCurrentRegistration(owner) || installId.isBlank() || ownerEpoch.isBlank()) return@synchronized false
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized false
+        val oldEpoch = prefs.getString(KEY_OWNER_EPOCH, null)
+        val oldInstall = prefs.getString(KEY_REGISTERED_INSTALL, null)
+        if (oldEpoch == ownerEpoch && oldInstall != null && oldInstall != installId) return@synchronized false
+        if (!prefs.edit().putString(KEY_OWNER_EPOCH, ownerEpoch)
+                .putString(KEY_REGISTERED_INSTALL, installId).commit()) return@synchronized false
+        if (mountedOwnerEpoch != ownerEpoch) mountGeneration++
+        mountedOwnerEpoch = ownerEpoch
+        true
+    }
+
+    internal fun hasStoredAccount(): Boolean = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized false
+        !prefs.getString(KEY_UID, null).isNullOrBlank() &&
+            !prefs.getString(KEY_REFRESH_TOKEN, null).isNullOrBlank()
+    }
+
+    internal fun deletionPending(): Boolean = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized false
+        !prefs.getString(KEY_DELETE_OPERATION, null).isNullOrBlank()
+    }
+
+    // Restore existing credentials only. The operation ID is durable before any
+    // deletion request so a lost response or process restart cannot mint a new ID.
+    internal fun registeredInstallMatches(stored: String?, existing: String): Boolean =
+        existing.isNotBlank() && stored == existing
+
+    internal fun beginDeletion(installId: String): DeletionOwner? = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized null
+        val uid = prefs.getString(KEY_UID, null)?.takeIf { it.isNotBlank() } ?: return@synchronized null
+        val epoch = prefs.getString(KEY_OWNER_EPOCH, null)?.takeIf { it.isNotBlank() } ?: return@synchronized null
+        if (prefs.getString(KEY_REFRESH_TOKEN, null).isNullOrBlank()) return@synchronized null
+        if (!registeredInstallMatches(prefs.getString(KEY_REGISTERED_INSTALL, null), installId)) return@synchronized null
+        if (mountedUid != null && (mountedUid != uid || mountedOwnerEpoch != epoch)) return@synchronized null
+        val op = prefs.getString(KEY_DELETE_OPERATION, null)?.takeIf { it.isNotBlank() }
+            ?: java.util.UUID.randomUUID().toString().also {
+                if (!prefs.edit().putString(KEY_DELETE_OPERATION, it).commit()) return@synchronized null
             }
+        if (mountedUid != uid || mountedOwnerEpoch != epoch) {
+            mountGeneration++
+            mountedUid = uid
+            mountedOwnerEpoch = epoch
         }
+        DeletionOwner(uid, epoch, installId, op, mountGeneration)
+    }
+
+    internal fun isCurrentDeletion(owner: DeletionOwner): Boolean = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized false
+        mountedUid == owner.uid && mountedOwnerEpoch == owner.epoch &&
+            mountGeneration == owner.generation &&
+            prefs.getString(KEY_UID, null) == owner.uid &&
+            prefs.getString(KEY_OWNER_EPOCH, null) == owner.epoch &&
+            prefs.getString(KEY_REGISTERED_INSTALL, null) == owner.installId &&
+            prefs.getString(KEY_DELETE_OPERATION, null) == owner.operationId
     }
 
     fun updateMountedOwnerEpoch(ownerEpoch: String) {
         val clean = ownerEpoch.trim()
         if (clean.isEmpty()) return
         synchronized(lock) {
+            if (deletionPending()) return
+            if (mountedOwnerEpoch != clean) mountGeneration++
             mountedOwnerEpoch = clean
-            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()?.apply {
+            val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val preserveAssociation = sameRegisteredOwner(prefs?.getString(KEY_UID, null),
+                prefs?.getString(KEY_OWNER_EPOCH, null), mountedUid, clean)
+            prefs?.edit()?.apply {
                 putString(KEY_OWNER_EPOCH, clean)
+                if (!preserveAssociation) remove(KEY_REGISTERED_INSTALL)
                 apply()
             }
         }
@@ -204,10 +284,12 @@ object FirebaseAuthSession {
         val config = projectConfig() ?: return null
         val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
         synchronized(lock) {
+            if (!prefs.getString(KEY_DELETE_OPERATION, null).isNullOrBlank()) return null
             val savedUid = prefs.getString(KEY_UID, null)?.trim()
             val savedRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
             val savedEpoch = prefs.getString(KEY_OWNER_EPOCH, null)?.trim().orEmpty()
             if (!savedUid.isNullOrEmpty() && !savedRefresh.isNullOrEmpty()) {
+                if (mountedUid != savedUid || mountedOwnerEpoch != savedEpoch.takeIf { it.isNotBlank() }) mountGeneration++
                 mountedUid = savedUid
                 mountedOwnerEpoch = savedEpoch.takeIf { it.isNotBlank() }
                 return savedUid to savedEpoch
@@ -237,6 +319,8 @@ object FirebaseAuthSession {
             val expiresSec = obj.optString("expiresIn").toLongOrNull() ?: 3600L
             if (uid.isBlank() || idToken.isBlank() || refreshToken.isBlank()) return null
             synchronized(lock) {
+                if (!prefs.getString(KEY_DELETE_OPERATION, null).isNullOrBlank()) return null
+                mountGeneration++
                 mountedUid = uid
                 mountedOwnerEpoch = null
                 cachedUid = uid
@@ -246,6 +330,7 @@ object FirebaseAuthSession {
                     putString(KEY_UID, uid)
                     putString(KEY_REFRESH_TOKEN, refreshToken)
                     remove(KEY_OWNER_EPOCH)
+                    remove(KEY_REGISTERED_INSTALL)
                     apply()
                 }
             }

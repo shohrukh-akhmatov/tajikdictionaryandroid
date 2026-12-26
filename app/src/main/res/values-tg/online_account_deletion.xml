@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_account_deletion_unconfirmed">Ҳазф ҳанӯз тасдиқ нашудааст. Маълумоти воридшавӣ барои кӯшиши такрорӣ нигоҳ дошта шудааст; имкониятҳои онлайн муваққатан қатъ шудаанд.</string>
+    <string name="online_account_deletion_pending">Дархости ҳазф қабул шуд. Анҷом ҳанӯз тасдиқ нашудааст; имкониятҳои онлайн муваққатан қатъ шудаанд.</string>
+    <string name="online_account_deletion_failed">Ҳазфи ҳисоби онлайн оғоз нашуд.</string>
+</resources>

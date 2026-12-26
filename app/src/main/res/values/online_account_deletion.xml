@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_account_deletion_unconfirmed">Deletion is not yet confirmed. Your credentials are retained for retry; online features are paused.</string>
+    <string name="online_account_deletion_pending">Deletion requested. Completion is not yet confirmed; online features are paused.</string>
+    <string name="online_account_deletion_failed">Could not start online account deletion.</string>
+</resources>

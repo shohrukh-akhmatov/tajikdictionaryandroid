@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_account_deletion_unconfirmed">O‘chirish hali tasdiqlanmadi. Qayta urinish uchun kirish ma’lumotlari saqlandi; onlayn funksiyalar vaqtincha to‘xtatildi.</string>
+    <string name="online_account_deletion_pending">O‘chirish so‘rovi qabul qilindi. Yakunlangani hali tasdiqlanmadi; onlayn funksiyalar vaqtincha to‘xtatildi.</string>
+    <string name="online_account_deletion_failed">Onlayn hisobni o‘chirishni boshlash imkoni bo‘lmadi.</string>
+</resources>

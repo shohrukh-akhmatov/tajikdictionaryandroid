@@ -176,6 +176,22 @@ private enum class TopTab(
     DUELS("duels", R.string.tab_duels, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
 }
 
+/** Only an idle, current dictionary surface may display the delayed intro prompt. */
+internal fun permitsFreshIntroNotificationSurface(
+    route: String?, entryCurrent: Boolean, routeResumed: Boolean,
+    onboardingVisible: Boolean, placementPending: Boolean, activityResumed: Boolean,
+    windowFocused: Boolean, keyboardVisible: Boolean, dictionaryIdle: Boolean,
+    competingModal: Boolean,
+): Boolean = route == TopTab.DICTIONARY.route && entryCurrent && routeResumed &&
+    !onboardingVisible && !placementPending && activityResumed && windowFocused &&
+    !keyboardVisible && dictionaryIdle && !competingModal
+
+/** A navigation away-and-back still retires an old countdown, even for the same entry. */
+internal fun exactIntroPromptRoute(renderedGeneration: Any, currentGeneration: Any): Boolean =
+    renderedGeneration === currentGeneration
+
+private class IntroDictionarySurface(val entry: NavBackStackEntry, val viewModel: SearchViewModel)
+
 data class LaunchRequest(
     val query: String = "",
     val entryId: Long? = null,
@@ -302,6 +318,13 @@ internal fun TajikDictionaryRoot(
     // A successful current intro completion creates this in memory exactly once.
     // Never restore it on process/activity recreation or existing-install startup.
     var introNotificationPrompt by remember(container) { mutableStateOf<OnboardingNotificationOrigin?>(null) }
+    var introRouteGeneration by remember(navController) { mutableStateOf(Any()) }
+    var introDictionarySurface by remember(navController) { mutableStateOf<IntroDictionarySurface?>(null) }
+    DisposableEffect(navController) {
+        val observer = NavController.OnDestinationChangedListener { _, _, _ -> introRouteGeneration = Any() }
+        navController.addOnDestinationChangedListener(observer)
+        onDispose { navController.removeOnDestinationChangedListener(observer) }
+    }
     val scope = rememberCoroutineScope()
 
     fun openWordGame(
@@ -503,33 +526,6 @@ internal fun TajikDictionaryRoot(
             introNotificationPrompt = null
             introPermissionOutstanding = null
             introPermissionGrant = null
-        }
-    }
-    LaunchedEffect(introNotificationPrompt, activity, introLifecycle) {
-        val request = introNotificationPrompt ?: return@LaunchedEffect
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || activity == null || introLifecycle == null) {
-            introNotificationPrompt = null
-            return@LaunchedEffect
-        }
-        try {
-            delay(3_000L)
-            // Re-admit the exact original mounted learner before synchronous OS dispatch.
-            // A backgrounded/replaced root retires the one-shot request, with no retry.
-            container.settings.admitAmbientReminderChoice(request.choice, request.receipt.settingsOwner, request.frame,
-                current = {
-                    introNotificationPrompt === request && !showOnboarding &&
-                        introLifecycle.currentState == Lifecycle.State.RESUMED && !activity.isFinishing &&
-                        !activity.isDestroyed && activity.hasWindowFocus() &&
-                        container.userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness) &&
-                        ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                }, onlyUntouchedOnboardingPrompt = true) {
-                introNotificationPrompt = null
-                introPermissionOutstanding = request
-                try { introPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                catch (_: Exception) { if (introPermissionOutstanding === request) introPermissionOutstanding = null }
-            }
-        } finally {
-            if (introNotificationPrompt === request) introNotificationPrompt = null
         }
     }
     LaunchedEffect(introPermissionGrant, introResumed, activity) {
@@ -773,15 +769,96 @@ internal fun TajikDictionaryRoot(
         }
     }
     val imeVisible = isImeVisible()
+    // Preserve the same fresh-intro request across temporary in-app navigation,
+    // but arrange a new full countdown only after the exact idle dictionary route returns.
+    val dictionarySurface = introDictionarySurface
+    val dictionaryQuery = if (dictionarySurface != null)
+        dictionarySurface.viewModel.query.collectAsStateWithLifecycle().value else null
+    val routeState = backStackEntry?.lifecycle?.currentStateFlow
+    val routeResumed = if (routeState != null)
+        routeState.collectAsStateWithLifecycle().value == Lifecycle.State.RESUMED else false
+    val pendingPrivatePreview = if (privateCallIngress != null)
+        privateCallIngress.destinationPreview.collectAsStateWithLifecycle().value != null else false
+    val competingIntroModal = visiblePrivateOffer != null || privateOffer != null ||
+        privateColdOffer != null || pendingPrivatePreview
+    val renderedIntroGeneration = introRouteGeneration
+    val introSurfaceAllowed = permitsFreshIntroNotificationSurface(
+        currentRoute, dictionarySurface?.entry === backStackEntry && backStackEntry != null,
+        routeResumed, showOnboarding, adsWaitForPlacement, introResumed,
+        windowFocused, imeVisible, dictionaryQuery?.isBlank() == true, competingIntroModal,
+    )
+    val latestIntroSurfaceAllowed by rememberUpdatedState(introSurfaceAllowed)
+    // Owner/mount invalidation is not a temporary competing route; do not
+    // keep a request that could be resurrected on return. The actual choice
+    // is re-read under the settings fence rather than trusting a flow sample.
+    LaunchedEffect(introNotificationPrompt, activity, introLifecycle, adsOwner, adsFrame, adsMountWitness) {
+        val request = introNotificationPrompt ?: return@LaunchedEffect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || activity == null || introLifecycle == null ||
+            !container.userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness) ||
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) introNotificationPrompt = null
+    }
+    LaunchedEffect(introNotificationPrompt, activity, introLifecycle, introSurfaceAllowed,
+        dictionarySurface, backStackEntry, renderedIntroGeneration) {
+        val request = introNotificationPrompt ?: return@LaunchedEffect
+        val entry = backStackEntry ?: return@LaunchedEffect
+        val surface = dictionarySurface ?: return@LaunchedEffect
+        if (!introSurfaceAllowed || activity == null || introLifecycle == null ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+
+        fun ownerCurrent(): Boolean = introNotificationPrompt === request &&
+            container.userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness)
+        fun safeNow(): Boolean = latestIntroSurfaceAllowed &&
+            exactIntroPromptRoute(renderedIntroGeneration, introRouteGeneration) &&
+            introDictionarySurface === surface && surface.entry === entry &&
+            navController.currentBackStackEntry === entry &&
+            entry.destination.route == TopTab.DICTIONARY.route &&
+            entry.lifecycle.currentState == Lifecycle.State.RESUMED &&
+            surface.viewModel.query.value.isBlank() && !showOnboarding && !adsWaitForPlacement &&
+            introLifecycle.currentState == Lifecycle.State.RESUMED && !activity.isFinishing &&
+            !activity.isDestroyed && activity.hasWindowFocus() &&
+            privateCallIngress?.offer?.value == null && privateCallIngress?.coldOffer?.value == null &&
+            privateCallIngress?.destinationPreview?.value == null
+        delay(3_000L)
+        if (!ownerCurrent()) {
+            if (introNotificationPrompt === request) introNotificationPrompt = null
+            return@LaunchedEffect
+        }
+        if (!safeNow()) return@LaunchedEffect // navigation/keyboard/modal defers, never dispatches
+        // Current permission and exact untouched owner/choice are re-read under
+        // the settings fence immediately before synchronous OS dispatch.
+        val admitted = container.settings.admitAmbientReminderChoice(request.choice, request.receipt.settingsOwner, request.frame,
+            current = {
+                ownerCurrent() && safeNow() && introPermissionOutstanding == null &&
+                    ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            }, onlyUntouchedOnboardingPrompt = true) {
+            introNotificationPrompt = null
+            introPermissionOutstanding = request
+            try { introPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            catch (_: Exception) { if (introPermissionOutstanding === request) introPermissionOutstanding = null }
+        }
+        // A route/window transition during the suspended admission is temporary;
+        // a still-idle denial or invalid owner is terminal for this one-shot request.
+        if (!admitted && introNotificationPrompt === request && (!ownerCurrent() || safeNow()))
+            introNotificationPrompt = null
+    }
+    // Do not start a competing banner-triggered UMP modal while the fresh
+    // dictionary owns this pending intro permission or its OS result.
+    val introOwnsDictionary = currentRoute == TopTab.DICTIONARY.route &&
+        (introPermissionOutstanding != null || introPermissionGrant != null ||
+            (introNotificationPrompt != null && dictionaryQuery?.isBlank() != false))
     val rootAdEntry = backStackEntry
     val rootAllowsInlineAds = BuildConfig.ADS_ENABLED && adsAuthority != null && onboardingChecked && !showOnboarding &&
         !adsWaitForPlacement && !activeProfile.isChild && !plusActive && !adsRemoved &&
-        !imeVisible && adsActivityResumed && adsWindowFocused && visiblePrivateOffer == null
+        !imeVisible && adsActivityResumed && adsWindowFocused && visiblePrivateOffer == null && !introOwnsDictionary
     val inlineAdmission: (AdPlacement) -> Boolean = remember(navController, rootAdEntry, rootAllowsInlineAds) {
         { placement ->
             rootAllowsInlineAds && rootAdEntry != null && navController.currentBackStackEntry === rootAdEntry &&
                 placement.matchesRoute(rootAdEntry.destination.route) &&
                 onboardingChecked && !showOnboarding && !adsWaitForPlacement &&
+                !(navController.currentBackStackEntry?.destination?.route == TopTab.DICTIONARY.route &&
+                    (introPermissionOutstanding != null || introPermissionGrant != null ||
+                        (introNotificationPrompt != null && introDictionarySurface?.viewModel?.query?.value?.isBlank() != false))) &&
                 !activeProfile.isChild && !plusActive && !adsRemoved &&
                 privateCallIngress?.offer?.value == null && privateCallIngress?.coldOffer?.value == null &&
                 privateCallIngress?.destinationPreview?.value == null
@@ -968,6 +1045,11 @@ internal fun TajikDictionaryRoot(
                         initialQuery = "",
                     ),
                 )
+                DisposableEffect(entry, vm) {
+                    val surface = IntroDictionarySurface(entry, vm)
+                    introDictionarySurface = surface
+                    onDispose { if (introDictionarySurface === surface) introDictionarySurface = null }
+                }
                 LaunchedEffect(localLaunchRequest.seq, backStackEntry) {
                     externalSearchDelivery.take(
                         rendered = localLaunchRequest,

@@ -1691,45 +1691,56 @@ object SupabaseSyncClient {
         isChild: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isFirebaseFunctionsActive) return@withContext false
+        val owner = FirebaseAuthSession.registrationOwner() ?: return@withContext false
         runCatching {
             val body = JSONObject()
                 .put("installId", installId)
                 .put("platform", "android")
                 .put("appLang", appLang)
                 .put("isChild", isChild)
-            val raw = postFirebaseFunction("registerUserAccount", body, requireOwnerEpoch = false)
+            val raw = postFirebaseFunction("registerUserAccount", body, requireOwnerEpoch = false, registrationOwner = owner)
                 ?: return@runCatching false
-            val obj = JSONObject(raw)
-            val ok = obj.optBoolean("ok", false)
-            if (ok) {
-                obj.optString("ownerEpoch").takeIf { it.isNotBlank() }?.let {
-                    FirebaseAuthSession.updateMountedOwnerEpoch(it)
-                }
-            }
-            ok
+            val epoch = registeredOwnerEpoch(JSONObject(raw), owner.uid, installId) ?: return@runCatching false
+            FirebaseAuthSession.bindRegisteredInstall(owner, installId, epoch)
         }.getOrDefault(false)
     }
 
-    suspend fun requestAccountDeletion(
-        installId: String,
-        operationId: String = java.util.UUID.randomUUID().toString(),
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (!isFirebaseFunctionsActive) return@withContext false
-        val epoch = FirebaseAuthSession.trustedOwnerEpoch() ?: return@withContext false
+    internal fun registeredOwnerEpoch(response: JSONObject, uid: String, installId: String): String? {
+        if (uid.isBlank() || installId.isBlank() || response.opt("ok") != true ||
+            response.opt("uid") != uid || response.opt("installId") != installId) return null
+        val epoch = response.opt("ownerEpoch") as? String ?: return null
+        return epoch.takeIf {
+            it.length == 36 && it.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))
+        }
+    }
+
+    internal enum class AccountDeletionResult { REQUESTED_PENDING, UNCONFIRMED, FAILED }
+
+    internal fun deletionRequestReceiptPending(
+        response: JSONObject, operationId: String,
+    ): Boolean = response.opt("operationId") == operationId &&
+        response.opt("requestAccepted") == true &&
+        response.opt("deletionCompleted") == false &&
+        response.opt("status") == "requested"
+
+    internal suspend fun requestAccountDeletion(
+        owner: FirebaseAuthSession.DeletionOwner,
+    ): AccountDeletionResult = withContext(Dispatchers.IO) {
+        if (!FirebaseAuthSession.isCurrentDeletion(owner)) return@withContext AccountDeletionResult.UNCONFIRMED
+        if (!isFirebaseFunctionsActive) return@withContext AccountDeletionResult.UNCONFIRMED
         runCatching {
             val body = JSONObject()
-                .put("installId", installId)
+                .put("installId", owner.installId)
                 .put("platform", "android")
-                .put("operationId", operationId)
-                .put("expectedOwnerEpoch", epoch)
+                .put("operationId", owner.operationId)
+                .put("expectedOwnerEpoch", owner.epoch)
                 .put("confirmAccountDeletion", true)
-            val raw = postFirebaseFunction("requestAccountDeletion", body) ?: return@runCatching false
-            val accepted = JSONObject(raw).optBoolean("requestAccepted", false)
-            if (accepted) {
-                FirebaseAuthSession.clearDeletedAccountSession()
-            }
-            accepted
-        }.getOrDefault(false)
+            val raw = postFirebaseFunction("requestAccountDeletion", body,
+                deletionOwner = owner) ?: return@runCatching AccountDeletionResult.UNCONFIRMED
+            // This endpoint only acknowledges a request; it is not a verified cascade-completion route.
+            if (FirebaseAuthSession.isCurrentDeletion(owner) && deletionRequestReceiptPending(JSONObject(raw), owner.operationId))
+                AccountDeletionResult.REQUESTED_PENDING else AccountDeletionResult.UNCONFIRMED
+        }.getOrDefault(AccountDeletionResult.UNCONFIRMED)
     }
 
     suspend fun duelPrivateChallenge(
@@ -1799,7 +1810,7 @@ object SupabaseSyncClient {
         val endpoint = approvedCallableUrl(snapshot.config.functionsBaseUrl, "duelMatchmake")
             ?: return@withContext null
         fun current(): Boolean = expectedUid.isNotBlank() && expectedEpoch.isNotBlank() &&
-            remoteConfigSnapshot === snapshot && isFirebaseFunctionsActive &&
+            !FirebaseAuthSession.deletionPending() && remoteConfigSnapshot === snapshot && isFirebaseFunctionsActive &&
             FirebaseAuthSession.trustedMountedUid() == expectedUid &&
             FirebaseAuthSession.trustedOwnerEpoch() == expectedEpoch &&
             approvedCallableUrl(cachedConfig.functionsBaseUrl, "duelMatchmake") == endpoint
@@ -1852,8 +1863,13 @@ object SupabaseSyncClient {
         functionName: String,
         data: JSONObject,
         requireOwnerEpoch: Boolean = true,
+        deletionOwner: FirebaseAuthSession.DeletionOwner? = null,
+        registrationOwner: FirebaseAuthSession.RegistrationOwner? = null,
     ): String? {
-        if (!isFirebaseFunctionsActive) return null
+        fun deletionAdmission(): Boolean = if (deletionOwner == null) !FirebaseAuthSession.deletionPending() &&
+            (registrationOwner == null || (functionName == "registerUserAccount" && FirebaseAuthSession.isCurrentRegistration(registrationOwner)))
+            else functionName == "requestAccountDeletion" && FirebaseAuthSession.isCurrentDeletion(deletionOwner)
+        if (!isFirebaseFunctionsActive || !deletionAdmission()) return null
         val nowMs = System.currentTimeMillis()
         if (nowMs < callableRateLimitUntilMs) return null
         val uid = FirebaseAuthSession.trustedMountedUid() ?: return null
@@ -1861,7 +1877,7 @@ object SupabaseSyncClient {
         val epoch = if (requireOwnerEpoch) FirebaseAuthSession.trustedOwnerEpoch() ?: return null else FirebaseAuthSession.trustedOwnerEpoch()
         val appCheckToken = FirebaseAuthSession.currentAppCheckToken() ?: return null
         val idToken = FirebaseAuthSession.validIdToken()?.takeIf { it.isNotBlank() } ?: return null
-        fun current() = isFirebaseFunctionsActive && FirebaseAuthSession.trustedMountedUid() == uid &&
+        fun current() = isFirebaseFunctionsActive && deletionAdmission() && FirebaseAuthSession.trustedMountedUid() == uid &&
             (!requireOwnerEpoch || FirebaseAuthSession.trustedOwnerEpoch() == epoch) &&
             approvedCallableUrl(cachedConfig.functionsBaseUrl, functionName) == endpoint
         if (!current()) return null

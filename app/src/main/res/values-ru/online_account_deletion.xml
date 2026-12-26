@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="online_account_deletion_unconfirmed">Удаление пока не подтверждено. Данные для повторной попытки сохранены; сетевые функции приостановлены.</string>
+    <string name="online_account_deletion_pending">Запрос на удаление принят. Завершение пока не подтверждено; сетевые функции приостановлены.</string>
+    <string name="online_account_deletion_failed">Не удалось начать удаление онлайн-аккаунта.</string>
+</resources>
