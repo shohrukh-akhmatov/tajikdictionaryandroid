@@ -224,7 +224,6 @@ fun EntryDetailScreen(
     val suggestionLifecycleState by suggestionLifecycle.currentStateFlow.collectAsStateWithLifecycle()
     // Public read routes need no learner write receipt. Retire the presentation
     // and foreground visit independently of optional practice authority.
-    val contributionRouteFrame = remember(viewModel, settings, state.detail) { settings.practicePresentation.value }
     var contributionVisit by remember(viewModel, suggestionLifecycle) { mutableStateOf<Any?>(null) }
     DisposableEffect(viewModel, suggestionLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -475,7 +474,7 @@ fun EntryDetailScreen(
                         { showSuggestionUnavailable(detail, renderedSuggestionOrigin, renderedSuggestionFrame) }
                     } else null,
                     contributionAvailable = renderedContributionVisit != null &&
-                        contributionRouteFrame === renderedSuggestionFrame &&
+                        @Suppress("StateFlowValueCalledInComposition") viewModel.admitsPublicContribution(detail, renderedContributionMode) &&
                         suggestionLifecycleState.isAtLeast(Lifecycle.State.RESUMED),
                     onSuggestContribution = {
                         val target = renderedContributionMode.translationTarget(detail.entry.language)
@@ -483,10 +482,8 @@ fun EntryDetailScreen(
                         // Only a currently rendered public detail may launch a link.
                         if (ContributionLink.admitsPublicRoute(
                                 renderedContributionVisit, contributionVisit,
-                                contributionRouteFrame, settings.practicePresentation.value,
-                                viewModel.uiState.value.mode == renderedContributionMode &&
-                                    viewModel.uiState.value.detail === detail &&
-                                    !viewModel.uiState.value.isLoading,
+                                renderedSuggestionFrame, settings.practicePresentation.value,
+                                viewModel.admitsPublicContribution(detail, renderedContributionMode),
                                 suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
                             )) {
                             val url = ContributionLink.url(detail.entry.headword, detail.entry.language.code, target.code)
@@ -494,6 +491,8 @@ fun EntryDetailScreen(
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
                             } catch (_: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
+                            } catch (_: SecurityException) {
                                 Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
                             }
                         }

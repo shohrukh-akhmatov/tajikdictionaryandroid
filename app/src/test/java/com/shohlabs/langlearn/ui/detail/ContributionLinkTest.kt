@@ -31,4 +31,18 @@ class ContributionLinkTest {
             assertNull(ContributionLink.url(word, "en", "tg"))
         }
     }
+    @Test fun exactOriginalPublicReadCannotBeRemintedAfterAwayAndBack() {
+        val originalFrame = Any()
+        val afterAwayAndBackFrame = Any()
+        val detail = String(charArrayOf('w'))
+        val equalButNewDetail = String(charArrayOf('w'))
+        assertEquals(detail, equalButNewDetail)
+        assertTrue(publicContributionReadMatches(originalFrame, originalFrame, detail, detail, true, false, true))
+        assertFalse(publicContributionReadMatches(originalFrame, afterAwayAndBackFrame, detail, detail, true, false, true))
+        assertFalse(publicContributionReadMatches(originalFrame, originalFrame, detail, equalButNewDetail, true, false, true))
+        assertFalse(publicContributionReadMatches(originalFrame, originalFrame, detail, detail, false, false, true))
+        assertFalse(publicContributionReadMatches(originalFrame, originalFrame, detail, detail, true, true, true))
+        assertFalse(publicContributionReadMatches(originalFrame, originalFrame, detail, detail, true, false, false))
+        assertTrue(publicContributionReadMatches(afterAwayAndBackFrame, afterAwayAndBackFrame, equalButNewDetail, equalButNewDetail, true, false, true))
+    }
 }

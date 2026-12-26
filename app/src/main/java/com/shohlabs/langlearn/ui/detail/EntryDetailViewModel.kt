@@ -34,6 +34,13 @@ import com.shohlabs.langlearn.domain.model.ImmersionMode
 
 class EntryCanonicalPreview(val detail: EntryDetail, val target: Language, val text: String, val mode: DictionaryMode)
 
+/** Exact public load identity; no optional learner owner participates. */
+internal fun publicContributionReadMatches(
+    readFrame: Any, currentFrame: Any, renderedDetail: Any, loadedDetail: Any?,
+    modeMatches: Boolean, loadingOrFailed: Boolean, visibleRouteMatches: Boolean,
+): Boolean = readFrame === currentFrame && renderedDetail === loadedDetail &&
+    modeMatches && !loadingOrFailed && visibleRouteMatches
+
 internal fun canonicalPreviewTarget(entryLanguage: Language, mode: DictionaryMode): Language? =
     if (entryLanguage in mode.languages) mode.translationTarget(entryLanguage) else null
 
@@ -435,6 +442,21 @@ class EntryDetailViewModel(
         if (!retryContextCurrent(request)) return false
         val origin = request.origin ?: return true // No owner or history authority.
         return settings.withCurrentDictionaryStudyOrigin(origin) {} && retryContextCurrent(request)
+    }
+
+    /** Public display authority only; no learner receipt acquisition or write.
+     * The exact original read frame retires permanently on an owner/mode change.
+     */
+    internal fun admitsPublicContribution(renderedDetail: EntryDetail, renderedMode: DictionaryMode): Boolean {
+        val request = originalLoad ?: return false
+        val current = loaded.value
+        return publicContributionReadMatches(
+            request.frame, settings.practicePresentation.value,
+            renderedDetail, current.detail,
+            request.mode == renderedMode && latestMode.value == renderedMode && uiState.value.mode == renderedMode,
+            current.loading || current.failed || uiState.value.isLoading,
+            uiState.value.detail === renderedDetail && renderedDetail.entry.id == entryId,
+        )
     }
 
     fun retryLoad() {
