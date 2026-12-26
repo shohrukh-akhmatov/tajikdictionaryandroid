@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="contribution_suggest">Предложить исправление или перевод</string>
+    <string name="contribution_unavailable">Страница предложений пока недоступна.</string>
+    <string name="contribution_open_failed">Не удалось открыть страницу предложений.</string>
+</resources>

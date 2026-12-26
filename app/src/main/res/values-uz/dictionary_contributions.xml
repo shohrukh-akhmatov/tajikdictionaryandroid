@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="contribution_suggest">Tuzatish yoki tarjima taklif qilish</string>
+    <string name="contribution_unavailable">Takliflar sahifasi hozircha mavjud emas.</string>
+    <string name="contribution_open_failed">Takliflar sahifasini ochib bo‘lmadi.</string>
+</resources>

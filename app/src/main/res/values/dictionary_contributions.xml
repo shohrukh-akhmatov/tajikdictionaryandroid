@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="contribution_suggest">Suggest correction or translation</string>
+    <string name="contribution_unavailable">Contribution page is not available yet.</string>
+    <string name="contribution_open_failed">Could not open the contribution page.</string>
+</resources>

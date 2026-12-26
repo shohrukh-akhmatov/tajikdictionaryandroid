@@ -120,6 +120,42 @@ import com.shohlabs.langlearn.ui.share.rememberShareCardGate
 import com.shohlabs.langlearn.ui.share.ShareCardsContent
 import com.shohlabs.langlearn.ui.share.WordSpotlight
 
+
+/** This is a public dictionary-word prefill, not a feedback submission. */
+internal object ContributionLink {
+    // Enable only after the website route and trusted submission provider are verified.
+    const val enabled = false
+    const val blankUrl = "https://jahon.web.app/contributions/"
+    private val languages = setOf("en", "ru", "tg", "uz")
+    fun url(word: String, source: String, target: String): String? {
+        if (source !in languages || target !in languages || source == target ||
+            word.isBlank() || word.length > 240) return null
+        var count = 0
+        var index = 0
+        while (index < word.length) {
+            val cp = word.codePointAt(index)
+            if (cp in 0..31 || cp in 127..159 || cp in 0xD800..0xDFFF ||
+                cp == 0x061C || cp == 0x200E || cp == 0x200F ||
+                cp in 0x202A..0x202E || cp in 0x2066..0x2069) return null
+            count++
+            index += Character.charCount(cp)
+        }
+        if (!java.text.Normalizer.isNormalized(word, java.text.Normalizer.Form.NFC) ||
+            !Regex("""\p{L}[\p{L}\p{M}]*(?:[ '’ʻʼ-]\p{L}[\p{L}\p{M}]*)*""").matches(word)) return null
+        val bytes = word.toByteArray(Charsets.UTF_8)
+        if (count > 120 || bytes.size > 480) return null
+        val hex = "0123456789ABCDEF"
+        val encoded = buildString {
+            for (byte in bytes) {
+                val b = byte.toInt() and 255
+                if (b in 65..90 || b in 97..122 || b in 48..57 || b in listOf(45, 46, 95, 126)) append(b.toChar())
+                else { append('%'); append(hex[b shr 4]); append(hex[b and 15]) }
+            }
+        }
+        return "https://jahon.web.app/contributions/#word=$encoded&source=$source&target=$target"
+    }
+}
+
 /** An unavailable suggestion is only an informational action; no draft or provider authority. */
 internal fun admitsEntrySuggestionNotice(
     originalOwner: PracticeOwnership?, origin: DictionaryStudyOrigin?, renderedFrame: PracticePresentation,
@@ -399,6 +435,33 @@ fun EntryDetailScreen(
                     )) {
                         { showSuggestionUnavailable(detail, renderedSuggestionOrigin, renderedSuggestionFrame) }
                     } else null,
+                    onSuggestContribution = {
+                        val origin = renderedSuggestionOrigin
+                        val target = state.mode.translationTarget(detail.entry.language)
+                        fun current() = ContributionLink.enabled && origin != null &&
+                            suggestionOrigin == origin && suggestionOwner == origin.owner &&
+                            renderedSuggestionFrame === settings.practicePresentation.value &&
+                            renderedSuggestionFrame.allows(origin.owner) &&
+                            origin.dictionaryMode == state.mode &&
+                            viewModel.uiState.value.mode == state.mode &&
+                            viewModel.uiState.value.detail === detail &&
+                            suggestionLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                        if (current() && origin != null) {
+                            val url = ContributionLink.url(detail.entry.headword, detail.entry.language.code, target.code)
+                                ?: ContributionLink.blankUrl
+                            scope.launch {
+                                settings.withCurrentDictionaryStudyOrigin(origin) {
+                                    if (current()) {
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                        } catch (_: android.content.ActivityNotFoundException) {
+                                            Toast.makeText(context, R.string.contribution_open_failed, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     onQueueForPractice = { viewModel.queueForPractice() },
                     onMarkKnown = { viewModel.markAsKnown() },
                     onEntryClick = onEntryClick,
@@ -447,6 +510,7 @@ private fun DetailContent(
     onShare: () -> Unit,
     onOpenAi: () -> Unit,
     onSuggestExample: (() -> Unit)?,
+    onSuggestContribution: () -> Unit,
     onQueueForPractice: () -> Unit,
     onMarkKnown: () -> Unit,
     onEntryClick: (Long) -> Unit,
@@ -822,6 +886,17 @@ private fun DetailContent(
                         }
                     }
                 }
+            }
+        }
+
+        item(key = "suggest_contribution") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(
+                    onClick = onSuggestContribution,
+                    enabled = ContributionLink.enabled,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.contribution_suggest)) }
+                if (!ContributionLink.enabled) Text(stringResource(R.string.contribution_unavailable))
             }
         }
 
