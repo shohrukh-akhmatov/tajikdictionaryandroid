@@ -731,6 +731,8 @@ private fun DetailContent(
         // Language-grouped Translations (1-tap reveal in Bridge / Immersion modes)
         val translationCardState = entryTranslationCardState(
             senseGroups.isNotEmpty(), generalGlossHints.isNotEmpty(), translationsRevealed,
+            hasRelatedPreviews = detail.synonyms.any { it.preview.isNotBlank() } ||
+                detail.relatedWords.any { it.preview.isNotBlank() },
         )
         if (translationCardState != EntryTranslationCardState.HIDDEN) {
             item(key = "senses_card") {
@@ -1266,15 +1268,18 @@ internal fun generalLearnerGlossHints(
     targetLanguage: Language,
     hasTargetGroup: Boolean,
 ): List<String> = if (hasTargetGroup) emptyList() else senseGlosses.asSequence().mapNotNull {
-    it[targetLanguage.code]?.takeIf { gloss -> gloss.isNotBlank() }
+    it[targetLanguage.code]?.trim()?.takeIf { gloss -> gloss.isNotEmpty() }
 }.distinct().take(6).toList()
 
 internal enum class EntryTranslationCardState { HIDDEN, REVEAL, ENTRY_GROUPS, GENERAL_HINTS }
 
 internal fun entryTranslationCardState(
     hasOrdinaryGroups: Boolean, hasGeneralHints: Boolean, revealed: Boolean,
+    hasRelatedPreviews: Boolean = false,
 ): EntryTranslationCardState = when {
-    !hasOrdinaryGroups && !hasGeneralHints -> EntryTranslationCardState.HIDDEN
+    !hasOrdinaryGroups && !hasGeneralHints -> if (hasRelatedPreviews && !revealed) {
+        EntryTranslationCardState.REVEAL
+    } else EntryTranslationCardState.HIDDEN
     !revealed -> EntryTranslationCardState.REVEAL
     hasOrdinaryGroups -> EntryTranslationCardState.ENTRY_GROUPS
     else -> EntryTranslationCardState.GENERAL_HINTS

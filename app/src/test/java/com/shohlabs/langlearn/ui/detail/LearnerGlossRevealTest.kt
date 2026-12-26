@@ -10,7 +10,7 @@ class LearnerGlossRevealTest {
     fun learnerOnlyGlossIsDeduplicatedAndRevealsInOneGeneralCard() {
         val glosses = listOf(
             mapOf(Language.TAJIK.code to "маъно", Language.RUSSIAN.code to "other"),
-            mapOf(Language.TAJIK.code to "маъно"),
+            mapOf(Language.TAJIK.code to " маъно "),
             mapOf(Language.TAJIK.code to "дуюм"),
             mapOf(Language.TAJIK.code to " "),
         )
@@ -35,6 +35,14 @@ class LearnerGlossRevealTest {
         for (revealed in listOf(false, true)) {
             assertEquals(EntryTranslationCardState.HIDDEN, entryTranslationCardState(false, false, revealed))
         }
+    }
+
+    @Test
+    fun relatedPreviewOnlyCanBeRevealedWithoutLeavingEmptyCard() {
+        assertEquals(EntryTranslationCardState.REVEAL, entryTranslationCardState(false, false, false, hasRelatedPreviews = true))
+        assertEquals(EntryTranslationCardState.HIDDEN, entryTranslationCardState(false, false, true, hasRelatedPreviews = true))
+        assertEquals(EntryTranslationCardState.HIDDEN, entryTranslationCardState(false, false, false, hasRelatedPreviews = false))
+        assertEquals(EntryTranslationCardState.ENTRY_GROUPS, entryTranslationCardState(true, false, true, hasRelatedPreviews = true))
     }
 
     @Test
