@@ -70,6 +70,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -572,8 +575,90 @@ private val ttsInitExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "TtsSpeakerInit").apply { isDaemon = true }
 }
 
+/** A resumed surface earns a fresh local visit. Retirement is permanent;
+ * callbacks carrying an old visit cannot use a resumed replacement. */
 @Stable
-class TtsSpeaker(
+internal class TtsPlaybackSurface(initiallyActive: Boolean) {
+    private val visitState = mutableStateOf<Any?>(if (initiallyActive) Any() else null)
+    @Volatile private var retired = false
+
+    fun current(): Any? = visitState.value.takeUnless { retired }
+    fun admits(expected: Any?): Boolean = expected != null && current() === expected
+    @Synchronized fun resume() {
+        if (!retired && visitState.value == null) visitState.value = Any()
+    }
+    @Synchronized fun pause(): Any? = visitState.value.also { visitState.value = null }
+    @Synchronized fun retire(): Any? {
+        retired = true
+        return pause()
+    }
+}
+
+/** Main-looper gate for the shared engine and bundled player. A stop belongs
+ * only to the surface/visit that successfully acquired playback. */
+internal class TtsPlaybackOwnership {
+    class Receipt(val surface: TtsPlaybackSurface, val visit: Any)
+    private var active: Receipt? = null
+
+    fun acquire(surface: TtsPlaybackSurface, visit: Any): Receipt? {
+        if (!surface.admits(visit)) return null
+        return Receipt(surface, visit).also { active = it }
+    }
+
+    fun current(receipt: Receipt): Boolean =
+        active === receipt && receipt.surface.admits(receipt.visit)
+
+    fun release(surface: TtsPlaybackSurface, visit: Any): Boolean {
+        val held = active ?: return false
+        if (held.surface !== surface || held.visit !== visit) return false
+        active = null
+        return true
+    }
+
+    fun clear() { active = null }
+}
+
+/** Lightweight per-surface facade over one retained native TTS engine. */
+@Stable
+class TtsSpeaker private constructor(
+    private val core: TtsSpeakerCore,
+    private val surface: TtsPlaybackSurface,
+    private val ownsCore: Boolean,
+) {
+    constructor(context: Context, audioPlayer: SentenceAudioPlayer? = null) :
+        this(TtsSpeakerCore(context, audioPlayer), TtsPlaybackSurface(true), true)
+
+    internal fun surfaceHandle(initiallyActive: Boolean): TtsSpeaker =
+        TtsSpeaker(core, TtsPlaybackSurface(initiallyActive), false)
+
+    val isReady: Boolean get() = surface.current() != null && core.isReady
+    val hasTajikVoice: Boolean get() = surface.current() != null && core.hasTajikVoice
+    val hasUzbekVoice: Boolean get() = surface.current() != null && core.hasUzbekVoice
+
+    fun canSpeak(language: Language, text: String = ""): Boolean =
+        surface.current() != null && core.canSpeak(language, text)
+
+    fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
+        val visit = surface.current() ?: return
+        core.speak(surface, visit, text, language, speechRate, utteranceId)
+    }
+
+    fun stop() {
+        val visit = surface.current() ?: return
+        core.stop(surface, visit)
+    }
+
+    internal fun resumeSurface() = surface.resume()
+    internal fun pauseSurface() { surface.pause()?.let { core.stop(surface, it) } }
+
+    fun shutdown() {
+        val visit = surface.retire()
+        if (ownsCore) core.shutdown()
+        else if (visit != null) core.stop(surface, visit)
+    }
+}
+
+private class TtsSpeakerCore(
     context: Context,
     private val audioPlayer: SentenceAudioPlayer? = null,
 ) {
@@ -589,6 +674,7 @@ class TtsSpeaker(
     private val speakerId = UUID.randomUUID().toString()
     private var focusRequest: AudioFocusRequest? = null
     private var speakToken = 0L
+    private val playbackOwnership = TtsPlaybackOwnership()
     private var activeUtteranceId: String? = null
     private val ttsLock = Any()
     @Volatile private var isShutDown = false
@@ -740,9 +826,10 @@ class TtsSpeaker(
         return canSpeakWithTts(language)
     }
 
-    private fun speakWithTts(text: String, language: Language, speechRate: Float, token: Long) {
+    private fun speakWithTts(text: String, language: Language, speechRate: Float, token: Long,
+                             owner: TtsPlaybackOwnership.Receipt) {
         val engine = ttsInstance ?: return
-        if (isShutDown || speakToken != token || !isReady || text.isBlank()) return
+        if (isShutDown || speakToken != token || !playbackOwnership.current(owner) || !isReady || text.isBlank()) return
         audioPlayer?.stop()
         val locale = preferredLocale(language)
         // Re-enumerate at the actual action: availability may have changed
@@ -758,6 +845,7 @@ class TtsSpeaker(
             offlineLanguages = offlineLanguages - language
             return
         }
+        if (isShutDown || speakToken != token || !playbackOwnership.current(owner)) return
         val focused = try { requestTtsFocus() } catch (_: RuntimeException) { false }
         if (!focused) return
         // Do not use caller-provided IDs (some contain the spoken word).
@@ -765,7 +853,8 @@ class TtsSpeaker(
         activeUtteranceId = nativeId
         val result = try {
             if (engine.setSpeechRate(speechRate) == TextToSpeech.SUCCESS &&
-                confirmsInstalledOfflineVoice(selected, observeVoice(engine.voice), locale)) {
+                confirmsInstalledOfflineVoice(selected, observeVoice(engine.voice), locale) &&
+                !isShutDown && speakToken == token && playbackOwnership.current(owner)) {
                 engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, nativeId)
             } else TextToSpeech.ERROR
         } catch (_: RuntimeException) { TextToSpeech.ERROR }
@@ -777,37 +866,42 @@ class TtsSpeaker(
     }
 
     @Suppress("UNUSED_PARAMETER")
-    fun speak(text: String, language: Language, speechRate: Float = 1.0f, utteranceId: String = "utterance") {
+    fun speak(surface: TtsPlaybackSurface, visit: Any, text: String, language: Language,
+              speechRate: Float, utteranceId: String) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { speak(text, language, speechRate, utteranceId) }
+            // Capture the actual visit now, never obtain a replacement on delivery.
+            mainHandler.post { speak(surface, visit, text, language, speechRate, utteranceId) }
             return
         }
         if (isShutDown) return
+        val owner = playbackOwnership.acquire(surface, visit) ?: return
         speakToken += 1
         val token = speakToken
         retireTtsFocus()
         try { tts?.stop() } catch (_: RuntimeException) { }
-        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true) {
+        audioPlayer?.stop()
+        if (text.isNotBlank() && audioPlayer?.hasAudioFor(language, text) == true &&
+            !isShutDown && speakToken == token && playbackOwnership.current(owner)) {
             if (audioPlayer.playSentence(
                     language,
                     text,
                     speechRate,
-                    onFailure = { speakWithTts(text, language, speechRate, token) },
-                    admitPlayback = { !isShutDown && speakToken == token },
+                    onFailure = { speakWithTts(text, language, speechRate, token, owner) },
+                    admitPlayback = { !isShutDown && speakToken == token && playbackOwnership.current(owner) },
                 )
             ) {
                 return
             }
         }
-        speakWithTts(text, language, speechRate, token)
+        speakWithTts(text, language, speechRate, token, owner)
     }
 
-    fun stop() {
+    fun stop(surface: TtsPlaybackSurface, visit: Any) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { stop() }
+            mainHandler.post { stop(surface, visit) }
             return
         }
-        if (isShutDown) return
+        if (isShutDown || !playbackOwnership.release(surface, visit)) return
         speakToken += 1
         retireTtsFocus()
         try { tts?.stop() } catch (_: RuntimeException) { }
@@ -826,6 +920,7 @@ class TtsSpeaker(
             tts = null
             existing
         }
+        playbackOwnership.clear()
         speakToken += 1
         retireTtsFocus()
         isReady = false
@@ -840,17 +935,30 @@ class TtsSpeaker(
 @Composable
 fun rememberTtsSpeaker(): TtsSpeaker {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appContainer = (context.applicationContext as? TajikDictionaryApp)?.container
-    if (appContainer != null) {
-        val speaker = appContainer.sharedTtsSpeaker
-        DisposableEffect(speaker) {
-            onDispose { speaker.stop() }
-        }
-        return speaker
+    val speaker = remember(context, appContainer, lifecycle) {
+        val active = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        appContainer?.sharedTtsSpeaker?.surfaceHandle(active)
+            ?: TtsSpeaker(context, null).also { if (!active) it.pauseSurface() }
     }
-    val speaker = remember(context) { TtsSpeaker(context, null) }
-    DisposableEffect(speaker) {
-        onDispose { speaker.shutdown() }
+    DisposableEffect(speaker, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> speaker.resumeSurface()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> speaker.pauseSurface()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) speaker.resumeSurface()
+        else speaker.pauseSurface()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            // Shared handles retire only their own exact visit; the retained
+            // app-wide native engine and a successor surface remain alive.
+            speaker.shutdown()
+        }
     }
     return speaker
 }
