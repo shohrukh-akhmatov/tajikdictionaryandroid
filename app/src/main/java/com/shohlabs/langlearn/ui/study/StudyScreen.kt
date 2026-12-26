@@ -154,6 +154,11 @@ internal fun classicStudyActionAdmitted(expected: ClassicStudyRecovery, actual: 
                                         mountCurrent: Boolean, writerPending: Boolean, failed: Boolean): Boolean =
     expected === actual && sameRound && sameIndex && visitCurrent && mountCurrent && !writerPending && !failed
 
+internal fun classicStudyMountMatches(originalOwner: Any, currentOwner: Any,
+                                      originalFrame: Any, currentFrame: Any,
+                                      originalWitness: Any, currentWitness: Any): Boolean =
+    originalOwner == currentOwner && originalFrame === currentFrame && originalWitness === currentWitness
+
 internal fun classicStudyCanReopen(retiredByLifecycle: Boolean, visitRetired: Boolean,
                                    writerPending: Boolean, exactMountCurrent: Boolean,
                                    ordinaryRound: Boolean): Boolean =
@@ -203,13 +208,16 @@ fun StudyScreen(
     val owner by settings.generalLearningOwnership.collectAsStateWithLifecycle(initialValue = null)
     val frame by settings.practicePresentation.collectAsStateWithLifecycle()
     val witness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    // A fresh visit may never recapture a different owner after its button
+    // was admitted. Carry the exact original mount across recomposition.
+    var restartFence by remember(dictionary, userData, settings) { mutableStateOf<ClassicStudyMount?>(null) }
     var visitEpoch by remember(dictionary, userData, settings) { mutableStateOf(Any()) }
     val renderedVisitEpoch = visitEpoch
     val visit = remember(dictionary, userData, settings, renderedVisitEpoch) { ClassicStudyVisit() }
     DisposableEffect(visit) { onDispose { visit.revoke() } }
     BackHandler { visit.revoke(); onBack() }
     var roundToken by remember(visit) { mutableStateOf(requireNotNull(visit.current())) }
-    var frozenMount by remember(visit) { mutableStateOf<ClassicStudyMount?>(null) }
+    var frozenMount by remember(visit) { mutableStateOf(restartFence) }
     val mount = frozenMount
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -322,8 +330,8 @@ fun StudyScreen(
                     frozenMount = it
                 }
             }
-            if (mounted.receipt.settingsOwner != expected || mounted.frame !== renderedFrame ||
-                mounted.witness !== physical || !currentMount(mounted)) return@LaunchedEffect
+            if (!classicStudyMountMatches(mounted.receipt.settingsOwner, expected, mounted.frame, renderedFrame,
+                    mounted.witness, physical) || !currentMount(mounted)) return@LaunchedEffect
             if (round?.token === generation) return@LaunchedEffect
             val snapshot = userData.readWordGameLaunchSnapshot(mounted.receipt, includeSaved = true)
             if (snapshot == null || !visit.allows(generation) || !currentMount(mounted)) {
@@ -564,7 +572,11 @@ fun StudyScreen(
                             // with exact original owner and no uncertain write can
                             // open a fresh visit and read fresh owned preimages.
                             if (visitEpoch === renderedVisitEpoch && canReopenFreshRound()) {
-                                visitEpoch = Any()
+                                val original = frozenMount
+                                if (original != null) {
+                                    restartFence = original
+                                    visitEpoch = Any()
+                                }
                             }
                         }, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.classic_study_fresh_round))
@@ -685,9 +697,11 @@ fun StudyScreen(
 
                     // All inputs use the exact rendered round/index. No advance or
                     // progress confirmation before the actual owned transaction ACK.
-                    val grade: (ReviewRating) -> Boolean = { rating ->
-                        val exact = classicStudyActionAdmitted(renderedRecovery, recovery, round === shown,
+                    fun actionCurrent(): Boolean =
+                        classicStudyActionAdmitted(renderedRecovery, recovery, round === shown,
                             currentIndex == index, visit.allows(shown.token), currentMount(shown.mount), gradingCard, failed)
+                    val grade: (ReviewRating) -> Boolean = { rating ->
+                        val exact = actionCurrent()
                         if (exact && renderedRecovery.localOnly) {
                             // No proof, repository call, FSRS grade or benefit write.
                             recovery = renderedRecovery.localReview()
@@ -754,7 +768,7 @@ fun StudyScreen(
                     val dragOffset = remember(shown.token, index) { Animatable(0f) }
                     var flyingOut by remember(shown.token, index) { mutableStateOf(false) }
                     val swipe: (Boolean) -> Unit = { right ->
-                        if (!flyingOut && !gradingCard && visit.allows(shown.token) && currentIndex == index) {
+                        if (!flyingOut && actionCurrent()) {
                             flyingOut = true
                             grade(if (right) ReviewRating.GOOD else ReviewRating.AGAIN)
                             scope.launch {
@@ -768,7 +782,7 @@ fun StudyScreen(
 
                     AppCard(
                         cornerRadius = 20.dp,
-                        onClick = { if (!flyingOut && !gradingCard && currentIndex == index && visit.allows(shown.token)) flipped = !flipped },
+                        onClick = { if (!flyingOut && actionCurrent()) flipped = !flipped },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -900,7 +914,7 @@ fun StudyScreen(
                         ) {
                             OutlinedButton(
                                 onClick = { gradeIfIdle(ReviewRating.AGAIN) },
-                                enabled = !gradingCard && !flyingOut && proof != null,
+                                enabled = !flyingOut && actionCurrent() && (renderedRecovery.localOnly || proof != null),
                                 modifier = Modifier.weight(1f),
                                 contentPadding = gradePadding,
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -909,13 +923,13 @@ fun StudyScreen(
                             ) { Text(stringResource(R.string.study_again)) }
                             FilledTonalButton(
                                 onClick = { gradeIfIdle(ReviewRating.GOOD) },
-                                enabled = !gradingCard && !flyingOut && proof != null,
+                                enabled = !flyingOut && actionCurrent() && (renderedRecovery.localOnly || proof != null),
                                 modifier = Modifier.weight(1f),
                                 contentPadding = gradePadding,
                             ) { Text(stringResource(R.string.study_good)) }
                             Button(
                                 onClick = { gradeIfIdle(ReviewRating.EASY) },
-                                enabled = !gradingCard && !flyingOut && proof != null,
+                                enabled = !flyingOut && actionCurrent() && (renderedRecovery.localOnly || proof != null),
                                 modifier = Modifier.weight(1f),
                                 contentPadding = gradePadding,
                             ) { Text(stringResource(R.string.study_easy)) }

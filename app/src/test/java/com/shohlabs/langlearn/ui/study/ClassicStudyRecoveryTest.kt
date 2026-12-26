@@ -69,6 +69,15 @@ class ClassicStudyRecoveryTest {
         assertFalse(admit(expected = local, actual = local.localReview()))
     }
 
+    @Test fun freshVisitStillRequiresOriginalOwnerFrameAndWitnessAfterClick() {
+        val frame = Any()
+        val witness = Any()
+        assertTrue(classicStudyMountMatches("original", "original", frame, frame, witness, witness))
+        assertFalse(classicStudyMountMatches("original", "replacement", frame, frame, witness, witness))
+        assertFalse(classicStudyMountMatches("original", "original", frame, Any(), witness, witness))
+        assertFalse(classicStudyMountMatches("original", "original", frame, frame, witness, Any()))
+    }
+
     @Test fun onlyOrdinaryExactLifecycleRetirementAllowsFreshVisit() {
         assertTrue(classicStudyCanReopen(true, true, false, true, true))
         assertFalse(classicStudyCanReopen(false, true, false, true, true))
