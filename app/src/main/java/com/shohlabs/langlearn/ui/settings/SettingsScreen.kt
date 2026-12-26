@@ -71,6 +71,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -141,6 +142,26 @@ private data class ReminderPermissionRequest(
     val frame: PracticePresentation,
     val intent: Any,
 )
+
+/** In-memory explicit deletion confirmation. A new screen, learner, install,
+ * or stored account may never reuse it. Latching retirement keeps off-Main
+ * transport admission from resurrecting an invalidated confirmation. */
+private class SettingsDeletionIntent(
+    val receipt: LearnOwnerReceipt,
+    val frame: PracticePresentation,
+    val visit: Any,
+    val target: com.shohlabs.langlearn.data.cloud.FirebaseAuthSession.DeletionTarget,
+) {
+    private val active = java.util.concurrent.atomic.AtomicBoolean(true)
+    fun active(): Boolean = active.get()
+    fun retire() { active.set(false) }
+}
+
+internal enum class OnlineAccountDisplay { NO_ACCOUNT, HELD, PENDING }
+internal fun onlineAccountDisplay(hasStoredAccount: Boolean, deletionPending: Boolean): OnlineAccountDisplay =
+    if (deletionPending) OnlineAccountDisplay.PENDING
+    else if (hasStoredAccount) OnlineAccountDisplay.HELD
+    else OnlineAccountDisplay.NO_ACCOUNT
 
 /** Only these previously displayed, fixed public destinations may be opened. */
 internal enum class SettingsExternalTarget {
@@ -436,6 +457,152 @@ fun SettingsScreen(
     val renderedExternalOwner = observedExternalOwner?.takeIf {
         (it.registered || it.admitsAdultFeature) && settings.practicePresentation.value === externalFrame && externalFrame.allows(it)
     }
+    val deletionMountedWitness by userData.mountedLearnStoreWitness.collectAsStateWithLifecycle(initialValue = null)
+    var deletionConfirmation by remember(settings, externalLifecycle) { mutableStateOf<SettingsDeletionIntent?>(null) }
+    var deletionSending by remember(settings, externalLifecycle) { mutableStateOf<SettingsDeletionIntent?>(null) }
+    var deletionCapture by remember(settings, externalLifecycle) { mutableStateOf<Any?>(null) }
+    var hasStoredOnlineAccount by remember(settings, externalLifecycle) {
+        mutableStateOf(com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasStoredAccount())
+    }
+    var onlineDeletionPending by remember(settings, externalLifecycle) {
+        mutableStateOf(com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasPendingDeletion())
+    }
+    fun refreshOnlineAccountStatus() {
+        hasStoredOnlineAccount = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasStoredAccount()
+        onlineDeletionPending = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasPendingDeletion()
+    }
+    fun retireDeletion() {
+        deletionCapture = null
+        deletionConfirmation?.retire()
+        deletionConfirmation = null
+        deletionSending?.retire()
+    }
+    // Safe read-only admission at the IO transport's actual send boundary.
+    // No Compose state is sampled here; physical mount/frame are exact witnesses.
+    fun deletionDispatchCurrent(request: SettingsDeletionIntent): Boolean = request.active() &&
+        request.receipt.settingsAttachment.isCurrent.value &&
+        userData.isCurrentReaderLibraryMount(request.receipt, request.frame, request.receipt.mountedStore.witness)
+
+    fun deletionCurrent(request: SettingsDeletionIntent): Boolean =
+        deletionDispatchCurrent(request) && externalGate.visit === request.visit &&
+            observedExternalOwner == request.receipt.settingsOwner && externalFrame === request.frame &&
+            activeProfile.id == request.receipt.profileId && !activeProfile.isChild &&
+            externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            !externalGate.changingLocale && parentGateAction == null
+
+    DisposableEffect(settings, externalLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshOnlineAccountStatus()
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY) retireDeletion()
+        }
+        externalLifecycle.addObserver(observer)
+        onDispose { retireDeletion(); externalLifecycle.removeObserver(observer) }
+    }
+    SideEffect {
+        deletionConfirmation?.let { if (!deletionCurrent(it)) retireDeletion() }
+        deletionSending?.let { if (!deletionCurrent(it)) it.retire() }
+    }
+
+    fun openDeletionConfirmation() {
+        val owner = renderedExternalOwner ?: return
+        val frame = externalFrame
+        val visit = externalGate.visit
+        val witness = deletionMountedWitness ?: return
+        if (owner.kind != ProfileKind.ADULT || owner.learner.profileId != activeProfile.id ||
+            activeProfile.isChild || deletionCapture != null || deletionConfirmation != null || deletionSending != null ||
+            externalGate.changingLocale || parentGateAction != null ||
+            !externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val capture = Any()
+        deletionCapture = capture
+        fun current(): Boolean = deletionCapture === capture && externalGate.visit === visit &&
+            observedExternalOwner == owner && activeProfile.id == owner.learner.profileId &&
+            !activeProfile.isChild && settings.practicePresentation.value === frame && frame.allows(owner) &&
+            deletionMountedWitness === witness && userData.currentLearnStoreWitness() === witness &&
+            !externalGate.changingLocale && parentGateAction == null &&
+            externalLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        scope.launch {
+            try {
+                val receipt = userData.captureLearnOwnerReceipt(owner)
+                val installId = settings.installId.first().takeIf { it.isNotBlank() }
+                if (!current()) return@launch
+                if (receipt == null || installId == null || receipt.mountedStore.witness !== witness ||
+                    !userData.isCurrentReaderLibraryMount(receipt, frame, witness)) {
+                    refreshOnlineAccountStatus()
+                    android.widget.Toast.makeText(context, R.string.online_account_deletion_association_unavailable,
+                        android.widget.Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val target = withContext(Dispatchers.IO) {
+                    com.shohlabs.langlearn.data.cloud.FirebaseAuthSession.captureDeletionTarget(installId)
+                }
+                if (!current()) return@launch
+                if (target == null || settings.installId.first() != installId) {
+                    refreshOnlineAccountStatus()
+                    android.widget.Toast.makeText(context, R.string.online_account_deletion_association_unavailable,
+                        android.widget.Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val request = SettingsDeletionIntent(receipt, frame, visit, target)
+                userData.withCurrentLearnOwnerReceipt(receipt) {
+                    if (current() && deletionCurrent(request)) deletionConfirmation = request
+                    else request.retire()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) android.widget.Toast.makeText(context, R.string.online_account_deletion_association_unavailable,
+                    android.widget.Toast.LENGTH_SHORT).show()
+            } finally { if (deletionCapture === capture) deletionCapture = null }
+        }
+    }
+
+    fun confirmOnlineDeletion(request: SettingsDeletionIntent) {
+        if (deletionConfirmation !== request || deletionSending != null || !deletionCurrent(request)) {
+            request.retire()
+            if (deletionConfirmation === request) deletionConfirmation = null
+            return
+        }
+        deletionConfirmation = null
+        deletionSending = request
+        scope.launch {
+            try {
+                suspend fun admitOriginalMount(): Boolean = withContext(Dispatchers.Main.immediate) {
+                    if (deletionSending !== request || !deletionCurrent(request) ||
+                        settings.installId.first() != request.target.installId) return@withContext false
+                    var admitted = false
+                    val exact = userData.withCurrentLearnOwnerReceipt(request.receipt) {
+                        admitted = deletionSending === request && deletionCurrent(request)
+                    }
+                    exact && admitted && deletionCurrent(request)
+                }
+                if (!admitOriginalMount()) return@launch
+                val result = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.deleteOnlineAccount(
+                    settings, request.target, ::admitOriginalMount, { deletionDispatchCurrent(request) },
+                )
+                refreshOnlineAccountStatus()
+                if (deletionSending === request && deletionCurrent(request)) {
+                    android.widget.Toast.makeText(context, context.getString(when (result) {
+                        com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.UNCONFIRMED -> R.string.online_account_deletion_unconfirmed
+                        com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.REQUESTED_PENDING -> R.string.online_account_deletion_pending
+                        com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.FAILED -> R.string.online_account_deletion_failed
+                    }), android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                refreshOnlineAccountStatus()
+                if (deletionSending === request && deletionCurrent(request))
+                    android.widget.Toast.makeText(context,
+                        if (onlineDeletionPending) R.string.online_account_deletion_unconfirmed else R.string.online_account_deletion_failed,
+                        android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+                request.retire()
+                if (deletionSending === request) deletionSending = null
+            }
+        }
+    }
+
     val renderedExternalVisit = externalGate.visit
     val learnerPreferences = observedLearnerPreferences?.takeIf {
         it.matches(activeProfile, settings.practicePresentation.value) && it.frame === externalFrame
@@ -1526,61 +1693,59 @@ fun SettingsScreen(
             }
             }
             if (!activeProfile.isChild) {
-                var showDeleteConfirm by remember { mutableStateOf(false) }
-                var deleting by remember { mutableStateOf(false) }
-                val hasAccount = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator.hasStoredAccount()
+                val display = onlineAccountDisplay(hasStoredOnlineAccount, onlineDeletionPending)
                 androidx.compose.material3.ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Online Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.online_account_title),
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            if (hasAccount) "Online duels account connected." else "Not connected yet.",
+                            stringResource(when (display) {
+                                OnlineAccountDisplay.NO_ACCOUNT -> R.string.online_account_none
+                                OnlineAccountDisplay.HELD -> R.string.online_account_held
+                                OnlineAccountDisplay.PENDING -> R.string.online_account_pending_state
+                            }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (hasAccount) {
+                        if (hasStoredOnlineAccount || onlineDeletionPending) {
                             OutlinedButton(
-                                enabled = !deleting,
-                                onClick = { showDeleteConfirm = true },
+                                enabled = deletionCapture == null && deletionSending == null &&
+                                    deletionConfirmation == null && renderedExternalOwner?.kind == ProfileKind.ADULT &&
+                                    deletionMountedWitness != null,
+                                onClick = ::openDeletionConfirmation,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (deleting) "Deleting…" else "Delete Online Account")
+                                Text(stringResource(when {
+                                    deletionCapture != null || deletionSending != null -> R.string.online_account_deletion_checking
+                                    onlineDeletionPending -> R.string.online_account_deletion_retry
+                                    else -> R.string.online_account_deletion_action
+                                }))
                             }
                         }
                     }
                 }
-                if (showDeleteConfirm) {
+                val request = deletionConfirmation
+                if (request != null && deletionCurrent(request)) {
                     androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { showDeleteConfirm = false },
-                        title = { Text("Delete Online Account?") },
-                        text = { Text("This deletes your anonymous online duel account and match pointers. Local dictionary data stays on this device.") },
+                        onDismissRequest = {
+                            request.retire()
+                            if (deletionConfirmation === request) deletionConfirmation = null
+                        },
+                        title = { Text(stringResource(R.string.online_account_deletion_title)) },
+                        text = { Text(stringResource(R.string.online_account_deletion_message)) },
                         confirmButton = {
-                            androidx.compose.material3.TextButton(onClick = {
-                                showDeleteConfirm = false
-                                deleting = true
-                                scope.launch {
-                                    try {
-                                        val result = com.shohlabs.langlearn.data.cloud.FirebaseOnlineIdentityCoordinator
-                                            .deleteOnlineAccount(context, settings, activeProfile.id, activeProfile.isChild)
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            context.getString(when (result) {
-                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.UNCONFIRMED -> R.string.online_account_deletion_unconfirmed
-                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.REQUESTED_PENDING -> R.string.online_account_deletion_pending
-                                                com.shohlabs.langlearn.data.cloud.SupabaseSyncClient.AccountDeletionResult.FAILED -> R.string.online_account_deletion_failed
-                                            }),
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } finally { deleting = false }
-                                }
-                            }) { Text("Delete") }
+                            androidx.compose.material3.TextButton(onClick = { confirmOnlineDeletion(request) }) {
+                                Text(stringResource(R.string.online_account_deletion_confirm))
+                            }
                         },
                         dismissButton = {
-                            androidx.compose.material3.TextButton(onClick = { showDeleteConfirm = false }) {
-                                Text(stringResource(R.string.cancel))
-                            }
+                            androidx.compose.material3.TextButton(onClick = {
+                                request.retire()
+                                if (deletionConfirmation === request) deletionConfirmation = null
+                            }) { Text(stringResource(R.string.cancel)) }
                         },
                     )
                 }

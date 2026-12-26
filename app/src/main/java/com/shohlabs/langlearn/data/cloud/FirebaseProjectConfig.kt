@@ -231,13 +231,38 @@ object FirebaseAuthSession {
     internal fun registeredInstallMatches(stored: String?, existing: String): Boolean =
         existing.isNotBlank() && stored == existing
 
-    internal fun beginDeletion(installId: String): DeletionOwner? = synchronized(lock) {
+    /** Opaque, non-secret identity of the exact stored account shown for confirmation.
+     * Never creates a new installation or reserves a deletion operation. */
+    internal class DeletionTarget internal constructor(
+        val uid: String, val epoch: String, val installId: String, val generation: Long,
+        val pendingOperationId: String?,
+    ) {
+        override fun toString() = "DeletionTarget([redacted])"
+    }
+
+    internal fun deletionTargetMatches(expected: DeletionTarget, current: DeletionTarget): Boolean =
+        expected.uid == current.uid && expected.epoch == current.epoch &&
+            expected.installId == current.installId && expected.generation == current.generation &&
+            expected.pendingOperationId == current.pendingOperationId
+
+    internal fun captureDeletionTarget(installId: String): DeletionTarget? = synchronized(lock) {
         val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized null
         val uid = prefs.getString(KEY_UID, null)?.takeIf { it.isNotBlank() } ?: return@synchronized null
         val epoch = prefs.getString(KEY_OWNER_EPOCH, null)?.takeIf { it.isNotBlank() } ?: return@synchronized null
         if (prefs.getString(KEY_REFRESH_TOKEN, null).isNullOrBlank()) return@synchronized null
         if (!registeredInstallMatches(prefs.getString(KEY_REGISTERED_INSTALL, null), installId)) return@synchronized null
         if (mountedUid != null && (mountedUid != uid || mountedOwnerEpoch != epoch)) return@synchronized null
+        DeletionTarget(uid, epoch, installId, mountGeneration,
+            prefs.getString(KEY_DELETE_OPERATION, null)?.takeIf { it.isNotBlank() })
+    }
+
+    internal fun beginDeletion(expected: DeletionTarget, admits: () -> Boolean): DeletionOwner? = synchronized(lock) {
+        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return@synchronized null
+        val current = captureDeletionTarget(expected.installId) ?: return@synchronized null
+        if (!deletionTargetMatches(expected, current) || !admits()) return@synchronized null
+        val uid = current.uid
+        val epoch = current.epoch
+        val installId = current.installId
         val op = prefs.getString(KEY_DELETE_OPERATION, null)?.takeIf { it.isNotBlank() }
             ?: java.util.UUID.randomUUID().toString().also {
                 if (!prefs.edit().putString(KEY_DELETE_OPERATION, it).commit()) return@synchronized null

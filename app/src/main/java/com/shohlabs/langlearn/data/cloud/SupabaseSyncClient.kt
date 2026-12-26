@@ -1705,28 +1705,38 @@ object SupabaseSyncClient {
         }.getOrDefault(false)
     }
 
+    private fun isCanonicalOwnerGeneration(value: String): Boolean = value.length == 36 &&
+        value.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))
+
     internal fun registeredOwnerEpoch(response: JSONObject, uid: String, installId: String): String? {
+        val required = setOf("ok", "uid", "installId", "ownerEpoch", "replayed")
+        val keys = response.keys().asSequence().toSet()
+        if (keys != required && keys != required + "alias") return null
+        if (response.opt("replayed") !is Boolean ||
+            (response.has("alias") && response.opt("alias") !is String)) return null
         if (uid.isBlank() || installId.isBlank() || response.opt("ok") != true ||
             response.opt("uid") != uid || response.opt("installId") != installId) return null
         val epoch = response.opt("ownerEpoch") as? String ?: return null
-        return epoch.takeIf {
-            it.length == 36 && it.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))
-        }
+        return epoch.takeIf(::isCanonicalOwnerGeneration)
     }
 
     internal enum class AccountDeletionResult { REQUESTED_PENDING, UNCONFIRMED, FAILED }
 
     internal fun deletionRequestReceiptPending(
         response: JSONObject, operationId: String,
-    ): Boolean = response.opt("operationId") == operationId &&
+    ): Boolean = isCanonicalOwnerGeneration(operationId) && response.keys().asSequence().toSet() ==
+        setOf("requestAccepted", "deletionCompleted", "operationId", "status", "replayed") &&
+        response.opt("replayed") is Boolean &&
+        response.opt("operationId") == operationId &&
         response.opt("requestAccepted") == true &&
         response.opt("deletionCompleted") == false &&
         response.opt("status") == "requested"
 
     internal suspend fun requestAccountDeletion(
         owner: FirebaseAuthSession.DeletionOwner,
+        dispatchCurrent: () -> Boolean,
     ): AccountDeletionResult = withContext(Dispatchers.IO) {
-        if (!FirebaseAuthSession.isCurrentDeletion(owner)) return@withContext AccountDeletionResult.UNCONFIRMED
+        if (!dispatchCurrent() || !FirebaseAuthSession.isCurrentDeletion(owner)) return@withContext AccountDeletionResult.UNCONFIRMED
         if (!isFirebaseFunctionsActive) return@withContext AccountDeletionResult.UNCONFIRMED
         runCatching {
             val body = JSONObject()
@@ -1736,9 +1746,9 @@ object SupabaseSyncClient {
                 .put("expectedOwnerEpoch", owner.epoch)
                 .put("confirmAccountDeletion", true)
             val raw = postFirebaseFunction("requestAccountDeletion", body,
-                deletionOwner = owner) ?: return@runCatching AccountDeletionResult.UNCONFIRMED
+                deletionOwner = owner, deletionDispatchCurrent = dispatchCurrent) ?: return@runCatching AccountDeletionResult.UNCONFIRMED
             // This endpoint only acknowledges a request; it is not a verified cascade-completion route.
-            if (FirebaseAuthSession.isCurrentDeletion(owner) && deletionRequestReceiptPending(JSONObject(raw), owner.operationId))
+            if (dispatchCurrent() && FirebaseAuthSession.isCurrentDeletion(owner) && deletionRequestReceiptPending(JSONObject(raw), owner.operationId))
                 AccountDeletionResult.REQUESTED_PENDING else AccountDeletionResult.UNCONFIRMED
         }.getOrDefault(AccountDeletionResult.UNCONFIRMED)
     }
@@ -1874,16 +1884,30 @@ object SupabaseSyncClient {
         return CallableAuthHeaders(idToken, appCheckToken)
     }
 
+    internal fun parseCallableResult(raw: String): String? {
+        // Reject permissive JSONObject grammar, duplicate keys and trailing data first.
+        if (raw.indexOf('\u0000') >= 0 || !withinRemoteConfigDepth(raw)) return null
+        return runCatching {
+            val scanner = MiniJson.Scanner(StringReader(raw), strict = true)
+            val root = scanner.parseValue() as? Map<*, *> ?: return@runCatching null
+            scanner.skipWhitespace()
+            if (scanner.peek() != -1 || root.keys != setOf("result") || root["result"] !is Map<*, *>)
+                return@runCatching null
+            JSONObject(raw).optJSONObject("result")?.toString()
+        }.getOrNull()
+    }
+
     private fun postFirebaseFunction(
         functionName: String,
         data: JSONObject,
         requireOwnerEpoch: Boolean = true,
         deletionOwner: FirebaseAuthSession.DeletionOwner? = null,
         registrationOwner: FirebaseAuthSession.RegistrationOwner? = null,
+        deletionDispatchCurrent: () -> Boolean = { false },
     ): String? {
         fun deletionAdmission(): Boolean = if (deletionOwner == null) !FirebaseAuthSession.deletionPending() &&
             (registrationOwner == null || (functionName == "registerUserAccount" && FirebaseAuthSession.isCurrentRegistration(registrationOwner)))
-            else functionName == "requestAccountDeletion" && FirebaseAuthSession.isCurrentDeletion(deletionOwner)
+            else functionName == "requestAccountDeletion" && deletionDispatchCurrent() && FirebaseAuthSession.isCurrentDeletion(deletionOwner)
         if (!isFirebaseFunctionsActive || !deletionAdmission()) return null
         val nowMs = System.currentTimeMillis()
         if (nowMs < callableRateLimitUntilMs) return null
@@ -1917,11 +1941,10 @@ object SupabaseSyncClient {
                 callableRateLimitUntilMs = System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS
                 return null
             }
-            if (status in 200..299) {
+            if (status == 200) {
                 val text = conn.inputStream.bufferedReader().readText()
                 if (!current()) return null
-                val obj = JSONObject(text)
-                obj.optJSONObject("result")?.toString() ?: text
+                parseCallableResult(text)
             } else null
         } catch (_: Throwable) {
             null

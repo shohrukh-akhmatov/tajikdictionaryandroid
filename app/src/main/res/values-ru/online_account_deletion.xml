@@ -3,4 +3,15 @@
     <string name="online_account_deletion_unconfirmed">Удаление пока не подтверждено. Данные для повторной попытки сохранены; сетевые функции приостановлены.</string>
     <string name="online_account_deletion_pending">Запрос на удаление принят. Завершение пока не подтверждено; сетевые функции приостановлены.</string>
     <string name="online_account_deletion_failed">Не удалось начать удаление онлайн-аккаунта.</string>
+    <string name="online_account_title">Онлайн-аккаунт</string>
+    <string name="online_account_none">Сохранённого онлайн-аккаунта нет.</string>
+    <string name="online_account_held">Онлайн-аккаунт сохранён. Сетевые дуэли пока недоступны.</string>
+    <string name="online_account_pending_state">Удаление ожидается или не подтверждено. Сетевые функции приостановлены.</string>
+    <string name="online_account_deletion_checking">Проверка…</string>
+    <string name="online_account_deletion_retry">Повторить запрос на удаление</string>
+    <string name="online_account_deletion_action">Запросить удаление онлайн-аккаунта</string>
+    <string name="online_account_deletion_title">Запросить удаление онлайн-аккаунта?</string>
+    <string name="online_account_deletion_message">Будет отправлен запрос на удаление аккаунта. Локальный словарь и данные обучения останутся на устройстве.</string>
+    <string name="online_account_deletion_confirm">Запросить удаление</string>
+    <string name="online_account_deletion_association_unavailable">Не удалось подтвердить зарегистрированную установку для этого аккаунта. Данные для входа сохранены.</string>
 </resources>

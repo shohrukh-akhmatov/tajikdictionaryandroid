@@ -3,4 +3,15 @@
     <string name="online_account_deletion_unconfirmed">O‘chirish hali tasdiqlanmadi. Qayta urinish uchun kirish ma’lumotlari saqlandi; onlayn funksiyalar vaqtincha to‘xtatildi.</string>
     <string name="online_account_deletion_pending">O‘chirish so‘rovi qabul qilindi. Yakunlangani hali tasdiqlanmadi; onlayn funksiyalar vaqtincha to‘xtatildi.</string>
     <string name="online_account_deletion_failed">Onlayn hisobni o‘chirishni boshlash imkoni bo‘lmadi.</string>
+    <string name="online_account_title">Onlayn hisob</string>
+    <string name="online_account_none">Saqlangan onlayn hisob yo‘q.</string>
+    <string name="online_account_held">Onlayn hisob saqlangan. Onlayn duellar hozircha mavjud emas.</string>
+    <string name="online_account_pending_state">O‘chirish kutilmoqda yoki tasdiqlanmagan. Onlayn funksiyalar to‘xtatilgan.</string>
+    <string name="online_account_deletion_checking">Tekshirilmoqda…</string>
+    <string name="online_account_deletion_retry">O‘chirish so‘rovini takrorlash</string>
+    <string name="online_account_deletion_action">Onlayn hisobni o‘chirishni so‘rash</string>
+    <string name="online_account_deletion_title">Onlayn hisobni o‘chirish so‘ralsinmi?</string>
+    <string name="online_account_deletion_message">Onlayn hisobni o‘chirish so‘rovi yuboriladi. Mahalliy lug‘at va o‘quv ma’lumotlari qurilmada qoladi.</string>
+    <string name="online_account_deletion_confirm">O‘chirishni so‘rash</string>
+    <string name="online_account_deletion_association_unavailable">Bu hisobning ro‘yxatdan o‘tgan o‘rnatmasini tasdiqlab bo‘lmadi. Kirish ma’lumotlari saqlandi.</string>
 </resources>

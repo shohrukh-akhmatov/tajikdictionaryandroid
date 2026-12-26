@@ -3,4 +3,15 @@
     <string name="online_account_deletion_unconfirmed">Ҳазф ҳанӯз тасдиқ нашудааст. Маълумоти воридшавӣ барои кӯшиши такрорӣ нигоҳ дошта шудааст; имкониятҳои онлайн муваққатан қатъ шудаанд.</string>
     <string name="online_account_deletion_pending">Дархости ҳазф қабул шуд. Анҷом ҳанӯз тасдиқ нашудааст; имкониятҳои онлайн муваққатан қатъ шудаанд.</string>
     <string name="online_account_deletion_failed">Ҳазфи ҳисоби онлайн оғоз нашуд.</string>
+    <string name="online_account_title">Ҳисоби онлайн</string>
+    <string name="online_account_none">Ҳисоби онлайни захирашуда нест.</string>
+    <string name="online_account_held">Ҳисоби онлайн захира шудааст. Дуэлҳои онлайн ҳоло дастрас нестанд.</string>
+    <string name="online_account_pending_state">Ҳазф дар интизор аст ё тасдиқ нашудааст. Имкониятҳои онлайн муваққатан қатъ шудаанд.</string>
+    <string name="online_account_deletion_checking">Санҷиш…</string>
+    <string name="online_account_deletion_retry">Такрори дархости ҳазф</string>
+    <string name="online_account_deletion_action">Дархости ҳазфи ҳисоби онлайн</string>
+    <string name="online_account_deletion_title">Ҳазфи ҳисоби онлайнро дархост мекунед?</string>
+    <string name="online_account_deletion_message">Дархости ҳазфи ҳисоби онлайн фиристода мешавад. Луғат ва маълумоти омӯзишии маҳаллӣ дар дастгоҳ мемонанд.</string>
+    <string name="online_account_deletion_confirm">Дархости ҳазф</string>
+    <string name="online_account_deletion_association_unavailable">Сабти ин ҳисоб дар дастгоҳ тасдиқ нашуд. Маълумоти воридшавӣ нигоҳ дошта шудааст.</string>
 </resources>

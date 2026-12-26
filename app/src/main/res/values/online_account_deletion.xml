@@ -3,4 +3,15 @@
     <string name="online_account_deletion_unconfirmed">Deletion is not yet confirmed. Your credentials are retained for retry; online features are paused.</string>
     <string name="online_account_deletion_pending">Deletion requested. Completion is not yet confirmed; online features are paused.</string>
     <string name="online_account_deletion_failed">Could not start online account deletion.</string>
+    <string name="online_account_title">Online account</string>
+    <string name="online_account_none">No stored online account.</string>
+    <string name="online_account_held">Online account stored. Online duels are currently unavailable.</string>
+    <string name="online_account_pending_state">Deletion is pending or unconfirmed. Online features are paused.</string>
+    <string name="online_account_deletion_checking">Checking…</string>
+    <string name="online_account_deletion_retry">Retry deletion request</string>
+    <string name="online_account_deletion_action">Request online account deletion</string>
+    <string name="online_account_deletion_title">Request online account deletion?</string>
+    <string name="online_account_deletion_message">This requests deletion of your online account. Your local dictionary and learning data stay on this device.</string>
+    <string name="online_account_deletion_confirm">Request deletion</string>
+    <string name="online_account_deletion_association_unavailable">Could not verify this account’s registered installation. Credentials have been retained.</string>
 </resources>
