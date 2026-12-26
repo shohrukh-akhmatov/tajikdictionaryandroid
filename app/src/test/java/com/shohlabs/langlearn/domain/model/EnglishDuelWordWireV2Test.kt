@@ -13,10 +13,10 @@ class EnglishDuelWordWireV2Test {
     private fun prepare(
         word: String, required: String = "a", used: Set<Long> = emptySet(),
         revoked: Set<String>? = emptySet(), room: String? = protocol,
-        seq: Int = 0, testEngine: DuelWordEngine = engine,
+        seq: Int = 0, testEngine: DuelWordEngine = engine, minLength: Int = 2,
     ) = EnglishDuelWordWireV2.prepareMove(
         room, testEngine, "match_1", "12345678-1234-4234-8234-123456789abc",
-        "fixture-v2", seq, "op_1", word, required, used, 2, "", revoked,
+        "fixture-v2", seq, "op_1", word, required, used, minLength, "", revoked,
     )
 
     @Test fun exactTextOnlyPayloadAndLegacyShapeIsNotSelected() {
@@ -32,6 +32,9 @@ class EnglishDuelWordWireV2Test {
         assertNull(prepare("apple", seq = -1))
         assertNull(prepare("apple", seq = 65_537))
         assertNotNull(prepare("apple", seq = 65_536))
+        assertNull(prepare("apple", minLength = 1))
+        assertNull(prepare("apple", minLength = 6))
+        assertNotNull(prepare("apple", minLength = 5))
         listOf("Apple ", " Apple", "App1e", "App\u043Be", "apple\n", "a".repeat(65), "unknown").forEach {
             assertNull(it, prepare(it))
         }
@@ -44,9 +47,10 @@ class EnglishDuelWordWireV2Test {
 
     @Test fun receivedWordMustBeCanonicalAndIndependentlyApproved() {
         fun verify(event: Map<String, Any?>, next: String = "e", used: Set<Long> = emptySet(),
-                   revoked: Set<String>? = emptySet(), version: String = "fixture-v2") =
+                   revoked: Set<String>? = emptySet(), version: String = "fixture-v2",
+                   expectedRevision: Long = 2L) =
             EnglishDuelWordWireV2.verifyEventWord(
-                protocol, event, "12345678-1234-4234-8234-123456789abc", 2L, 1, 1,
+                protocol, event, "12345678-1234-4234-8234-123456789abc", expectedRevision, 1, 1,
                 engine, version, "a", next, used, 2, "", revoked,
             )
         val event = mapOf("g" to "12345678-1234-4234-8234-123456789abc", "r" to 2L,
@@ -60,6 +64,7 @@ class EnglishDuelWordWireV2Test {
         assertNull(verify(event - "wordProtocol"))
         assertNull(verify(event + ("g" to "different")))
         assertNull(verify(event + ("r" to 3L)))
+        assertNull(verify(event + ("r" to 1L), expectedRevision = 1L))
         assertNull(verify(event + ("s" to 2)))
         assertNull(verify(event + ("p" to 2)))
         assertNull(verify(event + ("op" to "bad op")))

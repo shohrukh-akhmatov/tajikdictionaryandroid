@@ -458,7 +458,7 @@ class DuelWordEngine(
         revokedFormIds: Set<String>,
     ): VerifiedEnglishDuelWord? {
         if (!englishWordV2Unambiguous || !EnglishDuelWordWireV2.isCanonicalWord(word) ||
-            minLength !in 1..32 ||
+            minLength !in 2..5 ||
             word.length < minLength ||
             requiredLetter.length != 1 || requiredLetter[0] !in 'a'..'z' ||
             word[0] != requiredLetter[0]) return null

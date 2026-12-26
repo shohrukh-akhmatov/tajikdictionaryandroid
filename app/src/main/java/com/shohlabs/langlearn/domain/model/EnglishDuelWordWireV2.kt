@@ -113,7 +113,8 @@ internal object EnglishDuelWordWireV2 {
         if (!qualified(negotiatedProtocol, engine, lexiconVersion, freshRevokedFormIds) ||
             event.keys != eventKeys || event["wordProtocol"] != PROTOCOL ||
             !generationSyntax.matches(expectedGeneration) || event["g"] != expectedGeneration ||
-            expectedEventRevision !in 1..MAX_SAFE || exactUInt(event["r"]) != expectedEventRevision ||
+            expectedEventRevision !in 1..MAX_SAFE || expectedEventRevision <= expectedEventSeq.toLong() ||
+            exactUInt(event["r"]) != expectedEventRevision ||
             expectedEventSeq !in 1..MAX_TURN_SEQ || exactUInt(event["s"], MAX_TURN_SEQ.toLong()) != expectedEventSeq.toLong() ||
             expectedMoverSlot !in 1..2 || exactUInt(event["p"], 2L) != expectedMoverSlot.toLong() ||
             (event["op"] as? String)?.let(metadataSyntax::matches) != true ||
