@@ -123,8 +123,6 @@ import com.shohlabs.langlearn.ui.share.WordSpotlight
 
 /** This is a public dictionary-word prefill, not a feedback submission. */
 internal object ContributionLink {
-    // Enable only after the website route and trusted submission provider are verified.
-    const val enabled = false
     const val blankUrl = "https://jahon.web.app/contributions/"
     private val languages = setOf("en", "ru", "tg", "uz")
     fun url(word: String, source: String, target: String): String? {
@@ -435,10 +433,16 @@ fun EntryDetailScreen(
                     )) {
                         { showSuggestionUnavailable(detail, renderedSuggestionOrigin, renderedSuggestionFrame) }
                     } else null,
+                    contributionAvailable = renderedSuggestionOrigin != null &&
+                        suggestionOwner == renderedSuggestionOrigin.owner &&
+                        renderedSuggestionFrame === settings.practicePresentation.value &&
+                        renderedSuggestionFrame.allows(renderedSuggestionOrigin.owner) &&
+                        renderedSuggestionOrigin.dictionaryMode == state.mode &&
+                        suggestionLifecycleState.isAtLeast(Lifecycle.State.RESUMED),
                     onSuggestContribution = {
                         val origin = renderedSuggestionOrigin
                         val target = state.mode.translationTarget(detail.entry.language)
-                        fun current() = ContributionLink.enabled && origin != null &&
+                        fun current() = origin != null &&
                             suggestionOrigin == origin && suggestionOwner == origin.owner &&
                             renderedSuggestionFrame === settings.practicePresentation.value &&
                             renderedSuggestionFrame.allows(origin.owner) &&
@@ -510,6 +514,7 @@ private fun DetailContent(
     onShare: () -> Unit,
     onOpenAi: () -> Unit,
     onSuggestExample: (() -> Unit)?,
+    contributionAvailable: Boolean,
     onSuggestContribution: () -> Unit,
     onQueueForPractice: () -> Unit,
     onMarkKnown: () -> Unit,
@@ -893,10 +898,10 @@ private fun DetailContent(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton(
                     onClick = onSuggestContribution,
-                    enabled = ContributionLink.enabled,
+                    enabled = contributionAvailable,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(stringResource(R.string.contribution_suggest)) }
-                if (!ContributionLink.enabled) Text(stringResource(R.string.contribution_unavailable))
+                if (!contributionAvailable) Text(stringResource(R.string.contribution_unavailable))
             }
         }
 
