@@ -171,16 +171,16 @@ internal fun canOpenExploreHistoryShortcut(
 internal class SearchPhraseVisit {
     var generation by mutableStateOf<Any>(Any())
         private set
-    private var foreground by mutableStateOf(false)
+    private var foregroundActive by mutableStateOf(false)
 
     fun retire() { generation = Any() }
 
     fun setForeground(active: Boolean) {
-        foreground = active
+        foregroundActive = active
         retire()
     }
 
-    fun admits(captured: Any): Boolean = foreground && generation === captured
+    fun admits(captured: Any): Boolean = foregroundActive && generation === captured
 }
 
 /** Admit only the exact phrase object from the current immutable search visit.
